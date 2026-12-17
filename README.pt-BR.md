@@ -1,4 +1,4 @@
-<p align="center"><a href="README.md">🇺🇸 English</a> · <b>🇧🇷 Português</b></p>
+<p align="center">🌐 <a href="README.md">English</a> · <b>Português</b></p>
 
 <div align="center">
 
