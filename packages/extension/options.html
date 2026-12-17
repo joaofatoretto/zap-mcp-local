@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Zap — opções</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; max-width: 480px; margin: 2rem auto; }
+    label { display: block; margin-top: 1rem; font-weight: 600; }
+    input { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 4px; }
+    button { margin-top: 1rem; padding: 6px 14px; }
+    #status { margin-top: 1.5rem; padding: 8px; background: #f2f2f2; border-radius: 4px; }
+    #msg { margin-left: 8px; color: #060; }
+  </style>
+</head>
+<body>
+  <h1>Zap</h1>
+  <label for="token">Token (de ~/.config/zap/token)</label>
+  <input id="token" type="password" autocomplete="off" spellcheck="false" />
+  <label for="port">Porta da bridge</label>
+  <input id="port" type="number" min="1" max="65535" value="47821" />
+  <button id="save" type="button">Salvar</button><span id="msg"></span>
+  <div id="status">Status: ...</div>
+  <script src="options.js"></script>
+</body>
+</html>

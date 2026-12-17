@@ -1,0 +1,501 @@
+// Único lugar com seletores do WhatsApp Web. O restante do código da extensão nunca os escreve inline.
+// Fonte: sondas (dom_probe) rodadas no WhatsApp Web real em 2026-12-17 (interface em português); ver docs/dom-map.md.
+// Regras: preferir data-testid / role / data-icon / ids; nunca usar as classes ofuscadas (x78zum5 e afins),
+// que mudam a cada deploy do WhatsApp.
+export const SELECTORS = {
+  /** Raiz do app; existe quando o WhatsApp Web terminou de montar a página. */
+  appRoot: '#app',
+  /** Lista de conversas. */
+  paneSide: '#pane-side',
+  /** Conversa aberta. */
+  main: '#main',
+  /** Rodapé da conversa (caixa de texto). */
+  footer: 'footer',
+} as const;
+
+/** Raízes que a sonda do DOM (dom_probe) aceita, por nome. */
+export const PROBE_ROOT_SELECTORS = {
+  app: SELECTORS.appRoot,
+  'pane-side': SELECTORS.paneSide,
+  main: SELECTORS.main,
+  footer: SELECTORS.footer,
+  /** A página inteira: para achar a raiz quando o layout muda. */
+  body: 'body',
+} as const;
+
+/**
+ * "Zonas pessoais": um elemento que é (ou está dentro de) algum destes nunca devolve rótulos
+ * (aria-label, title...) em claro, porque ali moram nomes, números e mensagens.
+ */
+export const PERSONAL_ZONE_SELECTOR = [
+  '[role~="row"]',
+  '[role~="listitem"]',
+  '[role~="gridcell"]',
+  '[role~="option"]',
+  '[role~="article"]',
+  '[data-id]',
+  '[data-pre-plain-text]',
+  '#main header',
+  '[data-testid="conversation-header"]',
+  // Botões dos filtros da lista de conversas: os títulos são os nomes das listas personalizadas do usuário.
+  '[data-testid="filter-button"]',
+  // Área das mensagens e lista de conversas inteiras: a foto do autor em grupos (group-chat-profile-picture) fica FORA
+  // da linha e tem aria-label "Abrir os dados da conversa com <nome>" (vazou na sonda de grupo de 2026-12-17).
+  '[data-testid="conversation-panel-messages"]',
+  '[data-testid="group-chat-profile-picture"]',
+  '[data-testid="chat-list"]',
+  'footer [contenteditable]',
+].join(',');
+
+/**
+ * Rótulos fixos da interface do WhatsApp Web (pt-BR e en) que a sonda pode mostrar em claro mesmo dentro de zonas
+ * pessoais, quando o aria-label/title/alt é EXATAMENTE um deles. Servem para confirmar seletores que dependem de
+ * texto (fixada, status da mensagem). Só dizem que o rótulo é igual a uma palavra pública da lista; não vale para texto.
+ */
+export const KNOWN_UI_LABELS: ReadonlySet<string> = new Set([
+  // Lista de conversas
+  'Conversa fixada', 'Fixada', 'Pinned chat', 'Pinned', 'Conversa silenciada', 'Silenciada', 'Muted', 'Menção', 'Mention',
+  // Status das enviadas (msg-meta)
+  'Pendente', 'Enviada', 'Entregue', 'Lida', 'Reproduzida', 'Pending', 'Sent', 'Delivered', 'Read', 'Played',
+  // Marcas na mensagem
+  'Editada', 'Edited', 'Encaminhada', 'Encaminhada com frequência', 'Forwarded', 'Forwarded many times',
+  'Mensagem citada', 'Quoted message', 'Com estrela', 'Starred', 'Você:', 'You:',
+  // Mídia
+  'Abrir imagem', 'Abrir vídeo', 'Open image', 'Open video', 'Encaminhar mídia', 'Forward media', 'Mensagem de voz', 'Voice message',
+  'Reproduzir mensagem de voz', 'Pausar mensagem de voz', 'Play voice message', 'Pause voice message',
+  'Imagem', 'Foto', 'Vídeo', 'Áudio', 'Documento', 'Figurinha', 'GIF', 'Image', 'Photo', 'Video', 'Audio', 'Document', 'Sticker',
+  'Mensagem apagada', 'Esta mensagem foi apagada', 'Você apagou esta mensagem', 'This message was deleted', 'You deleted this message',
+]);
+
+// ---------------------------------------------------------------------------------------------
+// Mapa estruturado
+// ---------------------------------------------------------------------------------------------
+
+/** Um seletor com alternativas: tenta o primário e, se não achar nada, cada alternativa em ordem. */
+export interface SelectorEntry {
+  readonly primary: string;
+  readonly fallbacks?: readonly string[];
+  /** Descarta elementos que estejam dentro deste seletor (ex.: texto da mensagem vs. texto da citação). */
+  readonly notInside?: string;
+}
+
+const entry = (primary: string, fallbacks: readonly string[] = [], notInside?: string): SelectorEntry =>
+  notInside === undefined ? { primary, fallbacks } : { primary, fallbacks, notInside };
+
+/** Primário seguido das alternativas. */
+export function selectorList(e: SelectorEntry): string[] {
+  return [e.primary, ...(e.fallbacks ?? [])];
+}
+
+function matches(root: ParentNode, selector: string, e: SelectorEntry): Element[] {
+  const found = Array.from(root.querySelectorAll(selector));
+  const excluded = e.notInside;
+  return excluded === undefined ? found : found.filter((el) => el.closest(excluded) === null);
+}
+
+/** Primeiro elemento achado: tenta o primário e depois cada alternativa, em ordem. */
+export function queryFirst(root: ParentNode, e: SelectorEntry): Element | null {
+  for (const selector of selectorList(e)) {
+    const [hit] = matches(root, selector, e);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Todos os elementos do primeiro seletor (primário ou alternativa) que achar alguma coisa. */
+export function queryAllFirst(root: ParentNode, e: SelectorEntry): Element[] {
+  for (const selector of selectorList(e)) {
+    const found = matches(root, selector, e);
+    if (found.length > 0) return found;
+  }
+  return [];
+}
+
+/**
+ * Lista de conversas (painel esquerdo). Estrutura vista:
+ * #pane-side > div > [data-testid=chat-list] > [role=grid] > [role=row][data-testid=list-item-N].
+ * Os seletores de linha (rowIndex...mention) são relativos à linha; os demais, ao documento.
+ */
+export const CHAT_LIST_SELECTORS = {
+  /** O grid; aria-rowcount traz o total de conversas (só uma janela das linhas fica montada). */
+  grid: entry(
+    '[data-testid="chat-list"] [role="grid"]',
+    ['#pane-side [role="grid"]', '[role="grid"][aria-label="Lista de conversas"]', '[role="grid"][aria-label="Chat list"]'],
+  ),
+  /** Linhas montadas do grid. */
+  row: entry(
+    '[data-testid="chat-list"] [role="grid"] > [role="row"]',
+    ['#pane-side [role="grid"] [role="row"]', '#pane-side [data-testid^="list-item-"]'],
+  ),
+  /** Botão "Arquivadas" no topo da lista (fora do grid). */
+  archivedButton: entry(
+    '[data-testid="chatlist-panel-archived-button"]',
+    ['#pane-side > button[aria-label^="Arquivadas"]', '#pane-side > button[aria-label^="Archived"]'],
+  ),
+  /** Dentro da linha: elemento com data-chatlist-index (posição da conversa); veja parseChatRowIndex. */
+  rowIndex: entry('[data-chatlist-index]'),
+  /** Dentro da linha: nome da conversa, o span[title] (o texto vizinho é um rótulo invisível de "N mensagens não lidas"). */
+  title: entry(
+    '[data-testid="cell-frame-title"] span[title]',
+    ['[data-testid="cell-frame-label"] span[title]', '[data-testid="cell-frame-title"] span[dir="auto"]'],
+  ),
+  /** Dentro da linha: horário/dia da última mensagem. */
+  timestamp: entry('[data-testid="chat-list-timestamp"]'),
+  /** Dentro da linha: prévia da última mensagem; o atributo title traz a prévia inteira. */
+  preview: entry('[data-testid="cell-frame-secondary"] [data-testid="last-msg-status"]', ['[data-testid="last-msg-status"]']),
+  /** Dentro da linha: texto da prévia (filho direto da prévia). */
+  previewText: entry('[data-testid="last-msg-status"] > span[dir]'),
+  /** Dentro da linha: nome de quem mandou a última mensagem, em grupos (vem antes de um span com ":"). */
+  previewSender: entry('[data-testid="last-msg-status"] > div > div > span[dir="auto"]'),
+  /** Dentro da linha: ícone do tipo de mídia na prévia (foto, áudio...), antes do rótulo curto. */
+  previewMediaSymbol: entry('[data-testid="chat-msg-symbol"]'),
+  /** Dentro da linha: bolinha de não lidas; o aria-label traz a contagem (veja parseUnreadCount). */
+  unreadBadge: entry('[data-testid="icon-unread-count"]'),
+  /** Dentro da linha: conversa silenciada. */
+  muted: entry(
+    '[data-testid="mute-notifications-refreshed"]',
+    ['[aria-label="Conversa silenciada"]', '[aria-label*="ilenciad"]', '[data-icon="muted"]'],
+  ),
+  /** Dentro da linha: conversa fixada. Rótulo "Conversa fixada" confirmado em claro na sonda de 2026-12-17 (2 linhas fixadas). */
+  pinned: entry(
+    '[role="gridcell"] [aria-label="Conversa fixada"]',
+    [
+      '[aria-label*="fixad"]', '[aria-label*="inned"]', '[data-icon^="pinned"]',
+      // Último recurso, por estrutura: ícone com rótulo e sem data-testid na coluna de ícones da linha (vale na sonda: só as 2 linhas fixadas).
+      '[role="gridcell"][aria-colindex="1"] div[aria-label]:not([data-testid])',
+    ],
+  ),
+  /** Dentro da linha: marcador de menção (@). */
+  mention: entry('[data-testid="icon-mentions"]'),
+} as const;
+
+/**
+ * Conversa aberta (painel direito). Estrutura vista:
+ * #main > ... > header[conversation-header] e [conversation-panel-body] > [conversation-panel-messages] > ... > [role=row]
+ * > [data-testid=conv-msg-<id>][data-id] > ... > [msg-container]. Os seletores de messageItem em diante são relativos à linha.
+ */
+export const CONVERSATION_SELECTORS = {
+  root: entry('#main', ['[data-testid="conversation-panel-wrapper"]']),
+  header: entry('[data-testid="conversation-header"]', ['#main header']),
+  /** Nome do contato/grupo no cabeçalho. */
+  headerTitle: entry(
+    '[data-testid="conversation-info-header-chat-title"]',
+    ['[data-testid="conversation-info-header-chat-title-name"]', '#main header span[dir="auto"]'],
+  ),
+  /** Rolagem com as mensagens (virtualizada: linhas fora da tela ficam vazias). */
+  messages: entry('[data-testid="conversation-panel-messages"]', ['#main [data-tab="8"]']),
+  /** Uma linha por mensagem (também as vazias, com data-virtualized="true"). */
+  messageRow: entry(
+    '[data-testid="conversation-panel-messages"] [role="row"]',
+    ['#main [data-tab="8"] [role="row"]', '#main [role="row"]'],
+  ),
+  /** Dentro da linha: carrega data-id (id estável da mensagem, sem prefixo de direção). */
+  messageItem: entry('[data-testid^="conv-msg-"]', ['[data-id]']),
+  /** Dentro da linha: o balão. Só existe quando a linha está montada (não virtualizada). */
+  bubble: entry('[data-testid="msg-container"]'),
+  /**
+   * Dentro da linha: texto da própria mensagem (não o da citação). Em foto ou álbum com legenda, o texto é a legenda
+   * (span[data-testid="image-caption selectable-text"] ou "album-caption selectable-text", mais fundo; o álbum nem tem data-pre-plain-text). Os emojis são <img data-testid="selectable-text">:
+   * por isso a última alternativa exige span. Leia com plainText para manter os emojis.
+   */
+  text: entry(
+    '[data-pre-plain-text] > div > [data-testid="selectable-text"]',
+    ['[data-testid*="caption"][data-testid~="selectable-text"]', 'span[data-testid="selectable-text"]'],
+    '[data-testid="quoted-message"]',
+  ),
+  /** Dentro da linha: bloco de hora e status. */
+  meta: entry('[data-testid="msg-meta"]'),
+  /** Dentro da linha: a hora (HH:MM) mostrada no balão. */
+  time: entry('[data-testid="msg-meta"] span[dir="auto"]'),
+  /** Dentro da linha: atributo "[HH:MM, DD/MM/AAAA] Autor: " (veja parsePrePlainText). */
+  prePlainText: entry('[data-pre-plain-text]'),
+  /** Dentro da linha: mensagem citada (resposta). */
+  quoted: entry('[data-testid="quoted-message"]'),
+  /** Dentro da linha: autor da citação. */
+  quotedAuthor: entry('[data-testid="quoted-message"] [data-testid="author"]'),
+  /** Dentro da linha: texto da citação. */
+  quotedText: entry('[data-testid="quoted-message"] [data-testid="selectable-text"]'),
+  /**
+   * Dentro da linha: autor da mensagem em grupos (span[role=button] num div[role=""] antes do data-pre-plain-text).
+   * Só na PRIMEIRA mensagem de uma sequência recebida; nas seguintes, use parsePrePlainText.
+   */
+  author: entry('[data-testid="author"]', ['div[role=""] > span[role="button"][dir="auto"]'], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: só na primeira mensagem de uma sequência recebida. */
+  tailIn: entry('[data-icon="tail-in"]', ['[data-testid="tail-in"]']),
+  /** Dentro da linha: só na primeira mensagem de uma sequência enviada. */
+  tailOut: entry('[data-icon="tail-out"]', ['[data-testid="tail-out"]']),
+  /** Dentro da linha: marca de mensagem enviada por mim, presente em TODA mensagem enviada (o ícone de status Enviada/Entregue/Lida no msg-meta). */
+  outgoingStatus: entry('[data-testid="msg-meta"] [aria-label]', ['[data-testid="msg-meta"] [data-icon^="msg-"]']),
+  /** Dentro da linha: cabeçalho "Encaminhada" acima do texto (fora do msg-meta). */
+  forwarded: entry('[data-testid="forwarded-header"]', ['[data-icon^="forwarded"]']),
+  // ---- Mídia (sonda de 2026-12-17). Foto, áudio e documento sem legenda NÃO têm data-pre-plain-text: hora pelo msg-meta. ----
+  /** Dentro da linha: foto (miniatura clicável). Fora da citação, que também pode ter miniatura. */
+  image: entry('[data-testid="image-thumb"]', ['[data-testid="media-url-provider"]'], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: enquete. Cada opção é um role=button: CLICAR VOTA. Só ler (veja readPoll). */
+  poll: entry('[data-testid="poll-bubble"]', [], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: rótulo de cada opção da enquete (poll-option-row-label-0, -1...). */
+  pollOption: entry('[data-testid^="poll-option-row-label-"]', [], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: botão "Ler mais" de legenda longa (o texto lido fica cortado até clicar). */
+  readMore: entry('[data-testid$="read-more-button"]'),
+  /** Dentro da linha: álbum (várias fotos/vídeos num balão, sem data-pre-plain-text). */
+  album: entry('[data-testid="media-album"]', [], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: cada item do álbum (cada um tem seu image-thumb). */
+  albumItem: entry('[data-testid="media-album-grid-cell"]', [], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: vídeo (botão com a miniatura; um span vizinho traz a duração "0:15"). */
+  video: entry('[data-testid="video-content"]', ['[data-testid^="video-"]', 'video'], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: mensagem de voz (ptt). */
+  audio: entry(
+    '[data-testid="ptt_audio_body"]',
+    ['[data-testid="ptt-message-waveform"]', '[role="slider"][aria-valuetext]'],
+    '[data-testid="quoted-message"]',
+  ),
+  /** Dentro da linha: barra de progresso do áudio; aria-valuetext = "posição/duração" (veja parseAudioDuration). Nem sempre tem o testid. */
+  audioProgress: entry(
+    '[data-testid="ptt-message-waveform"][aria-valuetext]',
+    ['[data-testid="ptt_audio_body"] [role="slider"][aria-valuetext]'],
+    '[data-testid="quoted-message"]',
+  ),
+  /** Dentro da linha: documento (o title traz o nome do arquivo). */
+  document: entry('[data-testid="document-thumb"]', ['[data-testid="document-thumb-details"]'], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: nome do arquivo do documento. */
+  documentName: entry('[data-testid="document-thumb-details"] span[dir="auto"]', ['[data-testid="document-thumb"] span[dir="auto"]']),
+  /** Dentro da linha: extensão do documento ("pdf"); os irmãos trazem páginas e tamanho. */
+  documentType: entry('[data-testid="document-thumb-details"] [data-testid="type"]', ['[data-testid="document-thumb"] [data-meta-key="type"]']),
+  /** Dentro da linha: figurinha (o alt da imagem descreve a figurinha). */
+  sticker: entry('[data-testid="sticker-container"]', ['[data-testid="sticker_media_control"]']),
+  /** Dentro da linha: cartão de prévia de link. */
+  linkPreview: entry('[data-testid="link-preview-container"]'),
+  /** Dentro da linha: título da prévia de link. */
+  linkPreviewTitle: entry('[data-testid="link-preview-title"]'),
+  /** Dentro da linha: domínio mostrado na prévia de link. */
+  linkPreviewUrl: entry('[data-testid="url-element"]'),
+  /** Dentro da linha: link no texto da própria mensagem (a href traz o endereço). */
+  link: entry('[data-testid="selectable-text"] a[href]', ['[data-pre-plain-text] a[href]'], '[data-testid="quoted-message"]'),
+  /** Dentro da linha: ícone de mídia na citação (o texto citado vira rótulo curto ou duração, como na lista). */
+  quotedMediaSymbol: entry('[data-testid="quoted-message"] [data-testid="chat-msg-symbol"]'),
+} as const;
+
+/** Caixa de texto da conversa. */
+export const COMPOSER_SELECTORS = {
+  footer: entry('#main footer', ['footer']),
+  box: entry('footer [data-testid="compose-box"]', ['[data-testid="compose-box"]']),
+  /** Campo editável (div role=textbox contenteditable, Lexical). */
+  input: entry(
+    '[data-testid="conversation-compose-box-input"]',
+    ['footer [role="textbox"][contenteditable="true"]', 'footer [contenteditable="true"]'],
+  ),
+} as const;
+
+/** Caixa de pesquisa da lista de conversas (um input de verdade, diferente do compositor). */
+export const SEARCH_SELECTORS = {
+  container: entry('[data-testid="chat-list-search-container"]'),
+  input: entry(
+    '[data-testid="chat-list-search-container"] input[role="textbox"]',
+    ['#side input[type="text"][data-tab="3"]', 'input[aria-label^="Pesquisar ou"]', 'input[aria-label^="Search or"]'],
+  ),
+} as const;
+
+/** Todos os grupos, para iterar (testes, doc). */
+export const SELECTOR_GROUPS = {
+  chatList: CHAT_LIST_SELECTORS,
+  conversation: CONVERSATION_SELECTORS,
+  composer: COMPOSER_SELECTORS,
+  search: SEARCH_SELECTORS,
+} as const;
+
+// ---------------------------------------------------------------------------------------------
+// Helpers puros no nível do seletor
+// ---------------------------------------------------------------------------------------------
+
+export interface UnreadInfo {
+  /** Quantas mensagens não lidas; null quando a conversa só foi marcada como não lida (sem contagem). */
+  count: number | null;
+  markedUnread: boolean;
+}
+
+// Sem \b: em JS ele não reconhece "ã" como letra.
+const UNREAD_COUNT_RE = /^(\d[\d.,\s]*)\+?\s+(?:(?:mensagem|mensagens)\s+n[aã]o\s+lidas?|unread\s+messages?)$/;
+const MARKED_UNREAD_RE = /^(?:n[aã]o\s+lidas?|marcad[ao]s?\s+como\s+n[aã]o\s+lidas?|unread|marked\s+as\s+unread)$/;
+
+/**
+ * Lê o aria-label do emblema de não lidas, em pt-BR e en.
+ * "1 mensagem não lida" / "12 mensagens não lidas" / "1 unread message" -> {count, markedUnread:false};
+ * "Não lidas" / "Unread" (marcada como não lida, sem contagem) -> {count:null, markedUnread:true};
+ * qualquer outra coisa -> null.
+ */
+export function parseUnreadCount(ariaLabel: string | null | undefined): UnreadInfo | null {
+  if (!ariaLabel) return null;
+  const label = ariaLabel.normalize('NFC').replace(/\p{Cf}/gu, '').trim().toLowerCase();
+  const counted = UNREAD_COUNT_RE.exec(label);
+  if (counted?.[1] !== undefined) {
+    const count = Number.parseInt(counted[1].replace(/[.,\s]/g, ''), 10);
+    return Number.isFinite(count) ? { count, markedUnread: false } : null;
+  }
+  return MARKED_UNREAD_RE.test(label) ? { count: null, markedUnread: true } : null;
+}
+
+const LIST_ITEM_TESTID_RE = /^list-item-(\d+)$/;
+
+/** Posição da conversa na lista: data-chatlist-index (na linha ou num descendente) ou, na falta, o N de list-item-N da linha. */
+export function parseChatRowIndex(row: Element): number | null {
+  const inner = row.matches('[data-chatlist-index]') ? row : row.querySelector('[data-chatlist-index]');
+  const raw = inner?.getAttribute('data-chatlist-index') ?? LIST_ITEM_TESTID_RE.exec(row.getAttribute('data-testid') ?? '')?.[1];
+  return raw !== undefined && raw !== null && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : null;
+}
+
+export interface PrePlainText {
+  /** "HH:MM" (sem segundos). */
+  time: string;
+  /** Data como veio (ex.: "17/12/2026"). */
+  date: string;
+  /** Nome de quem mandou (o próprio usuário nas mensagens enviadas). */
+  author: string;
+}
+
+// "[21:35, 12/3/2026] Fulana Teste: " (a data depende da região; o autor pode ter ":" dentro).
+const PRE_PLAIN_TEXT_RE = /^\[(\d{1,2}:\d{2})(?::\d{2})?(?:\s?[AP]M)?,\s*([^\]]+)\]\s(.*):\s?$/su;
+
+/** Lê o atributo data-pre-plain-text de uma mensagem. null se o formato não for reconhecido. */
+export function parsePrePlainText(value: string | null | undefined): PrePlainText | null {
+  const m = value ? PRE_PLAIN_TEXT_RE.exec(value) : null;
+  if (!m || m[1] === undefined || m[2] === undefined || m[3] === undefined) return null;
+  return { time: m[1], date: m[2].trim(), author: m[3] };
+}
+
+/** Duração de um áudio a partir do aria-valuetext da barra ("0:00/0:12" -> "0:12"); null se não reconhecer. */
+export function parseAudioDuration(valueText: string | null | undefined): string | null {
+  const m = valueText ? /^\s*\d{1,2}(?::\d{2}){1,2}\s*\/\s*(\d{1,2}(?::\d{2}){1,2})\s*$/.exec(valueText) : null;
+  return m?.[1] ?? null;
+}
+
+const META_TIME_RE = /^\d{1,2}:\d{2}(?:\s?[AP]M)?$/i;
+
+export interface MessageMeta {
+  /** Hora mostrada no balão ("HH:MM"). */
+  time: string | null;
+  /** O balão tem a marca "Editada" (um texto a mais, antes da hora, dentro do msg-meta). */
+  edited: boolean;
+}
+
+/**
+ * Lê o msg-meta de uma linha de mensagem. Numa mensagem editada o span da hora tem dois filhos: "Editada" e a hora.
+ * Não depende do texto "Editada": qualquer texto que não seja hora conta como marca de edição.
+ */
+export function readMessageMeta(row: Element): MessageMeta | null {
+  const timeEl = queryFirst(row, CONVERSATION_SELECTORS.time);
+  if (!timeEl) return null;
+  const parts = Array.from(timeEl.children).map((c) => c.textContent?.trim() ?? '').filter((t) => t !== '');
+  if (parts.length === 0) parts.push(timeEl.textContent?.trim() ?? '');
+  const time = parts.filter((t) => META_TIME_RE.test(t)).pop() ?? null;
+  return { time, edited: parts.some((t) => !META_TIME_RE.test(t)) };
+}
+
+export type MediaKind = 'poll' | 'album' | 'image' | 'video' | 'audio' | 'document' | 'sticker' | 'link';
+
+/** Tipo de mídia da própria mensagem (não da citação); 'album' vence foto/vídeo; 'link' só quando não há outra mídia. null = só texto. */
+export function messageMediaKind(row: Element): MediaKind | null {
+  const c = CONVERSATION_SELECTORS;
+  if (queryFirst(row, c.poll)) return 'poll';
+  if (queryFirst(row, c.sticker)) return 'sticker';
+  if (queryFirst(row, c.audio)) return 'audio';
+  if (queryFirst(row, c.document)) return 'document';
+  if (queryFirst(row, c.album)) return 'album';
+  if (queryFirst(row, c.video)) return 'video';
+  if (queryFirst(row, c.image)) return 'image';
+  if (queryFirst(row, c.linkPreview) || queryFirst(row, c.link)) return 'link';
+  return null;
+}
+
+/** Texto de um elemento com os emojis, que o WhatsApp desenha como <img data-plain-text="😀" alt="😀">. */
+export function plainText(el: Element): string {
+  let out = '';
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === 3) out += node.nodeValue ?? '';
+    else if (node.nodeType === 1) {
+      const child = node as Element;
+      out += child.localName === 'img' ? (child.getAttribute('data-plain-text') ?? child.getAttribute('alt') ?? '') : plainText(child);
+    }
+  }
+  return out;
+}
+
+export interface MessageAuthor {
+  /** Nome como aparece no balão: o do contato salvo ou, para quem não está salvo, o nome de perfil. */
+  name: string | null;
+  /** Telefone mostrado ao lado do nome de perfil quando o autor não é um contato salvo. */
+  phone: string | null;
+}
+
+const PHONE_RE = /^\+?[\d\s().-]{8,}$/;
+
+/**
+ * Autor dentro do balão (grupos; só na primeira mensagem recebida de uma sequência). Contato salvo: um span author com o nome.
+ * Não salvo: dois spans author, o primeiro com o nome de perfil no aria-label (o conteúdo visível pode ser só os emojis)
+ * e o segundo com o telefone. null quando a linha não tem autor.
+ */
+export function readAuthor(row: Element): MessageAuthor | null {
+  const spans = queryAllFirst(row, CONVERSATION_SELECTORS.author);
+  if (spans.length === 0) return null;
+  let name: string | null = null;
+  let phone: string | null = null;
+  for (const span of spans) {
+    const label = span.getAttribute('aria-label')?.trim();
+    const value = label || plainText(span).trim();
+    if (value === '') continue;
+    if (PHONE_RE.test(value)) phone ??= value;
+    else name ??= value;
+  }
+  return { name: name ?? phone, phone };
+}
+
+export interface PollOption {
+  text: string;
+  /** Votos mostrados ao lado da opção; null se não achar o número. */
+  votes: number | null;
+  /** O próprio usuário votou nesta opção (aria-checked da caixa). */
+  mine: boolean;
+}
+
+export interface Poll {
+  question: string;
+  options: PollOption[];
+}
+
+/** Lê uma enquete sem tocar nela (clicar numa opção vota). null se a linha não for enquete. */
+export function readPoll(row: Element): Poll | null {
+  const bubble = queryFirst(row, CONVERSATION_SELECTORS.poll);
+  if (!bubble) return null;
+  const optionSel = CONVERSATION_SELECTORS.pollOption.primary;
+  const questionEl = Array.from(bubble.querySelectorAll('[data-pre-plain-text] [data-testid="selectable-text"]')).find(
+    (el) => el.closest(optionSel) === null,
+  );
+  const options = queryAllFirst(bubble, CONVERSATION_SELECTORS.pollOption).map((label) => {
+    // A linha da opção é o role=button que contém o rótulo, a caixa (input checkbox) e a contagem (um span só com dígitos).
+    const optionRow = label.closest('[role="button"]') ?? label.parentElement ?? label;
+    const box = optionRow.querySelector('input[type="checkbox"]');
+    const count = Array.from(optionRow.querySelectorAll('span'))
+      .filter((s) => s.closest(optionSel) === null && /^\d+$/.test(s.textContent?.trim() ?? ''))
+      .pop();
+    return {
+      text: plainText(label).trim(),
+      votes: count ? Number.parseInt(count.textContent!.trim(), 10) : null,
+      mine: box?.getAttribute('aria-checked') === 'true',
+    };
+  });
+  return { question: questionEl ? plainText(questionEl).trim() : '', options };
+}
+
+export type MessageDirection = 'in' | 'out' | 'unknown';
+
+/**
+ * Direção de uma linha de mensagem. tail-in/tail-out só existem na primeira mensagem de uma sequência;
+ * o que existe em toda mensagem enviada é o ícone de status no msg-meta (e só nelas).
+ * Linha sem balão (virtualizada) -> 'unknown'.
+ */
+export function messageDirection(row: Element): MessageDirection {
+  // Os rabos são certeza; o tail-in vem antes do status para um rótulo inesperado no msg-meta de uma recebida não virar 'out'.
+  if (queryFirst(row, CONVERSATION_SELECTORS.tailOut)) return 'out';
+  if (queryFirst(row, CONVERSATION_SELECTORS.tailIn)) return 'in';
+  if (queryFirst(row, CONVERSATION_SELECTORS.outgoingStatus)) return 'out';
+  return queryFirst(row, CONVERSATION_SELECTORS.bubble) ? 'in' : 'unknown';
+}

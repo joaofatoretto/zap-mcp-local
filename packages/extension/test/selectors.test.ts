@@ -1,0 +1,567 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest';
+import { probeDom } from '../src/probe';
+import {
+  CHAT_LIST_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
+  KNOWN_UI_LABELS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
+  parseChatRowIndex, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readMessageMeta, readPoll, selectorList,
+} from '../src/selectors';
+import type { SelectorEntry } from '../src/selectors';
+import {
+  CHAT_LIST_ROW_COUNT, CHAT_ROWS, GROUP_ALBUM_ID, GROUP_POLL_HTML, GROUP_POLL_ID, GROUP_MESSAGE_HTML, GROUP_MESSAGE_IDS, MEDIA_IDS, MEDIA_MESSAGES_HTML, MESSAGES, WHATSAPP_APP_HTML,
+} from './fixtures/whatsapp-2026-12';
+
+const text = (el: Element | null): string | undefined => el?.textContent?.trim();
+const chatRow = (title: string): Element => {
+  const row = queryAllFirst(document, CHAT_LIST_SELECTORS.row).find((r) => text(queryFirst(r, CHAT_LIST_SELECTORS.title)) === title);
+  if (!row) throw new Error('linha sem ' + title);
+  return row;
+};
+const messageRows = (): Element[] => queryAllFirst(document, CONVERSATION_SELECTORS.messageRow);
+const messageRow = (id: string): Element => {
+  const row = messageRows().find((r) => queryFirst(r, CONVERSATION_SELECTORS.messageItem)?.getAttribute('data-id') === id);
+  if (!row) throw new Error('linha sem ' + id);
+  return row;
+};
+const [M_IN_FIRST, M_IN, M_OUT_FIRST, M_OUT_QUOTE, M_IN_QUOTE] = MESSAGES.map((m) => m.id) as [string, string, string, string, string];
+
+beforeEach(() => {
+  document.body.innerHTML = WHATSAPP_APP_HTML;
+});
+
+describe('raízes antigas', () => {
+  it('SELECTORS, PROBE_ROOT_SELECTORS e PERSONAL_ZONE_SELECTOR continuam valendo', () => {
+    expect(SELECTORS).toEqual({ appRoot: '#app', paneSide: '#pane-side', main: '#main', footer: 'footer' });
+    for (const sel of [SELECTORS.appRoot, SELECTORS.paneSide, SELECTORS.main, SELECTORS.footer]) {
+      expect(document.querySelector(sel), sel).not.toBeNull();
+    }
+    expect(Object.keys(PROBE_ROOT_SELECTORS)).toEqual(['app', 'pane-side', 'main', 'footer', 'body']);
+    expect(PERSONAL_ZONE_SELECTOR).toContain('[data-testid="filter-button"]');
+  });
+
+  it('a sonda não devolve o nome das listas personalizadas dos filtros', () => {
+    const json = JSON.stringify(probeDom(document.querySelector('#app')!));
+    expect(json).not.toContain('Lista Inventada');
+    expect(json).toContain('filter-button');
+  });
+});
+
+describe('helpers de consulta', () => {
+  const html = '<div id="r"><p class="a">1</p><p class="b">2</p><p class="b">3</p><section><p class="b">4</p></section></div>';
+  const root = (): Element => {
+    document.body.innerHTML = html;
+    return document.querySelector('#r')!;
+  };
+
+  it('queryFirst: primário vence; sem primário, usa a primeira alternativa que achar', () => {
+    const r = root();
+    expect(text(queryFirst(r, { primary: 'p.a', fallbacks: ['p.b'] }))).toBe('1');
+    expect(text(queryFirst(r, { primary: 'p.nada', fallbacks: ['p.zzz', 'p.b'] }))).toBe('2');
+    expect(queryFirst(r, { primary: 'p.nada', fallbacks: ['p.zzz'] })).toBeNull();
+    expect(queryFirst(r, { primary: 'p.nada' })).toBeNull();
+  });
+
+  it('queryAllFirst: devolve todos do primeiro seletor que achar algo', () => {
+    const r = root();
+    expect(queryAllFirst(r, { primary: 'p.b', fallbacks: ['p.a'] }).map(text)).toEqual(['2', '3', '4']);
+    expect(queryAllFirst(r, { primary: 'p.nada', fallbacks: ['p.a'] }).map(text)).toEqual(['1']);
+    expect(queryAllFirst(r, { primary: 'p.nada' })).toEqual([]);
+  });
+
+  it('notInside descarta quem está dentro do seletor dado', () => {
+    const r = root();
+    const e: SelectorEntry = { primary: 'p.b', notInside: 'section' };
+    expect(queryAllFirst(r, e).map(text)).toEqual(['2', '3']);
+    expect(selectorList({ primary: 'a', fallbacks: ['b', 'c'] })).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('lista de conversas', () => {
+  it('grid, linhas e botão de arquivadas', () => {
+    const grid = queryFirst(document, CHAT_LIST_SELECTORS.grid)!;
+    expect(grid.getAttribute('aria-label')).toBe('Lista de conversas');
+    expect(grid.getAttribute('aria-rowcount')).toBe(String(CHAT_LIST_ROW_COUNT));
+    const rows = queryAllFirst(document, CHAT_LIST_SELECTORS.row);
+    expect(rows).toHaveLength(CHAT_ROWS.length);
+    expect(rows.every((r) => r.parentElement === grid)).toBe(true);
+    expect(queryFirst(document, CHAT_LIST_SELECTORS.archivedButton)?.tagName).toBe('BUTTON');
+  });
+
+  it('título, horário e posição de cada linha; o rótulo invisível de não lidas não vira título', () => {
+    for (const spec of CHAT_ROWS) {
+      const row = chatRow(spec.title);
+      expect(text(queryFirst(row, CHAT_LIST_SELECTORS.title))).toBe(spec.title);
+      expect(queryFirst(row, CHAT_LIST_SELECTORS.title)?.getAttribute('title')).toBe(spec.title);
+      expect(text(queryFirst(row, CHAT_LIST_SELECTORS.timestamp))).toBe(spec.time);
+      expect(parseChatRowIndex(row)).toBe(spec.index);
+      expect(queryFirst(row, CHAT_LIST_SELECTORS.rowIndex)?.getAttribute('data-chatlist-index')).toBe(String(spec.index));
+    }
+  });
+
+  it('prévia: texto, remetente (grupos) e ícone de mídia', () => {
+    const one = chatRow('Ana Exemplo');
+    expect(text(queryFirst(one, CHAT_LIST_SELECTORS.previewText))).toBe('Oi, tudo certo por aí?');
+    expect(queryFirst(one, CHAT_LIST_SELECTORS.previewSender)).toBeNull();
+    expect(queryFirst(one, CHAT_LIST_SELECTORS.previewMediaSymbol)).toBeNull();
+    expect(queryFirst(one, CHAT_LIST_SELECTORS.preview)?.getAttribute('title')).toContain('Oi, tudo certo por aí?');
+
+    const group = chatRow('Equipe Inventada');
+    expect(text(queryFirst(group, CHAT_LIST_SELECTORS.previewSender))).toBe('Elisa Modelo');
+    expect(text(queryFirst(group, CHAT_LIST_SELECTORS.previewText))).toBe('Reunião adiada para sexta');
+
+    const photo = chatRow('Helena Fictícia');
+    expect(queryFirst(photo, CHAT_LIST_SELECTORS.previewMediaSymbol)).not.toBeNull();
+    expect(text(queryFirst(photo, CHAT_LIST_SELECTORS.previewText))).toBe('Foto');
+  });
+
+  it('emblema de não lidas: contagem, "Não lidas" sem contagem e ausência', () => {
+    const label = (title: string): string | null | undefined =>
+      queryFirst(chatRow(title), CHAT_LIST_SELECTORS.unreadBadge)?.getAttribute('aria-label');
+    expect(parseUnreadCount(label('Carla Modelo'))).toEqual({ count: 2, markedUnread: false });
+    expect(parseUnreadCount(label('Equipe Inventada'))).toEqual({ count: 12, markedUnread: false });
+    expect(parseUnreadCount(label('Helena Fictícia'))).toEqual({ count: 1, markedUnread: false });
+    expect(parseUnreadCount(label('Diego Fictício'))).toEqual({ count: null, markedUnread: true });
+    expect(queryFirst(chatRow('Ana Exemplo'), CHAT_LIST_SELECTORS.unreadBadge)).toBeNull();
+    expect(parseUnreadCount(label('Ana Exemplo'))).toBeNull();
+  });
+
+  it('silenciada, fixada e menção', () => {
+    const flag = (e: SelectorEntry): string[] =>
+      queryAllFirst(document, CHAT_LIST_SELECTORS.row).filter((r) => queryFirst(r, e)).map((r) => text(queryFirst(r, CHAT_LIST_SELECTORS.title))!);
+    expect(flag(CHAT_LIST_SELECTORS.muted)).toEqual(['Família Exemplo', 'Igor Modelo']);
+    expect(flag(CHAT_LIST_SELECTORS.pinned)).toEqual(['Ana Exemplo', 'Bruno Teste']);
+    expect(flag(CHAT_LIST_SELECTORS.mention)).toEqual(['Equipe Inventada']);
+  });
+});
+
+describe('conversa aberta', () => {
+  it('raiz, cabeçalho, título e área das mensagens', () => {
+    expect(queryFirst(document, CONVERSATION_SELECTORS.root)?.id).toBe('main');
+    expect(queryFirst(document, CONVERSATION_SELECTORS.header)?.tagName).toBe('HEADER');
+    expect(text(queryFirst(document, CONVERSATION_SELECTORS.headerTitle))).toBe('Ana Exemplo');
+    const messages = queryFirst(document, CONVERSATION_SELECTORS.messages)!;
+    expect(messages.getAttribute('data-testid')).toBe('conversation-panel-messages');
+    expect(messageRows().every((r) => messages.contains(r))).toBe(true);
+  });
+
+  it('uma linha por mensagem, inclusive as virtualizadas (sem balão)', () => {
+    const rows = messageRows();
+    expect(rows).toHaveLength(MESSAGES.length + 2);
+    const withBubble = rows.filter((r) => queryFirst(r, CONVERSATION_SELECTORS.bubble));
+    expect(withBubble).toHaveLength(MESSAGES.length);
+    const ids = rows.map((r) => queryFirst(r, CONVERSATION_SELECTORS.messageItem)?.getAttribute('data-id'));
+    expect(ids).toContain(M_IN_FIRST);
+    expect(ids.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
+  });
+
+  it('texto próprio, hora e data-pre-plain-text', () => {
+    const row = messageRow(M_IN_FIRST);
+    expect(text(queryFirst(row, CONVERSATION_SELECTORS.text))).toBe('Oi! Você viu o recado?');
+    expect(text(queryFirst(row, CONVERSATION_SELECTORS.time))).toBe('09:14');
+    expect(queryFirst(row, CONVERSATION_SELECTORS.meta)).not.toBeNull();
+    expect(parsePrePlainText(queryFirst(row, CONVERSATION_SELECTORS.prePlainText)?.getAttribute('data-pre-plain-text'))).toEqual({
+      time: '09:14', date: '17/12/2026', author: 'Ana Exemplo',
+    });
+  });
+
+  it('citação: texto próprio não pega o texto citado; autor e texto da citação', () => {
+    const row = messageRow(M_OUT_QUOTE);
+    expect(text(queryFirst(row, CONVERSATION_SELECTORS.text))).toBe('Pode ser na quinta?');
+    expect(queryAllFirst(row, CONVERSATION_SELECTORS.text)).toHaveLength(1);
+    expect(queryFirst(row, CONVERSATION_SELECTORS.quoted)).not.toBeNull();
+    expect(text(queryFirst(row, CONVERSATION_SELECTORS.quotedAuthor))).toBe('Ana Exemplo');
+    expect(text(queryFirst(row, CONVERSATION_SELECTORS.quotedText))).toBe('Mandei ontem à noite.');
+    expect(queryFirst(messageRow(M_IN), CONVERSATION_SELECTORS.quoted)).toBeNull();
+    // a alternativa também ignora o texto citado
+    expect(text(queryFirst(row, { ...CONVERSATION_SELECTORS.text, primary: 'nada' }))).toBe('Pode ser na quinta?');
+  });
+
+  it('autor dentro do balão (grupos) só na primeira da sequência; não confunde com o autor da citação', () => {
+    expect(queryFirst(messageRow(M_OUT_QUOTE), CONVERSATION_SELECTORS.author)).toBeNull();
+    document.body.innerHTML = '<div id="main"><div data-testid="conversation-panel-messages">' + GROUP_MESSAGE_HTML + '</div></div>';
+    const first = messageRow(GROUP_MESSAGE_IDS.first);
+    expect(text(queryFirst(first, CONVERSATION_SELECTORS.author))).toBe('Elisa Modelo');
+    expect(parsePrePlainText(queryFirst(first, CONVERSATION_SELECTORS.prePlainText)?.getAttribute('data-pre-plain-text'))?.author).toBe('Elisa Modelo');
+    // o autor não entra no texto da mensagem
+    expect(text(queryFirst(first, CONVERSATION_SELECTORS.text))).toBe('Bom dia, pessoal!');
+    const next = messageRow(GROUP_MESSAGE_IDS.next);
+    expect(queryFirst(next, CONVERSATION_SELECTORS.author)).toBeNull();
+    expect(parsePrePlainText(queryFirst(next, CONVERSATION_SELECTORS.prePlainText)?.getAttribute('data-pre-plain-text'))?.author).toBe('Elisa Modelo');
+    // sem o testid, a alternativa estrutural acha o mesmo span
+    const author = queryFirst(first, CONVERSATION_SELECTORS.author)!;
+    author.removeAttribute('data-testid');
+    expect(queryFirst(first, CONVERSATION_SELECTORS.author)).toBe(author);
+    expect(messageDirection(first)).toBe('in');
+    expect(messageDirection(next)).toBe('in');
+  });
+
+  it('álbum recebido de autor não salvo: sem data-pre-plain-text; nome de perfil pelo aria-label, telefone à parte; legenda', () => {
+    document.body.innerHTML = '<div id="main"><div data-testid="conversation-panel-messages">' + GROUP_MESSAGE_HTML + '</div></div>';
+    const row = messageRow(GROUP_ALBUM_ID);
+    expect(messageMediaKind(row)).toBe('album');
+    expect(queryAllFirst(row, CONVERSATION_SELECTORS.albumItem)).toHaveLength(3);
+    expect(queryFirst(row, CONVERSATION_SELECTORS.prePlainText)).toBeNull();
+    expect(readAuthor(row)).toEqual({ name: 'Zeca Perfil 🌵', phone: '+55 11 90000-0002' });
+    expect(plainText(queryFirst(row, CONVERSATION_SELECTORS.text)!)).toBe('Fotos do passeio');
+    expect(readMessageMeta(row)).toEqual({ time: '08:03', edited: false });
+    expect(messageDirection(row)).toBe('in');
+    // contato salvo: um span só, nome pelo texto
+    expect(readAuthor(messageRow(GROUP_MESSAGE_IDS.first))).toEqual({ name: 'Elisa Modelo', phone: null });
+    expect(readAuthor(messageRow(GROUP_MESSAGE_IDS.next))).toBeNull();
+  });
+
+  it('enquete: pergunta, opções, votos e o meu voto, sem clicar', () => {
+    document.body.innerHTML = '<div id="main"><div data-testid="conversation-panel-messages">' + GROUP_POLL_HTML + '</div></div>';
+    const row = messageRow(GROUP_POLL_ID);
+    expect(messageMediaKind(row)).toBe('poll');
+    expect(readPoll(row)).toEqual({
+      question: 'Qual dia fica melhor?',
+      options: [
+        { text: 'Sábado, depois do almoço!', votes: 3, mine: false },
+        { text: 'Domingo cedo.', votes: 1, mine: true },
+      ],
+    });
+    expect(readAuthor(row)).toEqual({ name: 'Zeca Perfil', phone: '+55 11 90000-0002' });
+    expect(messageDirection(row)).toBe('in');
+    expect(readPoll(messageRow(GROUP_POLL_ID).ownerDocument.createElement('div'))).toBeNull();
+  });
+
+  it('a sonda mascara a foto do autor no grupo (fica fora da linha) e mostra os rótulos fixos', () => {
+    document.body.innerHTML = '<div id="main"><div data-testid="conversation-panel-messages">' + GROUP_MESSAGE_HTML + MEDIA_MESSAGES_HTML + '</div></div>';
+    const json = JSON.stringify(probeDom(document.querySelector('#main')!, { maxNodes: 5000, collapseRepeats: false }));
+    expect(json).toContain('group-chat-profile-picture');
+    expect(json).not.toContain('Elisa');
+    expect(json).not.toContain('Zeca');
+    expect(json).not.toContain('90000');
+    expect(json).not.toContain('cardapio');
+    expect(json).toContain('"aria-label":"Entregue"');
+    expect(json).toContain('"aria-label":"Mensagem de voz"');
+  });
+
+  it('direção: rabos só na primeira da sequência, status em toda enviada', () => {
+    const tails = (id: string): [boolean, boolean] => [
+      queryFirst(messageRow(id), CONVERSATION_SELECTORS.tailIn) !== null,
+      queryFirst(messageRow(id), CONVERSATION_SELECTORS.tailOut) !== null,
+    ];
+    expect(tails(M_IN_FIRST)).toEqual([true, false]);
+    expect(tails(M_IN)).toEqual([false, false]);
+    expect(tails(M_OUT_FIRST)).toEqual([false, true]);
+    expect(tails(M_OUT_QUOTE)).toEqual([false, false]);
+
+    const status = (id: string): Element | null => queryFirst(messageRow(id), CONVERSATION_SELECTORS.outgoingStatus);
+    expect(status(M_OUT_QUOTE)?.getAttribute('aria-label')).toBe('Lida');
+    expect(status(M_OUT_FIRST)).not.toBeNull();
+    expect(status(M_IN)).toBeNull();
+    expect(status(M_IN_QUOTE)).toBeNull();
+
+    for (const m of MESSAGES) expect(messageDirection(messageRow(m.id)), m.id).toBe(m.out ? 'out' : 'in');
+    const virtualized = messageRows().filter((r) => !queryFirst(r, CONVERSATION_SELECTORS.bubble));
+    expect(virtualized.map(messageDirection)).toEqual(['unknown', 'unknown']);
+  });
+});
+
+describe('mídia e marcas na mensagem', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="main"><div data-testid="conversation-panel-messages">' + MEDIA_MESSAGES_HTML + '</div></div>';
+  });
+  const C = CONVERSATION_SELECTORS;
+
+  it('tipo de mídia de cada mensagem; texto puro dá null', () => {
+    expect(messageMediaKind(messageRow(MEDIA_IDS.image))).toBe('image');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.imageIn))).toBe('image');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.audio))).toBe('audio');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.audioNoTestid))).toBe('audio');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.document))).toBe('document');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.sticker))).toBe('sticker');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.link))).toBe('link');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.video))).toBe('video');
+    expect(messageDirection(messageRow(MEDIA_IDS.video))).toBe('out');
+    expect(messageMediaKind(messageRow(MEDIA_IDS.edited))).toBeNull();
+    // um rótulo inesperado no msg-meta de uma recebida com tail-in não a vira enviada
+    const quotedRow = messageRow(MEDIA_IDS.quotedAudio);
+    queryFirst(quotedRow, C.meta)!.insertAdjacentHTML('beforeend', '<span aria-label="Com estrela"></span>');
+    expect(messageDirection(quotedRow)).toBe('in');
+    // a citação de um áudio não faz da resposta um áudio
+    expect(messageMediaKind(messageRow(MEDIA_IDS.quotedAudio))).toBeNull();
+    expect(queryFirst(messageRow(MEDIA_IDS.quotedAudio), C.quotedMediaSymbol)).not.toBeNull();
+    expect(text(queryFirst(messageRow(MEDIA_IDS.quotedAudio), C.quotedText))).toBe('0:12');
+  });
+
+  it('mídia sem legenda não tem data-pre-plain-text; hora e direção vêm do msg-meta', () => {
+    const row = messageRow(MEDIA_IDS.image);
+    expect(queryFirst(row, C.prePlainText)).toBeNull();
+    expect(queryFirst(row, C.text)).toBeNull();
+    expect(readMessageMeta(row)).toEqual({ time: '10:00', edited: false });
+    expect(messageDirection(row)).toBe('out');
+    expect(messageDirection(messageRow(MEDIA_IDS.audio))).toBe('out');
+    expect(messageDirection(messageRow(MEDIA_IDS.imageIn))).toBe('in');
+    // o botão "Encaminhar mídia" ao lado do balão não é status (fica fora do msg-meta)
+    expect(queryFirst(messageRow(MEDIA_IDS.imageIn), C.outgoingStatus)).toBeNull();
+  });
+
+  it('áudio: duração pela barra, com ou sem o testid', () => {
+    for (const id of [MEDIA_IDS.audio, MEDIA_IDS.audioNoTestid]) {
+      expect(parseAudioDuration(queryFirst(messageRow(id), C.audioProgress)?.getAttribute('aria-valuetext')), id).toBe('0:12');
+    }
+  });
+
+  it('documento: nome e tipo', () => {
+    const row = messageRow(MEDIA_IDS.document);
+    expect(text(queryFirst(row, C.documentName))).toBe('cardapio-natal.pdf');
+    expect(text(queryFirst(row, C.documentType))).toBe('pdf');
+  });
+
+  it('foto com legenda: o texto é a legenda (com emoji), não o emoji solto', () => {
+    const row = messageRow(MEDIA_IDS.imageCaption);
+    expect(messageMediaKind(row)).toBe('image');
+    const caption = queryFirst(row, C.text)!;
+    expect(caption.tagName).toBe('SPAN');
+    expect(plainText(caption)).toBe('Olha que bonito ✨ a árvore');
+    expect(queryAllFirst(row, C.text)).toHaveLength(1);
+    expect(parsePrePlainText(queryFirst(row, C.prePlainText)?.getAttribute('data-pre-plain-text'))?.author).toBe('Eu Mesmo');
+  });
+
+  it('link no meio do texto: texto inteiro e o endereço', () => {
+    const row = messageRow(MEDIA_IDS.inlineLink);
+    expect(plainText(queryFirst(row, C.text)!)).toBe('Veja em https://exemplo.invalid/ depois');
+    expect(queryFirst(row, C.link)?.getAttribute('href')).toBe('https://exemplo.invalid/');
+    expect(messageMediaKind(row)).toBe('link');
+  });
+
+  it('figurinha, link e prévia de link', () => {
+    expect(queryFirst(messageRow(MEDIA_IDS.sticker), C.sticker)?.querySelector('img')?.getAttribute('alt')).toBe('Gato acenando');
+    const row = messageRow(MEDIA_IDS.link);
+    expect(text(queryFirst(row, C.linkPreviewTitle))).toBe('Exemplo · Página inventada');
+    expect(text(queryFirst(row, C.linkPreviewUrl))).toBe('exemplo.invalid');
+    expect(queryFirst(row, C.link)?.getAttribute('href')).toBe('https://exemplo.invalid/');
+  });
+
+  it('encaminhada e editada não mudam a direção; emoji vira texto', () => {
+    const fwd = messageRow(MEDIA_IDS.forwarded);
+    expect(queryFirst(fwd, C.forwarded)).not.toBeNull();
+    expect(queryFirst(messageRow(MEDIA_IDS.edited), C.forwarded)).toBeNull();
+    expect(plainText(queryFirst(fwd, C.text)!)).toBe('Feliz Natal! 🎄 Abraços');
+    const edited = messageRow(MEDIA_IDS.edited);
+    expect(readMessageMeta(edited)).toEqual({ time: '10:05', edited: true });
+    expect(messageDirection(edited)).toBe('out');
+    expect(messageDirection(messageRow(MEDIA_IDS.quotedAudio))).toBe('in');
+  });
+});
+
+describe('parseAudioDuration e readMessageMeta', () => {
+  it('parseAudioDuration', () => {
+    expect(parseAudioDuration('0:00/0:12')).toBe('0:12');
+    expect(parseAudioDuration('0:03 / 12:40')).toBe('12:40');
+    expect(parseAudioDuration('0:00/1:02:03')).toBe('1:02:03');
+    for (const v of [undefined, null, '', '0:12', 'abc/0:12']) expect(parseAudioDuration(v), String(v)).toBeNull();
+  });
+
+  it('readMessageMeta sem msg-meta dá null', () => {
+    document.body.innerHTML = '<div role="row"><div></div></div>';
+    expect(readMessageMeta(document.querySelector('[role="row"]')!)).toBeNull();
+  });
+
+  it('KNOWN_UI_LABELS traz só rótulos fixos', () => {
+    expect(KNOWN_UI_LABELS.has('Conversa fixada')).toBe(true);
+    expect(KNOWN_UI_LABELS.has('Ana Exemplo')).toBe(false);
+  });
+});
+
+describe('compositor e pesquisa', () => {
+  it('rodapé, caixa e campo editável', () => {
+    expect(queryFirst(document, COMPOSER_SELECTORS.footer)?.tagName).toBe('FOOTER');
+    expect(queryFirst(document, COMPOSER_SELECTORS.box)?.getAttribute('data-testid')).toBe('compose-box');
+    const input = queryFirst(document, COMPOSER_SELECTORS.input)!;
+    expect(input.getAttribute('contenteditable')).toBe('true');
+    expect(input.getAttribute('role')).toBe('textbox');
+  });
+
+  it('caixa de pesquisa é um input, não o compositor', () => {
+    expect(queryFirst(document, SEARCH_SELECTORS.container)).not.toBeNull();
+    const input = queryFirst(document, SEARCH_SELECTORS.input)!;
+    expect(input.tagName).toBe('INPUT');
+    expect(input.getAttribute('placeholder')).toBe('Pesquisar ou começar uma nova conversa');
+    expect(input).not.toBe(queryFirst(document, COMPOSER_SELECTORS.input));
+  });
+});
+
+// Onde cada entrada é procurada: no documento, numa linha da lista de conversas ou numa linha de mensagem.
+type Scope = 'doc' | 'chatRow' | 'msgRow';
+const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECTOR_GROUPS)[G], Scope> } = {
+  chatList: {
+    grid: 'doc', row: 'doc', archivedButton: 'doc', rowIndex: 'chatRow', title: 'chatRow', timestamp: 'chatRow', preview: 'chatRow',
+    previewText: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
+    pinned: 'chatRow', mention: 'chatRow',
+  },
+  conversation: {
+    root: 'doc', header: 'doc', headerTitle: 'doc', messages: 'doc', messageRow: 'doc', messageItem: 'msgRow', bubble: 'msgRow',
+    text: 'msgRow', meta: 'msgRow', time: 'msgRow', prePlainText: 'msgRow', quoted: 'msgRow', quotedAuthor: 'msgRow',
+    quotedText: 'msgRow', author: 'msgRow', tailIn: 'msgRow', tailOut: 'msgRow', outgoingStatus: 'msgRow',
+    forwarded: 'msgRow', poll: 'msgRow', pollOption: 'msgRow', readMore: 'msgRow', album: 'msgRow', albumItem: 'msgRow', image: 'msgRow', video: 'msgRow', audio: 'msgRow', audioProgress: 'msgRow', document: 'msgRow',
+    documentName: 'msgRow', documentType: 'msgRow', sticker: 'msgRow', linkPreview: 'msgRow', linkPreviewTitle: 'msgRow',
+    linkPreviewUrl: 'msgRow', link: 'msgRow', quotedMediaSymbol: 'msgRow',
+  },
+  composer: { footer: 'doc', box: 'doc', input: 'doc' },
+  search: { container: 'doc', input: 'doc' },
+};
+
+/** Resolve cada entrada na fixture: devolve "grupo.chave" -> elemento achado (na primeira linha em que acha). */
+function resolveAll(): Map<string, Element | null> {
+  document.body.insertAdjacentHTML('beforeend', GROUP_MESSAGE_HTML + MEDIA_MESSAGES_HTML + GROUP_POLL_HTML);
+  const chatRows = queryAllFirst(document, CHAT_LIST_SELECTORS.row);
+  const msgRows = Array.from(document.querySelectorAll('[role="row"]')).filter((r) => !chatRows.includes(r));
+  const out = new Map<string, Element | null>();
+  for (const [group, entries] of Object.entries(SELECTOR_GROUPS)) {
+    for (const [key, e] of Object.entries(entries as Record<string, SelectorEntry>)) {
+      const scope = (SCOPES as Record<string, Record<string, Scope>>)[group]![key]!;
+      const roots: ParentNode[] = scope === 'doc' ? [document] : scope === 'chatRow' ? chatRows : msgRows;
+      out.set(group + '.' + key, roots.map((r) => queryFirst(r, e)).find((el) => el !== null) ?? null);
+    }
+  }
+  return out;
+}
+
+describe('todas as entradas', () => {
+  it('cada entrada acha algo na fixture, no escopo certo', () => {
+    const missing = [...resolveAll()].filter(([, el]) => el === null).map(([k]) => k);
+    expect(missing).toEqual([]);
+  });
+
+  it('sem os data-testid, as alternativas continuam achando o mesmo elemento', () => {
+    const before = resolveAll();
+    document.querySelectorAll('[data-testid]').forEach((el) => el.removeAttribute('data-testid'));
+    const after = resolveAll();
+    // Só entram as entradas que têm alternativa sem data-testid.
+    const resilient = [
+      'chatList.grid', 'chatList.row', 'chatList.archivedButton', 'chatList.muted', 'conversation.root', 'conversation.header',
+      'conversation.messageRow', 'conversation.messageItem', 'conversation.author', 'composer.footer',
+      'composer.input', 'search.input',
+    ];
+    for (const key of resilient) {
+      expect(after.get(key), key).not.toBeNull();
+      expect(after.get(key), key).toBe(before.get(key));
+    }
+    // A alternativa da área de mensagens é o filho data-tab=8 (não o mesmo elemento), mas contém as mesmas linhas.
+    expect(after.get('conversation.messages')?.contains(after.get('conversation.messageRow') ?? null)).toBe(true);
+  });
+
+  it('alternativas por texto e por data-icon', () => {
+    const muted = queryFirst(chatRow('Igor Modelo'), CHAT_LIST_SELECTORS.muted)!;
+    muted.removeAttribute('data-testid');
+    expect(queryFirst(chatRow('Igor Modelo'), CHAT_LIST_SELECTORS.muted)).toBe(muted);
+    muted.setAttribute('aria-label', 'Mute');
+    expect(queryFirst(chatRow('Igor Modelo'), CHAT_LIST_SELECTORS.muted)).toBeNull();
+
+    const pinned = queryFirst(chatRow('Bruno Teste'), CHAT_LIST_SELECTORS.pinned)!;
+    for (const label of ['Chat fixado', 'Pinned chat']) {
+      pinned.setAttribute('aria-label', label);
+      expect(queryFirst(chatRow('Bruno Teste'), CHAT_LIST_SELECTORS.pinned), label).toBe(pinned);
+    }
+
+    const row = messageRow(M_OUT_FIRST);
+    const tail = queryFirst(row, CONVERSATION_SELECTORS.tailOut)!;
+    tail.removeAttribute('data-icon');
+    expect(queryFirst(row, CONVERSATION_SELECTORS.tailOut)).toBe(tail);
+    tail.removeAttribute('data-testid');
+    expect(queryFirst(row, CONVERSATION_SELECTORS.tailOut)).toBeNull();
+    // sem o status por aria-label, o ícone antigo (data-icon="msg-...") ainda vale
+    const status = queryFirst(row, CONVERSATION_SELECTORS.outgoingStatus)!;
+    status.removeAttribute('aria-label');
+    status.setAttribute('data-icon', 'msg-dblcheck');
+    expect(queryFirst(row, CONVERSATION_SELECTORS.outgoingStatus)).toBe(status);
+    expect(messageDirection(row)).toBe('out');
+  });
+});
+
+describe('parseUnreadCount', () => {
+  it('pt-BR', () => {
+    expect(parseUnreadCount('1 mensagem não lida')).toEqual({ count: 1, markedUnread: false });
+    expect(parseUnreadCount('2 mensagens não lidas')).toEqual({ count: 2, markedUnread: false });
+    expect(parseUnreadCount('1.234 mensagens não lidas')).toEqual({ count: 1234, markedUnread: false });
+    expect(parseUnreadCount('Não lidas')).toEqual({ count: null, markedUnread: true });
+    expect(parseUnreadCount('  Não lida ')).toEqual({ count: null, markedUnread: true });
+    expect(parseUnreadCount('Marcada como não lida')).toEqual({ count: null, markedUnread: true });
+  });
+
+  it('en', () => {
+    expect(parseUnreadCount('1 unread message')).toEqual({ count: 1, markedUnread: false });
+    expect(parseUnreadCount('3 unread messages')).toEqual({ count: 3, markedUnread: false });
+    expect(parseUnreadCount('1,234 unread messages')).toEqual({ count: 1234, markedUnread: false });
+    expect(parseUnreadCount('Unread')).toEqual({ count: null, markedUnread: true });
+    expect(parseUnreadCount('Marked as unread')).toEqual({ count: null, markedUnread: true });
+  });
+
+  it('forma decomposta (NFD), marcas invisíveis e maiúsculas', () => {
+    expect(parseUnreadCount('2 mensagens ' + 'não'.normalize('NFD') + ' lidas')).toEqual({ count: 2, markedUnread: false });
+    expect(parseUnreadCount('\u{202a}5 MENSAGENS NÃO LIDAS\u{202c}')).toEqual({ count: 5, markedUnread: false });
+  });
+
+  it('o que não é emblema de não lidas dá null', () => {
+    for (const v of [undefined, null, '', '   ', 'Menção', 'Conversa silenciada', '5', 'mensagens não lidas', 'abc 2 mensagens não lidas']) {
+      expect(parseUnreadCount(v), String(v)).toBeNull();
+    }
+  });
+});
+
+describe('parseChatRowIndex e parsePrePlainText', () => {
+  const el = (html: string): Element => {
+    document.body.innerHTML = html;
+    return document.body.firstElementChild!;
+  };
+
+  it('parseChatRowIndex: data-chatlist-index, depois list-item-N, senão null', () => {
+    expect(parseChatRowIndex(el('<div data-testid="list-item-4"><div data-chatlist-index="17"></div></div>'))).toBe(17);
+    expect(parseChatRowIndex(el('<div data-testid="list-item-4"></div>'))).toBe(4);
+    expect(parseChatRowIndex(el('<div data-chatlist-index="0"></div>'))).toBe(0);
+    expect(parseChatRowIndex(el('<div data-testid="list-item-x"></div>'))).toBeNull();
+    expect(parseChatRowIndex(el('<div data-chatlist-index="a"></div>'))).toBeNull();
+    expect(parseChatRowIndex(el('<div></div>'))).toBeNull();
+  });
+
+  it('parsePrePlainText: hora, data e autor (que pode ter ":" e espaços)', () => {
+    expect(parsePrePlainText('[09:14, 17/12/2026] Ana Exemplo: ')).toEqual({ time: '09:14', date: '17/12/2026', author: 'Ana Exemplo' });
+    expect(parsePrePlainText('[9:05, 3/1/2026] Equipe: Plantão: ')).toEqual({ time: '9:05', date: '3/1/2026', author: 'Equipe: Plantão' });
+    expect(parsePrePlainText('[9:05 PM, 12/17/2026] John Doe: ')).toEqual({ time: '9:05', date: '12/17/2026', author: 'John Doe' });
+    expect(parsePrePlainText('[21:35:10, 17/12/2026] +55 11 90000-0001: ')?.author).toBe('+55 11 90000-0001');
+    for (const v of [undefined, null, '', 'Ana: ', '[sem hora] Ana: ', '[09:14, 17/12/2026] sem dois pontos']) {
+      expect(parsePrePlainText(v), String(v)).toBeNull();
+    }
+  });
+});
+
+describe('higiene dos seletores', () => {
+  const all = (): string[] => [
+    ...Object.values(SELECTORS),
+    ...Object.values(PROBE_ROOT_SELECTORS),
+    PERSONAL_ZONE_SELECTOR,
+    ...Object.values(SELECTOR_GROUPS).flatMap((group) =>
+      Object.values(group as Record<string, SelectorEntry>).flatMap((e) => [...selectorList(e), ...(e.notInside ? [e.notInside] : [])]),
+    ),
+  ];
+
+  it('nenhum seletor usa classe ofuscada (x78zum5 e afins)', () => {
+    const strings = all();
+    expect(strings.length).toBeGreaterThan(80);
+    for (const s of strings) expect(s, s).not.toMatch(/\.x[0-9a-z]{4,8}\b/);
+    // a regra pega o que deve pegar
+    expect('div.x78zum5 > span').toMatch(/\.x[0-9a-z]{4,8}\b/);
+  });
+
+  it('nenhum seletor usa classe nenhuma nem ids gerados (_r_q_)', () => {
+    for (const s of all()) {
+      const outsideQuotes = s.replace(/"[^"]*"/g, '""');
+      expect(outsideQuotes, s).not.toMatch(/\.[a-z_]/i);
+      expect(s, s).not.toMatch(/#_r_/);
+    }
+  });
+
+  it('todo seletor é válido para o jsdom e as entradas não repetem seletores', () => {
+    for (const s of all()) expect(() => document.querySelector(s), s).not.toThrow();
+    for (const group of Object.values(SELECTOR_GROUPS)) {
+      for (const [key, e] of Object.entries(group as Record<string, SelectorEntry>)) {
+        const list = selectorList(e);
+        expect(new Set(list).size, key).toBe(list.length);
+      }
+    }
+  });
+});

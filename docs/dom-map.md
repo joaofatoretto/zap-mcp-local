@@ -1,0 +1,141 @@
+# Mapa do DOM do WhatsApp Web
+
+Seletores levantados com o `dom_probe` no WhatsApp Web real do usuário (interface em português, Chrome no Windows) em **2026-12-17** (sessão 0.2: lista e conversa 1 a 1; sessão 0.3: conversa com mídia, grupo, fixadas e enviadas). Todos vivem em `packages/extension/src/selectors.ts`; a fixture que imita essa estrutura é `packages/extension/test/fixtures/whatsapp-2026-12.ts` e os testes são `packages/extension/test/selectors.test.ts`.
+
+Regras: preferir `data-testid`, `role`, `data-icon` e ids; **nunca** usar as classes ofuscadas (`x78zum5` e afins, mudam a cada deploy); ids gerados como `_r_q_` também não. Cada entrada tem um seletor primário e, quando faz sentido, alternativas (`queryFirst` / `queryAllFirst` tentam em ordem).
+
+Confiança: **alta** = visto na sonda e sem ambiguidade; **média** = visto, mas o papel foi inferido ou depende de texto da interface; **baixa** = hipótese, não observado.
+
+## Estrutura geral
+
+```
+#app > ... > [data-testid=wa-web-main-screen]
+  #side
+    [data-testid=chat-list-search-container] > input[role=textbox]      (pesquisa)
+    [data-testid=chat_list_filters_row] > [data-testid=filter-button] * N   (filtros e listas do usuário)
+    #pane-side
+      button[data-testid=chatlist-panel-archived-button]
+      div > [data-testid=chat-list] > [role=grid] > [role=row][data-testid=list-item-N] * janela
+  #main [data-testid=conversation-panel-wrapper]
+    header[data-testid=conversation-header]
+    [data-testid=conversation-panel-body] > [data-testid=conversation-panel-messages] > div[data-tab=8] > ... > [role=row] * N
+    footer > [data-testid=compose-box] > div[role=textbox][contenteditable]
+```
+
+## Lista de conversas (`CHAT_LIST_SELECTORS`)
+
+Os itens "dentro da linha" são relativos a cada `[role=row]`.
+
+| Entrada | Seletor primário | O que acha | Evidência (sonda 2026-12-17) | Confiança |
+|---|---|---|---|---|
+| `grid` | `[data-testid="chat-list"] [role="grid"]` | O grid. `aria-rowcount` é o total de conversas, mas só uma janela de linhas fica montada (22 de 529) | `div[role=grid][aria-label="Lista de conversas"][aria-rowcount]` dentro de `data-testid=chat-list` | alta |
+| `row` | `[data-testid="chat-list"] [role="grid"] > [role="row"]` | Linhas montadas | 22 `role=row` com `data-testid=list-item-0..21`, filhas diretas do grid; sem `aria-rowindex` | alta |
+| `archivedButton` | `[data-testid="chatlist-panel-archived-button"]` | Botão "Arquivadas" (fora do grid) | `button` com esse testid, `aria-label="Arquivadas ..."` | alta |
+| `rowIndex` | `[data-chatlist-index]` | Posição da conversa (`parseChatRowIndex` lê isso; alternativa: o N de `list-item-N`) | `div[data-chatlist-index]` dentro de cada linha; valor com 1 dígito nas linhas 0-9 e 2 nas 10-21 | média (o valor real vem mascarado; igual a N pelo número de dígitos) |
+| `title` | `[data-testid="cell-frame-title"] span[title]` | Nome da conversa. Atenção: pode haver um span antes com o texto invisível "N mensagens não lidas" | `cell-frame-title > span[title][dir=auto]`; em comunidades o contêiner é `cell-frame-label` (alternativa) | alta |
+| `timestamp` | `[data-testid="chat-list-timestamp"]` | Hora/dia da última mensagem | em todas as 22 linhas | alta |
+| `preview` | `[data-testid="cell-frame-secondary"] [data-testid="last-msg-status"]` | Prévia da última mensagem; `title` traz o texto inteiro, com U+202A no começo e U+202C no fim | todas as linhas | alta |
+| `previewText` | `[data-testid="last-msg-status"] > span[dir]` | Texto da prévia | 21 de 22 linhas (a que falta não tinha o span; revisar quando mapear a listagem) | média |
+| `previewSender` | `[data-testid="last-msg-status"] > div > div > span[dir="auto"]` | Quem mandou a última mensagem, em grupos (seguido de um `<span>:</span>`) | 7 linhas com o padrão span + ":" | média |
+| `previewMediaSymbol` | `[data-testid="chat-msg-symbol"]` | Ícone de tipo de mídia antes de um rótulo curto (ex.: "Foto", ou duração "0:12" no áudio). Não é o remetente | 8 linhas; o texto do span vizinho é curto ou tem forma de duração | média (o tipo não dá para distinguir pelo DOM) |
+| `unreadBadge` | `[data-testid="icon-unread-count"]` | Bolinha de não lidas; `aria-label` -> `parseUnreadCount` | 9 linhas: "N mensagem não lida" / "N mensagens não lidas" / "Não lidas" (sem contagem) | alta |
+| `muted` | `[data-testid="mute-notifications-refreshed"]` | Conversa silenciada | 2 linhas; `aria-label` com a forma de "Conversa silenciada" | alta |
+| `pinned` | `[role="gridcell"] [aria-label="Conversa fixada"]` | Conversa fixada | 2 linhas no topo; o rótulo exato "Conversa fixada" saiu em claro na sonda da sessão 0.3 (lista de rótulos fixos). A alternativa estrutural (último recurso) casou só essas 2; o anel de status (`chatlist-status-ring`) também tem `div[aria-label]` sem testid, mas fora da coluna 1 | alta |
+| `mention` | `[data-testid="icon-mentions"]` | Marcador @ | 1 linha | alta |
+
+Não mapeado de propósito: anel de status (`chatlist-status-ring`), comunidades (`subgroup-identity`, `subtype-add`), seleção da linha (`aria-selected`).
+
+## Conversa aberta (`CONVERSATION_SELECTORS`)
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `root` | `#main` | Painel da conversa | `div#main[data-testid=conversation-panel-wrapper]` | alta |
+| `header` | `[data-testid="conversation-header"]` | Cabeçalho | `header[data-testid=conversation-header]` | alta |
+| `headerTitle` | `[data-testid="conversation-info-header-chat-title"]` | Nome do contato/grupo | `span[dir=auto]` dentro de `conversation-info-header-chat-title-name` | alta |
+| `messages` | `[data-testid="conversation-panel-messages"]` | Área rolável com as mensagens | testid; `tabindex=0`; filho `div[data-tab=8]` (alternativa) | alta |
+| `messageRow` | `[data-testid="conversation-panel-messages"] [role="row"]` | Uma linha por mensagem. **Virtualizada**: fora da tela fica só o invólucro (`data-virtualized="true"`), sem balão | 37 linhas, 27 com balão e 10 vazias | alta |
+| `messageItem` | `[data-testid^="conv-msg-"]` | Filho da linha com `data-id` (id estável, 20 ou 32 hex, **sem** prefixo true_/false_) | todas as linhas | alta |
+| `bubble` | `[data-testid="msg-container"]` | O balão; só existe em linha montada | 27 | alta |
+| `text` | `[data-pre-plain-text] > div > [data-testid="selectable-text"]` | Texto da própria mensagem. O texto citado também é `selectable-text`, mas fica mais fundo; as alternativas descartam quem está em `quoted-message`. Em **foto com legenda** o texto é `span[data-testid="image-caption selectable-text"]`, mais fundo (1ª alternativa: `[data-pre-plain-text] [data-testid*="caption"]`). Os emojis são `img[data-testid="selectable-text"]`, por isso a última alternativa exige `span`. Leia com `plainText` | 27 de 27 balões (0.2); legenda e link no meio do texto (0.3) | alta |
+| `meta` / `time` | `[data-testid="msg-meta"]` / `[data-testid="msg-meta"] span[dir="auto"]` | Bloco de hora+status / a hora HH:MM. Numa mensagem **editada** o span tem dois filhos: "Editada" (texto, sem aria-label) e a hora; use `readMessageMeta` (`{time, edited}`) | 27; editada vista 4 vezes (sessão 0.3) | alta |
+| `prePlainText` | `[data-pre-plain-text]` | `"[HH:MM, DD/MM/AAAA] Autor: "` (`parsePrePlainText`). Traz o autor mesmo em grupos | 27; formato `[99:99, 99/99/9999] aaaa...:` | alta (formato); média para a data (a região muda) |
+| `quoted` | `[data-testid="quoted-message"]` | Bloco de resposta citada | 9 | alta |
+| `quotedAuthor` | `[data-testid="quoted-message"] [data-testid="author"]` | Autor da citação. Quando a citação é de uma mensagem **do próprio usuário**, o span é `div[role=""] > span[dir=auto]` com "Você", sem testid: ausência de `quotedAuthor` com `quoted` presente = citação de mim | 5 de 9 (0.2); o mesmo padrão em 1 a 1 e em grupo (0.3) | alta |
+| `quotedText` | `[data-testid="quoted-message"] [data-testid="selectable-text"]` | Texto citado | 9 | alta |
+| `author` | `[data-testid="author"]` fora de citação (leia com `readAuthor`); alternativa `div[role=""] > span[role="button"][dir="auto"]` | Autor dentro do balão, em grupos: `span[role=button]` num `div[role=""]` **antes** do `data-pre-plain-text`, só na **primeira** mensagem recebida de uma sequência. Nas seguintes, o autor vem só do `prePlainText` | sonda de grupo (0.3): 8 sequências recebidas, todas com o span; nenhuma enviada. Autor **não salvo**: dois spans `author`, o 1º com o nome de perfil no `aria-label` (o conteúdo visível pode ser só os emojis), o 2º com o telefone. `readAuthor` devolve `{name, phone}` | alta |
+| `tailIn` / `tailOut` | `[data-icon="tail-in"]` / `[data-icon="tail-out"]` | Rabo do balão, **só na primeira mensagem de uma sequência** | 2 de cada em 27 balões | alta, mas incompleto |
+| `outgoingStatus` | `[data-testid="msg-meta"] [aria-label]` | Ícone de status (Enviada/Entregue/Lida) no msg-meta | ver abaixo | alta |
+| `forwarded` | `[data-testid="forwarded-header"]` | Cabeçalho "Encaminhada" acima do texto, **fora** do msg-meta | 3 vezes, em 1 a 1 e grupo | alta |
+
+### Entrada x saída
+
+A conversa sondada tinha 27 balões: 11 enviados e 16 recebidos. Nenhuma classe legível (`message-in`/`message-out` não existem mais), `data-id` sem `true_`/`false_` (o tamanho do id depende do aparelho de origem, não da direção) e `data-testid` iguais. O que distingue:
+
+- **Toda mensagem enviada** tem, dentro do `msg-meta`, um `span[aria-label][aria-hidden=false]` com um `svg` (status). **Nenhuma recebida** tem. 11 de 11 e 0 de 16.
+- `tail-out` / `tail-in` só aparecem na primeira de cada sequência (2 e 2): servem de confirmação.
+- A primeira de cada sequência tem um `span[aria-label]` invisível: "Você:" nas enviadas, "<nome do contato>:" nas recebidas.
+- `messageDirection(linha)` junta isso: tail-out ou status -> `out`; tail-in -> `in`; balão sem nenhuma marca -> `in`; sem balão (virtualizada) -> `unknown`.
+- `messageDirection(linha)` testa nesta ordem: tail-out -> `out`; tail-in -> `in`; status -> `out`; balão sem marca -> `in`; sem balão -> `unknown`. O tail-in vem antes do status para que um rótulo inesperado no `msg-meta` de uma recebida (ex.: estrela) não a vire enviada.
+- **Confirmado na sessão 0.3** em 4 sondas (79 balões, 1 a 1 e grupo): nenhuma mensagem com tail-in tem status, toda com tail-out tem. Os rótulos de status em claro foram "Entregue" e "Lida" (a "Lida" apareceu em grupo; com a confirmação de leitura desligada, o WhatsApp ainda a mantém em grupos).
+- Editada e encaminhada **não** põem `aria-label` no `msg-meta`: "Editada" é um texto ao lado da hora e "Encaminhada" fica no `forwarded-header`, fora do meta. Só foram vistas em mensagens enviadas; o risco para recebidas fica coberto pela ordem acima.
+
+### Mídia
+
+Sonda da sessão 0.3: uma conversa 1 a 1 com foto, áudio, documento, figurinha e link, um grupo com vídeo e outro grupo com um álbum **recebido**. Fora o álbum, as mídias vistas eram enviadas; a estrutura dentro do balão não depende da direção. Todos os itens são relativos à linha e descartam o que está dentro de `quoted-message`.
+
+**Importante:** foto, áudio, vídeo, documento e figurinha **sem legenda não têm `data-pre-plain-text`**. Com legenda, o `data-pre-plain-text` envolve a foto e a legenda, e o `alt` da imagem repete a legenda. Nesses casos a hora vem do `msg-meta` (`readMessageMeta`), a direção de `messageDirection` e, em grupo, o autor do `author` (primeira da sequência) ou da mensagem anterior.
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `image` | `[data-testid="image-thumb"]` | Foto (botão "Abrir imagem"); alternativa `media-url-provider` | 1 a 1 e grupo, enviada e recebida | alta |
+| `poll` / `pollOption` | `[data-testid="poll-bubble"]` / `[data-testid^="poll-option-row-label-"]` | Enquete: o autor fica dentro do `poll-bubble` (mesmo padrão de dois spans), a pergunta no `data-pre-plain-text`, e cada opção é um `role=button` com uma caixa (`input[type=checkbox]`, `aria-checked` = meu voto), o rótulo e a contagem. **Clicar numa opção vota**: só ler, com `readPoll` (`{question, options:[{text, votes, mine}]}`) | 1 recebida em grupo, 2 opções | média (1 exemplo) |
+| `readMore` | `[data-testid$="read-more-button"]` | "Ler mais" de legenda longa (`caption-read-more-button`): o texto no DOM vem **cortado** até clicar | 1 (legenda de vídeo) | média |
+| `album` / `albumItem` | `[data-testid="media-album"]` / `[data-testid="media-album-grid-cell"]` | Álbum (várias fotos num balão; cada célula tem seu `image-thumb`). Sem `data-pre-plain-text` mesmo com legenda; o autor (grupo) e a legenda (`album-caption selectable-text`) ficam dentro do álbum | 1 recebido em grupo, 3 fotos | média (1 exemplo) |
+| `video` | `[data-testid="video-content"]` | Vídeo (botão com miniatura; um span vizinho traz a duração "0:15") | 1 no grupo | média (1 exemplo) |
+| `audio` | `[data-testid="ptt_audio_body"]` | Mensagem de voz (botão "Reproduzir mensagem de voz", rótulo "Mensagem de voz") | 3 | alta |
+| `audioProgress` | `[data-testid="ptt-message-waveform"][aria-valuetext]` | Barra `role=slider`; `aria-valuetext` = "posição/duração" -> `parseAudioDuration`. Um dos áudios **não tinha o testid**: a alternativa é `ptt_audio_body [role=slider][aria-valuetext]` | 3 (2 com testid) | alta |
+| `document` | `[data-testid="document-thumb"]` | Documento; o `title` traz "Baixar "nome"" | 1 | alta |
+| `documentName` | `[data-testid="document-thumb-details"] span[dir="auto"]` | Nome do arquivo | 1 | alta |
+| `documentType` | `[data-testid="document-thumb-details"] [data-testid="type"]` | Extensão ("pdf"); os spans vizinhos trazem páginas e tamanho; o ícone é `data-icon="document-PDF-icon"` | 1 | alta |
+| `sticker` | `[data-testid="sticker-container"]` | Figurinha; o `alt` da imagem descreve a figurinha | 1 | alta |
+| `linkPreview` / `linkPreviewTitle` / `linkPreviewUrl` | `link-preview-container` / `link-preview-title` / `url-element` | Cartão de prévia de link, título e domínio | 1 | alta |
+| `link` | `[data-testid="selectable-text"] a[href]` | Link no texto (o `a` também tem `data-testid=selectable-text`) | 1 | alta |
+| `quotedMediaSymbol` | `[data-testid="quoted-message"] [data-testid="chat-msg-symbol"]` | Citação de uma mídia: ícone + rótulo curto ou duração (como na lista) | 4 | alta |
+
+Outros achados:
+- Legenda de vídeo: `video-caption selectable-text` (coberta pela alternativa de `text` para `*-caption selectable-text`).
+- `messageMediaKind(linha)` devolve `sticker | audio | document | video | image | link` ou `null` (só texto); uma citação de mídia não conta.
+- Emojis no texto são `<img data-plain-text="😀">`: use `plainText(el)` em vez de `textContent`, que os perde.
+- Menções no texto: `span[data-testid="select-all selectable-text"][data-plain-text="@Nome"]`, com `data-app-text-template` que traz o número do contato (não usar).
+- Ao lado de foto, vídeo, documento e link há um botão "Encaminhar mídia" **fora** do `msg-meta`; não confunde a direção.
+- Com a conversa aberta, o botão de rolar até o fim (no `conversation-panel-body`, fora das mensagens) traz um `icon-unread-count` ("N mensagens não lidas") quando há mensagens novas abaixo da tela. Serve para o épico 1 saber que há não lidas na conversa aberta.
+- Reações ficam em `addon-bubble-container` (`reaction-bubble`, `reaction-bubble-item` com o emoji em `img[alt]`). Não mapeadas como entrada.
+
+## Compositor e pesquisa (`COMPOSER_SELECTORS`, `SEARCH_SELECTORS`)
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `composer.footer` | `#main footer` | Rodapé da conversa | `footer[tabindex=-1]` | alta |
+| `composer.box` | `footer [data-testid="compose-box"]` | Contêiner do compositor | testid | alta |
+| `composer.input` | `[data-testid="conversation-compose-box-input"]` | Campo de texto: `div[role=textbox][contenteditable=true]` (Lexical, `p` com `br`), `tabindex=10`, `aria-label` "Digite uma mensagem..." | testid + role | alta |
+| `search.container` | `[data-testid="chat-list-search-container"]` | Contêiner da pesquisa | testid | alta |
+| `search.input` | `[data-testid="chat-list-search-container"] input[role="textbox"]` | Caixa "Pesquisar ou começar uma nova conversa" (`input type=text`, `data-tab=3`; o id `_r_q_` é gerado, não usar) | sonda do app | alta |
+
+## Zonas pessoais da sonda
+
+Sessão 0.3: a sonda de grupo mostrou em claro o `aria-label` "Abrir os dados da conversa com <nome>" da foto do autor (`group-chat-profile-picture`), que fica **fora** do `role=row`. As cópias locais da sonda foram limpas, e a área inteira das mensagens (`conversation-panel-messages`), essa foto e a lista inteira (`chat-list`) viraram zonas pessoais, com teste. Ao mesmo tempo, `KNOWN_UI_LABELS` (em `selectors.ts`) deixa sair em claro, mesmo em zona pessoal, um rótulo (`aria-label`, `title`, `alt`) que seja **exatamente** um texto fixo da interface ("Conversa fixada", "Entregue", "Lida", "Mensagem de voz"...). Texto de nó nunca passa por essa lista.
+
+Sessão 0.2:
+
+`PERSONAL_ZONE_SELECTOR` ganhou `[data-testid="conversation-header"]` e `[data-testid="filter-button"]`. O segundo existia como lacuna: o `title` dos botões de filtro traz o **nome das listas personalizadas do usuário** e saía em claro na primeira sonda do app (esse arquivo de sonda fica fora do repositório e não deve ser copiado). Com a mudança, esses títulos saem mascarados, inclusive os dos filtros padrão ("Tudo", "Não lidas").
+
+## Quando o WhatsApp mudar o layout
+
+Sintoma: os testes seguem verdes (a fixture é antiga), mas um comando do épico 1 volta vazio, ou `queryFirst` devolve `null` numa aba real.
+
+1. **Achar a raiz.** Com a bridge no ar e uma aba do WhatsApp Web aberta, chame a ferramenta MCP `dom_probe` com `root: "body"` e `maxDepth` baixo (6 a 8) para ver se `#app` ainda existe. Depois sonde por parte: `app` (tudo, profundidade 30), `pane-side` (lista; use `collapseRepeats: false` e `maxNodes` alto para ver as linhas), `main` (com uma conversa aberta, `collapseRepeats: false`) e `footer`.
+2. **Comparar** com este documento: procure primeiro os `data-testid`, `role`, `data-icon` e `aria-*` listados acima. Os testids costumam sobreviver; as classes `x...` sempre mudam e não servem.
+3. **Atualizar `packages/extension/src/selectors.ts`**: mude o primário e deixe o antigo como alternativa por um tempo. Se uma zona pessoal nova aparecer em claro na sonda (nomes, textos), acrescente-a a `PERSONAL_ZONE_SELECTOR` **antes** de salvar qualquer resultado.
+4. **Atualizar a fixture** `test/fixtures/whatsapp-2026-12.ts` (ou criar `whatsapp-AAAA-MM.ts` e apontar os testes para ela), com a estrutura nova e dados inventados. Rode `pnpm --filter @zap/extension test`: a tabela `SCOPES` do teste obriga a cobrir toda entrada nova.
+5. **Atualizar este documento** (evidência e confiança) e rodar `pnpm -r build && pnpm -r typecheck && pnpm -r test`; depois `pnpm --filter @zap/extension deploy:win` e recarregar a extensão em `chrome://extensions`.
+6. **Nunca** guardar o resultado cru da sonda no repositório nem em docs; ele é mascarado, mas ainda mostra a forma das conversas.

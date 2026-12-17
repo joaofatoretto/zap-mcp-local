@@ -1,0 +1,20 @@
+---
+order: 1
+---
+# Épico 1 — Leitura
+
+## Objetivo
+O Claude lista as conversas não lidas e lê qualquer conversa pelo MCP, em ritmo humano e sem enviar nada, e faz a triagem das mensagens atrasadas.
+
+## Escopo
+<!-- O que cobre / o que não cobre. -->
+
+## Sessões
+<!-- O Jarvis adiciona uma linha aqui para cada sessão criada neste épico. -->
+
+1. [Sessão 1.1 — Listar conversas e não lidas](./session-1.1-listar-conversas-e-nao-lidas.md)
+2. [Sessão 1.2 — Ler uma conversa](./session-1.2-ler-uma-conversa.md)
+3. [Sessão 1.3 — Triagem das não lidas](./session-1.3-triagem-das-nao-lidas.md)
+
+## Pronto quando
+<!-- Resultados observáveis. -->

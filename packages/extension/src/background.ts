@@ -1,0 +1,71 @@
+import { DEFAULT_PORT } from '@zap/shared';
+import { Connection } from './connection';
+import type { SocketLike } from './connection';
+import { GET_STATUS, RECONNECT_ALARM, handleRequest, isTrustedHello } from './logic';
+
+const conn = new Connection({
+  async getConfig() {
+    const { token, port } = await chrome.storage.local.get(['token', 'port']);
+    const p = Number(port);
+    return {
+      ...(typeof token === 'string' && token.trim() ? { token: token.trim() } : {}),
+      port: Number.isInteger(p) && p > 0 && p < 65536 ? p : DEFAULT_PORT,
+    };
+  },
+  createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
+  handleRequest: (req) =>
+    handleRequest(req, {
+      query: (url) => chrome.tabs.query({ url }),
+      sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
+    }),
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as number),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (h) => clearInterval(h as number),
+  async loadReplacedAt() {
+    const { replacedAt } = await chrome.storage.session.get('replacedAt');
+    return typeof replacedAt === 'number' ? replacedAt : undefined;
+  },
+  saveReplacedAt(at) {
+    if (at === undefined) void chrome.storage.session.remove('replacedAt');
+    else void chrome.storage.session.set({ replacedAt: at });
+  },
+});
+
+/** O alarme acorda o service worker (setTimeout não) e reconecta se preciso. */
+function ensureAlarm(): void {
+  void chrome.alarms.get(RECONNECT_ALARM).then((a) => {
+    if (!a) chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 });
+  });
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === RECONNECT_ALARM) void conn.ensureConnected();
+});
+chrome.runtime.onStartup.addListener(() => {
+  ensureAlarm();
+  void conn.ensureConnected();
+});
+chrome.runtime.onInstalled.addListener(() => {
+  ensureAlarm();
+  void conn.ensureConnected();
+});
+
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area === 'local') conn.restart();
+});
+
+chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+  // Só aceita mensagens da própria extensão.
+  if (sender.id !== chrome.runtime.id) return false;
+  if (isTrustedHello(message, sender, chrome.runtime.id)) {
+    void conn.ensureConnected();
+  } else if (typeof message === 'object' && message !== null && (message as { type?: unknown }).type === GET_STATUS) {
+    sendResponse(conn.getStatus());
+  }
+  return false;
+});
+
+ensureAlarm();
+void conn.ensureConnected();

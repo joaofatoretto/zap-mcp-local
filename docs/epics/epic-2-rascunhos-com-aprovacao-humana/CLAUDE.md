@@ -1,0 +1,20 @@
+---
+order: 2
+---
+# Épico 2 — Rascunhos com aprovação humana
+
+## Objetivo
+O Claude escreve respostas na caixa de texto do WhatsApp Web e o usuário revisa e envia; há fila de rascunhos, limites de ritmo e registro de auditoria.
+
+## Escopo
+<!-- O que cobre / o que não cobre. -->
+
+## Sessões
+<!-- O Jarvis adiciona uma linha aqui para cada sessão criada neste épico. -->
+
+1. [Sessão 2.1 — Rascunho na caixa de texto](./session-2.1-rascunho-na-caixa-de-texto.md)
+2. [Sessão 2.2 — Proteções](./session-2.2-protecoes.md)
+3. [Sessão 2.3 — Painel da extensão](./session-2.3-painel-da-extensao.md)
+
+## Pronto quando
+<!-- Resultados observáveis. -->

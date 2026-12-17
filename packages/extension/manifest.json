@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Zap",
+  "version": "0.1.0",
+  "description": "Assistente pessoal do WhatsApp Web (lê o DOM e age como uma pessoa).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw+jAR563xKasoj63uFDJPCn6YX6MycD2hXo9cF/SMiYFwXt3L6OKf6DAiTV+g8P3xfg0rFyuH4z3ohJ9W2kRSYTpRFffGzH7NgweM4cyUn94//ioNzbfK0DUyowT0dvvHeyrEV5209HUvaRgSWk/8GpxNhLUX+VQm93Gb4jv2D1+9+8itUlk1Flgq33PrXVvPqj8N8ws8lHXXqtnZCgiRMRVlnaCozop9T31MAPk/7fgxw89UdAUOEs0mL0wVs7ScbVOCkhC3cTaChQ8QH/Y8Aoc6gXwkVOzuco7CCkEpVTw1P851Cc/9sz8zaLQ+YDCLlYfeLbAknlrmCUHtpff2QIDAQAB",
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

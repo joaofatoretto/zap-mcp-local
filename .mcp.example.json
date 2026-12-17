@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "zap": {
+      "command": "node",
+      "args": ["/caminho/absoluto/para/zap/packages/mcp/dist/index.js"]
+    }
+  }
+}

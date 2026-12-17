@@ -1,0 +1,123 @@
+import {
+  ErrorCode, Method, RECONNECT_MAX_MS, RECONNECT_MIN_MS, WHATSAPP_URL_PATTERN, domProbeParamsSchema,
+  contentErrorSchema, domProbeResultSchema, pingResultSchema,
+} from '@zap/shared';
+import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
+import { probeDom } from './probe';
+import { PROBE_ROOT_SELECTORS, SELECTORS } from './selectors';
+
+/** Mensagem interna service worker -> content script. */
+export const CONTENT_PING = 'zap:ping';
+/** Mensagem interna service worker -> content script: roda a sonda do DOM. */
+export const CONTENT_PROBE = 'zap:probe';
+/** Mensagem interna options -> service worker. */
+export const GET_STATUS = 'zap:getStatus';
+/** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
+export const HELLO = 'zap:hello';
+export const RECONNECT_ALARM = 'zap-reconnect';
+
+/** Só aceita o hello vindo do content script da própria extensão numa aba do WhatsApp Web. */
+export function isTrustedHello(
+  message: unknown,
+  sender: { id?: string; tab?: { url?: string } },
+  extensionId: string,
+): boolean {
+  return (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { type?: unknown }).type === HELLO &&
+    sender.id === extensionId &&
+    typeof sender.tab?.url === 'string' &&
+    sender.tab.url.startsWith('https://web.whatsapp.com/')
+  );
+}
+
+export function backoffDelay(attempt: number): number {
+  return Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** Math.max(0, attempt));
+}
+
+/** Camada fina sobre chrome.tabs, para testar sem o Chrome. */
+export interface TabsApi {
+  query(urlPattern: string): Promise<{ id?: number; active?: boolean; discarded?: boolean; lastAccessed?: number }[]>;
+  sendMessage(tabId: number, message: unknown): Promise<unknown>;
+}
+
+const err = (id: string, code: string, message: string): ResponseMessage => ({
+  type: 'response', id, ok: false, error: { code, message },
+});
+
+/** Só o que precisamos de um schema zod. */
+interface ResultParser {
+  safeParse(value: unknown): { success: true; data: unknown } | { success: false };
+}
+
+export async function handleRequest(req: RequestMessage, tabs: TabsApi): Promise<ResponseMessage> {
+  let message: { type: string; params?: unknown };
+  let resultSchema: ResultParser;
+  if (req.method === Method.ping) {
+    message = { type: CONTENT_PING };
+    resultSchema = pingResultSchema;
+  } else if (req.method === Method.dom_probe) {
+    const params = domProbeParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para dom_probe.');
+    message = { type: CONTENT_PROBE, params: params.data };
+    resultSchema = domProbeResultSchema;
+  } else {
+    return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
+  }
+  let tabIds: number[];
+  try {
+    // Várias abas (ou uma antiga, sem content script): tenta a ativa e a usada mais recentemente primeiro.
+    tabIds = (await tabs.query(WHATSAPP_URL_PATTERN))
+      .filter((t): t is typeof t & { id: number } => t.id !== undefined && !t.discarded)
+      .sort((a, b) => Number(b.active ?? false) - Number(a.active ?? false) || (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))
+      .map((t) => t.id);
+  } catch {
+    return err(req.id, ErrorCode.INTERNAL, 'Falha ao procurar a aba do WhatsApp.');
+  }
+  if (tabIds.length === 0) {
+    return err(req.id, ErrorCode.NO_WHATSAPP_TAB, 'Nenhuma aba do WhatsApp Web aberta.');
+  }
+  let raw: unknown;
+  let answered = false;
+  for (const tabId of tabIds) {
+    try {
+      raw = await tabs.sendMessage(tabId, message);
+      answered = true;
+      break;
+    } catch {
+      // Aba sem content script (aberta antes de a extensão carregar): tenta a próxima.
+    }
+  }
+  if (!answered) {
+    return err(req.id, ErrorCode.CONTENT_SCRIPT_UNAVAILABLE, 'Nenhuma das ' + tabIds.length + ' aba(s) do WhatsApp respondeu; recarregue a página.');
+  }
+  const contentError = contentErrorSchema.safeParse(raw);
+  if (contentError.success) return err(req.id, contentError.data.error.code, contentError.data.error.message);
+  const parsed = resultSchema.safeParse(raw);
+  if (!parsed.success) return err(req.id, ErrorCode.INVALID_RESPONSE, 'Resposta inválida do content script.');
+  return { type: 'response', id: req.id, ok: true, result: parsed.data };
+}
+
+/** Resposta do content script ao ping. Não lê nada além da existência da raiz do app. */
+export function answerPing(doc: { querySelector(sel: string): unknown }, now: () => number = Date.now): PingResult {
+  return { pong: true, whatsappReady: doc.querySelector(SELECTORS.appRoot) !== null, ts: now() };
+}
+
+/**
+ * Resposta do content script à sonda do DOM: acha a raiz pelo nome (seletores só em selectors.ts)
+ * e devolve a estrutura mascarada, ou ROOT_NOT_FOUND.
+ */
+export function answerProbe(
+  doc: Pick<Document, 'querySelector'>,
+  rawParams: unknown,
+): DomProbeResult | { ok: false; error: ProtocolError } {
+  const parsed = domProbeParamsSchema.safeParse(rawParams ?? {});
+  if (!parsed.success) return { ok: false, error: { code: ErrorCode.BAD_REQUEST, message: 'Parâmetros inválidos para dom_probe.' } };
+  const { root, ...options } = parsed.data;
+  const el = doc.querySelector(PROBE_ROOT_SELECTORS[root]);
+  if (!el) {
+    return { ok: false, error: { code: ErrorCode.ROOT_NOT_FOUND, message: 'A raiz "' + root + '" não existe na página (o WhatsApp Web terminou de carregar?).' } };
+  }
+  return { root, ...probeDom(el, options) };
+}

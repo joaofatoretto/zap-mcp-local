@@ -1,0 +1,19 @@
+---
+order: 4
+---
+# Épico 4 — Envio aprovado
+
+## Objetivo
+Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto diário, inclusive para iniciar conversa com um contato salvo.
+
+## Escopo
+<!-- O que cobre / o que não cobre. -->
+
+## Sessões
+<!-- O Jarvis adiciona uma linha aqui para cada sessão criada neste épico. -->
+
+1. [Sessão 4.1 — Fila de envios aprovados](./session-4.1-fila-de-envios-aprovados.md)
+2. [Sessão 4.2 — Iniciar conversa com contato salvo](./session-4.2-iniciar-conversa-com-contato-salvo.md)
+
+## Pronto quando
+<!-- Resultados observáveis. -->

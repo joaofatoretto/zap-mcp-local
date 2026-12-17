@@ -1,0 +1,247 @@
+<div align="center">
+
+<img src="docs/assets/banner.svg" alt="zap-mcp-local: seu WhatsApp Web, operado pelo Claude Code" width="100%">
+
+<br>
+
+[![CI](https://img.shields.io/github/actions/workflow/status/joaofatoretto/zap-mcp-local/ci.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=white)](https://github.com/joaofatoretto/zap-mcp-local/actions/workflows/ci.yml)
+[![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-25d366?style=for-the-badge)](LICENSE)
+[![Status](https://img.shields.io/badge/status-funda%C3%A7%C3%A3o_conclu%C3%ADda-7cf0b0?style=for-the-badge)](#roadmap)
+[![Stars](https://img.shields.io/github/stars/joaofatoretto/zap-mcp-local?style=for-the-badge&color=f5c518&logo=github)](https://github.com/joaofatoretto/zap-mcp-local/stargazers)
+
+[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-24-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![pnpm](https://img.shields.io/badge/pnpm-workspace-F69220?style=flat-square&logo=pnpm&logoColor=white)](https://pnpm.io/)
+[![Chrome MV3](https://img.shields.io/badge/Chrome-MV3-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
+[![MCP](https://img.shields.io/badge/MCP-stdio-111111?style=flat-square&logo=anthropic&logoColor=white)](https://modelcontextprotocol.io/)
+[![Claude Code](https://img.shields.io/badge/Claude_Code-pronto-D97757?style=flat-square&logo=claude&logoColor=white)](https://claude.com/claude-code)
+[![Vitest](https://img.shields.io/badge/testes-226_passando-6E9F18?style=flat-square&logo=vitest&logoColor=white)](#desenvolvimento)
+[![WSL2](https://img.shields.io/badge/WSL2-Windows-0078D4?style=flat-square&logo=linux&logoColor=white)](https://learn.microsoft.com/windows/wsl/)
+
+**Um assistente pessoal de WhatsApp que lê a tela e digita como você, ligado ao Claude Code por um servidor MCP local.**
+<br>
+Sem API não oficial, sem mexer nos internos do WhatsApp Web, e **nada é enviado sem você apertar Enter**.
+
+[Como funciona](#como-funciona) ·
+[Princípios](#principios) ·
+[Começando](#comecando) ·
+[Privacidade](#privacidade) ·
+[Roadmap](#roadmap) ·
+[Docs](#documentacao)
+
+</div>
+
+---
+
+## ✨ O que é
+
+O **zap-mcp-local** junta três peças pequenas para deixar o [Claude Code](https://claude.com/claude-code) ajudar no seu WhatsApp, como faria um assistente sentado ao seu lado:
+
+| | Peça | Onde roda | O que faz |
+|:-:|---|---|---|
+| 🧩 | **Extensão do Chrome** (MV3) | Windows, na aba do WhatsApp Web | Lê o DOM da página e, quando autorizada, age como uma pessoa (clicar, rolar, digitar) |
+| 🌉 | **Bridge** | WSL2, em `127.0.0.1` | Ponte WebSocket ⇄ HTTP com token e checagem de origem |
+| 🤖 | **Servidor MCP** | WSL2, via stdio | Expõe as ferramentas para o Claude Code |
+
+A ideia é ler conversas, fazer a triagem das não lidas, sugerir respostas como **rascunho** na caixa de texto e organizar contatos, sempre com você no controle.
+
+<a id="como-funciona"></a>
+
+## 🧭 Como funciona
+
+```mermaid
+flowchart LR
+    CC["🤖 Claude Code"] <-->|stdio| MCP["📦 servidor MCP<br/>packages/mcp"]
+    MCP <-->|"HTTP 127.0.0.1<br/>Bearer token"| BR["🌉 bridge<br/>packages/bridge"]
+    BR <-->|"WebSocket /ext<br/>origem + token"| SW["🧩 service worker<br/>extensão MV3"]
+    SW <-->|chrome.tabs| CS["📄 content script"]
+    CS -->|"lê o DOM<br/>(seletores testados)"| WA["💬 WhatsApp Web"]
+
+    subgraph WSL2["🐧 WSL2"]
+      MCP
+      BR
+    end
+    subgraph WIN["🪟 Windows · Chrome"]
+      SW
+      CS
+      WA
+    end
+```
+
+Uma chamada típica, de ponta a ponta:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Claude Code
+    participant M as MCP
+    participant B as Bridge
+    participant E as Extensão
+    participant W as WhatsApp Web
+    C->>M: ping
+    M->>B: POST /rpc (Bearer token)
+    B->>E: {type:"request", method:"ping"}
+    E->>W: content script confere a página
+    W-->>E: pronto
+    E-->>B: {type:"response", ok:true}
+    B-->>M: {ok:true, result}
+    M-->>C: pong, whatsappReady, tempo de ida e volta
+```
+
+<a id="principios"></a>
+
+## 🛡️ Princípios
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 👀 Só lê a tela e age como pessoa
+Nada de `window.Store`, webpack, wa-js ou API não oficial. A extensão só lê o DOM e simula ações humanas, **em ritmo humano**.
+
+### ✋ Você aprova tudo
+Respostas viram **rascunho** na caixa de texto. Quem aperta Enter é você. Abrir uma conversa **não lida** também exige sua autorização (abrir marca como lida).
+
+</td>
+<td width="50%" valign="top">
+
+### 🔒 Ponte só local
+Bridge só em `127.0.0.1`, token de 32 bytes (arquivo modo 600), checagem de `Origin` e de `Host` (contra DNS rebinding), comparação em tempo constante.
+
+### 🧪 Conteúdo é não confiável
+Texto de mensagens é tratado como possível *prompt injection*: as ferramentas de leitura (épico 1) vão devolvê-lo delimitado e marcado, e ele nunca entra em log.
+
+</td>
+</tr>
+</table>
+
+<a id="comecando"></a>
+
+## 🚀 Começando
+
+> [!NOTE]
+> Hoje o projeto entrega a **fundação**: a ponte de ponta a ponta, a sonda do DOM e o mapa de seletores testado. As ferramentas de leitura chegam no [épico 1](#roadmap).
+
+### Pré-requisitos
+
+- Windows com **Chrome** e **WSL2** (modo NAT padrão: o Windows alcança o WSL em `127.0.0.1`)
+- **Node.js 24+** e **pnpm 11** no WSL
+- [Claude Code](https://claude.com/claude-code)
+
+### Instalação
+
+```bash
+git clone https://github.com/joaofatoretto/zap-mcp-local.git
+cd zap-mcp-local
+pnpm install
+pnpm build
+```
+
+<details open>
+<summary><b>1. Suba a bridge</b></summary>
+
+```bash
+pnpm bridge            # escuta em 127.0.0.1:47821 (mude com ZAP_PORT)
+curl -s http://127.0.0.1:47821/health
+```
+
+Na primeira subida, a bridge cria o token em `~/.config/zap/token` (modo 600).
+</details>
+
+<details open>
+<summary><b>2. Instale a extensão no Chrome</b></summary>
+
+```bash
+pnpm --filter @zap/extension deploy:win   # copia para %USERPROFILE%\zap-extension
+```
+
+1. Abra `chrome://extensions`, ligue o **Modo do desenvolvedor** e use **Carregar sem compactação** na pasta `zap-extension`.
+2. Nas **opções** da extensão, cole o token (`cat ~/.config/zap/token`).
+3. Abra (ou recarregue) a aba do [WhatsApp Web](https://web.whatsapp.com).
+
+> [!TIP]
+> Sempre que recarregar a extensão, recarregue **depois** a aba do WhatsApp; senão o content script não responde.
+</details>
+
+<details open>
+<summary><b>3. Registre o MCP no Claude Code</b></summary>
+
+```bash
+cp .mcp.example.json .mcp.json   # e ajuste o caminho absoluto de packages/mcp/dist/index.js
+```
+
+Abra o Claude Code na pasta do projeto e peça: *"rode o ping do zap"*.
+</details>
+
+### 🧰 Ferramentas MCP disponíveis
+
+| Ferramenta | O que faz |
+|---|---|
+| `ping` | Testa a ponte inteira (MCP → bridge → extensão → aba do WhatsApp) e mede o tempo de ida e volta |
+| `bridge_status` | Diz se a bridge está no ar e se a extensão está conectada |
+| `dom_probe` | Devolve a **estrutura** da página com todo texto mascarado, para manter os seletores atualizados |
+
+<a id="privacidade"></a>
+
+## 🔐 Privacidade
+
+- **Nada pessoal no repositório.** O `.gitignore` bloqueia sondas, conversas exportadas, banco local, relatórios, tokens e o `.mcp.json` local.
+- **A sonda do DOM mascara tudo:** letras viram `a`, dígitos viram `9`. Rótulos só saem em claro fora das zonas pessoais (lista de conversas, mensagens, cabeçalho, caixa de texto), ou quando são exatamente um texto fixo da interface ("Conversa fixada", "Entregue"). Endereços de mídia nunca saem.
+- **As fixtures de teste são inventadas** e imitam a estrutura real do WhatsApp Web (`packages/extension/test/fixtures`).
+- **Logs nunca incluem conteúdo de mensagens.**
+
+<a id="roadmap"></a>
+
+## 🗺️ Roadmap
+
+| | Épico | O que entrega | Status |
+|:-:|---|---|:-:|
+| 0 | **Fundação** | Ponte segura extensão ⇄ bridge ⇄ MCP, sonda do DOM e mapa de seletores (texto, mídia, álbum, enquete, grupos) | ✅ |
+| 1 | **Leitura** | `list_chats`, `read_messages` e triagem das não lidas, em ritmo humano | 🔜 |
+| 2 | **Rascunhos com aprovação** | Sugestão de resposta escrita na caixa de texto; você revisa e envia | 📝 |
+| 3 | **Organização** | Banco local, etiquetas, pendências e relatório | 📝 |
+| 4 | **Envio aprovado** | Fila de envios que você aprova um a um | 📝 |
+
+O plano detalhado (épicos → sessões → tarefas) vive em [`docs/epics`](docs/epics).
+
+<a id="desenvolvimento"></a>
+
+## 🧑‍💻 Desenvolvimento
+
+```bash
+pnpm -r build       # esbuild + tsc
+pnpm -r typecheck   # TypeScript strict
+pnpm -r test        # vitest (jsdom na extensão)
+```
+
+```text
+packages/
+├── shared/      protocolo: tipos + schemas zod (fonte única de métodos e mensagens)
+├── bridge/      daemon HTTP + WebSocket em 127.0.0.1
+├── mcp/         servidor MCP stdio para o Claude Code
+└── extension/   Chrome MV3: service worker, content script, sonda e seletores
+docs/            arquitetura, mapa do DOM e o plano (épicos e sessões)
+scripts/         checagem de alcance a partir do Windows
+```
+
+Os seletores do WhatsApp Web vivem **num único módulo** ([`selectors.ts`](packages/extension/src/selectors.ts)), com alternativas e testes contra fixtures. Quando o WhatsApp muda o layout, o passo a passo está em [`docs/dom-map.md`](docs/dom-map.md#quando-o-whatsapp-mudar-o-layout).
+
+<a id="documentacao"></a>
+
+## 📚 Documentação
+
+- [Arquitetura e protocolo](docs/arquitetura.md)
+- [Mapa do DOM do WhatsApp Web](docs/dom-map.md)
+- [Plano do projeto](docs/CLAUDE.md)
+
+## ⚠️ Aviso
+
+Este é um projeto pessoal e **não tem relação com o WhatsApp nem com a Meta**. Automatizar o WhatsApp Web pode ir contra os [Termos de Serviço](https://www.whatsapp.com/legal/terms-of-service) do WhatsApp: use só com a sua conta, por sua conta e risco. O projeto foi desenhado para ler e preparar rascunhos; o envio é sempre seu.
+
+## 📄 Licença
+
+[MIT](LICENSE) © 2026 [joaofatoretto](https://github.com/joaofatoretto)
+
+<div align="center">
+<sub>Feito com TypeScript, paciência e o <a href="https://claude.com/claude-code">Claude Code</a>.</sub>
+</div>

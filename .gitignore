@@ -1,0 +1,56 @@
+# Build e dependências
+node_modules/
+dist/
+coverage/
+*.log
+*.tsbuildinfo
+
+# ---------------------------------------------------------------------------
+# DADOS PESSOAIS: nunca versionar.
+# Sondas do DOM, conversas exportadas, banco local, relatórios e credenciais
+# ficam fora do repositório. Sondas vão para um diretório temporário (scratchpad).
+# ---------------------------------------------------------------------------
+# Sondas do DOM (dom_probe) e rascunhos de análise
+probes/
+probe-*.json
+probe-*.txt
+*.probe.json
+dom-probe*/
+scratch/
+scratchpad/
+tmp/
+.tmp/
+
+# Mensagens, contatos e conversas exportadas
+messages/
+chats/
+contacts/
+transcripts/
+exports/
+*.chat.json
+*.messages.json
+
+# Banco local e relatórios (épico 3)
+data/
+reports/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Credenciais e configuração local
+.env
+.env.*
+!.env.example
+token
+*.token
+*.pem
+*.key
+*.crx
+.mcp.json
+.claude/settings.local.json
+
+# Cópia local da extensão para o Windows
+zap-extension/
