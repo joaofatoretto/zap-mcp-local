@@ -182,6 +182,7 @@ Abra o Claude Code na pasta do projeto e peça: *"rode o ping do zap"*.
 | `ping` | Testa a ponte inteira (MCP → bridge → extensão → aba do WhatsApp) e mede o tempo de ida e volta |
 | `bridge_status` | Diz se a bridge está no ar e se a extensão está conectada |
 | `dom_probe` | Devolve a **estrutura** da página com todo texto mascarado, para manter os seletores atualizados |
+| `list_chats` | Lista as conversas como a barra lateral mostra (nome, hora, prévia, não lidas), rolando em ritmo humano; nunca abre uma conversa. Parâmetros: `unread_only`, `limit` |
 
 <a id="privacidade"></a>
 

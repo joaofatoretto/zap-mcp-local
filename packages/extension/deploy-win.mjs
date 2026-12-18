@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 
 /** %USERPROFILE%\zap-extension do Windows, visto do WSL (ou ZAP_WIN_DEST, se definido). */
@@ -35,4 +36,41 @@ if (existsSync(dest)) {
 rmSync(dest, { recursive: true, force: true });
 mkdirSync(dest, { recursive: true });
 cpSync('dist', dest, { recursive: true });
-console.log('Extensão copiada para ' + dest + ' (' + target.windows + '). Recarregue-a em chrome://extensions.');
+console.log('Extensão copiada para ' + dest + ' (' + target.windows + ').');
+
+/**
+ * Pede à extensão (pela bridge) que se recarregue: ela relê os arquivos copiados e injeta o content script novo nas abas
+ * do WhatsApp já abertas. Devolve null se deu certo, ou o motivo.
+ */
+async function reloadViaBridge() {
+  const configDir = process.env.ZAP_CONFIG_DIR || join(homedir(), '.config', 'zap');
+  const port = Number(process.env.ZAP_PORT) || 47821;
+  let token;
+  try {
+    token = readFileSync(join(configDir, 'token'), 'utf8').trim();
+  } catch {
+    return 'sem token em ' + configDir;
+  }
+  try {
+    const res = await fetch('http://127.0.0.1:' + port + '/rpc', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'reload_extension' }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const body = await res.json();
+    if (body.ok) return null;
+    return body.error.code === 'UNKNOWN_METHOD' ? 'a versão carregada no Chrome ainda não sabe se recarregar' : body.error.code;
+  } catch {
+    return 'bridge fora do ar (pnpm bridge)';
+  }
+}
+
+if (process.env.ZAP_NO_RELOAD) {
+  console.log('Recarregue-a em chrome://extensions.');
+} else {
+  const why = await reloadViaBridge();
+  console.log(why === null
+    ? 'Extensão recarregada pela bridge; as abas do WhatsApp abertas ganham o content script novo sem recarregar a página.'
+    : 'Não deu para recarregar sozinho (' + why + '): recarregue-a em chrome://extensions e a aba do WhatsApp.');
+}

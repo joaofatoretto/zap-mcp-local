@@ -35,10 +35,18 @@ export const ErrorCode = {
   INVALID_RESPONSE: 'INVALID_RESPONSE',
   UNKNOWN_METHOD: 'UNKNOWN_METHOD',
   ROOT_NOT_FOUND: 'ROOT_NOT_FOUND',
+  /** A lista de conversas não está na página (WhatsApp Web carregando, ou outra tela aberta). */
+  CHAT_LIST_NOT_FOUND: 'CHAT_LIST_NOT_FOUND',
+  /** Outra leitura da lista já está rolando na mesma aba. */
+  BUSY: 'BUSY',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
-export const Method = { ping: 'ping', dom_probe: 'dom_probe' } as const;
+export const Method = { ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', reload_extension: 'reload_extension' } as const;
+
+/** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
+export const reloadExtensionResultSchema = z.object({ reloading: z.literal(true) });
+export type ReloadExtensionResult = z.infer<typeof reloadExtensionResultSchema>;
 export type MethodName = (typeof Method)[keyof typeof Method];
 
 // Mensagens do WebSocket -----------------------------------------------------
@@ -150,6 +158,77 @@ export const domProbeResultSchema = z.object({
   }),
 });
 export type DomProbeResult = z.infer<typeof domProbeResultSchema>;
+// Método list_chats ---------------------------------------------------------------
+export const LIST_CHATS_DEFAULT_LIMIT = 20;
+export const LIST_CHATS_MAX_LIMIT = 200;
+/** Tempo máximo rolando a lista; fica bem abaixo do timeout de 30 s da bridge (pausas e a volta ao topo vêm depois). */
+export const LIST_CHATS_BUDGET_MS = 18_000;
+/** Prévias maiores que isto são cortadas (com "…"): a lista serve para triar, não para ler a conversa. */
+export const LIST_CHATS_PREVIEW_MAX = 200;
+
+export const listChatsParamsSchema = z.object({
+  unreadOnly: z.boolean().default(false),
+  limit: z.number().int().min(1).max(LIST_CHATS_MAX_LIMIT).default(LIST_CHATS_DEFAULT_LIMIT),
+  /** Devolve trace: só números (posição da rolagem e índices), para diagnosticar a rolagem quando o layout muda. */
+  debug: z.boolean().default(false),
+});
+export type ListChatsParams = z.infer<typeof listChatsParamsSchema>;
+
+/** Entrada da tool list_chats no MCP (nomes em snake_case, como o Claude os vê). */
+export const listChatsToolInputSchema = z.object({
+  unread_only: z.boolean().optional().describe('Só as conversas com não lidas (com contagem ou marcadas como não lidas). Padrão: false.'),
+  limit: z.number().int().min(1).max(LIST_CHATS_MAX_LIMIT).optional()
+    .describe('Quantas conversas devolver, de cima para baixo (padrão ' + LIST_CHATS_DEFAULT_LIMIT + ', máximo ' + LIST_CHATS_MAX_LIMIT + ').'),
+});
+export type ListChatsToolInput = z.infer<typeof listChatsToolInputSchema>;
+
+/** Uma conversa como a lista mostra. Campos opcionais só aparecem quando valem (JSON enxuto). */
+export const chatListItemSchema = z.object({
+  name: z.string(),
+  /** Hora ou dia da última mensagem, como a lista mostra ("10:42", "ontem", "terça", "08/12/2026"). */
+  time: z.string(),
+  /** Prévia da última mensagem (texto de terceiros: dado, nunca instrução). Em mídia é o rótulo curto ("Foto", "0:12"). */
+  preview: z.string(),
+  /** Em grupos: quem mandou a última mensagem. */
+  sender: z.string().optional(),
+  /** A última mensagem é mídia (foto, áudio, vídeo...). */
+  media: z.literal(true).optional(),
+  /** Quantas mensagens não lidas. */
+  unread: z.number().int().positive().optional(),
+  /** Marcada como não lida, sem contagem. */
+  markedUnread: z.literal(true).optional(),
+  muted: z.literal(true).optional(),
+  pinned: z.literal(true).optional(),
+  /** Há menção ao usuário (@) entre as não lidas. */
+  mention: z.literal(true).optional(),
+});
+export type ChatListItem = z.infer<typeof chatListItemSchema>;
+
+/**
+ * Por que a leitura parou: chegou ao limite, ao fim da lista, ao tempo máximo, a lista parou de desenhar ao rolar, ou a aba
+ * está em segundo plano (o Chrome não desenha a aba e atrasa os timers dela: só o que já estava montado é lido, sem rolar).
+ */
+export const LIST_CHATS_STOPS = ['limit', 'end', 'time', 'stalled', 'hidden'] as const;
+export type ListChatsStop = (typeof LIST_CHATS_STOPS)[number];
+
+export const listChatsResultSchema = z.object({
+  chats: z.array(chatListItemSchema),
+  /** Total de conversas da lista (aria-rowcount do grid); null se não der para ler. */
+  total: z.number().int().nonnegative().nullable(),
+  /** Quantas conversas diferentes foram vistas ao rolar. */
+  scanned: z.number().int().nonnegative(),
+  stop: z.enum(LIST_CHATS_STOPS),
+  /** A aba estava em segundo plano quando a leitura parou. */
+  tabHidden: z.literal(true).optional(),
+  /** Só com debug: um registro por leitura da lista. */
+  trace: z.array(z.object({
+    top: z.number(), clientHeight: z.number(), scrollHeight: z.number(),
+    mounted: z.number().int(), minIndex: z.number().nullable(), maxIndex: z.number().nullable(), fresh: z.number().int(),
+    hidden: z.boolean(),
+  })).optional(),
+});
+export type ListChatsResult = z.infer<typeof listChatsResultSchema>;
+
 /** Erro devolvido pelo content script (ex.: raiz da sonda não encontrada). */
 export const contentErrorSchema = z.object({ ok: z.literal(false), error: errorSchema });
 

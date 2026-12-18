@@ -389,7 +389,7 @@ describe('compositor e pesquisa', () => {
 type Scope = 'doc' | 'chatRow' | 'msgRow';
 const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECTOR_GROUPS)[G], Scope> } = {
   chatList: {
-    grid: 'doc', row: 'doc', archivedButton: 'doc', rowIndex: 'chatRow', title: 'chatRow', timestamp: 'chatRow', preview: 'chatRow',
+    grid: 'doc', scroller: 'doc', row: 'doc', archivedButton: 'doc', rowIndex: 'chatRow', title: 'chatRow', timestamp: 'chatRow', preview: 'chatRow',
     previewText: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
     pinned: 'chatRow', mention: 'chatRow',
   },

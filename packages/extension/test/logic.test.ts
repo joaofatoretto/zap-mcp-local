@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_PING, CONTENT_PROBE, answerPing, backoffDelay, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_LIST_CHATS, CONTENT_PING, CONTENT_PROBE, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -129,5 +129,67 @@ describe('handleRequest: dom_probe', () => {
     }));
     expect(res).toMatchObject({ ok: true, result: { tree: { tag: 'div' } } });
     expect(JSON.stringify(res)).not.toContain('segredo');
+  });
+});
+
+describe('handleRequest: list_chats', () => {
+  const listReq = (params?: unknown) => ({ type: 'request' as const, id: 'l1', method: 'list_chats', ...(params === undefined ? {} : { params }) });
+  const okResult = { chats: [{ name: 'Ana', time: '10:00', preview: 'oi', unread: 2 }], total: 10, scanned: 10, stop: 'end' };
+
+  it('encaminha ao content script com os padrões aplicados', async () => {
+    let sent: unknown;
+    const res = await handleRequest(listReq(), tabs({ sendMessage: async (_id, m) => ((sent = m), okResult) }));
+    expect(sent).toEqual({ type: CONTENT_LIST_CHATS, params: { unreadOnly: false, limit: 20, debug: false } });
+    expect(res).toEqual({ type: 'response', id: 'l1', ok: true, result: okResult });
+  });
+
+  it('params inválidos: BAD_REQUEST sem tocar nas abas', async () => {
+    const res = await handleRequest(listReq({ limit: 500 }), tabs({ query: async () => { throw new Error('não deveria'); } }));
+    expect(res).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+  });
+
+  it('erro do content script (BUSY) passa adiante; resultado fora do formato vira INVALID_RESPONSE', async () => {
+    const busy = await handleRequest(listReq(), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'BUSY', message: 'x' } }) }));
+    expect(busy).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    const bad = await handleRequest(listReq(), tabs({ sendMessage: async () => ({ chats: [{ name: 1 }] }) }));
+    expect(bad).toMatchObject({ ok: false, error: { code: 'INVALID_RESPONSE' } });
+  });
+});
+
+describe('handleRequest: reload_extension', () => {
+  it('responde antes e agenda o reload, sem tocar nas abas', async () => {
+    let scheduled = 0;
+    const res = await handleRequest(req('reload_extension'), tabs({ query: async () => { throw new Error('não deveria'); } }), {
+      scheduleReload: () => { scheduled++; },
+    });
+    expect(res).toEqual({ type: 'response', id: 'r1', ok: true, result: { reloading: true } });
+    expect(scheduled).toBe(1);
+  });
+  it('sem controle da extensão (ex.: testes antigos), é método desconhecido', async () => {
+    const res = await handleRequest(req('reload_extension'), tabs({ query: async () => [] }));
+    expect(res).toMatchObject({ ok: false, error: { code: 'UNKNOWN_METHOD' } });
+  });
+});
+
+describe('ensureContentScripts', () => {
+  it('injeta só nas abas sem content script respondendo, pulando descartadas', async () => {
+    const injected: number[] = [];
+    const n = await ensureContentScripts(
+      tabs({
+        query: async () => [{ id: 1 }, { id: 2 }, { id: 3, discarded: true }, {}],
+        sendMessage: async (id, m) => {
+          expect(m).toEqual({ type: CONTENT_PING });
+          if (id === 2) throw new Error('sem receptor');
+          return { pong: true, whatsappReady: true, ts: 1 };
+        },
+      }),
+      async (id) => { injected.push(id); },
+    );
+    expect(injected).toEqual([2]);
+    expect(n).toBe(1);
+  });
+  it('falha na injeção ou na consulta não quebra', async () => {
+    expect(await ensureContentScripts(tabs({ sendMessage: async () => { throw new Error('x'); } }), async () => { throw new Error('y'); })).toBe(0);
+    expect(await ensureContentScripts(tabs({ query: async () => { throw new Error('x'); } }), async () => {})).toBe(0);
   });
 });

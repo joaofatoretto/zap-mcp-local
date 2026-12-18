@@ -1,6 +1,6 @@
 import {
   ErrorCode, Method, RECONNECT_MAX_MS, RECONNECT_MIN_MS, WHATSAPP_URL_PATTERN, domProbeParamsSchema,
-  contentErrorSchema, domProbeResultSchema, pingResultSchema,
+  contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, pingResultSchema,
 } from '@zap/shared';
 import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
@@ -10,6 +10,8 @@ import { PROBE_ROOT_SELECTORS, SELECTORS } from './selectors';
 export const CONTENT_PING = 'zap:ping';
 /** Mensagem interna service worker -> content script: roda a sonda do DOM. */
 export const CONTENT_PROBE = 'zap:probe';
+/** Mensagem interna service worker -> content script: lê a lista de conversas, rolando em ritmo humano. */
+export const CONTENT_LIST_CHATS = 'zap:listChats';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -51,9 +53,20 @@ interface ResultParser {
   safeParse(value: unknown): { success: true; data: unknown } | { success: false };
 }
 
-export async function handleRequest(req: RequestMessage, tabs: TabsApi): Promise<ResponseMessage> {
+/** O que o service worker pode fazer consigo mesmo (injetável para os testes). */
+export interface ExtensionControl {
+  /** Agenda chrome.runtime.reload() para logo depois da resposta sair. */
+  scheduleReload(): void;
+}
+
+export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?: ExtensionControl): Promise<ResponseMessage> {
   let message: { type: string; params?: unknown };
   let resultSchema: ResultParser;
+  if (req.method === Method.reload_extension && control) {
+    // Usado pelo deploy (deploy:win): a extensão relê os arquivos do disco sem ninguém abrir chrome://extensions.
+    control.scheduleReload();
+    return { type: 'response', id: req.id, ok: true, result: { reloading: true } };
+  }
   if (req.method === Method.ping) {
     message = { type: CONTENT_PING };
     resultSchema = pingResultSchema;
@@ -62,6 +75,11 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi): Promise
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para dom_probe.');
     message = { type: CONTENT_PROBE, params: params.data };
     resultSchema = domProbeResultSchema;
+  } else if (req.method === Method.list_chats) {
+    const params = listChatsParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para list_chats.');
+    message = { type: CONTENT_LIST_CHATS, params: params.data };
+    resultSchema = listChatsResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }
@@ -97,6 +115,35 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi): Promise
   const parsed = resultSchema.safeParse(raw);
   if (!parsed.success) return err(req.id, ErrorCode.INVALID_RESPONSE, 'Resposta inválida do content script.');
   return { type: 'response', id: req.id, ok: true, result: parsed.data };
+}
+
+/**
+ * Depois de instalar ou recarregar a extensão, as abas do WhatsApp já abertas ficam sem content script (o antigo
+ * perde a ligação com a extensão). Pergunta a cada aba e injeta o script só onde ninguém responde, sem recarregar a página.
+ * Devolve quantas abas receberam o script.
+ */
+export async function ensureContentScripts(tabs: TabsApi, inject: (tabId: number) => Promise<void>): Promise<number> {
+  let found: { id?: number; discarded?: boolean }[];
+  try {
+    found = await tabs.query(WHATSAPP_URL_PATTERN);
+  } catch {
+    return 0;
+  }
+  let injected = 0;
+  for (const tab of found) {
+    if (tab.id === undefined || tab.discarded) continue;
+    try {
+      await tabs.sendMessage(tab.id, { type: CONTENT_PING });
+    } catch {
+      try {
+        await inject(tab.id);
+        injected++;
+      } catch {
+        // Aba ainda carregando ou fechada no meio: o manifest injeta quando ela terminar de carregar.
+      }
+    }
+  }
+  return injected;
 }
 
 /** Resposta do content script ao ping. Não lê nada além da existência da raiz do app. */

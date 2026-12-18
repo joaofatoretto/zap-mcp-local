@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CLOSE_AUTH_FAILED, DEFAULT_PORT, EXTENSION_ID, PROTOCOL_VERSION, WS_PATH,
   domNodeSchema, domProbeParamsSchema, domProbeResultSchema, parseBridgeMessage, parseExtensionMessage,
-  pingResultSchema, rpcRequestSchema,
+  listChatsParamsSchema, listChatsResultSchema, listChatsToolInputSchema, pingResultSchema, rpcRequestSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -89,5 +89,22 @@ describe('dom_probe', () => {
     const res = { root: 'main', tree, stats: { nodesVisited: 2, nodesReturned: 3, truncated: false } };
     expect(domProbeResultSchema.safeParse(res).success).toBe(true);
     expect(domProbeResultSchema.safeParse({ ...res, stats: { nodesVisited: 2 } }).success).toBe(false);
+  });
+});
+
+describe('list_chats', () => {
+  it('params: padrões e limites', () => {
+    expect(listChatsParamsSchema.parse({})).toEqual({ unreadOnly: false, limit: 20, debug: false });
+    expect(listChatsParamsSchema.safeParse({ limit: 0 }).success).toBe(false);
+    expect(listChatsParamsSchema.safeParse({ limit: 201 }).success).toBe(false);
+    expect(listChatsParamsSchema.safeParse({ limit: 1.5 }).success).toBe(false);
+    expect(listChatsToolInputSchema.parse({})).toEqual({});
+  });
+  it('resultado: aceita o formato enxuto e recusa marcas false ou contagem zero', () => {
+    const ok = { chats: [{ name: 'A', time: '10:00', preview: 'p', unread: 3, muted: true }], total: null, scanned: 1, stop: 'end' };
+    expect(listChatsResultSchema.safeParse(ok).success).toBe(true);
+    expect(listChatsResultSchema.safeParse({ ...ok, stop: 'outro' }).success).toBe(false);
+    expect(listChatsResultSchema.safeParse({ ...ok, chats: [{ name: 'A', time: '', preview: '', muted: false }] }).success).toBe(false);
+    expect(listChatsResultSchema.safeParse({ ...ok, chats: [{ name: 'A', time: '', preview: '', unread: 0 }] }).success).toBe(false);
   });
 });

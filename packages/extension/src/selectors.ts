@@ -122,6 +122,8 @@ export const CHAT_LIST_SELECTORS = {
     '[data-testid="chat-list"] [role="grid"]',
     ['#pane-side [role="grid"]', '[role="grid"][aria-label="Lista de conversas"]', '[role="grid"][aria-label="Chat list"]'],
   ),
+  /** Elemento que rola a lista (o grid é virtualizado: só as linhas perto da tela ficam montadas). */
+  scroller: entry('#pane-side', ['[data-testid="chat-list"]']),
   /** Linhas montadas do grid. */
   row: entry(
     '[data-testid="chat-list"] [role="grid"] > [role="row"]',

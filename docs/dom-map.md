@@ -29,9 +29,10 @@ Os itens "dentro da linha" são relativos a cada `[role=row]`.
 | Entrada | Seletor primário | O que acha | Evidência (sonda 2026-12-17) | Confiança |
 |---|---|---|---|---|
 | `grid` | `[data-testid="chat-list"] [role="grid"]` | O grid. `aria-rowcount` é o total de conversas, mas só uma janela de linhas fica montada (22 de 529) | `div[role=grid][aria-label="Lista de conversas"][aria-rowcount]` dentro de `data-testid=chat-list` | alta |
+| `scroller` | `#pane-side` | O elemento que rola a lista (usado pelo `list_chats`; alternativa `chat-list`) | `#pane-side` com o grid virtualizado dentro | alta |
 | `row` | `[data-testid="chat-list"] [role="grid"] > [role="row"]` | Linhas montadas | 22 `role=row` com `data-testid=list-item-0..21`, filhas diretas do grid; sem `aria-rowindex` | alta |
 | `archivedButton` | `[data-testid="chatlist-panel-archived-button"]` | Botão "Arquivadas" (fora do grid) | `button` com esse testid, `aria-label="Arquivadas ..."` | alta |
-| `rowIndex` | `[data-chatlist-index]` | Posição da conversa (`parseChatRowIndex` lê isso; alternativa: o N de `list-item-N`) | `div[data-chatlist-index]` dentro de cada linha; valor com 1 dígito nas linhas 0-9 e 2 nas 10-21 | média (o valor real vem mascarado; igual a N pelo número de dígitos) |
+| `rowIndex` | `[data-chatlist-index]` | Posição da conversa (`parseChatRowIndex` lê isso; alternativa: o N de `list-item-N`) | `div[data-chatlist-index]` dentro de cada linha; valor com 1 dígito nas linhas 0-9 e 2 nas 10-21. Sessão 1.1: rolando a lista com o `list_chats`, o índice foi de 0 a 135 em 136 conversas, ou seja, é a posição real e não o número do "slot" reciclado. Ficam montadas 22–23 linhas, cerca de uma tela abaixo da visível | alta |
 | `title` | `[data-testid="cell-frame-title"] span[title]` | Nome da conversa. Atenção: pode haver um span antes com o texto invisível "N mensagens não lidas" | `cell-frame-title > span[title][dir=auto]`; em comunidades o contêiner é `cell-frame-label` (alternativa) | alta |
 | `timestamp` | `[data-testid="chat-list-timestamp"]` | Hora/dia da última mensagem | em todas as 22 linhas | alta |
 | `preview` | `[data-testid="cell-frame-secondary"] [data-testid="last-msg-status"]` | Prévia da última mensagem; `title` traz o texto inteiro, com U+202A no começo e U+202C no fim | todas as linhas | alta |

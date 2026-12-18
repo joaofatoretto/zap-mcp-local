@@ -185,6 +185,7 @@ Open Claude Code in the project folder and ask: *"run the zap ping"*.
 | `ping` | Tests the whole bridge (MCP → bridge → extension → WhatsApp tab) and measures the round trip |
 | `bridge_status` | Says whether the bridge is up and the extension is connected |
 | `dom_probe` | Returns the page **structure** with every piece of text masked, to keep the selectors up to date |
+| `list_chats` | Lists chats as the sidebar shows them (name, time, preview, unread count), scrolling at a human pace; never opens a chat. Parameters: `unread_only`, `limit` |
 
 <a id="privacy"></a>
 

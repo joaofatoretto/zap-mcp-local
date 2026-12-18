@@ -1,7 +1,15 @@
 import { DEFAULT_PORT } from '@zap/shared';
 import { Connection } from './connection';
 import type { SocketLike } from './connection';
-import { GET_STATUS, RECONNECT_ALARM, handleRequest, isTrustedHello } from './logic';
+import { GET_STATUS, RECONNECT_ALARM, ensureContentScripts, handleRequest, isTrustedHello } from './logic';
+import type { TabsApi } from './logic';
+
+const tabsApi: TabsApi = {
+  query: (url) => chrome.tabs.query({ url }),
+  sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
+};
+/** Dá tempo da resposta do reload_extension chegar à bridge antes de a extensão reiniciar. */
+const RELOAD_DELAY_MS = 300;
 
 const conn = new Connection({
   async getConfig() {
@@ -14,10 +22,7 @@ const conn = new Connection({
   },
   createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
   handleRequest: (req) =>
-    handleRequest(req, {
-      query: (url) => chrome.tabs.query({ url }),
-      sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
-    }),
+    handleRequest(req, tabsApi, { scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS) }),
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as number),
@@ -50,6 +55,10 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.runtime.onInstalled.addListener(() => {
   ensureAlarm();
   void conn.ensureConnected();
+  // Instalada ou recarregada (inclusive pelo reload_extension): põe o content script novo nas abas já abertas.
+  void ensureContentScripts(tabsApi, async (tabId) => {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  });
 });
 
 chrome.storage.onChanged.addListener((_changes, area) => {
