@@ -63,12 +63,14 @@ export const ErrorCode = {
   DRAFT_NOT_STARTED: 'DRAFT_NOT_STARTED',
   /** clear_draft: o texto da caixa não é exatamente o rascunho que nós digitamos; nada foi apagado. */
   DRAFT_MISMATCH: 'DRAFT_MISMATCH',
+  /** open_self_chat: o botão "Nova conversa" ou a linha da própria pessoa ("(você)") no painel não apareceram; nada foi aberto. */
+  SELF_CHAT_NOT_FOUND: 'SELF_CHAT_NOT_FOUND',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 export const Method = {
   ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', open_chat: 'open_chat', read_messages: 'read_messages',
-  type_draft: 'type_draft', clear_draft: 'clear_draft', reload_extension: 'reload_extension',
+  type_draft: 'type_draft', clear_draft: 'clear_draft', open_self_chat: 'open_self_chat', reload_extension: 'reload_extension',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -514,6 +516,19 @@ export const clearDraftParamsSchema = z.object({
 export type ClearDraftParams = z.infer<typeof clearDraftParamsSchema>;
 export const clearDraftResultSchema = z.object({ cleared: z.literal(true) });
 export type ClearDraftResult = z.infer<typeof clearDraftResultSchema>;
+
+/**
+ * open_self_chat: abre a conversa consigo mesmo pelo painel "Nova conversa", como uma pessoa (dois
+ * cliques). Não é tool do MCP: existe para o teste manual da digitação, que só pode ser feito nessa conversa.
+ */
+export const openSelfChatParamsSchema = z.object({}).strict();
+export const openSelfChatResultSchema = z.object({
+  /** Título do cabeçalho da conversa aberta (o nome que o type_draft e o clear_draft esperam). */
+  name: z.string(),
+  opened: z.literal(true),
+  tabHidden: z.literal(true).optional(),
+});
+export type OpenSelfChatResult = z.infer<typeof openSelfChatResultSchema>;
 
 /** Entrada da tool draft_reply no MCP (nomes em snake_case). */
 export const draftReplyToolInputSchema = z.object({

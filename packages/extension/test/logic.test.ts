@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -189,6 +189,21 @@ describe('handleRequest: open_chat e read_messages', () => {
       expect(await handleRequest(rq('read_messages'), tabs({ sendMessage: async () => bad }))).toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
     }
     expect(await handleRequest(rq('read_messages', { limit: 201 }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+  });
+});
+
+describe('handleRequest: open_self_chat', () => {
+  const rq = (params?: unknown) => ({ type: 'request' as const, id: 's1', method: 'open_self_chat', ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+
+  it('encaminha sem parâmetros e valida o resultado; parâmetro extra é BAD_REQUEST sem tocar nas abas', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq(), tabs({ sendMessage: async (_id, m) => ((sent = m), { name: 'Fulana', opened: true, extra: 'x' }) }));
+    expect(sent).toEqual({ type: CONTENT_OPEN_SELF_CHAT, params: {} });
+    expect(res).toEqual({ type: 'response', id: 's1', ok: true, result: { name: 'Fulana', opened: true } });
+    expect(await handleRequest(rq({ name: 'x' }), noTabs)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await handleRequest(rq(), tabs({ sendMessage: async () => ({ name: 'Fulana', opened: false }) })))
+      .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
   });
 });
 

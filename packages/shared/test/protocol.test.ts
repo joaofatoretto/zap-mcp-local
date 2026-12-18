@@ -6,6 +6,7 @@ import {
   ErrorCode, Method, openChatParamsSchema, openChatResultSchema, openChatToolInputSchema, readMessagesParamsSchema, readMessagesResultSchema,
   readMessagesToolInputSchema, DRAFT_TEXT_MAX, REQUEST_TIMEOUT_MS, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema,
   clearDraftResultSchema, draftReplyToolInputSchema, draftTextSchema, normalizeDraftText, typeDraftParamsSchema, typeDraftResultSchema,
+  openSelfChatParamsSchema, openSelfChatResultSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -159,6 +160,18 @@ describe('open_chat e read_messages', () => {
     expect(readMessagesResultSchema.safeParse({ ...ok, unreadBelow: 0 }).success).toBe(false);
     expect(readMessagesResultSchema.safeParse({ ...ok, messages: [{ ...msg, edited: false }] }).success).toBe(false);
     expect(readMessagesResultSchema.safeParse({ ...ok, messages: [{ ...msg, media: { kind: 'gif' } }] }).success).toBe(false);
+  });
+});
+
+describe('open_self_chat', () => {
+  it('método, código de erro, sem parâmetros e resultado enxuto', () => {
+    expect(Method.open_self_chat).toBe('open_self_chat');
+    expect(ErrorCode.SELF_CHAT_NOT_FOUND).toBe('SELF_CHAT_NOT_FOUND');
+    expect(openSelfChatParamsSchema.parse({})).toEqual({});
+    expect(openSelfChatParamsSchema.safeParse({ name: 'x' }).success).toBe(false);
+    expect(openSelfChatResultSchema.parse({ name: 'Fulana', opened: true, extra: 1 })).toEqual({ name: 'Fulana', opened: true });
+    expect(openSelfChatResultSchema.safeParse({ name: 'Fulana', opened: false }).success).toBe(false);
+    expect(openSelfChatResultSchema.safeParse({ name: 'Fulana', opened: true, tabHidden: false }).success).toBe(false);
   });
 });
 

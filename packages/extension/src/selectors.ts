@@ -339,6 +339,31 @@ export const SEARCH_SELECTORS = {
   ),
 } as const;
 
+/**
+ * Painel "Nova conversa" (o botão no topo da lista de conversas abre, por cima da lista, o painel de contatos; a primeira
+ * linha é a conversa consigo mesmo, com o nome e o rótulo "(você)"). Estrutura vista (sonda de 2026-12-18):
+ * [data-testid=drawer-left] … [data-testid=new-chat-drawer] … header > button[aria-label=Voltar]; …
+ * [data-testid=contact-list-key] … [role=listitem][data-testid=list-item-0] > [role=button] > [data-testid=message-yourself-row]
+ * > … [data-testid=cell-frame-title] … span[title] (nome) + span[data-testid=you-label]. Só o open_self_chat usa, para o teste
+ * manual da digitação. Fora do SELECTOR_GROUPS porque a fixture da página não tem o painel aberto.
+ */
+export const NEW_CHAT_SELECTORS = {
+  /** No cabeçalho da lista (chatlist-header > header > new-chat-prefetch-wrapper > button), nunca em outro lugar da página. */
+  button: entry('[data-testid="chatlist-header"] button[aria-label="Nova conversa"]', [
+    '[data-testid="chatlist-header"] button[aria-label="New chat"]', '[data-testid="chatlist-header"] [data-testid="new-chat-prefetch-wrapper"] button',
+  ]),
+  /** Contêiner do painel aberto. */
+  drawer: entry('[data-testid="new-chat-drawer"]'),
+  /** Relativo ao painel: a linha da conversa consigo mesmo (é nela que a pessoa clica). */
+  selfRow: entry('[data-testid="message-yourself-row"]'),
+  /** Relativo à linha: o rótulo "(você)" que confirma que é a própria pessoa. */
+  youLabel: entry('[data-testid="you-label"]'),
+  /** Relativo à linha: o nome (atributo title). */
+  entryName: entry('[data-testid="cell-frame-title"] span[title]', ['span[title]']),
+  /** Relativo ao painel: botão de voltar (fecha sem abrir nada). */
+  back: entry('button[aria-label="Voltar"]', ['button[aria-label="Back"]']),
+} as const;
+
 /** Todos os grupos, para iterar (testes, doc). */
 export const SELECTOR_GROUPS = {
   chatList: CHAT_LIST_SELECTORS,

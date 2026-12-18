@@ -17,7 +17,7 @@ A tool draft_reply abre a conversa e digita o rascunho na caixa de texto em ritm
 - [x] **T1 — Digitação humana.** Inserir texto na caixa do WhatsApp Web com eventos de teclado e pausas variáveis, com quebras de linha.
 - [x] **T2 — Tool draft_reply.** Abre a conversa, confirma o contato certo e escreve o rascunho; nunca envia.
 - [x] **T3 — Rascunho existente.** Não sobrescrever o que o usuário já digitou; avisar e parar.
-- [ ] **T4 — Testes.** Fixtures e teste manual.
+- [x] **T4 — Testes.** Fixtures e teste manual.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
@@ -74,3 +74,47 @@ A tool draft_reply abre a conversa e digita o rascunho na caixa de texto em ritm
 - Rascunho em conversa com não lidas segue a regra do `open_chat` (CHAT_UNREAD sem `allow_unread`); texto existente na caixa dá `DRAFT_EXISTS` sem tocar em nada.
 - Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows e o usuário; nada.
 - A digitação real não foi testada no WhatsApp: pela regra desta execução só valia na conversa consigo mesmo, que não estava ao alcance.
+
+### 2026-12-18 — Claude
+
+**Continuação (subcoordenador): T4 fechada com o teste de digitação no WhatsApp real (aba visível).**
+
+**Feito:**
+- Como chegar à conversa consigo mesmo: ela não estava entre as 73 linhas que a lista percorreu (parada em `end`) nem entre as 128 de uma segunda passada, então criei um método **só da bridge** (não é tool do MCP), `open_self_chat` (`packages/extension/src/selfchat.ts`): clique de pessoa no botão "Nova conversa" do cabeçalho da lista, espera até 6 s o painel mostrar a linha `message-yourself-row` com o rótulo `you-label` "(você)", lê o nome dela, confere de novo as não lidas (se a conversa estiver montada na lista) e clica nela; espera até 8 s o cabeçalho trazer esse nome (prazo total de 22 s). Falhou antes de clicar na linha: fecha o painel pelo botão Voltar do próprio painel. Botão "Nova conversa" desabilitado: `SELF_CHAT_NOT_FOUND` sem clicar. Código novo `SELF_CHAT_NOT_FOUND`; seletores novos só em `selectors.ts` (`NEW_CHAT_SELECTORS`, entram no teste de higiene dos seletores); nada digitado, nada de partes internas do WhatsApp.
+- Mapeado por sonda (mascarada, só no scratchpad) com o painel aberto; `dom-map.md` ganhou a seção do painel e o resultado do teste; `arquitetura.md` documenta o método e a trava.
+- Testes: `selfchat.test.ts` (página falsa: dois cliques, botão ausente ou desabilitado, painel sem a linha, linha sem nome, não lidas antes e logo antes do clique, linha trocada, conversa que não carrega, prazo com timers lentos, aba escondida; DOM com jsdom e dados inventados), mais `logic.test.ts`, `protocol.test.ts` e o teste de higiene dos seletores.
+- Revisão de código por um subagente: aprovado com 4 ajustes menores, todos feitos (conferir o prazo antes do clique na linha, segunda conferência das não lidas, seletores novos no teste de higiene, botão procurado só no cabeçalho da lista).
+
+**Desvios:** `open_self_chat` é código novo fora das tarefas originais (pequeno, dentro das regras, com testes), feito só para o teste manual poder ser na conversa consigo mesmo.
+
+**Evidência (só contagens):**
+- `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` na raiz: shared 25, extension 369, bridge 26, mcp 64 testes, todos passando; typecheck sem erros. Extensão reinstalada com `deploy:win`; a bridge não foi reiniciada.
+- WhatsApp real, aba visível, conversa consigo mesmo aberta pelo `open_self_chat` (1 clique no botão, 1 na linha): `type_draft` com texto inventado de 3 linhas (uma vazia) e um emoji: `verified: true`, 44 caracteres digitados, 3 linhas, 42 inserções, 7,7 s. Mensagens na conversa antes e depois: 1 e 1 (nada enviado). Com o rascunho na caixa, um segundo `type_draft` deu `DRAFT_EXISTS` e a caixa não mudou (o `clear_draft` exato que veio depois prova isso). `clear_draft`: `cleared: true`, caixa vazia depois. Nenhum rascunho ficou para trás.
+- `draft_reply` pelo MCP de verdade (stdio, `dist/`): a tool aparece na lista; as duas chamadas desta vez deram `CHAT_NOT_FOUND` sem clicar em nada (a conversa aberta já não era a consigo mesmo e ela não está na lista: 59 vistas até o tempo máximo). O caminho do MCP com digitação não foi exercitado no WhatsApp real.
+- Aba em segundo plano: **não testada**. A aba ficou visível o tempo todo; abrir uma aba pelo Playwright em segundo plano não a escondeu, e não mexi nas janelas do usuário. Por isso a correção do `open_chat` com a aba escondida também não foi exercitada.
+- Privacidade: diff inteiro e arquivos novos comparados com 419 nomes, prévias e palavras lidos nas listas e com o nome da conversa consigo mesmo: só 1 coincidência, a palavra comum "WhatsApp"; sem telefone, token nem usuário do Windows. Saídas de sonda e de teste só no scratchpad.
+
+**Ocorrência a conferir:** entre 22:19 e 22:23 (depois do teste de digitação), a conversa aberta no WhatsApp Web passou a ser um grupo silenciado de avisos que às 22:14 tinha 1 não lida e às 22:24 estava lido. No mesmo intervalo, o botão "Nova conversa" ficou desabilitado e as tentativas seguintes de `open_self_chat` não abriram o painel. Nesse intervalo, o nosso código só fez 3 `list_chats` com `limit: 1` (sem clique), duas reinstalações da extensão e um `open_self_chat` que clicou só no botão "Nova conversa", já desabilitado (o painel não abriu e o Voltar não foi clicado). Nenhum caminho do código clica numa linha da lista, a não ser o `open_chat`, e nenhum `open_chat` encontrou conversa nesse intervalo. A causa não foi achada; pode ter sido alguém usando o WhatsApp (por 3 minutos de observação depois, a conversa aberta não mudou).
+
+### Pendências
+- Testar a digitação com a aba em segundo plano e a correção do `open_chat` com a aba escondida há mais de 5 min (umas 10 aberturas de conversas lidas, contando TIMEOUT e BUSY).
+- `draft_reply` pelo MCP digitando na conversa consigo mesmo (com ela aberta, o `open_chat` não clica porque o título já bate).
+- Por que o botão "Nova conversa" fica desabilitado (talvez dependa da conversa aberta, como um grupo só de admins).
+- Pendências antigas seguem: resposta citada pendente na caixa (sessão 2.4); conferência só pelo título; textos longos perto dos 20 s.
+
+### Para o usuário
+- Conferir no WhatsApp o grupo silenciado de avisos que aparece aberto no WhatsApp Web: ele tinha 1 mensagem não lida e agora está lido. Não encontrei como o nosso código o teria aberto; se não foi você, me avise.
+- Com a aba do WhatsApp **em segundo plano** (há mais de 5 min): pedir ao Claude o mesmo teste (abrir a conversa consigo mesmo com `open_self_chat`, `type_draft` curto, conferir, `clear_draft`) e umas 10 aberturas de conversas já lidas.
+- O botão "Nova conversa" estava desabilitado no fim; se continuar assim, o `open_self_chat` recusa sem clicar.
+- Reconecte o servidor `zap` (/mcp) para o MCP rodar o `dist/` novo. Nada foi commitado.
+
+### 2026-12-18 — Claude
+
+**Revisão do coordenador (execução autônoma): T4 aceita; sessão em review.**
+
+- Reexecutei na raiz `pnpm -r typecheck` e `pnpm -r test` (com o build já feito): shared 25, bridge 26, extension 369, mcp 64 testes, todos passando; typecheck sem erros.
+- Li `selfchat.ts` e o diff de `content.ts`, `logic.ts`, `selectors.ts` e `shared/src/index.ts`: dois cliques de pessoa (botão "Nova conversa" do cabeçalho da lista e a linha com o rótulo "(você)"), recusa sem clicar com o botão desabilitado, conferência das não lidas antes e logo antes do clique, painel fechado pelo Voltar do próprio painel quando falha, seletores só em `selectors.ts`, nenhum interno do WhatsApp. É método só da bridge, não tool do MCP.
+- Desvio aceito: o `open_self_chat` é código novo fora das tarefas, pequeno e testado, só para o teste manual caber na regra de digitar apenas na conversa consigo mesmo.
+- Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows, o usuário e tokens; só datas e constantes numéricas do código.
+- Ocorrência do grupo de avisos aberto: pedi ao subcoordenador a linha do tempo de todas as chamadas à bridge e o uso do Playwright (só abriu, selecionou e fechou uma aba about:blank). Li o `content.ts` e a reinjeção do content script no reload da extensão: nada clica ao carregar. Não achei caminho do nosso código que abrisse a conversa; fica para o usuário confirmar. Nas próximas sessões desta execução, os testes reais registram o título da conversa aberta antes e depois de cada ação e não usam o Playwright no Chrome do usuário.
+- Fica para o usuário: o teste com a aba em segundo plano e o `draft_reply` pelo MCP digitando de verdade.

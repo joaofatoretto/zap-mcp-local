@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { probeDom } from '../src/probe';
 import {
   CHAT_LIST_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
-  KNOWN_UI_LABELS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
+  KNOWN_UI_LABELS, NEW_CHAT_SELECTORS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
   parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
   readComposerText, readMessageMeta, readPoll, readVideoDuration, selectorList,
 } from '../src/selectors';
@@ -575,7 +575,7 @@ describe('higiene dos seletores', () => {
     ...Object.values(SELECTORS),
     ...Object.values(PROBE_ROOT_SELECTORS),
     PERSONAL_ZONE_SELECTOR,
-    ...Object.values(SELECTOR_GROUPS).flatMap((group) =>
+    ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS].flatMap((group) =>
       Object.values(group as Record<string, SelectorEntry>).flatMap((e) => [...selectorList(e), ...(e.notInside ? [e.notInside] : [])]),
     ),
   ];

@@ -1,11 +1,12 @@
 import { answerListChats } from './chatlist';
 import { answerClearDraft, answerTypeDraft } from './draft';
 import {
-  CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, HELLO,
+  CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, HELLO,
   answerPing, answerProbe,
 } from './logic';
 import { answerReadMessages } from './messages';
 import { answerOpenChat } from './openchat';
+import { answerOpenSelfChat } from './selfchat';
 
 /** Respostas que rolam e esperam: assíncronas (return true mantém o canal aberto). Nunca loga conteúdo. */
 const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>; failure: string }> = {
@@ -14,6 +15,7 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
   [CONTENT_READ_MESSAGES]: { run: (p) => answerReadMessages(document, p), failure: 'Falha ao ler as mensagens.' },
   [CONTENT_TYPE_DRAFT]: { run: (p) => answerTypeDraft(document, p), failure: 'Falha ao digitar o rascunho (nada foi enviado).' },
   [CONTENT_CLEAR_DRAFT]: { run: (p) => answerClearDraft(document, p), failure: 'Falha ao apagar o rascunho.' },
+  [CONTENT_OPEN_SELF_CHAT]: { run: (p) => answerOpenSelfChat(document, p), failure: 'Falha ao abrir a conversa consigo mesmo.' },
 };
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {

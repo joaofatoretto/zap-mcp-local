@@ -2,7 +2,7 @@ import {
   ErrorCode, Method, RECONNECT_MAX_MS, RECONNECT_MIN_MS, WHATSAPP_URL_PATTERN, domProbeParamsSchema,
   contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, openChatParamsSchema, openChatResultSchema,
   pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema, typeDraftParamsSchema, typeDraftResultSchema,
-  clearDraftParamsSchema, clearDraftResultSchema,
+  clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema,
 } from '@zap/shared';
 import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
@@ -22,6 +22,8 @@ export const CONTENT_READ_MESSAGES = 'zap:readMessages';
 export const CONTENT_TYPE_DRAFT = 'zap:typeDraft';
 /** Mensagem interna service worker -> content script: apaga um rascunho nosso (só se a caixa tiver exatamente aquele texto). */
 export const CONTENT_CLEAR_DRAFT = 'zap:clearDraft';
+/** Mensagem interna service worker -> content script: abre a conversa consigo mesmo pelo painel "Nova conversa" (teste manual). */
+export const CONTENT_OPEN_SELF_CHAT = 'zap:openSelfChat';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -113,6 +115,11 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para clear_draft.');
     message = { type: CONTENT_CLEAR_DRAFT, params: params.data };
     resultSchema = clearDraftResultSchema;
+  } else if (req.method === Method.open_self_chat) {
+    const params = openSelfChatParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_self_chat (não recebe nenhum).');
+    message = { type: CONTENT_OPEN_SELF_CHAT, params: params.data };
+    resultSchema = openSelfChatResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }
