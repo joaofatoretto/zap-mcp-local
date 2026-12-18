@@ -3,6 +3,7 @@ status: todo
 priority: P1
 estimate: S
 depends_on: [session-2.1]
+order: 3
 ---
 # Sessão 2.2 — Proteções
 

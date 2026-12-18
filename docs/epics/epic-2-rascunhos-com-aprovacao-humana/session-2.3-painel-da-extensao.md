@@ -3,6 +3,7 @@ status: todo
 priority: P2
 estimate: M
 depends_on: [session-2.1]
+order: 4
 ---
 # Sessão 2.3 — Painel da extensão
 

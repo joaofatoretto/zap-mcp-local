@@ -15,6 +15,7 @@ O Claude lista as conversas não lidas e lê qualquer conversa pelo MCP, em ritm
 1. [Sessão 1.1 — Listar conversas e não lidas](./session-1.1-listar-conversas-e-nao-lidas.md)
 2. [Sessão 1.2 — Ler uma conversa](./session-1.2-ler-uma-conversa.md)
 3. [Sessão 1.3 — Triagem das não lidas](./session-1.3-triagem-das-nao-lidas.md)
+4. [Sessão 1.4 — Devolver a conversa como não lida](./session-1.4-devolver-a-conversa-como-nao-lida.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
