@@ -364,6 +364,39 @@ export const NEW_CHAT_SELECTORS = {
   back: entry('button[aria-label="Voltar"]', ['button[aria-label="Back"]']),
 } as const;
 
+/**
+ * Menu da conversa (sessão 1.4): o menu da linha da lista (aberto pela seta, context-btn, que aparece quando o ponteiro passa por
+ * cima da linha; o clique com o botão direito na linha é a alternativa) e o menu "Mais opções" do cabeçalho da conversa aberta. Os itens do menu são achados pelo texto fixo da interface (MENU_ITEM_LABELS).
+ */
+export const CHAT_MENU_SELECTORS = {
+  /** Relativo à linha da lista: o botão de menu (seta) que aparece quando o ponteiro passa por cima da linha. */
+  rowMenuButton: entry('[data-testid="context-btn"]', ['[role="gridcell"] button[aria-haspopup="menu"]']),
+  /** O menu aberto (montado fora da lista, num contêiner filho de #app). */
+  menu: entry('[role="menu"]'),
+  /** Relativo ao menu: os itens (um button por item, aria-label = texto visível). */
+  menuItem: entry('[role="menuitem"]', ['button']),
+  /** Botão "Mais opções" do cabeçalho da conversa aberta (o único botão do cabeçalho com aria-haspopup=menu). */
+  headerMenuButton: entry('#main header button[aria-haspopup="menu"]', ['#main [data-testid="conversation-header"] button[aria-haspopup="menu"]']),
+} as const;
+
+/** Rótulo (aria-label ou texto) do ÚNICO item de menu que o código clica: "Marcar como não lida". */
+export const MARK_UNREAD_LABELS: ReadonlySet<string> = new Set(['Marcar como não lida', 'Mark as unread']);
+/** Rótulo que aparece no lugar dele quando a conversa já está não lida (nunca é clicado). */
+export const MARK_READ_LABELS: ReadonlySet<string> = new Set(['Marcar como lida', 'Mark as read']);
+
+/** Textos fixos dos itens de menu da conversa (pt-BR e en). A sonda do menu (menu_probe) diz quais deles apareceram. */
+export const MENU_ITEM_LABELS: ReadonlySet<string> = new Set([
+  'Marcar como não lida', 'Marcar como lida', 'Mark as unread', 'Mark as read',
+  'Arquivar conversa', 'Desarquivar conversa', 'Archive chat', 'Unarchive chat',
+  'Silenciar notificações', 'Reativar notificações', 'Mute notifications', 'Unmute notifications',
+  'Fixar conversa', 'Desafixar conversa', 'Pin chat', 'Unpin chat',
+  'Adicionar aos Favoritos', 'Adicionar aos favoritos', 'Remover dos Favoritos', 'Remover dos favoritos', 'Add to favourites', 'Add to favorites', 'Remove from favourites', 'Remove from favorites',
+  'Adicionar à lista', 'Add to list', 'Mudar lista', 'Change list', 'Tema da conversa', 'Exportar conversa', 'Export chat', 'Pesquisar', 'Search', 'Bloquear', 'Block', 'Apagar conversa', 'Delete chat', 'Limpar conversa', 'Clear chat',
+  'Sair do grupo', 'Exit group', 'Fechar conversa', 'Close chat', 'Dados do contato', 'Contact info', 'Dados do grupo', 'Group info',
+  'Selecionar mensagens', 'Select messages', 'Mensagens temporárias', 'Disappearing messages', 'Denunciar', 'Report',
+  'Abrir conversa em outra janela', 'Abrir em nova janela', 'Pop out chat', 'Desbloquear', 'Unblock',
+]);
+
 /** Todos os grupos, para iterar (testes, doc). */
 export const SELECTOR_GROUPS = {
   chatList: CHAT_LIST_SELECTORS,

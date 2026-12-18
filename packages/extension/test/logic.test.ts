@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -204,6 +204,35 @@ describe('handleRequest: open_self_chat', () => {
     expect(await handleRequest(rq({ name: 'x' }), noTabs)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await handleRequest(rq(), tabs({ sendMessage: async () => ({ name: 'Fulana', opened: false }) })))
       .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+  });
+});
+
+describe('handleRequest: mark_unread', () => {
+  const rq = (params?: unknown) => ({ type: 'request' as const, id: 'm1', method: 'mark_unread', ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+
+  it('encaminha name e index ao content script e valida o resultado (campos extras saem)', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq({ name: 'Ana', index: 3 }), tabs({
+      sendMessage: async (_id, m) => ((sent = m), { name: 'Ana', index: 3, markedUnread: true, extra: 'x' }),
+    }));
+    expect(sent).toEqual({ type: CONTENT_MARK_UNREAD, params: { name: 'Ana', index: 3 } });
+    expect(res).toEqual({ type: 'response', id: 'm1', ok: true, result: { name: 'Ana', index: 3, markedUnread: true } });
+    const already = await handleRequest(rq({ name: 'Ana' }), tabs({ sendMessage: async () => ({ name: 'Ana', markedUnread: true, alreadyUnread: true, tabHidden: true }) }));
+    expect(already).toMatchObject({ ok: true, result: { alreadyUnread: true, tabHidden: true } });
+  });
+
+  it('params inválidos são BAD_REQUEST sem tocar nas abas; resultado fora do formato vira INVALID_RESPONSE; erros passam adiante', async () => {
+    for (const p of [undefined, {}, { name: '' }, { name: 'x'.repeat(201) }, { name: 'Ana', index: -1 }, { name: 'Ana', allowUnread: true }]) {
+      expect(await handleRequest(rq(p), noTabs), JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    }
+    for (const bad of [{ name: 'Ana', markedUnread: false }, { name: 'Ana' }, { name: 'Ana', markedUnread: true, alreadyUnread: false }]) {
+      expect(await handleRequest(rq({ name: 'Ana' }), tabs({ sendMessage: async () => bad }))).toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    }
+    for (const code of ['MENU_ITEM_NOT_FOUND', 'MARK_UNREAD_FAILED', 'CHAT_NOT_FOUND', 'BUSY']) {
+      expect(await handleRequest(rq({ name: 'Ana' }), tabs({ sendMessage: async () => ({ ok: false, error: { code, message: 'x' } }) })))
+        .toMatchObject({ ok: false, error: { code } });
+    }
   });
 });
 

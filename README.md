@@ -105,7 +105,7 @@ sequenceDiagram
 No `window.Store`, webpack, wa-js or unofficial API. The extension only reads the DOM and simulates human actions, **at a human pace**.
 
 ### ✋ You approve everything
-Replies become a **draft** in the message box. You are the one who presses Enter. Opening an **unread** chat also needs your permission, because opening it marks it as read.
+Replies become a **draft** in the message box. You are the one who presses Enter. Opening an **unread** chat also needs your permission, because opening it marks it as read; afterwards Zap marks it as unread again through the chat's menu, so you don't lose track of it (unless you ask to leave it read).
 
 </td>
 <td width="50%" valign="top">
@@ -187,8 +187,9 @@ Open Claude Code in the project folder and ask: *"run the zap ping"*.
 | `dom_probe` | Returns the page **structure** with every piece of text masked, to keep the selectors up to date |
 | `list_chats` | Lists chats as the sidebar shows them (name, list position `index`, time, preview, unread count), scrolling at a human pace; never opens a chat. Names and previews come back delimited and marked as untrusted. Parameters: `unread_only`, `limit` |
 | `triage_unread` | Unread triage from the sidebar only (never opens a chat): the oldest unread chats first, split into those you owe a reply (`toReply`) and those waiting on the other person (`waiting`), within a token budget. Names and previews come back delimited and marked as untrusted. Parameters: `max_chats`, `preview_chars`, `max_chars` |
-| `open_chat` | Opens a chat by name (and `index` for chats with the same name) the way a person would: finds the row, pauses, clicks it. Refuses chats with unread messages (`CHAT_UNREAD`) unless `allow_unread`, which Claude only passes when you explicitly allow opening that chat. Parameters: `chat`, `index`, `allow_unread` |
-| `read_messages` | Reads the open chat (or opens `chat` first): author, time, date, text, whether it is yours, quoted replies, media as a marker (type, duration, file name, poll). Scrolls up the history at a human pace for older messages (`before`); never scrolls down to new messages without `allow_unread`. Message content comes back delimited and marked as untrusted. Parameters: `chat`, `index`, `limit`, `before`, `allow_unread` |
+| `open_chat` | Opens a chat by name (and `index` for chats with the same name) the way a person would: finds the row, pauses, clicks it. Refuses chats with unread messages (`CHAT_UNREAD`) unless `allow_unread`, which Claude only passes when you explicitly allow opening that chat; such a chat is then marked as unread again (`mark_unread`) unless you asked to leave it read (`keep_read`). Parameters: `chat`, `index`, `allow_unread`, `keep_read` |
+| `read_messages` | Reads the open chat (or opens `chat` first): author, time, date, text, whether it is yours, quoted replies, media as a marker (type, duration, file name, poll). Scrolls up the history at a human pace for older messages (`before`); never scrolls down to new messages without `allow_unread`. If the read left an unread chat as read, it marks it as unread again at the end unless `keep_read`. Message content comes back delimited and marked as untrusted. Parameters: `chat`, `index`, `limit`, `before`, `allow_unread`, `keep_read` |
+| `mark_unread` | Marks a chat as unread through its menu in the chat list, the way a person would (hovers the row, opens its menu, clicks "Mark as unread"); never opens the chat and never clicks any other menu item. If re-marking fails after a read, the answer says so at the top. Parameters: `chat`, `index` |
 | `draft_reply` | Opens the chat (like `open_chat`) and types a draft into the message box at a human pace, **without sending it**: you review it and press Enter. Line breaks become line breaks in the box (like Shift+Enter). Never touches a box that already has your text (`DRAFT_EXISTS`) and refuses chats with unread messages unless `allow_unread`. Long texts are typed in bigger chunks to fit in ~20 s. Parameters: `chat`, `index`, `text`, `allow_unread` |
 
 <a id="privacy"></a>

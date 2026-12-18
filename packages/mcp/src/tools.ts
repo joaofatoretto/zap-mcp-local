@@ -1,7 +1,7 @@
 import { ErrorCode, LIST_CHATS_MAX_LIMIT, draftTextSchema } from '@zap/shared';
 import type {
-  DomProbeParams, DraftReplyToolInput, ListChatsResult, ListChatsToolInput, OpenChatResult, OpenChatToolInput, ReadMessagesResult, ReadMessagesToolInput,
-  TriageUnreadToolInput, TypeDraftResult,
+  DomProbeParams, DraftReplyToolInput, ListChatsResult, ListChatsToolInput, MarkUnreadResult, MarkUnreadToolInput, OpenChatResult, OpenChatToolInput,
+  ReadMessagesResult, ReadMessagesToolInput, TriageUnreadToolInput, TypeDraftResult,
 } from '@zap/shared';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BridgeError } from './client';
@@ -40,6 +40,12 @@ const HINTS: Record<string, string> = {
     'e só tente de novo depois que ele apagar o que sobrou.',
   [ErrorCode.DRAFT_NOT_STARTED]:
     'Nada foi digitado: o WhatsApp Web estava lento demais (aba em segundo plano?). Pode tentar de novo; se repetir, peça ao usuário para deixar a aba visível.',
+  [ErrorCode.MENU_ITEM_NOT_FOUND]:
+    'O menu da conversa abriu, mas sem o item "Marcar como não lida" (interface em outro idioma ou layout novo?); nenhum item foi clicado. ' +
+    'Avise o usuário para marcar a conversa como não lida à mão, se ele quiser.',
+  [ErrorCode.MARK_UNREAD_FAILED]:
+    'O WhatsApp Web não mostrou o menu ou o emblema de não lida a tempo (ou a tela mudou no meio). Confira a linha da conversa com list_chats e, ' +
+    'se ela não estiver não lida, tente mark_unread de novo; se continuar falhando, avise o usuário.',
   [ErrorCode.UNAUTHORIZED]: 'O token do arquivo ~/.config/zap/token não bate com o da bridge; reinicie a bridge (pnpm bridge).',
 };
 
@@ -179,6 +185,64 @@ function openParams(chat: string, index: number | undefined, allowUnread: boolea
   };
 }
 
+// Devolver como não lida (sessão 1.4) ------------------------------------------------------
+
+/** Nota quando a remarcação deu certo. */
+export const REMARK_OK_NOTE =
+  'Nota: a conversa estava não lida e foi marcada como não lida de novo (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.';
+/** Nota quando o usuário pediu para deixar como lida (keep_read). */
+export const KEEP_READ_NOTE = 'Nota: a conversa estava não lida e ficou como lida, a pedido do usuário (keep_read).';
+
+/** Aviso em destaque, no topo da resposta, quando a remarcação falhou. */
+export function remarkFailedWarning(code: string, message: string): string {
+  return (
+    'ATENÇÃO: esta conversa estava NÃO LIDA e agora está como LIDA: a tentativa de marcá-la como não lida de novo falhou (' + code + ': ' + message + '). ' +
+    'Avise o usuário agora, com destaque, para ele não perder essa conversa de vista: ele pode marcá-la como não lida à mão, ou você pode tentar de novo com a tool mark_unread.'
+  );
+}
+
+type Remark = { ok: true; result: MarkUnreadResult } | { ok: false; code: string; message: string };
+
+/** Chama o mark_unread (com o seu próprio timeout de 30 s). Nunca lança: qualquer falha vira { ok: false }. */
+async function remarkUnread(client: BridgeClient, name: string, index: number | undefined): Promise<Remark> {
+  try {
+    const r = await client.rpc('mark_unread', { name, ...(index === undefined ? {} : { index }) });
+    return r.ok ? { ok: true, result: r.result as MarkUnreadResult } : { ok: false, code: r.error.code, message: r.error.message };
+  } catch (err) {
+    if (err instanceof BridgeError) return { ok: false, code: err.code, message: err.message };
+    return { ok: false, code: ErrorCode.INTERNAL, message: 'Erro inesperado: ' + (err as Error).message };
+  }
+}
+
+/**
+ * Conversas que este processo do MCP marcou como não lidas de novo: título do cabeçalho (o que o open_chat ou o read_messages
+ * devolveu) -> index usado no mark_unread (se houve). Ler de novo a conversa aberta pode tirar a marca no WhatsApp, então todo
+ * read_messages numa conversa daqui remarca (um alreadyUnread não clica em nada). keep_read tira a conversa daqui.
+ */
+export const remarkedChats = new Map<string, number | undefined>();
+
+const NO_REMARK = { field: {}, top: [] as string[], notes: [] as string[] };
+
+/**
+ * Depois de abrir/ler uma conversa que estava não lida: marca como não lida de novo (target: nome e index do mark_unread), a não
+ * ser com keep_read. titles são os títulos do cabeçalho dessa conversa (chaves de remarkedChats). Devolve o campo do resultado
+ * (remarkedUnread), o aviso do topo (só na falha) e a nota que vai fora do delimitador.
+ */
+async function giveBackUnread(
+  client: BridgeClient, target: { name: string; index: number | undefined }, keepRead: boolean | undefined, titles: string[],
+): Promise<{ field: { remarkedUnread?: boolean }; top: string[]; notes: string[] }> {
+  if (keepRead === true) {
+    for (const t of titles) remarkedChats.delete(t);
+    return { field: {}, top: [], notes: [KEEP_READ_NOTE] };
+  }
+  const r = await remarkUnread(client, target.name, target.index);
+  if (r.ok) {
+    for (const t of titles) remarkedChats.set(t, target.index);
+    return { field: { remarkedUnread: true }, top: [], notes: [REMARK_OK_NOTE] };
+  }
+  return { field: { remarkedUnread: false }, top: [remarkFailedWarning(r.code, r.message)], notes: [] };
+}
+
 const READ_NOTES = {
   time: 'Nota: parou no tempo máximo antes de juntar todas as mensagens pedidas; para continuar, chame de novo com before = id da mais antiga devolvida.',
   top: 'Nota: chegou ao começo do histórico carregado no WhatsApp Web; mensagens mais antigas, se houver, só no celular.',
@@ -190,20 +254,32 @@ const READ_NOTES = {
     'Rolar até o fim poderia marcar mensagens não lidas como lidas; só repita com allow_unread: true se o usuário autorizou explicitamente ler esta conversa.',
 } as const;
 
-/** Abre uma conversa pelo nome (e index, para homônimas), clicando como uma pessoa. */
+/**
+ * Abre uma conversa pelo nome (e index, para homônimas), clicando como uma pessoa. Se ela estava não lida (wasUnread), marca como
+ * não lida de novo logo depois (mark_unread), a não ser com keep_read.
+ */
 export async function openChatHandler(client: BridgeClient, args: OpenChatToolInput): Promise<CallToolResult> {
   try {
     const r = await client.rpc('open_chat', openParams(args.chat, args.index, args.allow_unread));
     if (!r.ok) return errorText(r.error);
     const result = r.result as OpenChatResult;
-    // O nome vem da tela (o de grupos é escolhido por terceiros): vai delimitado como o resto.
-    return untrusted(result, result.tabHidden ? [READ_NOTES.openHidden] : []);
+    if (args.keep_read === true) remarkedChats.delete(result.name);
+    // O mark_unread procura a linha pelo nome pedido (o da lista) e pelo index pedido, não pelo título do cabeçalho.
+    const back = result.wasUnread
+      ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, [result.name])
+      : NO_REMARK;
+    // O nome vem da tela (o de grupos é escolhido por terceiros): vai delimitado como o resto. O aviso de falha vai no topo.
+    return untrusted({ ...result, ...back.field }, [...back.top, ...back.notes, ...(result.tabHidden ? [READ_NOTES.openHidden] : [])]);
   } catch (err) {
     return failure(err);
   }
 }
 
-/** Lê as mensagens da conversa aberta (abrindo antes a conversa `chat`, se vier: cada RPC tem o seu timeout de 30 s). */
+/**
+ * Lê as mensagens da conversa aberta (abrindo antes a conversa `chat`, se vier: cada RPC tem o seu timeout de 30 s). Se a leitura
+ * deixou como lida uma conversa que estava não lida (o open_chat devolveu wasUnread, ou com allow_unread havia unreadBelow), ou se a
+ * conversa é uma que este processo já remarcou (remarkedChats), marca como não lida de novo depois (mark_unread), a não ser com keep_read.
+ */
 export async function readMessagesHandler(client: BridgeClient, args: ReadMessagesToolInput = {}): Promise<CallToolResult> {
   try {
     let opened: OpenChatResult | undefined;
@@ -217,17 +293,61 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
       ...(args.before === undefined ? {} : { before: args.before }),
       ...(args.allow_unread === undefined ? {} : { allowUnread: args.allow_unread }),
     });
-    if (!r.ok) return errorText(r.error);
+    if (!r.ok) {
+      // A leitura falhou, mas a conversa já foi aberta (e lida): devolve o sinal de não lida mesmo assim.
+      if (!opened?.wasUnread) return errorText(r.error);
+      const back = await giveBackUnread(client, { name: args.chat ?? opened.name, index: args.index }, args.keep_read, [opened.name]);
+      return text([...back.top, textOf(errorText(r.error)), ...back.notes].join('\n'), true);
+    }
     const result = r.result as ReadMessagesResult;
+    const titles = [...new Set([result.chat, ...(opened ? [opened.name] : [])])];
+    if (args.keep_read === true) for (const t of titles) remarkedChats.delete(t);
+    // Remarca se a leitura deixou como lida uma conversa não lida, ou se a conversa é uma que já remarcamos (ler a conversa
+    // aberta pode ter tirado a marca).
+    const known = titles.find((t) => remarkedChats.has(t));
+    const wasUnread = opened?.wasUnread === true || (args.allow_unread === true && (result.unreadBelow ?? 0) > 0) || known !== undefined;
+    // Com chat, o nome e o index pedidos (os da lista); sem chat, o título do cabeçalho e o index da última remarcação, se houver.
+    const target = args.chat !== undefined
+      ? { name: args.chat, index: args.index }
+      : { name: result.chat, index: known !== undefined ? remarkedChats.get(known) : undefined };
+    const back = wasUnread ? await giveBackUnread(client, target, args.keep_read, titles) : NO_REMARK;
     const note = result.tabHidden ? READ_NOTES.hidden : result.stop === 'limit' ? undefined : READ_NOTES[result.stop];
     const notes = [
+      ...back.top,
+      ...back.notes,
       ...(result.notAtBottom
         ? [READ_NOTES.notAtBottom + (result.unreadBelow ? ' (O botão de rolar até o fim mostrava ' + result.unreadBelow + ' não lida(s).)' : '')]
         : []),
       ...(note ? [note] : []),
     ];
-    const body = opened ? { ...result, opened: opened.opened, ...(opened.wasUnread ? { wasUnread: true } : {}) } : result;
+    const body = {
+      ...result,
+      ...(opened ? { opened: opened.opened, ...(opened.wasUnread ? { wasUnread: true } : {}) } : {}),
+      ...back.field,
+    };
     return untrusted(body, notes);
+  } catch (err) {
+    return failure(err);
+  }
+}
+
+/**
+ * Marca a conversa como não lida pelo menu da linha, como uma pessoa (sem abrir a conversa). Serve para devolver ao usuário o
+ * sinal de não lida de uma conversa que o Claude leu.
+ */
+export async function markUnreadHandler(client: BridgeClient, args: MarkUnreadToolInput): Promise<CallToolResult> {
+  try {
+    const r = await client.rpc('mark_unread', { name: args.chat, ...(args.index === undefined ? {} : { index: args.index }) });
+    if (!r.ok) return errorText(r.error);
+    const result = r.result as MarkUnreadResult;
+    const notes = [
+      result.alreadyUnread
+        ? 'Nota: a conversa já estava não lida; nenhum item do menu foi clicado.'
+        : 'Nota: a conversa foi marcada como não lida pelo menu dela, como uma pessoa faria; ela não foi aberta e nada foi enviado.',
+      ...(result.tabHidden ? ['Nota: a aba do WhatsApp Web está em segundo plano: só as conversas já montadas no topo da lista foram procuradas.'] : []),
+    ];
+    // O nome vem da tela (o de grupos é escolhido por terceiros): delimitado; as notas, nossas, ficam fora.
+    return untrusted(result, notes);
   } catch (err) {
     return failure(err);
   }

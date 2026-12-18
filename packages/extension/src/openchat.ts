@@ -75,28 +75,32 @@ export function pickChat<E>(
   return candidates.length === 1 ? { row: candidates[0]! } : { ambiguous: candidates.map((c) => c.index) };
 }
 
+/** O que a busca de uma linha precisa da página (o open_chat e o mark_unread usam a mesma). */
+export type FindChatRowPage<E> = Pick<OpenChatPage<E>, 'list' | 'rows' | 'isHidden'>;
+
+export interface FindChatRowOptions {
+  name: string;
+  index?: number | undefined;
+  /** Tempo máximo rolando a lista (sem começar passo que passe dele). */
+  budgetMs: number;
+}
+
+/** Linha achada, e como devolver a rolagem da lista para onde estava (a busca pode ter rolado). */
+export interface FoundChatRow<E> {
+  row: ChatRowHandle<E>;
+  restore: () => Promise<void>;
+}
+
 /**
- * Abre a conversa `name`. Procura primeiro nas linhas montadas; se não achar, percorre a lista a partir do topo (como o
- * list_chats), até achar ou o tempo acabar. Antes de clicar, relê a linha: com não lidas e sem allowUnread, devolve
- * CHAT_UNREAD e não clica. Aba escondida: só as linhas montadas, sem rolar.
+ * Acha a linha da conversa `name` (usada pelo open_chat e pelo mark_unread). Procura primeiro nas linhas montadas; se não achar
+ * e a aba estiver visível, percorre a lista a partir do topo (como o list_chats), até achar ou o tempo acabar. Aba escondida: só
+ * as linhas montadas, sem rolar. Nome exato e, na falta, sem maiúsculas/acentos; homônimas sem index dão CHAT_AMBIGUOUS; com
+ * index, nunca escolhe outra posição antes de a lista passar dela. Em toda falha a rolagem já voltou para onde estava.
  */
-export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenChatOptions): Promise<OpenChatResult | Failure> {
-  // Pior caso (aba visível): busca até OPEN_CHAT_BUDGET_MS (15 s, sem começar passo que passe disso), volta da rolagem 0,6 s,
-  // ajuste 0,6 s + olhar 0,52 s + clique 0,14 s, e a espera limitada ao que sobra do prazo de 25 s: termina em até ~25 s,
-  // abaixo dos 30 s da bridge. Aba escondida: o Chrome estica os timers (1 s cada, ou mais), então não há pausas de olhar.
-  const t0 = pace.now();
-  const deadline = t0 + (opts.deadlineMs ?? OPEN_CHAT_DEADLINE_MS);
+export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts: FindChatRowOptions): Promise<FoundChatRow<E> | Failure> {
   const target = cleanText(opts.name);
   const folded = foldName(target);
   const hidden = page.isHidden();
-  const titleMatches = (title: string): boolean => cleanText(title) === target || foldName(title) === folded;
-
-  // Atalho "já aberta" só com o nome exato e sem index: com homônimas, o cabeçalho não diz qual delas está aberta.
-  const current = page.headerTitle();
-  if (current !== null && cleanText(current) === target && opts.index === undefined) {
-    return { name: cleanText(current), opened: false, ...(hidden ? { tabHidden: true as const } : {}) };
-  }
-
   // Candidatas vistas até agora (por posição + nome), separando nome exato de nome "dobrado" (sem acento/maiúscula).
   const exact = new Map<string, ChatRowHandle<E>>();
   const loose = new Map<string, ChatRowHandle<E>>();
@@ -136,7 +140,7 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
     seen.clear();
     maxIndex = -1;
     const scan = await scanChatList(page.list, pace, {
-      budgetMs: opts.budgetMs ?? OPEN_CHAT_BUDGET_MS, reserveMs: SCAN_STEP_WORST_MS, take, seen: () => seen.size, done,
+      budgetMs: opts.budgetMs, reserveMs: SCAN_STEP_WORST_MS, take, seen: () => seen.size, done,
       isHidden: () => page.isHidden(),
     });
     restore = scan.restore;
@@ -163,7 +167,35 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
     return fail(ErrorCode.CHAT_AMBIGUOUS, picked.ambiguous.length + ' conversas com esse nome (index ' + where + '); passe o index da certa.');
   }
 
-  let row = picked.row;
+  return { row: picked.row, restore };
+}
+
+/**
+ * Abre a conversa `name`. Procura primeiro nas linhas montadas; se não achar, percorre a lista a partir do topo (como o
+ * list_chats), até achar ou o tempo acabar. Antes de clicar, relê a linha: com não lidas e sem allowUnread, devolve
+ * CHAT_UNREAD e não clica. Aba escondida: só as linhas montadas, sem rolar.
+ */
+export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenChatOptions): Promise<OpenChatResult | Failure> {
+  // Pior caso (aba visível): busca até OPEN_CHAT_BUDGET_MS (15 s, sem começar passo que passe disso), volta da rolagem 0,6 s,
+  // ajuste 0,6 s + olhar 0,52 s + clique 0,14 s, e a espera limitada ao que sobra do prazo de 25 s: termina em até ~25 s,
+  // abaixo dos 30 s da bridge. Aba escondida: o Chrome estica os timers (1 s cada, ou mais), então não há pausas de olhar.
+  const t0 = pace.now();
+  const deadline = t0 + (opts.deadlineMs ?? OPEN_CHAT_DEADLINE_MS);
+  const target = cleanText(opts.name);
+  const folded = foldName(target);
+  const hidden = page.isHidden();
+  const titleMatches = (title: string): boolean => cleanText(title) === target || foldName(title) === folded;
+
+  // Atalho "já aberta" só com o nome exato e sem index: com homônimas, o cabeçalho não diz qual delas está aberta.
+  const current = page.headerTitle();
+  if (current !== null && cleanText(current) === target && opts.index === undefined) {
+    return { name: cleanText(current), opened: false, ...(hidden ? { tabHidden: true as const } : {}) };
+  }
+
+  const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? OPEN_CHAT_BUDGET_MS });
+  if ('ok' in found) return found;
+  const restore = found.restore;
+  let row = found.row;
   // Primeira conferência (a da leitura da lista): não lida sem autorização nunca chega a ser clicada.
   if (isUnread(row.item) && !opts.allowUnread) {
     await restore();

@@ -178,6 +178,21 @@ Usado só pelo `open_self_chat` (teste manual). Sonda do app de 2026-12-18 com o
 
 Também no painel (sem seletor, nunca tocados): a pesquisa de contatos (`chat-list-search-container` com outro `input`), `button[aria-label="Número de telefone"]`, `new-chat-drawer-new-group-cell` ("Novo grupo") e `new-chat-drawer-new-contact-cell` ("Novo contato"). Depois do clique na linha, o cabeçalho da conversa traz o nome da linha.
 
+## Menu da conversa (sessão 1.4, `CHAT_MENU_SELECTORS`)
+
+Sondas de 2026-12-18 com o `menu_probe` (método só da bridge; abre o menu, devolve a estrutura mascarada do que apareceu e fecha com Escape, **nunca** clica num item), numa conversa já lida e no cabeçalho da conversa aberta. Saídas só no scratchpad.
+
+- **Linha da lista:** ao passar o ponteiro por cima da linha (pointerover/mouseover/pointermove/mousemove no `cell-frame-container`), aparece dentro da última coluna (`[role=gridcell]` da prévia, terceiro `span`) um `button[data-testid=context-btn]` com um `svg` (a seta). Sem o ponteiro por cima, os `span` ficam vazios e o botão não existe. O clique de pessoa nesse botão abre o menu. O clique com o botão direito na linha (`contextmenu`) é a alternativa.
+- **O menu** é montado fora da lista, num contêiner filho de `#app` (`#app > div > … > div[role=menu]`), com um `button[role=menuitem][type=button]` por item. Cada item tem `aria-label` igual ao texto visível (rótulo fixo da interface, saiu em claro porque o menu fica fora das zonas pessoais). Itens vistos numa conversa 1 a 1 lida: "Arquivar conversa", "Silenciar notificações", "Fixar conversa", **"Marcar como não lida"**, "Adicionar aos favoritos", "Mudar lista", (separador), "Bloquear", "Limpar conversa", "Apagar conversa". O primeiro item recebe o foco (`tabindex=0`).
+- **Cabeçalho da conversa aberta:** o botão "Mais opções" é o único `button[aria-haspopup=menu]` do `header` (o outro botão, "Pesquisar", não tem `aria-haspopup`); `aria-expanded` vira `true` com o menu aberto. O menu é o mesmo `div[role=menu]` com `button[role=menuitem]`, mas **não tem "Marcar como não lida"** (num grupo: "Dados do grupo", "Pesquisar", "Selecionar mensagens", "Reativar notificações", "Tema da conversa", "Adicionar aos favoritos", "Adicionar à lista", "Exportar conversa", "Fechar conversa", "Limpar conversa", "Sair do grupo"). Por isso marcar como não lida é sempre pelo menu da linha.
+- **Fechar sem escolher nada:** a tecla Escape (keydown/keyup sintéticos no item com foco) fecha os dois menus; o menu some depois de uma animação (some em até ~1 s). O título do cabeçalho e as não lidas da lista não mudaram em nenhuma das sondas.
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `rowMenuButton` | `[data-testid="context-btn"]` (na linha) | Seta do menu da linha, que só existe com o ponteiro por cima | sonda com o ponteiro por cima de uma linha lida | alta |
+| `headerMenuButton` | `#main header button[aria-haspopup="menu"]` | "Mais opções" do cabeçalho (só para a sonda; não tem o item) | sonda do `main` e do menu do cabeçalho | alta |
+| (item) | `[role="menu"] [role="menuitem"]` com `aria-label` **exatamente** "Marcar como não lida" (ou "Mark as unread") | O único item que o código clica | sonda do menu da linha: 9 itens, 1 com esse rótulo | alta (depende do idioma da interface) |
+
 ## Zonas pessoais da sonda
 
 Sessão 0.3: a sonda de grupo mostrou em claro o `aria-label` "Abrir os dados da conversa com <nome>" da foto do autor (`group-chat-profile-picture`), que fica **fora** do `role=row`. As cópias locais da sonda foram limpas, e a área inteira das mensagens (`conversation-panel-messages`), essa foto e a lista inteira (`chat-list`) viraram zonas pessoais, com teste. Ao mesmo tempo, `KNOWN_UI_LABELS` (em `selectors.ts`) deixa sair em claro, mesmo em zona pessoal, um rótulo (`aria-label`, `title`, `alt`) que seja **exatamente** um texto fixo da interface ("Conversa fixada", "Entregue", "Lida", "Mensagem de voz"...). Texto de nó nunca passa por essa lista.

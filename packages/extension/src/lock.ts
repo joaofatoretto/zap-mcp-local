@@ -1,5 +1,5 @@
-// Uma operação por aba de cada vez: list_chats, open_chat, read_messages e os rascunhos (type_draft, clear_draft) rolam, clicam
-// e digitam na mesma página.
+// Uma operação por aba de cada vez: list_chats, open_chat, read_messages, os rascunhos (type_draft, clear_draft) e o mark_unread
+// rolam, clicam e digitam na mesma página.
 import { ErrorCode } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
 
@@ -12,7 +12,7 @@ export async function exclusive<T>(fn: () => Promise<T>): Promise<T | BusyError>
   if (busy) {
     return {
       ok: false,
-      error: { code: ErrorCode.BUSY, message: 'Outra operação (list_chats, open_chat, read_messages ou um rascunho) ainda está rodando nesta aba; tente de novo em alguns segundos.' },
+      error: { code: ErrorCode.BUSY, message: 'Outra operação (list_chats, open_chat, read_messages, um rascunho ou mark_unread) ainda está rodando nesta aba; tente de novo em alguns segundos.' },
     };
   }
   busy = true;

@@ -37,7 +37,7 @@ export const ErrorCode = {
   ROOT_NOT_FOUND: 'ROOT_NOT_FOUND',
   /** A lista de conversas não está na página (WhatsApp Web carregando, ou outra tela aberta). */
   CHAT_LIST_NOT_FOUND: 'CHAT_LIST_NOT_FOUND',
-  /** Outra operação (list_chats, open_chat, read_messages, type_draft ou clear_draft) já está rodando na mesma aba. */
+  /** Outra operação (list_chats, open_chat, read_messages, type_draft, clear_draft ou mark_unread) já está rodando na mesma aba. */
   BUSY: 'BUSY',
   /** A conversa tem não lidas (contagem ou marcada como não lida) e allowUnread não foi passado: abrir/rolar marcaria como lidas. */
   CHAT_UNREAD: 'CHAT_UNREAD',
@@ -65,12 +65,20 @@ export const ErrorCode = {
   DRAFT_MISMATCH: 'DRAFT_MISMATCH',
   /** open_self_chat: o botão "Nova conversa" ou a linha da própria pessoa ("(você)") no painel não apareceram; nada foi aberto. */
   SELF_CHAT_NOT_FOUND: 'SELF_CHAT_NOT_FOUND',
+  /** mark_unread: o menu da conversa abriu, mas não tem "Marcar como não lida" (ou tem mais de um); nada foi clicado nele. */
+  MENU_ITEM_NOT_FOUND: 'MENU_ITEM_NOT_FOUND',
+  /**
+   * mark_unread: não deu para marcar como não lida. O menu não abriu (nada foi clicado nele), a linha ou o menu mudou antes do
+   * clique, o tempo acabou antes do clique, ou o item foi clicado e o emblema de não lida não apareceu na linha.
+   */
+  MARK_UNREAD_FAILED: 'MARK_UNREAD_FAILED',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 export const Method = {
   ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', open_chat: 'open_chat', read_messages: 'read_messages',
   type_draft: 'type_draft', clear_draft: 'clear_draft', open_self_chat: 'open_self_chat', reload_extension: 'reload_extension',
+  menu_probe: 'menu_probe', mark_unread: 'mark_unread',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -434,6 +442,10 @@ export const openChatToolInputSchema = z.object({
     'Abre mesmo se a conversa tiver não lidas (abrir marca as mensagens como lidas). Só passe true quando o usuário autorizou ' +
     'explicitamente abrir ESTA conversa não lida; nunca por conta própria. Padrão: false (a tool devolve CHAT_UNREAD).',
   ),
+  keep_read: z.boolean().optional().describe(
+    'Só passe true quando o usuário pediu para deixar a conversa como lida. Padrão: false: se a conversa estava não lida, ' +
+    'ela é marcada como não lida de novo logo depois (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.',
+  ),
 });
 export type OpenChatToolInput = z.infer<typeof openChatToolInputSchema>;
 
@@ -449,6 +461,10 @@ export const readMessagesToolInputSchema = z.object({
   allow_unread: z.boolean().optional().describe(
     'Permite abrir/rolar até mensagens não lidas (isso as marca como lidas). Só passe true quando o usuário autorizou ' +
     'explicitamente ler ESTA conversa não lida; nunca por conta própria. Padrão: false (a tool devolve CHAT_UNREAD).',
+  ),
+  keep_read: z.boolean().optional().describe(
+    'Só passe true quando o usuário pediu para deixar a conversa como lida. Padrão: false: se a conversa estava não lida, ' +
+    'ela é marcada como não lida de novo logo depois (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.',
   ),
 });
 export type ReadMessagesToolInput = z.infer<typeof readMessagesToolInputSchema>;
@@ -545,6 +561,75 @@ export const draftReplyToolInputSchema = z.object({
   ),
 });
 export type DraftReplyToolInput = z.infer<typeof draftReplyToolInputSchema>;
+
+/**
+ * menu_probe (sessão 1.4; não é tool do MCP): abre o menu de uma linha lida da lista (pela seta, context-btn, que aparece com o
+ * ponteiro por cima da linha; o botão direito é a alternativa) ou o menu "Mais opções" do cabeçalho, devolve a estrutura mascarada do que apareceu e fecha com Escape. Nunca clica num item.
+ */
+export const menuProbeParamsSchema = z.object({
+  target: z.enum(['row', 'header']),
+  name: z.string().min(1).max(CHAT_NAME_MAX).optional(),
+  index: z.number().int().nonnegative().optional(),
+  /** Só passa o ponteiro por cima da linha e devolve a estrutura dela (sem abrir menu). */
+  hoverOnly: z.boolean().default(false),
+  /** Como abrir o menu da linha: pela seta que aparece ao passar o ponteiro (padrão) ou pelo botão direito. */
+  via: z.enum(['button', 'contextmenu']).optional(),
+}).strict();
+export const menuProbeResultSchema = z.object({
+  target: z.enum(['row', 'header']),
+  hoverRow: domNodeSchema.optional(),
+  hoverPopupButtons: z.array(z.string()).optional(),
+  added: z.array(z.object({ chain: z.array(z.string()), tree: domNodeSchema })),
+  known: z.array(z.object({ label: z.string(), chain: z.array(z.string()), item: z.string().optional() })),
+  anchorExpanded: z.string().nullable().optional(),
+  anchorExpandedAfter: z.string().nullable().optional(),
+  escapeOn: z.string().optional(),
+  via: z.enum(['button', 'contextmenu']).optional(),
+  addedRoots: z.number().int().optional(),
+  closed: z.boolean(),
+  headerSame: z.boolean(),
+});
+export type MenuProbeResult = z.infer<typeof menuProbeResultSchema>;
+
+// Método mark_unread (sessão 1.4) -------------------------------------------------------
+/** Tempo máximo procurando a conversa na lista (rolando), como no open_chat. */
+export const MARK_UNREAD_BUDGET_MS = 15_000;
+/** Prazo do mark_unread inteiro (busca, menu, clique e conferência), abaixo do timeout de 30 s da bridge. */
+export const MARK_UNREAD_DEADLINE_MS = 25_000;
+
+/**
+ * mark_unread: marca uma conversa da lista como não lida pelo menu da linha (passa o ponteiro, clica na seta do menu e em
+ * "Marcar como não lida"), como uma pessoa. Nunca abre a conversa nem clica em outro item do menu.
+ */
+export const markUnreadParamsSchema = z.object({
+  /** Nome da conversa como a lista mostra (comparação exata e, na falta, sem maiúsculas/acentos). */
+  name: z.string().min(1).max(CHAT_NAME_MAX),
+  /** Posição na lista (index do list_chats): desempata homônimas. */
+  index: z.number().int().nonnegative().optional(),
+}).strict();
+export type MarkUnreadParams = z.infer<typeof markUnreadParamsSchema>;
+
+export const markUnreadResultSchema = z.object({
+  /** Nome da linha marcada, como a lista mostra. */
+  name: z.string(),
+  /** Posição da linha na lista, quando dá para ler. */
+  index: z.number().int().nonnegative().optional(),
+  /** A conversa está não lida agora (o emblema apareceu, ou ela já estava assim). */
+  markedUnread: z.literal(true),
+  /** A conversa já estava não lida: nenhum item do menu foi clicado. */
+  alreadyUnread: z.literal(true).optional(),
+  /** A aba estava em segundo plano: só as conversas já montadas na lista foram procuradas. */
+  tabHidden: z.literal(true).optional(),
+});
+export type MarkUnreadResult = z.infer<typeof markUnreadResultSchema>;
+
+/** Entrada da tool mark_unread no MCP. */
+export const markUnreadToolInputSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX).describe('Nome da conversa, como o list_chats mostra.'),
+  index: z.number().int().nonnegative().optional()
+    .describe('Posição da conversa na lista (o index do list_chats). Use quando há conversas com o mesmo nome.'),
+});
+export type MarkUnreadToolInput = z.infer<typeof markUnreadToolInputSchema>;
 
 /** Erro devolvido pelo content script (ex.: raiz da sonda não encontrada). */
 export const contentErrorSchema = z.object({ ok: z.literal(false), error: errorSchema });

@@ -1,7 +1,8 @@
 import { answerListChats } from './chatlist';
+import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerClearDraft, answerTypeDraft } from './draft';
 import {
-  CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, HELLO,
+  CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, HELLO,
   answerPing, answerProbe,
 } from './logic';
 import { answerReadMessages } from './messages';
@@ -16,6 +17,8 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
   [CONTENT_TYPE_DRAFT]: { run: (p) => answerTypeDraft(document, p), failure: 'Falha ao digitar o rascunho (nada foi enviado).' },
   [CONTENT_CLEAR_DRAFT]: { run: (p) => answerClearDraft(document, p), failure: 'Falha ao apagar o rascunho.' },
   [CONTENT_OPEN_SELF_CHAT]: { run: (p) => answerOpenSelfChat(document, p), failure: 'Falha ao abrir a conversa consigo mesmo.' },
+  [CONTENT_MENU_PROBE]: { run: (p) => answerMenuProbe(document, p), failure: 'Falha na sonda do menu.' },
+  [CONTENT_MARK_UNREAD]: { run: (p) => answerMarkUnread(document, p), failure: 'Falha ao marcar a conversa como não lida.' },
 };
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {

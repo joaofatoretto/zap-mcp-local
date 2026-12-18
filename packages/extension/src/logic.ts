@@ -3,6 +3,7 @@ import {
   contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, openChatParamsSchema, openChatResultSchema,
   pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema, typeDraftParamsSchema, typeDraftResultSchema,
   clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema,
+  menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema,
 } from '@zap/shared';
 import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
@@ -24,6 +25,10 @@ export const CONTENT_TYPE_DRAFT = 'zap:typeDraft';
 export const CONTENT_CLEAR_DRAFT = 'zap:clearDraft';
 /** Mensagem interna service worker -> content script: abre a conversa consigo mesmo pelo painel "Nova conversa" (teste manual). */
 export const CONTENT_OPEN_SELF_CHAT = 'zap:openSelfChat';
+/** Mensagem interna service worker -> content script: sonda do menu da conversa (abre e fecha com Escape; nunca clica num item). */
+export const CONTENT_MENU_PROBE = 'zap:menuProbe';
+/** Mensagem interna service worker -> content script: marca uma conversa como não lida pelo menu da linha (como uma pessoa). */
+export const CONTENT_MARK_UNREAD = 'zap:markUnread';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -120,6 +125,16 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_self_chat (não recebe nenhum).');
     message = { type: CONTENT_OPEN_SELF_CHAT, params: params.data };
     resultSchema = openSelfChatResultSchema;
+  } else if (req.method === Method.menu_probe) {
+    const params = menuProbeParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para menu_probe.');
+    message = { type: CONTENT_MENU_PROBE, params: params.data };
+    resultSchema = menuProbeResultSchema;
+  } else if (req.method === Method.mark_unread) {
+    const params = markUnreadParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_unread (name com 1–200 caracteres; index opcional).');
+    message = { type: CONTENT_MARK_UNREAD, params: params.data };
+    resultSchema = markUnreadResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }

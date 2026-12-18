@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { probeDom } from '../src/probe';
 import {
-  CHAT_LIST_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
+  CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, MARK_READ_LABELS, MARK_UNREAD_LABELS, MENU_ITEM_LABELS,
+  PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
   KNOWN_UI_LABELS, NEW_CHAT_SELECTORS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
   parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
   readComposerText, readMessageMeta, readPoll, readVideoDuration, selectorList,
@@ -11,6 +12,7 @@ import type { SelectorEntry } from '../src/selectors';
 import {
   CHAT_LIST_ROW_COUNT, CHAT_ROWS, GROUP_ALBUM_ID, GROUP_POLL_HTML, GROUP_POLL_ID, GROUP_MESSAGE_HTML, GROUP_MESSAGE_IDS, MEDIA_IDS, MEDIA_MESSAGES_HTML, MESSAGES, WHATSAPP_APP_HTML,
 } from './fixtures/whatsapp-2026-12';
+import { CONTEXT_BUTTON_HTML, HEADER_MENU_BUTTON_HTML, ROW_MENU_LABELS, menuHtml } from './fixtures/chatmenu-2026-12';
 
 const text = (el: Element | null): string | undefined => el?.textContent?.trim();
 const chatRow = (title: string): Element => {
@@ -575,7 +577,7 @@ describe('higiene dos seletores', () => {
     ...Object.values(SELECTORS),
     ...Object.values(PROBE_ROOT_SELECTORS),
     PERSONAL_ZONE_SELECTOR,
-    ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS].flatMap((group) =>
+    ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS].flatMap((group) =>
       Object.values(group as Record<string, SelectorEntry>).flatMap((e) => [...selectorList(e), ...(e.notInside ? [e.notInside] : [])]),
     ),
   ];
@@ -598,7 +600,7 @@ describe('higiene dos seletores', () => {
 
   it('todo seletor é válido para o jsdom e as entradas não repetem seletores', () => {
     for (const s of all()) expect(() => document.querySelector(s), s).not.toThrow();
-    for (const group of Object.values(SELECTOR_GROUPS)) {
+    for (const group of [...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS]) {
       for (const [key, e] of Object.entries(group as Record<string, SelectorEntry>)) {
         const list = selectorList(e);
         expect(new Set(list).size, key).toBe(list.length);
@@ -639,5 +641,66 @@ describe('helpers da sessão 1.2', () => {
 
   it('onde clicar na linha da lista: o miolo da linha', () => {
     expect(queryFirst(chatRow('Bruno Teste'), CHAT_LIST_SELECTORS.rowClickTarget)?.getAttribute('data-testid')).toBe('cell-frame-container');
+  });
+});
+
+// Menu da conversa (sessão 1.4). Onde cada entrada é procurada: no documento, na linha da lista (com o ponteiro por cima) ou
+// dentro do menu aberto. A tabela é tipada: uma entrada nova em CHAT_MENU_SELECTORS sem escopo aqui não compila.
+type MenuScope = 'doc' | 'chatRow' | 'menu';
+const MENU_SCOPES: Record<keyof typeof CHAT_MENU_SELECTORS, MenuScope> = {
+  rowMenuButton: 'chatRow', menu: 'doc', menuItem: 'menu', headerMenuButton: 'doc',
+};
+
+describe('menu da conversa (CHAT_MENU_SELECTORS)', () => {
+  /** A página com a seta na linha "Bruno Teste" (como depois de passar o ponteiro), o "Mais opções" no cabeçalho e um menu aberto. */
+  const load = (): { row: Element; button: Element; menu: Element } => {
+    const row = chatRow('Bruno Teste');
+    const slot = row.querySelector('[role="gridcell"][aria-colindex="1"] > span:nth-child(3)')!;
+    slot.innerHTML = CONTEXT_BUTTON_HTML;
+    document.querySelector('#main header > div > div > span')!.insertAdjacentHTML('beforeend', HEADER_MENU_BUTTON_HTML);
+    document.querySelector('#app')!.insertAdjacentHTML('beforeend', menuHtml(ROW_MENU_LABELS));
+    return { row, button: slot.firstElementChild!, menu: document.querySelector('[role="menu"]')! };
+  };
+  const resolve = (): Map<string, Element | null> => {
+    const row = chatRow('Bruno Teste');
+    const menu = queryFirst(document, CHAT_MENU_SELECTORS.menu);
+    const out = new Map<string, Element | null>();
+    for (const [key, scope] of Object.entries(MENU_SCOPES)) {
+      const root: ParentNode | null = scope === 'doc' ? document : scope === 'chatRow' ? row : menu;
+      out.set(key, root ? queryFirst(root, CHAT_MENU_SELECTORS[key as keyof typeof CHAT_MENU_SELECTORS]) : null);
+    }
+    return out;
+  };
+
+  it('cada entrada acha o elemento certo na fixture, no escopo certo', () => {
+    const { button, menu } = load();
+    const found = resolve();
+    expect([...found].filter(([, el]) => el === null).map(([k]) => k)).toEqual([]);
+    expect(found.get('rowMenuButton')).toBe(button);
+    expect(found.get('menu')).toBe(menu);
+    expect(found.get('headerMenuButton')?.getAttribute('aria-label')).toBe('Mais opções');
+    expect(queryAllFirst(menu, CHAT_MENU_SELECTORS.menuItem).map((i) => i.getAttribute('aria-label'))).toEqual(ROW_MENU_LABELS);
+    // O menu fica fora da lista; a seta, dentro da linha; o "Pesquisar" do cabeçalho não é botão de menu.
+    expect(document.querySelector('#pane-side')!.contains(menu)).toBe(false);
+    expect(queryAllFirst(document, CHAT_MENU_SELECTORS.headerMenuButton)).toHaveLength(1);
+  });
+
+  it('sem a seta (ponteiro fora da linha), nenhuma linha tem botão de menu', () => {
+    for (const row of queryAllFirst(document, CHAT_LIST_SELECTORS.row)) expect(queryFirst(row, CHAT_MENU_SELECTORS.rowMenuButton)).toBeNull();
+  });
+
+  it('alternativas: sem data-testid a seta ainda é achada; sem role=menuitem, os botões do menu', () => {
+    const { button, menu } = load();
+    button.removeAttribute('data-testid');
+    expect(queryFirst(chatRow('Bruno Teste'), CHAT_MENU_SELECTORS.rowMenuButton)).toBe(button);
+    menu.querySelectorAll('[role="menuitem"]').forEach((i) => i.removeAttribute('role'));
+    expect(queryAllFirst(menu, CHAT_MENU_SELECTORS.menuItem)).toHaveLength(ROW_MENU_LABELS.length);
+  });
+
+  it('rótulos: o item que é clicado e o "já não lida" fazem parte dos rótulos conhecidos e não se misturam', () => {
+    expect([...MARK_UNREAD_LABELS]).toEqual(['Marcar como não lida', 'Mark as unread']);
+    for (const l of [...MARK_UNREAD_LABELS, ...MARK_READ_LABELS]) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
+    for (const l of MARK_UNREAD_LABELS) expect(MARK_READ_LABELS.has(l), l).toBe(false);
+    for (const l of ROW_MENU_LABELS) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
   });
 });

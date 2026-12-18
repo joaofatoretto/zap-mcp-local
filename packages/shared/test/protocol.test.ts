@@ -6,7 +6,8 @@ import {
   ErrorCode, Method, openChatParamsSchema, openChatResultSchema, openChatToolInputSchema, readMessagesParamsSchema, readMessagesResultSchema,
   readMessagesToolInputSchema, DRAFT_TEXT_MAX, REQUEST_TIMEOUT_MS, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema,
   clearDraftResultSchema, draftReplyToolInputSchema, draftTextSchema, normalizeDraftText, typeDraftParamsSchema, typeDraftResultSchema,
-  openSelfChatParamsSchema, openSelfChatResultSchema,
+  openSelfChatParamsSchema, openSelfChatResultSchema, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markUnreadParamsSchema,
+  markUnreadResultSchema, markUnreadToolInputSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -223,5 +224,44 @@ describe('type_draft, clear_draft e draft_reply', () => {
     expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'x'.repeat(DRAFT_TEXT_MAX + 1) }).success).toBe(false);
     expect(draftReplyToolInputSchema.shape.text.description).toContain('Shift+Enter');
     expect(draftReplyToolInputSchema.shape.allow_unread.description).toContain('explicitamente');
+  });
+});
+
+describe('mark_unread (sessão 1.4)', () => {
+  it('método, códigos de erro e prazos abaixo do timeout da bridge', () => {
+    expect(Method.mark_unread).toBe('mark_unread');
+    expect(ErrorCode.MENU_ITEM_NOT_FOUND).toBe('MENU_ITEM_NOT_FOUND');
+    expect(ErrorCode.MARK_UNREAD_FAILED).toBe('MARK_UNREAD_FAILED');
+    expect(MARK_UNREAD_BUDGET_MS).toBeLessThan(MARK_UNREAD_DEADLINE_MS);
+    expect(MARK_UNREAD_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
+  });
+
+  it('params: name 1–200 e index opcional; nada além disso (strict)', () => {
+    expect(markUnreadParamsSchema.parse({ name: 'Ana' })).toEqual({ name: 'Ana' });
+    expect(markUnreadParamsSchema.parse({ name: 'Ana', index: 0 })).toEqual({ name: 'Ana', index: 0 });
+    for (const bad of [{}, { name: '' }, { name: 'x'.repeat(201) }, { name: 'Ana', index: -1 }, { name: 'Ana', index: 1.5 }, { name: 'Ana', allowUnread: true }]) {
+      expect(markUnreadParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('resultado: markedUnread sempre true; alreadyUnread e tabHidden só como true; campos extras saem', () => {
+    const ok = { name: 'Ana', index: 2, markedUnread: true };
+    expect(markUnreadResultSchema.parse({ ...ok, extra: 1 })).toEqual(ok);
+    expect(markUnreadResultSchema.parse({ name: 'Ana', markedUnread: true, alreadyUnread: true, tabHidden: true }))
+      .toEqual({ name: 'Ana', markedUnread: true, alreadyUnread: true, tabHidden: true });
+    for (const bad of [{ name: 'Ana' }, { ...ok, markedUnread: false }, { ...ok, alreadyUnread: false }, { ...ok, tabHidden: false }, { ...ok, index: -1 }]) {
+      expect(markUnreadResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('tools: mark_unread {chat, index?}; keep_read opcional no open_chat e no read_messages, descrito como pedido do usuário', () => {
+    expect(markUnreadToolInputSchema.parse({ chat: 'Ana', index: 4 })).toEqual({ chat: 'Ana', index: 4 });
+    expect(markUnreadToolInputSchema.safeParse({}).success).toBe(false);
+    for (const schema of [openChatToolInputSchema, readMessagesToolInputSchema]) {
+      expect(schema.parse({ chat: 'Ana', keep_read: true })).toMatchObject({ keep_read: true });
+      expect(schema.parse({ chat: 'Ana' })).not.toHaveProperty('keep_read');
+      expect(schema.safeParse({ chat: 'Ana', keep_read: 'sim' }).success).toBe(false);
+      expect(schema.shape.keep_read.description).toContain('usuário pediu');
+    }
   });
 });

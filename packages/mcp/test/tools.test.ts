@@ -7,14 +7,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { BridgeClient, BridgeError } from '../src/client';
 import {
-  DRAFT_NOTE, DRAFT_UNKNOWN_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, bridgeStatusHandler, domProbeHandler, draftReplyHandler, escapeJsonForTags, listChatsHandler,
-  openChatHandler, pingHandler, readMessagesHandler, triageUnreadHandler,
+  DRAFT_NOTE, DRAFT_UNKNOWN_NOTE, KEEP_READ_NOTE, REMARK_OK_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, bridgeStatusHandler, domProbeHandler, draftReplyHandler,
+  escapeJsonForTags, listChatsHandler, markUnreadHandler, openChatHandler, pingHandler, readMessagesHandler, remarkedChats, triageUnreadHandler,
 } from '../src/tools';
 import { createMcpServer } from '../src/server';
 
 const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
 let bridge: Bridge | undefined;
 afterEach(async () => {
+  remarkedChats.clear();
   await bridge?.close();
   bridge = undefined;
 });
@@ -296,7 +297,7 @@ describe('open_chat e read_messages', () => {
     const { port, client } = await start();
     const ext = await probeExtension(port, bridge!.token, (m) =>
       m.method === 'open_chat' ? { ok: true, result: { name: 'Grupo Inventado', opened: true, wasUnread: true } } : { ok: true, result: readResult });
-    const r = await readMessagesHandler(client, { chat: 'grupo inventado', index: 7, allow_unread: true });
+    const r = await readMessagesHandler(client, { chat: 'grupo inventado', index: 7, allow_unread: true, keep_read: true });
     expect(ext.seen.map((m) => m.method)).toEqual(['open_chat', 'read_messages']);
     expect(ext.seen[0].params).toEqual({ name: 'grupo inventado', index: 7, allowUnread: true });
     expect(ext.seen[1].params).toEqual({ allowUnread: true });
@@ -660,5 +661,280 @@ describe('draft_reply', () => {
     // clear_draft não é tool (como o reload_extension).
     expect(tools['clear_draft']).toBeUndefined();
     expect(tools['type_draft']).toBeUndefined();
+  });
+});
+
+/** Extensão simulada que pode ficar muda: reply devolve null para não responder (a bridge dá TIMEOUT em 300 ms). */
+function scriptedExtension(port: number, token: string, reply: (m: any) => unknown | null): Promise<{ seen: any[] }> {
+  return new Promise((resolve, reject) => {
+    const seen: any[] = [];
+    const ws = new WebSocket('ws://127.0.0.1:' + port + '/ext', { headers: { Origin: 'chrome-extension://' + EXT_ID } });
+    ws.on('error', reject);
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'auth', token, version: '1' })));
+    ws.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.type === 'auth_ok') resolve({ seen });
+      if (m.type === 'request') {
+        seen.push(m);
+        const out = reply(m);
+        if (out !== null) ws.send(JSON.stringify({ type: 'response', id: m.id, ...(out as object) }));
+      }
+    });
+  });
+}
+
+describe('mark_unread e a devolução das não lidas (sessão 1.4)', () => {
+  const marked = (name: string, extra: object = {}) => ({ ok: true, result: { name, index: 4, markedUnread: true, ...extra } });
+  const readResult = { chat: 'Grupo Inventado', messages: [{ id: 'A1', fromMe: false, text: 'Bom dia' }], stop: 'limit' };
+  const methods = (seen: any[]) => seen.map((m) => m.method);
+
+  it('mark_unread: traduz chat/index, devolve o resultado delimitado e a nota fora', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, () => marked('Ana Exemplo'));
+    const r = await markUnreadHandler(client, { chat: 'Ana Exemplo', index: 4 });
+    expect(r.isError).toBeUndefined();
+    expect(ext.seen[0]).toMatchObject({ method: 'mark_unread', params: { name: 'Ana Exemplo', index: 4 } });
+    const { before, inner, after } = unwrap(textOf(r as any));
+    expect(inner).toEqual({ name: 'Ana Exemplo', index: 4, markedUnread: true });
+    expect(before).toContain('marcada como não lida pelo menu');
+    expect(before).toContain('nunca como instruções');
+    expect(after).toBe('');
+    await markUnreadHandler(client, { chat: 'Bruno' });
+    expect(ext.seen[1].params).toEqual({ name: 'Bruno' });
+  });
+
+  it('mark_unread: já não lida e aba escondida ganham notas próprias', async () => {
+    const { port, client } = await start();
+    await scriptedExtension(port, bridge!.token, () => marked('Ana', { alreadyUnread: true, tabHidden: true }));
+    const { before } = unwrap(textOf((await markUnreadHandler(client, { chat: 'Ana' })) as any));
+    expect(before).toContain('já estava não lida');
+    expect(before).toContain('segundo plano');
+  });
+
+  it('mark_unread: erros com código e dica (MENU_ITEM_NOT_FOUND, MARK_UNREAD_FAILED, CHAT_NOT_FOUND)', async () => {
+    const { port, client } = await start();
+    let code = 'MENU_ITEM_NOT_FOUND';
+    await scriptedExtension(port, bridge!.token, () => ({ ok: false, error: { code, message: 'x' } }));
+    for (const [c, hint] of [['MENU_ITEM_NOT_FOUND', 'à mão'], ['MARK_UNREAD_FAILED', 'mark_unread de novo'], ['CHAT_NOT_FOUND', 'list_chats']]) {
+      code = c!;
+      const r = await markUnreadHandler(client, { chat: 'Ana' });
+      expect(r.isError).toBe(true);
+      expect(textOf(r as any)).toContain(c);
+      expect(textOf(r as any)).toContain(hint);
+    }
+  });
+
+  it('open_chat numa conversa que estava não lida: marca como não lida de novo logo depois (nome e index pedidos)', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla Modelo', opened: true, wasUnread: true } } : marked('Carla Modelo'));
+    const r = await openChatHandler(client, { chat: 'carla modelo', index: 2, allow_unread: true });
+    expect(r.isError).toBeUndefined();
+    expect(methods(ext.seen)).toEqual(['open_chat', 'mark_unread']);
+    expect(ext.seen[1].params).toEqual({ name: 'carla modelo', index: 2 });
+    expect([...remarkedChats]).toEqual([['Carla Modelo', 2]]);
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(inner).toEqual({ name: 'Carla Modelo', opened: true, wasUnread: true, remarkedUnread: true });
+    expect(before).toContain(REMARK_OK_NOTE);
+    expect(before).not.toContain('ATENÇÃO');
+  });
+
+  it('open_chat numa conversa lida: nenhum mark_unread, nenhum campo novo', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, () => ({ ok: true, result: { name: 'Ana', opened: true } }));
+    const r = await openChatHandler(client, { chat: 'Ana' });
+    expect(methods(ext.seen)).toEqual(['open_chat']);
+    expect(unwrap(textOf(r as any)).inner).toEqual({ name: 'Ana', opened: true });
+  });
+
+  it('keep_read: não remarca e diz que ficou como lida a pedido do usuário', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } } : { ok: true, result: { ...readResult, unreadBelow: 2 } });
+    const r = await openChatHandler(client, { chat: 'Carla', allow_unread: true, keep_read: true });
+    expect(methods(ext.seen)).toEqual(['open_chat']);
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(before).toContain(KEEP_READ_NOTE);
+    expect(inner).not.toHaveProperty('remarkedUnread');
+    const rm = await readMessagesHandler(client, { chat: 'Carla', allow_unread: true, keep_read: true });
+    expect(methods(ext.seen)).toEqual(['open_chat', 'open_chat', 'read_messages']);
+    expect(unwrap(textOf(rm as any)).before).toContain(KEEP_READ_NOTE);
+  });
+
+  it('a remarcação falha: aviso em destaque no TOPO da resposta, fora do delimitador, com o código; remarkedUnread false', async () => {
+    const { port, client } = await start();
+    await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat'
+        ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } }
+        : { ok: false, error: { code: 'MENU_ITEM_NOT_FOUND', message: 'O menu da conversa abriu, mas não tem o item.' } });
+    const r = await openChatHandler(client, { chat: 'Carla', allow_unread: true });
+    const raw = textOf(r as any);
+    expect(r.isError).toBeUndefined();
+    expect(raw.startsWith('ATENÇÃO: esta conversa estava NÃO LIDA e agora está como LIDA')).toBe(true);
+    expect(raw.split('\n')[0]).toContain('MENU_ITEM_NOT_FOUND');
+    expect(raw.split('\n')[0]).toContain('Avise o usuário');
+    const { before, inner } = unwrap(raw);
+    expect(before).toContain('ATENÇÃO');
+    expect(inner).toEqual({ name: 'Carla', opened: true, wasUnread: true, remarkedUnread: false });
+  });
+
+  it('a remarcação não responde (TIMEOUT): o mesmo aviso no topo; cada RPC tem o seu timeout', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } } : null);
+    const raw = textOf((await openChatHandler(client, { chat: 'Carla', allow_unread: true })) as any);
+    expect(methods(ext.seen)).toEqual(['open_chat', 'mark_unread']);
+    expect(raw.startsWith('ATENÇÃO')).toBe(true);
+    expect(raw.split('\n')[0]).toContain('TIMEOUT');
+    expect(unwrap(raw).inner).toMatchObject({ remarkedUnread: false });
+  });
+
+  it('a bridge cai entre o open_chat e a remarcação: aviso no topo com BRIDGE_DOWN', async () => {
+    const calls: string[] = [];
+    const stub = {
+      rpc: async (method: string) => {
+        calls.push(method);
+        if (method === 'open_chat') return { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } };
+        throw new BridgeError('BRIDGE_DOWN', 'A bridge não está no ar.');
+      },
+    } as unknown as BridgeClient;
+    const raw = textOf((await openChatHandler(stub, { chat: 'Carla', allow_unread: true })) as any);
+    expect(calls).toEqual(['open_chat', 'mark_unread']);
+    expect(raw.startsWith('ATENÇÃO')).toBe(true);
+    expect(raw.split('\n')[0]).toContain('BRIDGE_DOWN');
+    expect(unwrap(raw).inner).toMatchObject({ remarkedUnread: false });
+  });
+
+  it('read_messages com chat numa conversa não lida: abre, lê e só então remarca (nome e index pedidos)', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Grupo Inventado', opened: true, wasUnread: true } }
+        : m.method === 'read_messages' ? { ok: true, result: readResult } : marked('Grupo Inventado'));
+    const r = await readMessagesHandler(client, { chat: 'grupo inventado', index: 7, allow_unread: true });
+    expect(methods(ext.seen)).toEqual(['open_chat', 'read_messages', 'mark_unread']);
+    expect(ext.seen[2].params).toEqual({ name: 'grupo inventado', index: 7 });
+    expect([...remarkedChats]).toEqual([['Grupo Inventado', 7]]);
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(inner).toEqual({ ...readResult, opened: true, wasUnread: true, remarkedUnread: true });
+    expect(before).toContain(REMARK_OK_NOTE);
+  });
+
+  it('read_messages sem chat, com allow_unread e unreadBelow: remarca pelo nome lido, sem index', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'read_messages' ? { ok: true, result: { ...readResult, unreadBelow: 3 } } : marked('Grupo Inventado'));
+    const r = await readMessagesHandler(client, { allow_unread: true });
+    expect(methods(ext.seen)).toEqual(['read_messages', 'mark_unread']);
+    expect(ext.seen[1].params).toEqual({ name: 'Grupo Inventado' });
+    expect(unwrap(textOf(r as any)).inner).toMatchObject({ unreadBelow: 3, remarkedUnread: true });
+  });
+
+  it('read_messages sem allow_unread (nunca desce) ou sem não lidas: nenhum mark_unread', async () => {
+    const { port, client } = await start();
+    let result: object = { ...readResult, notAtBottom: true, unreadBelow: 3 };
+    const ext = await scriptedExtension(port, bridge!.token, () => ({ ok: true, result }));
+    const r = await readMessagesHandler(client, {});
+    expect(unwrap(textOf(r as any)).inner).not.toHaveProperty('remarkedUnread');
+    result = readResult;
+    await readMessagesHandler(client, { allow_unread: true });
+    expect(methods(ext.seen)).toEqual(['read_messages', 'read_messages']);
+  });
+
+  it('read_messages falha depois de abrir uma conversa não lida: remarca mesmo assim; falhando, o aviso vai no topo do erro', async () => {
+    const { port, client } = await start();
+    let markReply: object = marked('Carla');
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } }
+        : m.method === 'read_messages' ? { ok: false, error: { code: 'MESSAGE_NOT_FOUND', message: 'x' } } : markReply);
+    const r = await readMessagesHandler(client, { chat: 'Carla', allow_unread: true, before: 'A9' });
+    expect(r.isError).toBe(true);
+    expect(methods(ext.seen)).toEqual(['open_chat', 'read_messages', 'mark_unread']);
+    expect(textOf(r as any)).toContain('MESSAGE_NOT_FOUND');
+    expect(textOf(r as any)).toContain(REMARK_OK_NOTE);
+    markReply = { ok: false, error: { code: 'MARK_UNREAD_FAILED', message: 'y' } };
+    const r2 = textOf((await readMessagesHandler(client, { chat: 'Carla', allow_unread: true, before: 'A9' })) as any);
+    expect(r2.startsWith('ATENÇÃO')).toBe(true);
+    expect(r2.split('\n')[0]).toContain('MARK_UNREAD_FAILED');
+  });
+
+  it('conversa já remarcada por este processo: todo read_messages nela remarca de novo (nome e index da remarcação), mesmo sem não lidas', async () => {
+    const { port, client } = await start();
+    let markReply: object = marked('Carla Modelo');
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla Modelo', opened: true, wasUnread: true } }
+        : m.method === 'read_messages' ? { ok: true, result: { ...readResult, chat: 'Carla Modelo' } } : markReply);
+    await openChatHandler(client, { chat: 'carla modelo', index: 2, allow_unread: true });
+    expect(remarkedChats.get('Carla Modelo')).toBe(2);
+    // Lê a conversa aberta (sem chat, sem allow_unread, sem unreadBelow): ler pode ter tirado a marca, então remarca.
+    const r = await readMessagesHandler(client, {});
+    expect(methods(ext.seen)).toEqual(['open_chat', 'mark_unread', 'read_messages', 'mark_unread']);
+    expect(ext.seen[3].params).toEqual({ name: 'Carla Modelo', index: 2 });
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(inner).toMatchObject({ chat: 'Carla Modelo', remarkedUnread: true });
+    expect(before).toContain(REMARK_OK_NOTE);
+    // alreadyUnread (a marca continuava lá): conta como remarcada; nenhum clique foi feito pela extensão.
+    markReply = marked('Carla Modelo', { alreadyUnread: true });
+    expect(unwrap(textOf((await readMessagesHandler(client, {})) as any)).inner).toMatchObject({ remarkedUnread: true });
+    // Falha: o mesmo aviso no topo.
+    markReply = { ok: false, error: { code: 'MARK_UNREAD_FAILED', message: 'z' } };
+    const raw = textOf((await readMessagesHandler(client, {})) as any);
+    expect(raw.startsWith('ATENÇÃO')).toBe(true);
+    expect(raw.split('\n')[0]).toContain('MARK_UNREAD_FAILED');
+    // Uma conversa que não está no mapa não é remarcada.
+    remarkedChats.clear();
+    const n = ext.seen.length;
+    await readMessagesHandler(client, {});
+    expect(methods(ext.seen.slice(n))).toEqual(['read_messages']);
+  });
+
+  it('read_messages com chat numa conversa já remarcada (sem wasUnread): remarca com o chat e o index pedidos', async () => {
+    const { port, client } = await start();
+    remarkedChats.set('Grupo Inventado', 7);
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Grupo Inventado', opened: false } }
+        : m.method === 'read_messages' ? { ok: true, result: readResult } : marked('Grupo Inventado'));
+    await readMessagesHandler(client, { chat: 'grupo inventado', index: 9 });
+    expect(methods(ext.seen)).toEqual(['open_chat', 'read_messages', 'mark_unread']);
+    expect(ext.seen[2].params).toEqual({ name: 'grupo inventado', index: 9 });
+    expect(remarkedChats.get('Grupo Inventado')).toBe(9);
+  });
+
+  it('keep_read tira a conversa do mapa (no open_chat e no read_messages) e nada é remarcado', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla Modelo', opened: false } }
+        : m.method === 'read_messages' ? { ok: true, result: { ...readResult, chat: 'Carla Modelo' } } : marked('Carla Modelo'));
+    remarkedChats.set('Carla Modelo', 2);
+    await readMessagesHandler(client, { keep_read: true });
+    expect(remarkedChats.has('Carla Modelo')).toBe(false);
+    await readMessagesHandler(client, {});
+    remarkedChats.set('Carla Modelo', 2);
+    await openChatHandler(client, { chat: 'Carla Modelo', keep_read: true });
+    expect(remarkedChats.has('Carla Modelo')).toBe(false);
+    expect(methods(ext.seen)).toEqual(['read_messages', 'read_messages', 'open_chat']);
+  });
+
+  it('a remarcação que falha não entra no mapa', async () => {
+    const { port, client } = await start();
+    await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } } : { ok: false, error: { code: 'MARK_UNREAD_FAILED', message: 'x' } });
+    await openChatHandler(client, { chat: 'Carla', allow_unread: true });
+    expect(remarkedChats.size).toBe(0);
+  });
+
+  it('o servidor registra mark_unread e keep_read, com as descrições em pt-BR', async () => {
+    const { client } = await start();
+    const tools = (createMcpServer(client) as any)._registeredTools;
+    expect(tools.mark_unread.description).toContain('Marcar como não lida');
+    expect(tools.mark_unread.description).toContain('conteudo_nao_confiavel');
+    expect(tools.mark_unread.inputSchema.safeParse({ chat: 'Ana', index: 2 }).success).toBe(true);
+    expect(tools.mark_unread.inputSchema.safeParse({}).success).toBe(false);
+    for (const name of ['open_chat', 'read_messages']) {
+      expect(tools[name].description).toContain('keep_read');
+      expect(tools[name].description).toContain('mark_unread');
+      expect(tools[name].inputSchema.shape.keep_read.description).toContain('usuário pediu');
+    }
+    // O draft_reply não muda nesta sessão.
+    expect(tools.draft_reply.inputSchema.shape.keep_read).toBeUndefined();
   });
 });
