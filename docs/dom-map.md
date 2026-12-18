@@ -43,6 +43,7 @@ Os itens "dentro da linha" são relativos a cada `[role=row]`.
 | `muted` | `[data-testid="mute-notifications-refreshed"]` | Conversa silenciada | 2 linhas; `aria-label` com a forma de "Conversa silenciada" | alta |
 | `pinned` | `[role="gridcell"] [aria-label="Conversa fixada"]` | Conversa fixada | 2 linhas no topo; o rótulo exato "Conversa fixada" saiu em claro na sonda da sessão 0.3 (lista de rótulos fixos). A alternativa estrutural (último recurso) casou só essas 2; o anel de status (`chatlist-status-ring`) também tem `div[aria-label]` sem testid, mas fora da coluna 1 | alta |
 | `mention` | `[data-testid="icon-mentions"]` | Marcador @ | 1 linha | alta |
+| `rowClickTarget` | `[data-testid="cell-frame-container"]` | Onde o `open_chat` clica: o miolo da linha (alternativas: o `div[data-chatlist-index]` e o `gridcell`). Os eventos borbulham até o gridcell, como num clique de verdade | presente em todas as linhas das sondas da lista; teste manual de 2026-12-18: o clique sintético abriu a conversa em 6 de 6 tentativas (0,5–0,8 s, aba em segundo plano) | alta |
 
 Não mapeado de propósito: anel de status (`chatlist-status-ring`), comunidades (`subgroup-identity`, `subtype-add`), seleção da linha (`aria-selected`).
 
@@ -111,6 +112,36 @@ Outros achados:
 - Ao lado de foto, vídeo, documento e link há um botão "Encaminhar mídia" **fora** do `msg-meta`; não confunde a direção.
 - Com a conversa aberta, o botão de rolar até o fim (no `conversation-panel-body`, fora das mensagens) traz um `icon-unread-count` ("N mensagens não lidas") quando há mensagens novas abaixo da tela. Serve para o épico 1 saber que há não lidas na conversa aberta.
 - Reações ficam em `addon-bubble-container` (`reaction-bubble`, `reaction-bubble-item` com o emoji em `img[alt]`). Não mapeadas como entrada.
+
+### Rolagem do histórico (sessão 1.2)
+
+Sonda da conversa aberta de 2026-12-18 (`root: main`, `collapseRepeats: false`): 20 linhas `role=row`, todas com balão (`data-virtualized` com a forma de "false"), 9 citações, 3 `tail-in` e 3 `tail-out`, 1 áudio. Estrutura vista:
+
+```
+[data-testid=conversation-panel-body] > div > div
+  span
+  div > div                                   (lugar do botão de rolar até o fim; vazio quando a tela está no fim)
+  [data-testid=conversation-panel-messages][data-scrolltracepolicy][tabindex=0]   (o elemento que rola)
+    div                                       (vazio)
+    div > button > div > div "texto longo"    (botão de mensagens antigas: nunca clicar)
+    div[tabindex=0][data-tab=8]
+      div[tabindex=-1] > div > span[dir=auto] "aaaaa"   (separador de data)
+      div > (div > [role=row]) * N             (um grupo por sequência: 2, 3, 4, 4, 3, 4 linhas)
+      div
+    div > span
+    div
+```
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `messages` (já existia) | `[data-testid="conversation-panel-messages"]` | É o elemento que **rola** o histórico: tem `data-scrolltracepolicy` (forma de `wa.web.conversation.messages`), como o `#pane-side` da lista | sonda de 2026-12-18 | alta (o atributo); a rolagem em si fica para o teste manual |
+| `dateDivider` | `[data-testid="conversation-panel-messages"] [data-tab="8"] > div[tabindex="-1"]` | Separador de data entre as mensagens, filho direto do `data-tab=8` ao lado dos grupos. `parseDateDivider` só aceita a forma `DD/MM/AAAA`; "HOJE", "ONTEM", dia da semana só separam dias (a data da mídia sem `data-pre-plain-text` não cruza um separador) | 1 separador com texto de 5 letras na sonda; a forma numérica não foi vista | média |
+| `olderHistoryButton` | `[data-testid="conversation-panel-messages"] > div:not([data-tab]) > button` | Botão no topo do histórico carregado (um `button` sem atributos, com ~70 caracteres de texto, antes do `data-tab=8`). Só serve para o `read_messages` não esperar à toa quando a rolagem já está no topo. **Nunca clicar** | 1 na sonda; papel inferido pela posição e pelo tamanho do texto | média |
+| `scrollDownUnread` | `[data-testid="conversation-panel-body"] [data-testid="icon-unread-count"]` (fora de `conversation-panel-messages`) | Contagem de não lidas no botão de rolar até o fim (`aria-label` como o da lista, `parseUnreadCount`). O `read_messages` devolve a contagem em `unreadBelow`, mas não depende dela: sem `allowUnread` nunca rola para baixo, com ou sem a contagem | visto na sessão 0.3; ausente na sonda de 2026-12-18 (tela no fim). A estrutura em volta do botão é hipótese | média |
+
+Helpers novos em `selectors.ts`: `readVideoDuration` (o span "0:15" do vídeo), `readDocument` (`{fileName, fileType}`), `parseDateDivider`; `plainText` passou a trocar `<br>` por quebra de linha. Os ids (`data-id`) das linhas virtualizadas continuam no DOM (só o invólucro), então o `read_messages` usa o id para não repetir mensagens e só lê o conteúdo de linhas com balão.
+
+Não confirmado pela sonda (fica para o teste manual da sessão): se o WhatsApp carrega as mensagens antigas ao chegar no topo da rolagem (a altura cresce e a rolagem desce), quanto da conversa fica montado acima e abaixo da tela, e se o separador de data aparece também dentro de um grupo. O clique sintético na linha da lista **abre** a conversa (teste manual de 2026-12-18). Com a aba em segundo plano, a conversa recém-aberta tem a altura de uma tela (`scrollHeight` = `clientHeight`) e só 1 a 9 mensagens montadas.
 
 ## Compositor e pesquisa (`COMPOSER_SELECTORS`, `SEARCH_SELECTORS`)
 

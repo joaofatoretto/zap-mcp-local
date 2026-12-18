@@ -19,7 +19,7 @@ describe('readVisibleChats (fixture)', () => {
     expect(rows.map((r) => r.index)).toEqual(CHAT_ROWS.map((r) => r.index));
     expect(rows.map((r) => r.item.name)).toEqual(CHAT_ROWS.map((r) => r.title));
     expect(rows.map((r) => r.item.time)).toEqual(CHAT_ROWS.map((r) => r.time));
-    expect(rows[0]!.item).toEqual({ name: 'Ana Exemplo', time: '10:42', preview: 'Oi, tudo certo por aí?', pinned: true });
+    expect(rows[0]!.item).toEqual({ name: 'Ana Exemplo', index: 0, time: '10:42', preview: 'Oi, tudo certo por aí?', pinned: true });
   });
 
   it('não lidas: contagem, marcada sem contagem, e nada nas lidas', () => {
@@ -40,7 +40,7 @@ describe('readVisibleChats (fixture)', () => {
   it('grupo: remetente separado da prévia; mídia marcada; silenciada', () => {
     const byName = Object.fromEntries(readVisibleChats(document).map((r) => [r.item.name, r.item]));
     expect(byName['Equipe Inventada']).toMatchObject({ sender: 'Elisa Modelo', preview: 'Reunião adiada para sexta' });
-    expect(byName['Família Exemplo']).toEqual({ name: 'Família Exemplo', time: 'segunda', preview: 'Bom domingo a todos', sender: 'Gil Teste', muted: true });
+    expect(byName['Família Exemplo']).toEqual({ name: 'Família Exemplo', index: 5, time: 'segunda', preview: 'Bom domingo a todos', sender: 'Gil Teste', muted: true });
     expect(byName['Helena Fictícia']).toMatchObject({ preview: 'Foto', media: true, unread: 1 });
     expect(byName['Bruno Teste']!.media).toBeUndefined();
   });
@@ -82,6 +82,15 @@ describe('readChatRow (casos de borda)', () => {
     expect(item.preview.endsWith('…')).toBe(true);
   });
 
+  it('sem data-chatlist-index nem list-item-N, o item sai sem index', () => {
+    const row = rowEl(chatRow({ index: 2, title: 'Ana', time: '10:00', preview: 'x' }));
+    row.removeAttribute('data-testid');
+    row.querySelector('[data-chatlist-index]')!.removeAttribute('data-chatlist-index');
+    const read = readChatRow(row)!;
+    expect(read.index).toBeNull();
+    expect('index' in read.item).toBe(false);
+  });
+
   it('linha sem nome (ainda vazia) é ignorada', () => {
     expect(readChatRow(rowEl('<div role="row" data-testid="list-item-0"></div>'))).toBeNull();
   });
@@ -89,7 +98,7 @@ describe('readChatRow (casos de borda)', () => {
   it('linha sem prévia (ex.: "digitando...") devolve prévia vazia, sem quebrar', () => {
     const row = rowEl(chatRow({ index: 3, title: 'Ana', time: '10:00', preview: 'x' }));
     row.querySelector('[data-testid="cell-frame-secondary"]')!.remove();
-    expect(readChatRow(row)).toEqual({ index: 3, item: { name: 'Ana', time: '10:00', preview: '' } });
+    expect(readChatRow(row)).toEqual({ index: 3, item: { name: 'Ana', index: 3, time: '10:00', preview: '' } });
   });
 
   it('o rótulo invisível de não lidas antes do nome não entra no nome', () => {

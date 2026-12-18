@@ -5,7 +5,7 @@
 
 const LRE = '\u{202a}';
 const PDF = '\u{202c}';
-const SVG = '<svg viewBox="0 0 16 16" height="16" width="16" preserveAspectRatio="xMidYMid meet" fill="none"><path d="M1 2L3 4"/></svg>';
+export const SVG = '<svg viewBox="0 0 16 16" height="16" width="16" preserveAspectRatio="xMidYMid meet" fill="none"><path d="M1 2L3 4"/></svg>';
 
 export interface ChatRowSpec {
   index: number;
@@ -201,6 +201,19 @@ export const MESSAGES: readonly MessageSpec[] = [
   },
 ];
 
+/**
+ * Topo do histórico (sonda de 2026-12-18): um div com um button sem atributos e um texto longo, antes do data-tab=8.
+ * O texto aqui é inventado (o real veio mascarado).
+ */
+export const OLDER_HISTORY_BUTTON = '<div><button><div><div>Texto inventado do botão de mensagens antigas</div></div></button></div>';
+
+/**
+ * Botão de rolar até o fim, com a contagem de não lidas (sessão 0.3: icon-unread-count no conversation-panel-body, fora das
+ * mensagens). A estrutura em volta é hipótese: só o icon-unread-count foi visto.
+ */
+export const SCROLL_DOWN_BUTTON = (label: string, count: string): string =>
+  `<div role="button" tabindex="0" aria-label="Rolar para baixo"><span data-testid="icon-unread-count" aria-label="${label}"><span>${count}</span></span><span aria-hidden="true">${SVG}</span></div>`;
+
 export const CONVERSATION_HTML = `
   <div id="main" data-testid="conversation-panel-wrapper" data-chat-theme-incoming-bubble="x" data-chat-theme-outgoing-bubble="x">
     <div data-testid="conversation-panel-file-drop-surface">
@@ -219,7 +232,11 @@ export const CONVERSATION_HTML = `
       <div data-testid="conversation-panel-body">
         <div>
           <div>
+            <span></span>
+            <div><div>${SCROLL_DOWN_BUTTON('2 mensagens não lidas', '2')}</div></div>
             <div data-testid="conversation-panel-messages" data-scrolltracepolicy="wa.web.conversation.messages" tabindex="0">
+              <div></div>
+              ${OLDER_HISTORY_BUTTON}
               <div tabindex="0" data-tab="8">
                 <div tabindex="-1"><div><span dir="auto">HOJE</span></div></div>${virtualizedRow('3A11C0DE0000AAAA0000')}${virtualizedRow('3A11C0DE0000AAAA0099')}${MESSAGES.map(messageRow).join('')}
               </div>
@@ -319,7 +336,7 @@ export function rawMessageRow(o: { id: string; out: boolean; first?: boolean; bo
 
 const pre = (inner: string, author = 'Eu Mesmo'): string =>
   `<div><div data-pre-plain-text="[10:00, 17/12/2026] ${author}: " class="copyable-text">${inner}</div><div>{META}</div></div>`;
-const forwardSide = `<div><div tabindex="0" aria-label="Encaminhar mídia" role="button"><span aria-hidden="true">${SVG}</span></div></div>`;
+export const forwardSide = `<div><div tabindex="0" aria-label="Encaminhar mídia" role="button"><span aria-hidden="true">${SVG}</span></div></div>`;
 
 /** Ids das mensagens de mídia, por tipo. */
 export const MEDIA_IDS = {
@@ -329,7 +346,7 @@ export const MEDIA_IDS = {
   imageCaption: '3EB0MEDIA0012CAPTN01', inlineLink: '3EB0MEDIA0013INLNK01',
 } as const;
 
-const pttBody = (waveformTestid: boolean): string => `
+export const pttBody = (waveformTestid: boolean): string => `
   <div data-testid="ptt_audio_body"><div><div tabindex="-1"><div><div>
     <button aria-label="Reproduzir mensagem de voz" aria-disabled="false" tabindex="0" type="button"><span aria-hidden="true">${SVG}</span></button>
   </div><div>
@@ -339,7 +356,7 @@ const pttBody = (waveformTestid: boolean): string => `
   <div><div><button tabindex="-1" data-testid="ptt-playback-speed-btn" type="button" aria-hidden="true"><div>1×</div></button></div></div></div>
   <div>{META}</div>`;
 
-const imageBody = `<div tabindex="0" data-testid="image-thumb" aria-label="Abrir imagem" role="button"><span></span><div data-testid="media-url-provider"><div><img draggable="true"></div></div><div></div></div><div>{META}</div>`;
+export const imageBody = `<div tabindex="0" data-testid="image-thumb" aria-label="Abrir imagem" role="button"><span></span><div data-testid="media-url-provider"><div><img draggable="true"></div></div><div></div></div><div>{META}</div>`;
 
 /** Conversa com mídia (sonda de 2026-12-17; a foto recebida é hipótese: mesma estrutura da enviada). */
 export const MEDIA_MESSAGES_HTML = [

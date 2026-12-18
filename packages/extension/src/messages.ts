@@ -1,0 +1,511 @@
+// Leitura da conversa aberta (painel direito): extrai as mensagens montadas e rola o histórico para cima em ritmo humano.
+// Só lê o DOM e mexe na rolagem; nunca clica (nem em "Ler mais", nem no botão de mensagens antigas, nem numa enquete).
+import { ErrorCode, MESSAGE_TEXT_MAX, QUOTED_TEXT_MAX, READ_MESSAGES_BUDGET_MS, readMessagesParamsSchema } from '@zap/shared';
+import type { ChatMessage, MessageMedia, ProtocolError, ReadMessagesResult, ReadMessagesStop } from '@zap/shared';
+import { HUMAN_PACE, between, cleanText, humanStep, realPace } from './chatlist';
+import type { Pace } from './chatlist';
+import { exclusive } from './lock';
+import { readHeaderTitle } from './openchat';
+import {
+  CONVERSATION_SELECTORS, messageDirection, messageMediaKind, parseAudioDuration, parseDateDivider, parsePrePlainText,
+  parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument, readMessageMeta, readPoll, readVideoDuration,
+} from './selectors';
+import type { MessageDirection } from './selectors';
+
+type Failure = { ok: false; error: ProtocolError };
+const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
+
+type Quoted = NonNullable<ChatMessage['quoted']>;
+
+/** Uma linha lida como está na tela, antes de juntar com as vizinhas (autor herdado, data inferida). */
+export interface RawMessage {
+  id: string;
+  /** false: linha virtualizada (fora da tela, só o invólucro com o data-id): não dá para ler agora. */
+  mounted: boolean;
+  dir: MessageDirection;
+  /** Primeira de uma sequência (tem o rabo do balão). */
+  firstOfSeq: boolean;
+  /** Autor escrito no balão (grupos, primeira recebida da sequência): nome, ou o telefone de quem não é contato. */
+  bubbleAuthor: string | null;
+  /** Autor do data-pre-plain-text (texto e legendas; mídia sem legenda não tem). */
+  preAuthor: string | null;
+  time: string | null;
+  date: string | null;
+  text: string | null;
+  truncated: boolean;
+  media: MessageMedia | null;
+  quoted: Quoted | null;
+  edited: boolean;
+  forwarded: boolean;
+  /** Há um separador de data logo antes desta linha (começa outro dia). */
+  dividerBefore: boolean;
+  /** A data do separador, quando ele a traz como DD/MM/AAAA. */
+  dividerDate: string | null;
+}
+
+/** Tira só as marcas invisíveis de direção (mantém o ZWJ dos emojis compostos) e as pontas em branco. */
+function cleanMessageText(s: string): string {
+  return s.normalize('NFC').replace(/[\u{202A}-\u{202E}\u{2066}-\u{2069}]/gu, '').trim();
+}
+
+function cut(s: string, max: number): { text: string; cut: boolean } {
+  return s.length > max ? { text: s.slice(0, max - 1).trimEnd() + '…', cut: true } : { text: s, cut: false };
+}
+
+function readMedia(row: Element): MessageMedia | null {
+  const c = CONVERSATION_SELECTORS;
+  const kind = messageMediaKind(row);
+  if (kind === null) return null;
+  const media: MessageMedia = { kind };
+  if (kind === 'audio') {
+    const d = parseAudioDuration(queryFirst(row, c.audioProgress)?.getAttribute('aria-valuetext'));
+    if (d) media.duration = d;
+  } else if (kind === 'video') {
+    const d = readVideoDuration(row);
+    if (d) media.duration = d;
+  } else if (kind === 'document') {
+    const doc = readDocument(row);
+    if (doc?.fileName) media.fileName = doc.fileName;
+    if (doc?.fileType) media.fileType = doc.fileType;
+  } else if (kind === 'album') {
+    const n = queryAllFirst(row, c.albumItem).length;
+    if (n > 0) media.count = n;
+  } else if (kind === 'poll') {
+    const poll = readPoll(row);
+    if (poll) {
+      media.poll = {
+        question: cleanMessageText(poll.question),
+        options: poll.options.map((o) => ({ text: cleanMessageText(o.text), votes: o.votes, ...(o.mine ? { mine: true as const } : {}) })),
+      };
+    }
+  }
+  return media;
+}
+
+function readQuoted(row: Element): Quoted | null {
+  const c = CONVERSATION_SELECTORS;
+  if (!queryFirst(row, c.quoted)) return null;
+  const q: Quoted = {};
+  const authorEl = queryFirst(row, c.quotedAuthor);
+  // Citação de uma mensagem minha: o autor vem como "Você", sem o data-testid="author".
+  if (authorEl) {
+    const name = cleanText(authorEl.getAttribute('aria-label') || plainText(authorEl));
+    if (name) q.author = name;
+  } else {
+    q.fromMe = true;
+  }
+  const textEl = queryFirst(row, c.quotedText);
+  const text = textEl ? cleanMessageText(plainText(textEl)) : '';
+  if (text) q.text = cut(text, QUOTED_TEXT_MAX).text;
+  if (queryFirst(row, c.quotedMediaSymbol)) q.media = true;
+  return q;
+}
+
+/** Lê uma linha de mensagem. null quando a linha não tem data-id (não é mensagem). */
+export function readMessageRow(row: Element): RawMessage | null {
+  const c = CONVERSATION_SELECTORS;
+  const id = queryFirst(row, c.messageItem)?.getAttribute('data-id');
+  if (!id) return null;
+  const base: RawMessage = {
+    id, mounted: false, dir: 'unknown', firstOfSeq: false, bubbleAuthor: null, preAuthor: null, time: null, date: null,
+    text: null, truncated: false, media: null, quoted: null, edited: false, forwarded: false, dividerBefore: false, dividerDate: null,
+  };
+  // Sem balão: virtualizada (ou linha de sistema). Não dá para ler, mas o id marca o lugar.
+  if (!queryFirst(row, c.bubble)) return base;
+  const pre = parsePrePlainText(queryFirst(row, c.prePlainText)?.getAttribute('data-pre-plain-text'));
+  const meta = readMessageMeta(row);
+  const author = readAuthor(row);
+  const media = readMedia(row);
+  let text: string | null = null;
+  let truncated = false;
+  // Na enquete, a pergunta já vai em media.poll.
+  if (media?.kind !== 'poll') {
+    const textEl = queryFirst(row, c.text);
+    const raw = textEl ? cleanMessageText(plainText(textEl)) : '';
+    if (raw) {
+      const r = cut(raw, MESSAGE_TEXT_MAX);
+      text = r.text;
+      truncated = r.cut;
+    }
+  }
+  // "Ler mais": o DOM só tem o começo do texto. Nunca clicar; só avisar.
+  if (queryFirst(row, c.readMore)) truncated = true;
+  return {
+    ...base,
+    mounted: true,
+    dir: messageDirection(row),
+    firstOfSeq: queryFirst(row, c.tailIn) !== null || queryFirst(row, c.tailOut) !== null,
+    bubbleAuthor: author ? (author.name ?? author.phone) : null,
+    preAuthor: pre ? cleanText(pre.author) || null : null,
+    time: pre?.time ?? meta?.time ?? null,
+    date: pre?.date ?? null,
+    text,
+    truncated,
+    media,
+    quoted: readQuoted(row),
+    edited: meta?.edited ?? false,
+    forwarded: queryFirst(row, c.forwarded) !== null,
+  };
+}
+
+/** Linhas de mensagem montadas (de cima para baixo, na ordem do DOM), marcando as que vêm logo depois de um separador de data. */
+export function readMountedMessages(root: ParentNode): RawMessage[] {
+  const rows = queryAllFirst(root, CONVERSATION_SELECTORS.messageRow);
+  const dividers = new Set(queryAllFirst(root, CONVERSATION_SELECTORS.dateDivider));
+  // 4 = DOCUMENT_POSITION_FOLLOWING: a antes de b.
+  const all = [...rows, ...dividers].sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1));
+  const out: RawMessage[] = [];
+  let pending: { date: string | null } | null = null;
+  for (const el of all) {
+    if (dividers.has(el)) {
+      pending = { date: parseDateDivider(el.textContent) };
+      continue;
+    }
+    const msg = readMessageRow(el);
+    if (!msg) continue;
+    if (pending) {
+      msg.dividerBefore = true;
+      msg.dividerDate = pending.date;
+      pending = null;
+    }
+    out.push(msg);
+  }
+  return out;
+}
+
+/**
+ * Junta as linhas lidas (da mais antiga para a mais nova) no formato da resposta: herda o autor dentro de uma sequência
+ * recebida (só a primeira mostra o nome no balão), infere a data de mídia sem data pela vizinha do mesmo dia (sem cruzar um
+ * separador de data) e deixa só as chaves que valem. Linhas não montadas ficam de fora.
+ */
+export function finalizeMessages(raw: RawMessage[]): ChatMessage[] {
+  // Percorre a lista inteira: uma linha nunca desenhada (sem balão) fica de fora, mas o separador de data dela passa para a
+  // próxima desenhada, e ela quebra a sequência de autor (não dá para saber quem a mandou).
+  const rows: (RawMessage & { gapBefore: boolean })[] = [];
+  let pendingDivider = false;
+  let pendingDate: string | null = null;
+  let gap = false;
+  for (const r of raw) {
+    if (!r.mounted) {
+      if (r.dividerBefore) {
+        pendingDivider = true;
+        pendingDate = r.dividerDate;
+      }
+      gap = true;
+      continue;
+    }
+    const dividerBefore = r.dividerBefore || pendingDivider;
+    // O separador mais perto (o da própria linha) é o que vale.
+    const dividerDate = r.dividerBefore ? r.dividerDate : pendingDivider ? pendingDate : null;
+    rows.push({ ...r, dividerBefore, dividerDate, gapBefore: gap });
+    pendingDivider = false;
+    pendingDate = null;
+    gap = false;
+  }
+  // Datas: para frente (a anterior do mesmo dia) e depois para trás (a seguinte do mesmo dia).
+  const dates: (string | null)[] = rows.map((r) => r.date);
+  let last: string | null = null;
+  rows.forEach((r, i) => {
+    if (r.dividerBefore) last = r.dividerDate;
+    if (dates[i]) last = dates[i]!;
+    else if (last) dates[i] = last;
+  });
+  for (let i = rows.length - 2; i >= 0; i--) {
+    if (!dates[i] && dates[i + 1] && !rows[i + 1]!.dividerBefore) dates[i] = dates[i + 1]!;
+  }
+
+  const out: ChatMessage[] = [];
+  // Sequência recebida em curso: o autor dela e o autor do data-pre-plain-text que a identifica.
+  let seqAuthor: string | null = null;
+  let seqPre: string | null = null;
+  let prevIn = false;
+  rows.forEach((r, i) => {
+    let author: string | null = null;
+    if (r.gapBefore) prevIn = false;
+    if (r.dir === 'in') {
+      const continues = !r.bubbleAuthor && !r.firstOfSeq && prevIn && seqAuthor !== null
+        && (r.preAuthor === null || seqPre === null || r.preAuthor === seqPre);
+      if (continues) {
+        // Continuação da sequência: o balão não repete o nome. Se a primeira não tinha data-pre-plain-text (mídia), o desta
+        // passa a identificar a sequência.
+        author = seqAuthor;
+        seqPre ??= r.preAuthor;
+      } else {
+        author = r.bubbleAuthor ?? r.preAuthor;
+        seqAuthor = author;
+        seqPre = r.preAuthor;
+      }
+    }
+    prevIn = r.dir === 'in';
+    const m: ChatMessage = { id: r.id };
+    if (r.dir !== 'unknown') m.fromMe = r.dir === 'out';
+    if (author) m.author = author;
+    if (r.time) m.time = r.time;
+    if (dates[i]) m.date = dates[i]!;
+    if (r.text) m.text = r.text;
+    if (r.media) m.media = r.media;
+    if (r.quoted) m.quoted = r.quoted;
+    if (r.edited) m.edited = true;
+    if (r.forwarded) m.forwarded = true;
+    if (r.truncated) m.truncated = true;
+    if (!r.text && !r.media) m.unsupported = true;
+    out.push(m);
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rolagem do histórico
+// ---------------------------------------------------------------------------------------------
+
+/** O que a leitura precisa da conversa aberta. Fácil de imitar nos testes. */
+export interface MessagesView {
+  /** Linhas montadas agora, de cima (mais antiga) para baixo. */
+  read(): RawMessage[];
+  getTop(): number;
+  setTop(top: number): void;
+  clientHeight(): number;
+  scrollHeight(): number;
+  /** Contagem no botão de rolar até o fim (não lidas abaixo da tela), ou null. */
+  unreadBelow(): number | null;
+  /** O botão de buscar mensagens antigas (topo do histórico carregado) está na página. */
+  olderHistoryButton(): boolean;
+  isHidden(): boolean;
+}
+
+export interface CollectMessagesOptions {
+  limit: number;
+  before?: string | undefined;
+  allowUnread: boolean;
+  budgetMs?: number;
+  debug?: boolean;
+}
+
+export type MessagesTraceEntry = NonNullable<ReadMessagesResult['trace']>[number];
+export type CollectedMessages = Omit<ReadMessagesResult, 'chat'>;
+
+/** Esperas da leitura (ms), além do HUMAN_PACE da lista. */
+export const HISTORY_PACE = {
+  /** Conversa recém-aberta ainda sem linhas: espera até waitRowsTries × waitRowsMs. */
+  waitRowsMs: 250,
+  waitRowsTries: 12,
+  /** No topo: o WhatsApp busca as mais antigas e as põe acima; espera até topRetries × stallWaitMs antes de dizer 'top'. */
+  topRetries: 3,
+} as const;
+
+/**
+ * Lê as mensagens da conversa aberta. Sem before: as `limit` mais recentes. Se a tela não está no fim, só desce até lá com
+ * allowUnread (descer pode marcar como lidas mensagens novas); sem ele, lê de onde a tela está para cima e marca notAtBottom.
+ * Com before: rola para cima até achar essa mensagem e junta as `limit` anteriores a ela. Sobe em passos de 55–85% da tela
+ * com pausas aleatórias, descarta as já vistas (mesmo data-id) e, no fim, volta a rolagem para onde estava (contando do fim,
+ * porque as antigas entram por cima).
+ */
+export async function collectMessages(view: MessagesView, pace: Pace, opts: CollectMessagesOptions): Promise<CollectedMessages | Failure> {
+  // Pior caso (aba visível), contado de t0: espera das primeiras linhas (até 3 s) e a descida até o fim (até 1,3 s) ficam
+  // dentro do orçamento de 18 s, conferido no começo de cada volta; a última volta começa antes dos 18 s e leva no máximo
+  // SCAN_STEP_WORST_MS (5,5 s: passo, pausa longa e esperas de lista parada) ou as esperas do topo (2,1 s); depois a volta da
+  // rolagem (0,6 s). Total ~24 s, abaixo dos 30 s da bridge. Aba escondida: não rola nem pausa, só a espera das linhas (limitada pelo relógio).
+  const budgetMs = opts.budgetMs ?? READ_MESSAGES_BUDGET_MS;
+  const t0 = pace.now();
+  const hidden0 = view.isHidden();
+  const startTop = view.getTop();
+  const startFromBottom = view.scrollHeight() - startTop;
+  const order: string[] = [];
+  const byId = new Map<string, RawMessage>();
+  const trace: MessagesTraceEntry[] = [];
+
+  /** Lê as linhas montadas e encaixa as novas na ordem; devolve quantas mensagens legíveis novas apareceram. */
+  const take = (): number => {
+    const rows = view.read();
+    let fresh = 0;
+    const firstKnown = rows.find((r) => byId.has(r.id));
+    // Linhas novas antes da primeira conhecida entram logo acima dela (subindo, são as mais antigas).
+    let insertAt = firstKnown ? order.indexOf(firstKnown.id) : 0;
+    for (const r of rows) {
+      const prev = byId.get(r.id);
+      if (prev) {
+        insertAt = order.indexOf(r.id) + 1;
+        if (!prev.mounted && r.mounted) {
+          byId.set(r.id, { ...r, dividerBefore: r.dividerBefore || prev.dividerBefore, dividerDate: r.dividerDate ?? prev.dividerDate });
+          fresh++;
+        } else if (r.dividerBefore && !prev.dividerBefore) {
+          prev.dividerBefore = true;
+          prev.dividerDate = r.dividerDate;
+        }
+        continue;
+      }
+      byId.set(r.id, r);
+      order.splice(insertAt, 0, r.id);
+      insertAt++;
+      if (r.mounted) fresh++;
+    }
+    if (opts.debug) {
+      trace.push({
+        top: view.getTop(), clientHeight: view.clientHeight(), scrollHeight: view.scrollHeight(), mounted: rows.length, fresh,
+        hidden: view.isHidden(),
+      });
+    }
+    return fresh;
+  };
+  const mountedCount = (ids: string[]): number => ids.reduce((n, id) => n + (byId.get(id)?.mounted ? 1 : 0), 0);
+  const enough = (): boolean => {
+    if (opts.before === undefined) return mountedCount(order) >= opts.limit;
+    const i = order.indexOf(opts.before);
+    // A própria before tem que ter sido desenhada: só um invólucro dela não garante que as anteriores lidas são as vizinhas.
+    return i >= 0 && byId.get(opts.before)!.mounted && mountedCount(order.slice(0, i)) >= opts.limit;
+  };
+  /** A before está na página, mas abaixo de tudo o que está desenhado (só subindo, nunca chega nela). */
+  const beforeBelowView = (): boolean => {
+    if (opts.before === undefined) return false;
+    const i = order.indexOf(opts.before);
+    if (i < 0 || byId.get(opts.before)!.mounted) return false;
+    const lastDrawn = order.reduce((acc, id, k) => (byId.get(id)!.mounted ? k : acc), -1);
+    return lastDrawn >= 0 && i > lastDrawn;
+  };
+  const atBottom = (): boolean => view.getTop() + view.clientHeight() >= view.scrollHeight() - 4;
+
+  // Conversa recém-aberta: espera as primeiras linhas aparecerem (limitado pelo relógio: numa aba escondida cada espera dura 1 s ou mais).
+  for (let i = 0; i < HISTORY_PACE.waitRowsTries && view.read().length === 0; i++) {
+    if (pace.now() - t0 >= HISTORY_PACE.waitRowsTries * HISTORY_PACE.waitRowsMs) break;
+    await pace.sleep(HISTORY_PACE.waitRowsMs);
+  }
+
+  const unreadBelow = view.unreadBelow();
+  // Só conta se a linha estiver montada: um invólucro virtualizado pode estar longe da tela (acima ou abaixo).
+  const beforeMounted = opts.before !== undefined && view.read().some((r) => r.id === opts.before && r.mounted);
+  let moved = false;
+  let notAtBottom = false;
+  let beforeBelow = false;
+  let stop: ReadMessagesStop;
+  try {
+    if (!hidden0 && !beforeMounted && !atBottom()) {
+      // Ler "as últimas" começa do fim. Mas rolar para baixo pode marcar como lidas mensagens novas abaixo da tela, e a
+      // contagem do botão de rolar até o fim é um seletor não confirmado: sem allowUnread, NUNCA rola para baixo. Lê de onde
+      // a tela está para cima e avisa (notAtBottom). Depois do open_chat e das nossas leituras a tela já fica no fim.
+      if (!opts.allowUnread) {
+        notAtBottom = true;
+      } else {
+        view.setTop(Math.max(0, view.scrollHeight() - view.clientHeight()));
+        moved = true;
+        await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+      }
+    } else if (hidden0 && !atBottom()) {
+      notAtBottom = true;
+    }
+    take();
+    let idleSteps = 0;
+    for (;;) {
+      if (enough()) { stop = 'limit'; break; }
+      // Sem poder descer (sem allowUnread), uma before abaixo da tela não vai aparecer: nem começa a subir.
+      if (notAtBottom && beforeBelowView()) { beforeBelow = true; stop = 'limit'; break; }
+      if (hidden0 || view.isHidden()) { stop = 'hidden'; break; }
+      if (pace.now() - t0 >= budgetMs) { stop = 'time'; break; }
+
+      const before = view.getTop();
+      if (before <= 1) {
+        // No topo: o WhatsApp pode estar trazendo mensagens mais antigas (a altura cresce e a rolagem desce um pouco).
+        const height = view.scrollHeight();
+        const tries = view.olderHistoryButton() ? 1 : HISTORY_PACE.topRetries;
+        let grew = false;
+        for (let i = 0; i < tries && !grew; i++) {
+          await pace.sleep(HUMAN_PACE.stallWaitMs);
+          grew = take() > 0 || view.scrollHeight() > height || view.getTop() > 1;
+        }
+        if (!grew) { stop = 'top'; break; }
+        idleSteps = 0;
+        continue;
+      }
+      await humanStep(view, pace, -1);
+      moved = true;
+      let fresh = take();
+      idleSteps = fresh === 0 ? idleSteps + 1 : 0;
+      if (idleSteps >= HUMAN_PACE.stallSteps) {
+        for (let retry = 0; fresh === 0 && retry < HUMAN_PACE.stallRetries; retry++) {
+          await pace.sleep(HUMAN_PACE.stallWaitMs);
+          fresh = take();
+        }
+        if (fresh === 0) { stop = 'stalled'; break; }
+        idleSteps = 0;
+      }
+    }
+  } finally {
+    if (moved) {
+      // Volta para o mesmo lugar contado do fim (e não para o mesmo scrollTop): as mensagens antigas que o WhatsApp carregou
+      // entram por cima e empurram tudo para baixo.
+      const target = Math.max(0, view.scrollHeight() - startFromBottom);
+      if (Math.abs(view.getTop() - target) > 2) {
+        await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
+        view.setTop(target);
+      }
+    }
+  }
+
+  const all = finalizeMessages(order.map((id) => byId.get(id)!));
+  let messages: ChatMessage[];
+  if (opts.before !== undefined) {
+    const i = order.indexOf(opts.before);
+    if (i < 0 || !byId.get(opts.before)!.mounted) {
+      const why = beforeBelow ? 'ela está abaixo da tela' : stop === 'hidden' ? 'a aba está em segundo plano, então o histórico não foi rolado'
+        : stop === 'top' ? 'cheguei ao começo do histórico carregado'
+        : stop === 'time' ? 'parou no tempo máximo' : 'o histórico parou de carregar';
+      const below = notAtBottom ? '; a tela não estava no fim e, sem allowUnread, a leitura não rola para baixo' : '';
+      return fail(ErrorCode.MESSAGE_NOT_FOUND, 'A mensagem before não apareceu (' + why + below + ').');
+    }
+    const older = new Set(order.slice(0, i));
+    messages = all.filter((m) => older.has(m.id));
+  } else {
+    messages = all;
+  }
+  return {
+    messages: messages.slice(-opts.limit),
+    stop,
+    ...(unreadBelow !== null ? { unreadBelow } : {}),
+    ...(notAtBottom ? { notAtBottom: true as const } : {}),
+    ...(hidden0 || view.isHidden() ? { tabHidden: true as const } : {}),
+    ...(opts.debug ? { trace } : {}),
+  };
+}
+
+/** Contagem do botão de rolar até o fim; presente sem número legível conta como 1. */
+export function readUnreadBelow(doc: ParentNode): number | null {
+  const badge = queryFirst(doc, CONVERSATION_SELECTORS.scrollDownUnread);
+  if (!badge) return null;
+  const parsed = parseUnreadCount(badge.getAttribute('aria-label'));
+  if (parsed?.count) return parsed.count;
+  const n = Number.parseInt((badge.textContent ?? '').replace(/\D/g, ''), 10);
+  return Number.isFinite(n) && n > 0 ? n : 1;
+}
+
+/** A conversa aberta de verdade. null se não houver conversa aberta. */
+export function domMessagesView(doc: Document): MessagesView | null {
+  const root = queryFirst(doc, CONVERSATION_SELECTORS.root);
+  const scroller = root ? queryFirst(root, CONVERSATION_SELECTORS.messages) : null;
+  if (!root || !scroller) return null;
+  return {
+    read: () => readMountedMessages(root),
+    getTop: () => scroller.scrollTop,
+    setTop: (top) => {
+      scroller.scrollTop = top;
+      // Como na lista: numa aba que o Chrome não desenha, o evento scroll não sai sozinho.
+      scroller.dispatchEvent(new Event('scroll'));
+    },
+    clientHeight: () => scroller.clientHeight,
+    scrollHeight: () => scroller.scrollHeight,
+    unreadBelow: () => readUnreadBelow(doc),
+    olderHistoryButton: () => queryFirst(doc, CONVERSATION_SELECTORS.olderHistoryButton) !== null,
+    isHidden: () => doc.visibilityState === 'hidden',
+  };
+}
+
+/** Resposta do content script ao read_messages: lê a conversa aberta. Uma operação por aba de cada vez (BUSY). */
+export async function answerReadMessages(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<ReadMessagesResult | Failure> {
+  const parsed = readMessagesParamsSchema.safeParse(rawParams ?? {});
+  if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para read_messages.');
+  const view = domMessagesView(doc);
+  if (!view) return fail(ErrorCode.CHAT_NOT_OPEN, 'Nenhuma conversa aberta no WhatsApp Web.');
+  return exclusive(async () => {
+    const r = await collectMessages(view, pace, parsed.data);
+    if ('ok' in r) return r;
+    return { chat: readHeaderTitle(doc) ?? '', ...r };
+  });
+}

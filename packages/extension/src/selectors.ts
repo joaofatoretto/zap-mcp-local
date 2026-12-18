@@ -169,6 +169,11 @@ export const CHAT_LIST_SELECTORS = {
   ),
   /** Dentro da linha: marcador de menção (@). */
   mention: entry('[data-testid="icon-mentions"]'),
+  /**
+   * Dentro da linha: onde o open_chat clica (o miolo da linha; o evento sobe até o gridcell, como num clique de verdade).
+   * Sessão 1.2: estrutura vista em todas as linhas da sonda; o clique em si só é confirmado no teste manual.
+   */
+  rowClickTarget: entry('[data-testid="cell-frame-container"]', ['[data-chatlist-index]', '[role="gridcell"]']),
 } as const;
 
 /**
@@ -275,6 +280,29 @@ export const CONVERSATION_SELECTORS = {
   link: entry('[data-testid="selectable-text"] a[href]', ['[data-pre-plain-text] a[href]'], '[data-testid="quoted-message"]'),
   /** Dentro da linha: ícone de mídia na citação (o texto citado vira rótulo curto ou duração, como na lista). */
   quotedMediaSymbol: entry('[data-testid="quoted-message"] [data-testid="chat-msg-symbol"]'),
+  // ---- Rolagem do histórico (sonda de 2026-12-18, sessão 1.2). Relativos ao documento. ----
+  /**
+   * Separador de data entre as mensagens ("HOJE", "ONTEM", "17/12/2026"): div[tabindex=-1] filho direto do data-tab=8, ao
+   * lado dos grupos de linhas. Só a forma DD/MM/AAAA vira data (veja parseDateDivider); os outros só separam dias.
+   */
+  dateDivider: entry(
+    '[data-testid="conversation-panel-messages"] [data-tab="8"] > div[tabindex="-1"]',
+    ['#main [data-tab="8"] > div[tabindex="-1"]'],
+  ),
+  /**
+   * Botão no topo do histórico (antes do data-tab=8), com um texto longo (o de buscar mensagens mais antigas no celular).
+   * NUNCA clicar. Só indica que o começo do histórico carregado foi alcançado quando a rolagem está no topo.
+   */
+  olderHistoryButton: entry('[data-testid="conversation-panel-messages"] > div:not([data-tab]) > button'),
+  /**
+   * Contagem de não lidas no botão de rolar até o fim (no conversation-panel-body, fora das mensagens): aparece quando há
+   * mensagens novas abaixo da tela. aria-label como na lista (veja parseUnreadCount).
+   */
+  scrollDownUnread: entry(
+    '[data-testid="conversation-panel-body"] [data-testid="icon-unread-count"]',
+    ['#main [data-testid="icon-unread-count"]'],
+    '[data-testid="conversation-panel-messages"]',
+  ),
 } as const;
 
 /** Caixa de texto da conversa. */
@@ -392,6 +420,41 @@ export function readMessageMeta(row: Element): MessageMeta | null {
   return { time, edited: parts.some((t) => !META_TIME_RE.test(t)) };
 }
 
+const DURATION_RE = /^\d{1,2}(?::\d{2}){1,2}$/;
+
+/** Duração mostrada no vídeo (um span "0:15" dentro do bloco do vídeo); null se não achar. */
+export function readVideoDuration(row: Element): string | null {
+  const video = queryFirst(row, CONVERSATION_SELECTORS.video);
+  if (!video) return null;
+  for (const span of Array.from(video.querySelectorAll('span'))) {
+    const t = span.textContent?.trim() ?? '';
+    if (DURATION_RE.test(t)) return t;
+  }
+  return null;
+}
+
+export interface DocumentInfo {
+  fileName: string | null;
+  fileType: string | null;
+}
+
+/** Nome e extensão do documento (sem baixar nada); null se a linha não for documento. */
+export function readDocument(row: Element): DocumentInfo | null {
+  if (!queryFirst(row, CONVERSATION_SELECTORS.document)) return null;
+  const name = queryFirst(row, CONVERSATION_SELECTORS.documentName);
+  const type = queryFirst(row, CONVERSATION_SELECTORS.documentType);
+  const clean = (el: Element | null): string | null => (el ? plainText(el).replace(/\p{Cf}/gu, '').trim() || null : null);
+  return { fileName: clean(name), fileType: clean(type) };
+}
+
+const DIVIDER_DATE_RE = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/;
+
+/** Data de um separador quando ele traz a data por extenso numérico ("17/12/2026"); "HOJE", "ONTEM", "TERÇA-FEIRA" -> null. */
+export function parseDateDivider(text: string | null | undefined): string | null {
+  const t = (text ?? '').replace(/\p{Cf}/gu, '').trim();
+  return DIVIDER_DATE_RE.test(t) ? t : null;
+}
+
 export type MediaKind = 'poll' | 'album' | 'image' | 'video' | 'audio' | 'document' | 'sticker' | 'link';
 
 /** Tipo de mídia da própria mensagem (não da citação); 'album' vence foto/vídeo; 'link' só quando não há outra mídia. null = só texto. */
@@ -415,7 +478,8 @@ export function plainText(el: Element): string {
     if (node.nodeType === 3) out += node.nodeValue ?? '';
     else if (node.nodeType === 1) {
       const child = node as Element;
-      out += child.localName === 'img' ? (child.getAttribute('data-plain-text') ?? child.getAttribute('alt') ?? '') : plainText(child);
+      out += child.localName === 'img' ? (child.getAttribute('data-plain-text') ?? child.getAttribute('alt') ?? '')
+        : child.localName === 'br' ? '\n' : plainText(child);
     }
   }
   return out;

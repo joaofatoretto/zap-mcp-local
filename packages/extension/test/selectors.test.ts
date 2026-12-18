@@ -4,7 +4,8 @@ import { probeDom } from '../src/probe';
 import {
   CHAT_LIST_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
   KNOWN_UI_LABELS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
-  parseChatRowIndex, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readMessageMeta, readPoll, selectorList,
+  parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
+  readMessageMeta, readPoll, readVideoDuration, selectorList,
 } from '../src/selectors';
 import type { SelectorEntry } from '../src/selectors';
 import {
@@ -391,7 +392,7 @@ const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECT
   chatList: {
     grid: 'doc', scroller: 'doc', row: 'doc', archivedButton: 'doc', rowIndex: 'chatRow', title: 'chatRow', timestamp: 'chatRow', preview: 'chatRow',
     previewText: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
-    pinned: 'chatRow', mention: 'chatRow',
+    pinned: 'chatRow', mention: 'chatRow', rowClickTarget: 'chatRow',
   },
   conversation: {
     root: 'doc', header: 'doc', headerTitle: 'doc', messages: 'doc', messageRow: 'doc', messageItem: 'msgRow', bubble: 'msgRow',
@@ -400,6 +401,7 @@ const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECT
     forwarded: 'msgRow', poll: 'msgRow', pollOption: 'msgRow', readMore: 'msgRow', album: 'msgRow', albumItem: 'msgRow', image: 'msgRow', video: 'msgRow', audio: 'msgRow', audioProgress: 'msgRow', document: 'msgRow',
     documentName: 'msgRow', documentType: 'msgRow', sticker: 'msgRow', linkPreview: 'msgRow', linkPreviewTitle: 'msgRow',
     linkPreviewUrl: 'msgRow', link: 'msgRow', quotedMediaSymbol: 'msgRow',
+    dateDivider: 'doc', olderHistoryButton: 'doc', scrollDownUnread: 'doc',
   },
   composer: { footer: 'doc', box: 'doc', input: 'doc' },
   search: { container: 'doc', input: 'doc' },
@@ -563,5 +565,40 @@ describe('higiene dos seletores', () => {
         expect(new Set(list).size, key).toBe(list.length);
       }
     }
+  });
+});
+
+describe('helpers da sessão 1.2', () => {
+
+  it('readVideoDuration e readDocument', () => {
+    document.body.innerHTML = '<div id="main"><div data-testid="conversation-panel-messages">' + MEDIA_MESSAGES_HTML + '</div></div>';
+    expect(readVideoDuration(messageRow(MEDIA_IDS.video))).toBe('0:15');
+    expect(readVideoDuration(messageRow(MEDIA_IDS.image))).toBeNull();
+    expect(readDocument(messageRow(MEDIA_IDS.document))).toEqual({ fileName: 'cardapio-natal.pdf', fileType: 'pdf' });
+    expect(readDocument(messageRow(MEDIA_IDS.audio))).toBeNull();
+  });
+
+  it('parseDateDivider: só a data numérica vira data', () => {
+    expect(parseDateDivider('17/12/2026')).toBe('17/12/2026');
+    expect(parseDateDivider('\u{202a}1/2/2026\u{202c}')).toBe('1/2/2026');
+    for (const t of ['HOJE', 'ONTEM', 'TERÇA-FEIRA', '', null, undefined, '17/12']) expect(parseDateDivider(t)).toBeNull();
+  });
+
+  it('plainText: <br> vira quebra de linha', () => {
+    document.body.innerHTML = '<span id="t">a<br>b <img data-plain-text="🙂" alt="x"></span>';
+    expect(plainText(document.querySelector('#t')!)).toBe('a\nb 🙂');
+  });
+
+  it('separador de data, botão de mensagens antigas e não lidas abaixo, na fixture', () => {
+    const c = CONVERSATION_SELECTORS;
+    expect(queryAllFirst(document, c.dateDivider).map((d) => d.textContent?.trim())).toEqual(['HOJE']);
+    expect(queryFirst(document, c.olderHistoryButton)?.closest('[data-testid="conversation-panel-messages"]')).not.toBeNull();
+    expect(parseUnreadCount(queryFirst(document, c.scrollDownUnread)?.getAttribute('aria-label'))).toEqual({ count: 2, markedUnread: false });
+    // As bolinhas das linhas da lista não contam como "não lidas abaixo" da conversa aberta.
+    expect(queryAllFirst(document, c.scrollDownUnread)).toHaveLength(1);
+  });
+
+  it('onde clicar na linha da lista: o miolo da linha', () => {
+    expect(queryFirst(chatRow('Bruno Teste'), CHAT_LIST_SELECTORS.rowClickTarget)?.getAttribute('data-testid')).toBe('cell-frame-container');
   });
 });

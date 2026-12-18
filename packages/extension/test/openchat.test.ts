@@ -1,0 +1,338 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { answerListChats } from '../src/chatlist';
+import type { ChatListView, ChatRow, Pace } from '../src/chatlist';
+import { OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
+import { CLICK_PACE, answerOpenChat, foldName, openChat, pickChat } from '../src/openchat';
+import type { ChatRowHandle, OpenChatPage } from '../src/openchat';
+import { WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
+
+const ROW = 72;
+
+interface Spec { name: string; unread?: number; marked?: boolean }
+
+/** Lista falsa (virtualizada como a do chatlist-scroll.test) + cabeçalho + clique que "abre" a conversa. */
+function fakePage(
+  specs: Spec[],
+  o: { height?: number; top?: number; header?: string | null; hidden?: boolean | (() => boolean); failOpen?: boolean; noClickTarget?: boolean } = {},
+) {
+  const height = o.height ?? 500;
+  let top = o.top ?? 0;
+  let header = o.header ?? null;
+  const tops: number[] = [];
+  const clicks: number[] = [];
+  const waits: number[] = [];
+  const n = specs.length;
+  const item = (i: number): ChatRow => {
+    const s = specs[i]!;
+    return {
+      index: i,
+      item: { name: s.name, index: i, time: '10:00', preview: 'oi', ...(s.unread ? { unread: s.unread } : {}), ...(s.marked ? { markedUnread: true as const } : {}) },
+    };
+  };
+  const mounted = (): ChatRowHandle<number>[] => {
+    const from = Math.max(0, Math.floor(top / ROW) - 3);
+    const to = Math.min(n - 1, Math.ceil((top + 2 * height) / ROW));
+    const rows: ChatRowHandle<number>[] = [];
+    for (let i = from; i <= to; i++) rows.push({ ...item(i), el: i });
+    return rows;
+  };
+  const list: ChatListView = {
+    read: () => mounted(),
+    total: () => n,
+    getTop: () => top,
+    setTop(t) { top = Math.max(0, Math.min(t, n * ROW - height)); tops.push(top); },
+    clientHeight: () => height,
+    scrollHeight: () => n * ROW,
+  };
+  const page: OpenChatPage<number> = {
+    list,
+    rows: mounted,
+    reread: (row) => (mounted().some((r) => r.el === row.el) ? item(row.el) : null),
+    headerTitle: () => header,
+    isHidden: () => (typeof o.hidden === 'function' ? o.hidden() : o.hidden ?? false),
+    bringIntoView: () => false,
+    async click(row) {
+      if (o.noClickTarget) return false;
+      clicks.push(row.el);
+      if (!o.failOpen) header = specs[row.el]!.name;
+      return true;
+    },
+    async waitOpen(matches, timeoutMs, pace) {
+      waits.push(timeoutMs);
+      if (header !== null && matches(header)) return header;
+      await pace.sleep(timeoutMs);
+      return null;
+    },
+  };
+  return { page, tops, clicks, waits, getTop: () => top, specs };
+}
+
+function fakePace(seed = 7, sleeps: number[] = []) {
+  let now = 0;
+  let s = seed;
+  const pace: Pace = {
+    sleep: async (ms) => { sleeps.push(ms); now += ms; },
+    random: () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648),
+    now: () => now,
+  };
+  return pace;
+}
+
+const names = (n: number, over: Record<number, Spec> = {}): Spec[] => Array.from({ length: n }, (_, i) => over[i] ?? { name: 'Conversa ' + i });
+
+describe('openChat', () => {
+  it('já aberta: não clica (opened false)', async () => {
+    const f = fakePage(names(20), { header: 'Conversa 3' });
+    expect(await openChat(f.page, fakePace(), { name: 'Conversa 3', allowUnread: false })).toEqual({ name: 'Conversa 3', opened: false });
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('linha montada: clica nela, sem rolar a lista', async () => {
+    const f = fakePage(names(100), { header: 'Conversa 0' });
+    expect(await openChat(f.page, fakePace(), { name: 'Conversa 4', allowUnread: false })).toEqual({ name: 'Conversa 4', opened: true });
+    expect(f.clicks).toEqual([4]);
+    expect(f.tops).toEqual([]);
+  });
+
+  it('linha fora da tela: rola a lista do topo em ritmo humano até achar, e deixa a lista onde a conversa está', async () => {
+    const f = fakePage(names(200), { top: 300 });
+    const r = await openChat(f.page, fakePace(), { name: 'Conversa 35', allowUnread: false });
+    expect(r).toEqual({ name: 'Conversa 35', opened: true });
+    expect(f.tops[0]).toBe(0);
+    expect(f.clicks).toEqual([35]);
+    expect(f.getTop()).toBeGreaterThan(0);
+    for (let i = 1; i < f.tops.length; i++) expect(f.tops[i]! - f.tops[i - 1]!).toBeLessThanOrEqual(500 * 0.85 + 1);
+  });
+
+  it('não lida sem allowUnread: CHAT_UNREAD, nunca clica, e a rolagem volta', async () => {
+    for (const spec of [{ name: 'Alvo', unread: 3 }, { name: 'Alvo', marked: true }]) {
+      const f = fakePage(names(200, { 40: spec }), { top: 700 });
+      const r = await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false });
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+      expect(f.clicks).toEqual([]);
+      expect(f.getTop()).toBe(700);
+    }
+  });
+
+  it('não lida com allowUnread: abre e avisa wasUnread', async () => {
+    const f = fakePage(names(30, { 5: { name: 'Alvo', unread: 2 } }));
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: true })).toEqual({ name: 'Alvo', opened: true, wasUnread: true });
+    expect(f.clicks).toEqual([5]);
+  });
+
+  it('mensagem nova chega entre a busca e o clique: a releitura pega e não clica', async () => {
+    const specs = names(30, { 5: { name: 'Alvo' } });
+    const f = fakePage(specs);
+    const reread = f.page.reread;
+    f.page.reread = (row) => { specs[5] = { name: 'Alvo', unread: 1 }; return reread(row); };
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('homônimas: sem index é CHAT_AMBIGUOUS (sem clicar); com index abre a certa', async () => {
+    const specs = names(30, { 2: { name: 'Ana' }, 5: { name: 'Ana' } });
+    const f = fakePage(specs);
+    const r = await openChat(f.page, fakePace(), { name: 'Ana', allowUnread: false });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    expect(r).toMatchObject({ error: { message: expect.stringContaining('2, 5') } });
+    expect(f.clicks).toEqual([]);
+    expect(await openChat(f.page, fakePace(), { name: 'Ana', index: 5, allowUnread: false })).toMatchObject({ opened: true });
+    expect(f.clicks).toEqual([5]);
+  });
+
+  it('index mais abaixo: continua rolando até a posição, sem abrir a homônima de cima', async () => {
+    const f = fakePage(names(200, { 2: { name: 'Ana' }, 35: { name: 'Ana' } }));
+    expect(await openChat(f.page, fakePace(), { name: 'Ana', index: 35, allowUnread: false })).toMatchObject({ opened: true });
+    expect(f.clicks).toEqual([35]);
+  });
+
+  it('index que a busca não alcançou a tempo: CHAT_NOT_FOUND, sem abrir a homônima de cima', async () => {
+    const f = fakePage(names(400, { 2: { name: 'Ana' }, 390: { name: 'Ana' } }));
+    const r = await openChat(f.page, fakePace(), { name: 'Ana', index: 390, allowUnread: false, budgetMs: 3000 });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND', message: expect.stringContaining('390') } });
+    expect(f.clicks).toEqual([]);
+    expect(f.getTop()).toBe(0);
+  });
+
+  it('index que não bate mais (a lista mudou) com nome único: abre pelo nome', async () => {
+    const f = fakePage(names(30, { 7: { name: 'Ana' } }));
+    expect(await openChat(f.page, fakePace(), { name: 'Ana', index: 3, allowUnread: false })).toMatchObject({ opened: true });
+    expect(f.clicks).toEqual([7]);
+  });
+
+  it('nome sem acento/maiúscula casa; o nome exato vence', async () => {
+    const f = fakePage(names(30, { 4: { name: 'José Inventado' } }));
+    expect(await openChat(f.page, fakePace(), { name: 'jose inventado', allowUnread: false })).toEqual({ name: 'José Inventado', opened: true });
+    const g = fakePage(names(30, { 1: { name: 'Jose' }, 2: { name: 'José' } }));
+    expect(await openChat(g.page, fakePace(), { name: 'José', allowUnread: false })).toMatchObject({ opened: true });
+    expect(g.clicks).toEqual([2]);
+  });
+
+  it('não achou: CHAT_NOT_FOUND e a rolagem volta para onde estava', async () => {
+    const f = fakePage(names(60), { top: 400 });
+    expect(await openChat(f.page, fakePace(), { name: 'Ninguém', allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND' } });
+    expect(f.clicks).toEqual([]);
+    expect(f.getTop()).toBe(400);
+  });
+
+  it('aba escondida: não rola; fora das montadas é CHAT_NOT_FOUND avisando da aba; montada abre com tabHidden', async () => {
+    const f = fakePage(names(200), { hidden: true });
+    const r = await openChat(f.page, fakePace(), { name: 'Conversa 150', allowUnread: false });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND', message: expect.stringContaining('segundo plano') } });
+    expect(f.tops).toEqual([]);
+    expect(await openChat(f.page, fakePace(), { name: 'Conversa 2', allowUnread: false })).toEqual({ name: 'Conversa 2', opened: true, tabHidden: true });
+  });
+
+  it('atalho "já aberta" só com o nome exato e sem index; nome dobrado ou com index passa pela busca', async () => {
+    const f = fakePage(names(20, { 4: { name: 'José Inventado' } }), { header: 'José Inventado' });
+    expect(await openChat(f.page, fakePace(), { name: 'jose inventado', allowUnread: false })).toEqual({ name: 'José Inventado', opened: true });
+    expect(f.clicks).toEqual([4]);
+    const g = fakePage(names(20, { 4: { name: 'Ana' }, 9: { name: 'Ana' } }), { header: 'Ana' });
+    expect(await openChat(g.page, fakePace(), { name: 'Ana', index: 9, allowUnread: false })).toMatchObject({ opened: true });
+    expect(g.clicks).toEqual([9]);
+  });
+
+  it('a linha mudou de posição antes do clique (mesmo nome, outro index): CHAT_OPEN_FAILED, sem clicar, e a rolagem volta', async () => {
+    const f = fakePage(names(200, { 30: { name: 'Alvo' } }), { top: 300 });
+    f.page.reread = (row) => ({ index: (row.index ?? 0) + 1, item: { name: 'Alvo', time: '', preview: '' } });
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(f.clicks).toEqual([]);
+    expect(f.getTop()).toBe(300);
+  });
+
+  it('sem onde clicar: CHAT_OPEN_FAILED e a rolagem volta', async () => {
+    const f = fakePage(names(200, { 30: { name: 'Alvo' } }), { top: 300, noClickTarget: true });
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(f.getTop()).toBe(300);
+  });
+
+  it('prazo: a busca não passa do orçamento, e a espera depois do clique é cortada para caber nos 25 s', async () => {
+    const miss = fakePage(names(2000));
+    const p1 = fakePace(5);
+    expect(await openChat(miss.page, p1, { name: 'Ninguém', allowUnread: false })).toMatchObject({ error: { code: 'CHAT_NOT_FOUND' } });
+    expect(p1.now()).toBeLessThanOrEqual(OPEN_CHAT_BUDGET_MS + 600);
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const f = fakePage(names(2000, { 35: { name: 'Alvo' } }), { failOpen: true });
+      const pace = fakePace(seed);
+      const r = await openChat(f.page, pace, { name: 'Alvo', allowUnread: false, waitMs: 60_000 });
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+      expect(pace.now()).toBeLessThanOrEqual(OPEN_CHAT_DEADLINE_MS);
+      expect(f.waits[0]).toBeLessThanOrEqual(OPEN_CHAT_DEADLINE_MS);
+    }
+  });
+
+  it('prazo quase no fim antes do clique: não clica', async () => {
+    const f = fakePage(names(200, { 30: { name: 'Alvo' } }), { top: 300 });
+    const r = await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false, deadlineMs: 3000 });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('nada foi clicado') } });
+    expect(f.clicks).toEqual([]);
+    expect(f.getTop()).toBe(300);
+  });
+
+  it('aba que fica escondida no meio da busca: sem as pausas de ajuste e de olhar antes do clique', async () => {
+    let hidden = false;
+    let mark = -1;
+    const sleeps: number[] = [];
+    const f = fakePage(names(200, { 30: { name: 'Alvo' } }), { hidden: () => hidden });
+    const take = f.page.rows;
+    f.page.rows = () => {
+      const rows = take();
+      if (!hidden && rows.some((r) => r.item.name === 'Alvo')) {
+        hidden = true;
+        mark = sleeps.length;
+      }
+      return rows;
+    };
+    const r = await openChat(f.page, fakePace(7, sleeps), { name: 'Alvo', allowUnread: false });
+    expect(r).toMatchObject({ opened: true, tabHidden: true });
+    expect(mark).toBeGreaterThan(0); // achou rolando, com a aba ainda visível
+    expect(sleeps.slice(mark)).toEqual([]);
+    // Com a aba visível, as mesmas pausas acontecem.
+    const g = fakePage(names(200, { 30: { name: 'Alvo' } }));
+    const s2: number[] = [];
+    await openChat(g.page, fakePace(7, s2), { name: 'Alvo', allowUnread: false });
+    expect(s2.at(-1)).toBeGreaterThanOrEqual(CLICK_PACE.hoverMs[0]);
+    expect(s2.at(-1)).toBeLessThanOrEqual(CLICK_PACE.hoverMs[1]);
+  });
+
+  it('clicou e a conversa não carregou: CHAT_OPEN_FAILED', async () => {
+    const f = fakePage(names(10), { failOpen: true });
+    expect(await openChat(f.page, fakePace(), { name: 'Conversa 1', allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(f.clicks).toEqual([1]);
+  });
+});
+
+describe('pickChat e foldName', () => {
+  const h = (index: number | null) => ({ index, item: { name: 'A', time: '', preview: '' }, el: 0 });
+  it('regras de escolha', () => {
+    expect(pickChat([], undefined)).toBeNull();
+    expect(pickChat([h(1)], undefined)).toEqual({ row: h(1) });
+    expect(pickChat([h(1), h(4)], undefined)).toEqual({ ambiguous: [1, 4] });
+    expect(pickChat([h(1), h(4)], 4)).toEqual({ row: h(4) });
+    expect(pickChat([h(1), h(4)], 9)).toEqual({ ambiguous: [1, 4] });
+  });
+  it('foldName tira acento, maiúscula e invisíveis', () => {
+    expect(foldName('\u{202a} Conceição  ÁGUA\u{202c}')).toBe('conceicao agua');
+  });
+});
+
+describe('answerOpenChat (fixture)', () => {
+  /** Imita o WhatsApp: um clique numa linha troca o título do cabeçalho (se opensOnClick). */
+  let opensOnClick = true;
+  document.addEventListener('click', (e) => {
+    const row = (e.target as Element).closest('[role="row"]');
+    const title = row?.querySelector('[data-testid="cell-frame-title"] span[title]')?.getAttribute('title');
+    if (opensOnClick && title) document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.textContent = title;
+  });
+  /** Carrega a página e guarda os eventos de mouse que chegam à lista. */
+  const load = (opens = true) => {
+    opensOnClick = opens;
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    const events: string[] = [];
+    for (const type of ['pointerover', 'pointerenter', 'mouseover', 'pointermove', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      document.querySelector('#pane-side')!.addEventListener(type, () => events.push(type), true);
+    }
+    return events;
+  };
+
+  it('clica como uma pessoa (ponteiro entra, aperta, solta, clique) e espera o cabeçalho trocar', async () => {
+    const events = load();
+    const r = await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace());
+    expect(r).toEqual({ name: 'Bruno Teste', opened: true });
+    expect(events).toEqual(['pointerover', 'pointerenter', 'mouseover', 'pointermove', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+  });
+
+  it('já aberta e não lida: nenhum evento sai', async () => {
+    const events = load();
+    expect(await answerOpenChat(document, { name: 'Ana Exemplo' }, fakePace())).toEqual({ name: 'Ana Exemplo', opened: false });
+    expect(await answerOpenChat(document, { name: 'Carla Modelo' }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    expect(events).toEqual([]);
+  });
+
+  it('a conversa não troca depois do clique: CHAT_OPEN_FAILED no fim do prazo', async () => {
+    load(false);
+    expect(await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+  });
+
+  it('erros: parâmetros inválidos e lista ausente', async () => {
+    load();
+    expect(await answerOpenChat(document, {}, fakePace())).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await answerOpenChat(document, { name: 'x'.repeat(201) }, fakePace())).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    document.body.innerHTML = '<div id="app"></div>';
+    expect(await answerOpenChat(document, { name: 'Ana' }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_LIST_NOT_FOUND' } });
+  });
+
+  it('uma operação por aba: open_chat no meio de um list_chats devolve BUSY', async () => {
+    load();
+    const pane = document.querySelector('#pane-side')!;
+    Object.defineProperty(pane, 'clientHeight', { value: 300 });
+    Object.defineProperty(pane, 'scrollHeight', { value: 10000 });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const list = answerListChats(document, {}, { ...fakePace(), sleep: () => gate });
+    expect(await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace())).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    release();
+    await list;
+  });
+});

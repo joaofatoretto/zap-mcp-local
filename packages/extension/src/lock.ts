@@ -1,0 +1,23 @@
+// Uma operação por aba de cada vez: list_chats, open_chat e read_messages rolam e clicam na mesma página.
+import { ErrorCode } from '@zap/shared';
+import type { ProtocolError } from '@zap/shared';
+
+let busy = false;
+
+export type BusyError = { ok: false; error: ProtocolError };
+
+/** Roda fn sozinha; se outra operação já estiver rodando nesta aba, devolve BUSY sem rodar nada. */
+export async function exclusive<T>(fn: () => Promise<T>): Promise<T | BusyError> {
+  if (busy) {
+    return {
+      ok: false,
+      error: { code: ErrorCode.BUSY, message: 'Outra operação (list_chats, open_chat ou read_messages) ainda está rodando nesta aba; tente de novo em alguns segundos.' },
+    };
+  }
+  busy = true;
+  try {
+    return await fn();
+  } finally {
+    busy = false;
+  }
+}

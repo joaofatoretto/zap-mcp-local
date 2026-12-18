@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_LIST_CHATS, CONTENT_PING, CONTENT_PROBE, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -153,6 +153,42 @@ describe('handleRequest: list_chats', () => {
     expect(busy).toMatchObject({ ok: false, error: { code: 'BUSY' } });
     const bad = await handleRequest(listReq(), tabs({ sendMessage: async () => ({ chats: [{ name: 1 }] }) }));
     expect(bad).toMatchObject({ ok: false, error: { code: 'INVALID_RESPONSE' } });
+  });
+});
+
+describe('handleRequest: open_chat e read_messages', () => {
+  const rq = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'o1', method, ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+
+  it('open_chat: encaminha com os padrões e valida o resultado', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq('open_chat', { name: 'Ana', index: 3 }), tabs({
+      sendMessage: async (_id, m) => ((sent = m), { name: 'Ana', opened: true, extra: 'descartado' }),
+    }));
+    expect(sent).toEqual({ type: CONTENT_OPEN_CHAT, params: { name: 'Ana', index: 3, allowUnread: false } });
+    expect(res).toEqual({ type: 'response', id: 'o1', ok: true, result: { name: 'Ana', opened: true } });
+  });
+
+  it('open_chat: params inválidos sem tocar nas abas; CHAT_UNREAD do content script passa adiante', async () => {
+    for (const p of [{}, { name: '' }, { name: 'a', index: -1 }, { name: 'a', allowUnread: 'sim' }]) {
+      expect(await handleRequest(rq('open_chat', p), noTabs)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    }
+    const unread = await handleRequest(rq('open_chat', { name: 'Ana' }), tabs({
+      sendMessage: async () => ({ ok: false, error: { code: 'CHAT_UNREAD', message: 'x' } }),
+    }));
+    expect(unread).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+  });
+
+  it('read_messages: encaminha com os padrões; resultado fora do formato vira INVALID_RESPONSE', async () => {
+    let sent: unknown;
+    const okResult = { chat: 'Ana', messages: [{ id: 'A1', fromMe: false, text: 'oi', time: '10:00' }], stop: 'limit' };
+    const res = await handleRequest(rq('read_messages'), tabs({ sendMessage: async (_id, m) => ((sent = m), okResult) }));
+    expect(sent).toEqual({ type: CONTENT_READ_MESSAGES, params: { limit: 30, allowUnread: false, debug: false } });
+    expect(res).toEqual({ type: 'response', id: 'o1', ok: true, result: okResult });
+    for (const bad of [{ ...okResult, stop: 'end' }, { ...okResult, messages: [{ text: 'sem id' }] }, { ...okResult, messages: [{ id: 'a', edited: false }] }]) {
+      expect(await handleRequest(rq('read_messages'), tabs({ sendMessage: async () => bad }))).toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    }
+    expect(await handleRequest(rq('read_messages', { limit: 201 }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
   });
 });
 

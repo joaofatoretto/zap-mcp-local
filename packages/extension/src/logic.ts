@@ -1,6 +1,7 @@
 import {
   ErrorCode, Method, RECONNECT_MAX_MS, RECONNECT_MIN_MS, WHATSAPP_URL_PATTERN, domProbeParamsSchema,
-  contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, pingResultSchema,
+  contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, openChatParamsSchema, openChatResultSchema,
+  pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema,
 } from '@zap/shared';
 import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
@@ -12,6 +13,10 @@ export const CONTENT_PING = 'zap:ping';
 export const CONTENT_PROBE = 'zap:probe';
 /** Mensagem interna service worker -> content script: lê a lista de conversas, rolando em ritmo humano. */
 export const CONTENT_LIST_CHATS = 'zap:listChats';
+/** Mensagem interna service worker -> content script: abre uma conversa da lista, clicando como uma pessoa. */
+export const CONTENT_OPEN_CHAT = 'zap:openChat';
+/** Mensagem interna service worker -> content script: lê as mensagens da conversa aberta, rolando o histórico. */
+export const CONTENT_READ_MESSAGES = 'zap:readMessages';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -80,6 +85,16 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para list_chats.');
     message = { type: CONTENT_LIST_CHATS, params: params.data };
     resultSchema = listChatsResultSchema;
+  } else if (req.method === Method.open_chat) {
+    const params = openChatParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_chat.');
+    message = { type: CONTENT_OPEN_CHAT, params: params.data };
+    resultSchema = openChatResultSchema;
+  } else if (req.method === Method.read_messages) {
+    const params = readMessagesParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para read_messages.');
+    message = { type: CONTENT_READ_MESSAGES, params: params.data };
+    resultSchema = readMessagesResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }

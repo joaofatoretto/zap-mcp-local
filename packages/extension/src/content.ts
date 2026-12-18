@@ -1,5 +1,14 @@
 import { answerListChats } from './chatlist';
-import { CONTENT_LIST_CHATS, CONTENT_PING, CONTENT_PROBE, HELLO, answerPing, answerProbe } from './logic';
+import { CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, HELLO, answerPing, answerProbe } from './logic';
+import { answerReadMessages } from './messages';
+import { answerOpenChat } from './openchat';
+
+/** Respostas que rolam e esperam: assíncronas (return true mantém o canal aberto). Nunca loga conteúdo. */
+const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>; failure: string }> = {
+  [CONTENT_LIST_CHATS]: { run: (p) => answerListChats(document, p), failure: 'Falha ao ler a lista de conversas.' },
+  [CONTENT_OPEN_CHAT]: { run: (p) => answerOpenChat(document, p), failure: 'Falha ao abrir a conversa.' },
+  [CONTENT_READ_MESSAGES]: { run: (p) => answerReadMessages(document, p), failure: 'Falha ao ler as mensagens.' },
+};
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
   const type = typeof message === 'object' && message !== null ? (message as { type?: unknown }).type : undefined;
@@ -8,11 +17,9 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
     sendResponse(answerPing(document));
   } else if (type === CONTENT_PROBE) {
     sendResponse(answerProbe(document, params));
-  } else if (type === CONTENT_LIST_CHATS) {
-    // Rola a lista com pausas: a resposta é assíncrona (return true mantém o canal aberto).
-    answerListChats(document, params).then(sendResponse, () =>
-      sendResponse({ ok: false, error: { code: 'INTERNAL', message: 'Falha ao ler a lista de conversas.' } }),
-    );
+  } else if (typeof type === 'string' && Object.hasOwn(ASYNC_ANSWERS, type)) {
+    const answer = ASYNC_ANSWERS[type]!;
+    answer.run(params).then(sendResponse, () => sendResponse({ ok: false, error: { code: 'INTERNAL', message: answer.failure } }));
     return true;
   }
   return false;

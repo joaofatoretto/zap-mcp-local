@@ -59,3 +59,12 @@ A tool list_chats devolve as conversas (nome, não lidas, horário e prévia da 
 - No Claude Code, reconecte o servidor `zap` (/mcp) para o `list_chats` aparecer: o processo em execução é do build antigo.
 - A bridge que eu subi (`pnpm bridge`) continua rodando em segundo plano.
 - Nada foi commitado.
+
+### 2026-12-18 — Claude
+
+**Revisão do coordenador (execução autônoma de 2026-12-18): aceita para esta execução, continua em review.**
+
+- `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` na raiz, no commit 63c58be: shared 14, extension 213, bridge 26, mcp 17 testes, todos passando; typecheck sem erros.
+- Li `packages/extension/src/chatlist.ts`: leitura só do DOM, nunca clica; rolagem em passos menores que uma tela com pausas aleatórias; sem duplicatas (posição + nome); volta a rolagem ao fim; uma leitura por vez (BUSY).
+- Teste ao vivo pelo MCP com a bridge no ar e a extensão conectada: `list_chats` com `limit 25` devolveu a lista com a aba em segundo plano, com o aviso de aba escondida, como previsto. Só a forma da resposta foi conferida, sem anotar nomes nem mensagens.
+- As três tarefas T1–T4 conferem com o Objetivo. O Pronto quando desta sessão está vazio; usei o Objetivo e as tarefas como critério.

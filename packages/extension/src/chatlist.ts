@@ -1,6 +1,7 @@
 // Leitura da lista de conversas (painel esquerdo): só lê o DOM, nunca clica nem abre uma conversa.
 import { ErrorCode, LIST_CHATS_BUDGET_MS, LIST_CHATS_PREVIEW_MAX, listChatsParamsSchema } from '@zap/shared';
 import type { ChatListItem, ListChatsParams, ListChatsResult, ListChatsStop, ProtocolError } from '@zap/shared';
+import { exclusive } from './lock';
 import { CHAT_LIST_SELECTORS, parseChatRowIndex, parseUnreadCount, plainText, queryAllFirst, queryFirst } from './selectors';
 
 /** Uma linha lida, com a posição (data-chatlist-index / list-item-N), que serve para ordenar e não repetir. */
@@ -41,7 +42,8 @@ export function readChatRow(row: Element): ChatRow | null {
   }
 
   const unread = parseUnreadCount(queryFirst(row, c.unreadBadge)?.getAttribute('aria-label'));
-  const item: ChatListItem = { name, time, preview: cut(preview, LIST_CHATS_PREVIEW_MAX) };
+  const index = parseChatRowIndex(row);
+  const item: ChatListItem = { name, ...(index === null ? {} : { index }), time, preview: cut(preview, LIST_CHATS_PREVIEW_MAX) };
   if (sender !== '') item.sender = sender;
   if (previewEl && queryFirst(previewEl, c.previewMediaSymbol)) item.media = true;
   if (unread?.count !== null && unread?.count !== undefined && unread.count > 0) item.unread = unread.count;
@@ -49,7 +51,7 @@ export function readChatRow(row: Element): ChatRow | null {
   if (queryFirst(row, c.muted)) item.muted = true;
   if (queryFirst(row, c.pinned)) item.pinned = true;
   if (queryFirst(row, c.mention)) item.mention = true;
-  return { index: parseChatRowIndex(row), item };
+  return { index, item };
 }
 
 /** A conversa tem não lidas (com contagem ou marcada como não lida). */
@@ -129,9 +131,108 @@ export const HUMAN_PACE = {
   restorePauseMs: [250, 600],
 } as const;
 
-const between = (pace: Pace, [min, max]: readonly [number, number]): number => Math.round(min + pace.random() * (max - min));
-
 const keyOf = (r: ChatRow): string => (r.index === null ? '' : String(r.index)) + '\u{0}' + r.item.name;
+
+export const between = (pace: Pace, [min, max]: readonly [number, number]): number => Math.round(min + pace.random() * (max - min));
+
+/** Um passo para baixo (ou para cima, com dir = -1): 55–85% da altura visível, em 1 a 3 "cliques" da roda, e a pausa depois. */
+export async function humanStep(
+  view: { getTop(): number; setTop(top: number): void; clientHeight(): number },
+  pace: Pace,
+  dir: 1 | -1 = 1,
+): Promise<void> {
+  const before = view.getTop();
+  const [minF, maxF] = HUMAN_PACE.stepFraction;
+  const step = Math.max(1, Math.round(view.clientHeight() * (minF + pace.random() * (maxF - minF))));
+  const ticks = 1 + Math.floor(pace.random() * 3);
+  for (let i = 1; i <= ticks; i++) {
+    view.setTop(before + dir * Math.round((step * i) / ticks));
+    if (i < ticks) await pace.sleep(between(pace, HUMAN_PACE.tickGapMs));
+  }
+  await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+  if (pace.random() < HUMAN_PACE.longPauseChance) await pace.sleep(between(pace, HUMAN_PACE.longPauseMs));
+}
+
+/**
+ * O passo mais longo possível (ms): 3 cliques da roda com os intervalos máximos, a pausa máxima, a pausa longa máxima e as
+ * esperas de lista parada. Quem tem prazo usa isto para não começar um passo que passaria dele.
+ */
+export const SCAN_STEP_WORST_MS =
+  2 * HUMAN_PACE.tickGapMs[1] + HUMAN_PACE.pauseMs[1] + HUMAN_PACE.longPauseMs[1] + HUMAN_PACE.stallRetries * HUMAN_PACE.stallWaitMs;
+
+export interface ScanOptions {
+  budgetMs: number;
+  /** Para de rolar (stop 'time') quando faltar menos que isto para o orçamento acabar. Padrão 0 (list_chats). */
+  reserveMs?: number;
+  /** Lê as linhas montadas agora e devolve quantas conversas novas apareceram. */
+  take(): number;
+  /** Quantas conversas diferentes já foram vistas (para saber se chegou ao total). */
+  seen(): number;
+  /** Já achou o que queria: para com 'limit'. */
+  done(): boolean;
+  isHidden?: () => boolean;
+}
+
+export interface ScanOutcome {
+  stop: ListChatsStop;
+  /** Devolve a rolagem para onde estava (com uma pausa curta antes), se ela mudou. */
+  restore(): Promise<void>;
+}
+
+/**
+ * Percorre a lista de cima para baixo em ritmo humano (usado pelo list_chats e pelo open_chat): começa do topo, lê as linhas
+ * montadas a cada passo e para quando done(), no fim da lista, no tempo máximo, quando a lista para de desenhar ou quando a
+ * aba fica escondida. Não volta a rolagem sozinho (quem chama decide, com restore), a não ser que a leitura falhe.
+ */
+export async function scanChatList(view: ChatListView, pace: Pace, o: ScanOptions): Promise<ScanOutcome> {
+  const t0 = pace.now();
+  const startTop = view.getTop();
+  const restore = async (): Promise<void> => {
+    if (view.getTop() !== startTop) {
+      await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
+      view.setTop(startTop);
+    }
+  };
+  const atBottom = (): boolean => view.getTop() + view.clientHeight() >= view.scrollHeight() - 2;
+  let stop: ListChatsStop;
+  let idleSteps = 0;
+  try {
+    if (startTop > 0 && !o.isHidden?.()) {
+      // Começa do topo, como quem aperta Home antes de passar o olho na lista.
+      view.setTop(0);
+      await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+    }
+    o.take();
+    for (;;) {
+      const total = view.total();
+      if (o.done()) { stop = 'limit'; break; }
+      if (atBottom() || (total !== null && o.seen() >= total)) { stop = 'end'; break; }
+      if (pace.now() - t0 + (o.reserveMs ?? 0) >= o.budgetMs) { stop = 'time'; break; }
+      // Aba escondida: o Chrome não redesenha a lista e estica cada pausa (1 s ou até 1 min); rolar assim não termina a tempo.
+      if (o.isHidden?.()) { stop = 'hidden'; break; }
+
+      const before = view.getTop();
+      await humanStep(view, pace);
+      if (view.getTop() <= before) { stop = 'end'; break; }
+
+      let fresh = o.take();
+      idleSteps = fresh === 0 ? idleSteps + 1 : 0;
+      if (idleSteps >= HUMAN_PACE.stallSteps) {
+        for (let retry = 0; fresh === 0 && retry < HUMAN_PACE.stallRetries; retry++) {
+          await pace.sleep(HUMAN_PACE.stallWaitMs);
+          fresh = o.take();
+        }
+        // Rolou bem mais que uma tela e nada novo foi desenhado: a lista parou de atualizar (aba em segundo plano?).
+        if (fresh === 0) { stop = 'stalled'; break; }
+        idleSteps = 0;
+      }
+    }
+  } catch (err) {
+    await restore();
+    throw err;
+  }
+  return { stop, restore };
+}
 
 export interface CollectOptions {
   unreadOnly: boolean;
@@ -150,13 +251,10 @@ export type TraceEntry = NonNullable<ListChatsResult['trace']>[number];
  * lê as linhas montadas e descarta as já vistas (mesma posição e mesmo nome). No fim, devolve a rolagem para onde estava.
  */
 export async function collectChats(view: ChatListView, pace: Pace, opts: CollectOptions): Promise<ListChatsResult> {
-  const budgetMs = opts.budgetMs ?? LIST_CHATS_BUDGET_MS;
-  const t0 = pace.now();
-  const startTop = view.getTop();
   const seen = new Set<string>();
   const chats: ChatListItem[] = [];
-  /** Lê as linhas montadas; devolve quantas conversas novas apareceram. */
   const trace: TraceEntry[] = [];
+  /** Lê as linhas montadas; devolve quantas conversas novas apareceram. */
   const take = (): number => {
     let fresh = 0;
     const rows = view.read();
@@ -177,55 +275,15 @@ export async function collectChats(view: ChatListView, pace: Pace, opts: Collect
     }
     return fresh;
   };
-  const atBottom = (): boolean => view.getTop() + view.clientHeight() >= view.scrollHeight() - 2;
-
-  let stop: ListChatsStop;
-  let idleSteps = 0;
-  try {
-    if (startTop > 0 && !opts.isHidden?.()) {
-      // Começa do topo, como quem aperta Home antes de passar o olho na lista.
-      view.setTop(0);
-      await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
-    }
-    take();
-    for (;;) {
-      const total = view.total();
-      if (chats.length >= opts.limit) { stop = 'limit'; break; }
-      if (atBottom() || (total !== null && seen.size >= total)) { stop = 'end'; break; }
-      if (pace.now() - t0 >= budgetMs) { stop = 'time'; break; }
-      // Aba escondida: o Chrome não redesenha a lista e estica cada pausa (1 s ou até 1 min); rolar assim não termina a tempo.
-      if (opts.isHidden?.()) { stop = 'hidden'; break; }
-
-      const before = view.getTop();
-      const step = Math.max(1, Math.round(view.clientHeight() * (HUMAN_PACE.stepFraction[0] + pace.random() * (HUMAN_PACE.stepFraction[1] - HUMAN_PACE.stepFraction[0]))));
-      const ticks = 1 + Math.floor(pace.random() * 3);
-      for (let i = 1; i <= ticks; i++) {
-        view.setTop(before + Math.round((step * i) / ticks));
-        if (i < ticks) await pace.sleep(between(pace, HUMAN_PACE.tickGapMs));
-      }
-      await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
-      if (pace.random() < HUMAN_PACE.longPauseChance) await pace.sleep(between(pace, HUMAN_PACE.longPauseMs));
-      if (view.getTop() <= before) { stop = 'end'; break; }
-
-      let fresh = take();
-      idleSteps = fresh === 0 ? idleSteps + 1 : 0;
-      if (idleSteps >= HUMAN_PACE.stallSteps) {
-        for (let retry = 0; fresh === 0 && retry < HUMAN_PACE.stallRetries; retry++) {
-          await pace.sleep(HUMAN_PACE.stallWaitMs);
-          fresh = take();
-        }
-        // Rolou bem mais que uma tela e nada novo foi desenhado: a lista parou de atualizar (aba em segundo plano?).
-        if (fresh === 0) { stop = 'stalled'; break; }
-        idleSteps = 0;
-      }
-    }
-  } finally {
-    if (view.getTop() !== startTop) {
-      await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
-      view.setTop(startTop);
-    }
-  }
-  return { chats, total: view.total(), scanned: seen.size, stop, ...(opts.debug ? { trace } : {}) };
+  const scan = await scanChatList(view, pace, {
+    budgetMs: opts.budgetMs ?? LIST_CHATS_BUDGET_MS,
+    take,
+    seen: () => seen.size,
+    done: () => chats.length >= opts.limit,
+    ...(opts.isHidden ? { isHidden: opts.isHidden } : {}),
+  });
+  await scan.restore();
+  return { chats, total: view.total(), scanned: seen.size, stop: scan.stop, ...(opts.debug ? { trace } : {}) };
 }
 
 /** A lista de verdade, na página. null se ela não existir. */
@@ -247,8 +305,6 @@ export function domChatListView(doc: Document): ChatListView | null {
   };
 }
 
-let busy = false;
-
 /** Resposta do content script ao list_chats. Uma leitura por vez: outra chamada no meio devolve BUSY. */
 export async function answerListChats(
   doc: Document,
@@ -262,13 +318,9 @@ export async function answerListChats(
   if (!view) {
     return { ok: false, error: { code: ErrorCode.CHAT_LIST_NOT_FOUND, message: 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' } };
   }
-  if (busy) return { ok: false, error: { code: ErrorCode.BUSY, message: 'Outra leitura da lista ainda está rolando; tente de novo em alguns segundos.' } };
-  busy = true;
-  try {
+  return exclusive(async () => {
     const result = await collectChats(view, pace, { ...params, isHidden: () => doc.visibilityState === 'hidden' });
     if (doc.visibilityState === 'hidden' && (result.stop === 'stalled' || result.stop === 'hidden')) result.tabHidden = true;
     return result;
-  } finally {
-    busy = false;
-  }
+  });
 }

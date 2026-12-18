@@ -3,6 +3,8 @@ import {
   CLOSE_AUTH_FAILED, DEFAULT_PORT, EXTENSION_ID, PROTOCOL_VERSION, WS_PATH,
   domNodeSchema, domProbeParamsSchema, domProbeResultSchema, parseBridgeMessage, parseExtensionMessage,
   listChatsParamsSchema, listChatsResultSchema, listChatsToolInputSchema, pingResultSchema, rpcRequestSchema,
+  ErrorCode, Method, openChatParamsSchema, openChatResultSchema, openChatToolInputSchema, readMessagesParamsSchema, readMessagesResultSchema,
+  readMessagesToolInputSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -106,5 +108,55 @@ describe('list_chats', () => {
     expect(listChatsResultSchema.safeParse({ ...ok, stop: 'outro' }).success).toBe(false);
     expect(listChatsResultSchema.safeParse({ ...ok, chats: [{ name: 'A', time: '', preview: '', muted: false }] }).success).toBe(false);
     expect(listChatsResultSchema.safeParse({ ...ok, chats: [{ name: 'A', time: '', preview: '', unread: 0 }] }).success).toBe(false);
+  });
+});
+
+describe('open_chat e read_messages', () => {
+  it('métodos e códigos de erro novos', () => {
+    expect(Method.open_chat).toBe('open_chat');
+    expect(Method.read_messages).toBe('read_messages');
+    for (const c of ['CHAT_UNREAD', 'CHAT_NOT_FOUND', 'CHAT_AMBIGUOUS', 'CHAT_NOT_OPEN', 'CHAT_OPEN_FAILED', 'MESSAGE_NOT_FOUND']) {
+      expect((ErrorCode as Record<string, string>)[c]).toBe(c);
+    }
+  });
+
+  it('list_chats: index é opcional e não negativo', () => {
+    const ok = { chats: [{ name: 'A', index: 0, time: '', preview: '' }], total: 1, scanned: 1, stop: 'end' };
+    expect(listChatsResultSchema.safeParse(ok).success).toBe(true);
+    expect(listChatsResultSchema.safeParse({ ...ok, chats: [{ name: 'A', index: -1, time: '', preview: '' }] }).success).toBe(false);
+  });
+
+  it('open_chat: allowUnread é false por padrão; nome obrigatório e limitado', () => {
+    expect(openChatParamsSchema.parse({ name: 'Ana' })).toEqual({ name: 'Ana', allowUnread: false });
+    expect(openChatParamsSchema.safeParse({}).success).toBe(false);
+    expect(openChatParamsSchema.safeParse({ name: '' }).success).toBe(false);
+    expect(openChatParamsSchema.safeParse({ name: 'x'.repeat(201) }).success).toBe(false);
+    expect(openChatParamsSchema.safeParse({ name: 'a', index: 1.5 }).success).toBe(false);
+    expect(openChatResultSchema.safeParse({ name: 'Ana', opened: true, wasUnread: true }).success).toBe(true);
+    expect(openChatResultSchema.safeParse({ name: 'Ana', opened: true, wasUnread: false }).success).toBe(false);
+    expect(openChatToolInputSchema.safeParse({ chat: 'Ana', index: 2, allow_unread: true }).success).toBe(true);
+    expect(openChatToolInputSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('read_messages: padrões e limites', () => {
+    expect(readMessagesParamsSchema.parse({})).toEqual({ limit: 30, allowUnread: false, debug: false });
+    expect(readMessagesParamsSchema.safeParse({ limit: 0 }).success).toBe(false);
+    expect(readMessagesParamsSchema.safeParse({ limit: 201 }).success).toBe(false);
+    expect(readMessagesParamsSchema.safeParse({ before: '' }).success).toBe(false);
+    expect(readMessagesParamsSchema.safeParse({ before: 'x'.repeat(129) }).success).toBe(false);
+    expect(readMessagesToolInputSchema.parse({})).toEqual({});
+  });
+
+  it('read_messages: resultado enxuto; marcas false e campos desconhecidos são recusados/descartados', () => {
+    const msg = {
+      id: 'A1', fromMe: false, author: 'Ana', time: '10:00', date: '17/12/2026', text: 'oi', edited: true,
+      quoted: { fromMe: true, text: 'x' }, media: { kind: 'poll', poll: { question: 'q', options: [{ text: 'a', votes: null, mine: true }] } },
+    };
+    const ok = { chat: 'Ana', messages: [msg], stop: 'top', unreadBelow: 2 };
+    expect(readMessagesResultSchema.parse({ ...ok, messages: [{ ...msg, html: '<b>x</b>' }] }).messages[0]).toEqual(msg);
+    expect(readMessagesResultSchema.safeParse({ ...ok, stop: 'end' }).success).toBe(false);
+    expect(readMessagesResultSchema.safeParse({ ...ok, unreadBelow: 0 }).success).toBe(false);
+    expect(readMessagesResultSchema.safeParse({ ...ok, messages: [{ ...msg, edited: false }] }).success).toBe(false);
+    expect(readMessagesResultSchema.safeParse({ ...ok, messages: [{ ...msg, media: { kind: 'gif' } }] }).success).toBe(false);
   });
 });

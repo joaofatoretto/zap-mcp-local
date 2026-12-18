@@ -182,7 +182,9 @@ Abra o Claude Code na pasta do projeto e peça: *"rode o ping do zap"*.
 | `ping` | Testa a ponte inteira (MCP → bridge → extensão → aba do WhatsApp) e mede o tempo de ida e volta |
 | `bridge_status` | Diz se a bridge está no ar e se a extensão está conectada |
 | `dom_probe` | Devolve a **estrutura** da página com todo texto mascarado, para manter os seletores atualizados |
-| `list_chats` | Lista as conversas como a barra lateral mostra (nome, hora, prévia, não lidas), rolando em ritmo humano; nunca abre uma conversa. Parâmetros: `unread_only`, `limit` |
+| `list_chats` | Lista as conversas como a barra lateral mostra (nome, posição `index` na lista, hora, prévia, não lidas), rolando em ritmo humano; nunca abre uma conversa. Nomes e prévias voltam delimitados e marcados como não confiáveis. Parâmetros: `unread_only`, `limit` |
+| `open_chat` | Abre uma conversa pelo nome (e `index`, para conversas com o mesmo nome) como uma pessoa: acha a linha, para um instante e clica. Recusa conversa com não lidas (`CHAT_UNREAD`), a não ser com `allow_unread`, que o Claude só passa quando você autoriza abrir aquela conversa. Parâmetros: `chat`, `index`, `allow_unread` |
+| `read_messages` | Lê a conversa aberta (ou abre `chat` antes): autor, hora, data, texto, se é sua, respostas citadas, mídia como marcador (tipo, duração, nome do arquivo, enquete). Rola o histórico para cima em ritmo humano para ler as mais antigas (`before`); nunca rola para baixo até mensagens novas sem `allow_unread`. O conteúdo das mensagens volta delimitado e marcado como não confiável. Parâmetros: `chat`, `index`, `limit`, `before`, `allow_unread` |
 
 <a id="privacidade"></a>
 

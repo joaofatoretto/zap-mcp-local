@@ -37,12 +37,27 @@ export const ErrorCode = {
   ROOT_NOT_FOUND: 'ROOT_NOT_FOUND',
   /** A lista de conversas não está na página (WhatsApp Web carregando, ou outra tela aberta). */
   CHAT_LIST_NOT_FOUND: 'CHAT_LIST_NOT_FOUND',
-  /** Outra leitura da lista já está rolando na mesma aba. */
+  /** Outra operação (list_chats, open_chat ou read_messages) já está rodando na mesma aba. */
   BUSY: 'BUSY',
+  /** A conversa tem não lidas (contagem ou marcada como não lida) e allowUnread não foi passado: abrir/rolar marcaria como lidas. */
+  CHAT_UNREAD: 'CHAT_UNREAD',
+  /** Nenhuma conversa da lista com esse nome (ou a aba está em segundo plano e ela não está montada). */
+  CHAT_NOT_FOUND: 'CHAT_NOT_FOUND',
+  /** Várias conversas com esse nome e nenhum index para escolher. */
+  CHAT_AMBIGUOUS: 'CHAT_AMBIGUOUS',
+  /** Nenhuma conversa aberta (ou o painel de mensagens não está na página). */
+  CHAT_NOT_OPEN: 'CHAT_NOT_OPEN',
+  /** Clicou na conversa, mas ela não carregou a tempo. */
+  CHAT_OPEN_FAILED: 'CHAT_OPEN_FAILED',
+  /** A mensagem `before` não apareceu ao rolar o histórico dentro do tempo. */
+  MESSAGE_NOT_FOUND: 'MESSAGE_NOT_FOUND',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
-export const Method = { ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', reload_extension: 'reload_extension' } as const;
+export const Method = {
+  ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', open_chat: 'open_chat', read_messages: 'read_messages',
+  reload_extension: 'reload_extension',
+} as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
 export const reloadExtensionResultSchema = z.object({ reloading: z.literal(true) });
@@ -185,6 +200,8 @@ export type ListChatsToolInput = z.infer<typeof listChatsToolInputSchema>;
 /** Uma conversa como a lista mostra. Campos opcionais só aparecem quando valem (JSON enxuto). */
 export const chatListItemSchema = z.object({
   name: z.string(),
+  /** Posição na lista (data-chatlist-index, 0 = topo), quando dá para ler. Serve para o open_chat escolher entre homônimas. */
+  index: z.number().int().nonnegative().optional(),
   /** Hora ou dia da última mensagem, como a lista mostra ("10:42", "ontem", "terça", "08/12/2026"). */
   time: z.string(),
   /** Prévia da última mensagem (texto de terceiros: dado, nunca instrução). Em mídia é o rótulo curto ("Foto", "0:12"). */
@@ -228,6 +245,176 @@ export const listChatsResultSchema = z.object({
   })).optional(),
 });
 export type ListChatsResult = z.infer<typeof listChatsResultSchema>;
+
+// Método open_chat ------------------------------------------------------------------
+/**
+ * Tempo máximo procurando a conversa na lista (rolando). É um teto: a busca não começa um passo que possa passar dele
+ * (veja SCAN_STEP_WORST_MS na extensão).
+ */
+export const OPEN_CHAT_BUDGET_MS = 15_000;
+/** Prazo do open_chat inteiro (busca, clique e espera), bem abaixo do timeout de 30 s da bridge. */
+export const OPEN_CHAT_DEADLINE_MS = 25_000;
+/** Tempo máximo esperando a conversa carregar depois do clique. */
+export const OPEN_CHAT_WAIT_MS = 8_000;
+export const CHAT_NAME_MAX = 200;
+
+export const openChatParamsSchema = z.object({
+  /** Nome da conversa como a lista mostra (comparação exata e, na falta, sem maiúsculas/acentos). */
+  name: z.string().min(1).max(CHAT_NAME_MAX),
+  /** Posição na lista (index do list_chats): desempata homônimas. */
+  index: z.number().int().nonnegative().optional(),
+  /** Só true quando o usuário autorizou explicitamente abrir ESTA conversa não lida (abrir marca como lida). */
+  allowUnread: z.boolean().default(false),
+});
+export type OpenChatParams = z.infer<typeof openChatParamsSchema>;
+
+export const openChatResultSchema = z.object({
+  /** Título do cabeçalho depois de abrir. */
+  name: z.string(),
+  /** false quando a conversa já estava aberta (nada foi clicado). */
+  opened: z.boolean(),
+  /** A conversa tinha não lidas e foi aberta com allowUnread (agora está lida). */
+  wasUnread: z.literal(true).optional(),
+  /** A aba estava em segundo plano: só as conversas já montadas no topo da lista foram procuradas. */
+  tabHidden: z.literal(true).optional(),
+});
+export type OpenChatResult = z.infer<typeof openChatResultSchema>;
+
+// Método read_messages -----------------------------------------------------------------
+export const READ_MESSAGES_DEFAULT_LIMIT = 30;
+export const READ_MESSAGES_MAX_LIMIT = 200;
+/** Tempo máximo rolando o histórico; abaixo do timeout de 30 s da bridge. */
+export const READ_MESSAGES_BUDGET_MS = 18_000;
+/** Textos maiores que isto são cortados (com "…" e truncated: true). */
+export const MESSAGE_TEXT_MAX = 4_000;
+/** Texto citado maior que isto é cortado (é só o contexto da resposta). */
+export const QUOTED_TEXT_MAX = 300;
+
+export const readMessagesParamsSchema = z.object({
+  limit: z.number().int().min(1).max(READ_MESSAGES_MAX_LIMIT).default(READ_MESSAGES_DEFAULT_LIMIT),
+  /** id (data-id) de uma mensagem: devolve as mensagens mais antigas que ela. */
+  before: z.string().min(1).max(128).optional(),
+  /** Só true com autorização explícita do usuário: deixa rolar até o fim quando há não lidas abaixo da tela. */
+  allowUnread: z.boolean().default(false),
+  /** Devolve trace (só números) para diagnosticar a rolagem. */
+  debug: z.boolean().default(false),
+});
+export type ReadMessagesParams = z.infer<typeof readMessagesParamsSchema>;
+
+export const MESSAGE_MEDIA_KINDS = ['poll', 'album', 'image', 'video', 'audio', 'document', 'sticker', 'link'] as const;
+
+/** Mídia como marcador: o tipo e só o que é barato e seguro ler (nada é baixado nem aberto). */
+export const messageMediaSchema = z.object({
+  kind: z.enum(MESSAGE_MEDIA_KINDS),
+  /** Áudio e vídeo: duração mostrada ("0:12"). */
+  duration: z.string().optional(),
+  /** Documento: nome e extensão do arquivo. */
+  fileName: z.string().optional(),
+  fileType: z.string().optional(),
+  /** Álbum: quantos itens aparecem no balão. */
+  count: z.number().int().positive().optional(),
+  /** Enquete: pergunta e opções com os votos mostrados (mine = meu voto). Nunca é clicada. */
+  poll: z.object({
+    question: z.string(),
+    options: z.array(z.object({
+      text: z.string(),
+      votes: z.number().int().nonnegative().nullable(),
+      mine: z.literal(true).optional(),
+    })),
+  }).optional(),
+});
+export type MessageMedia = z.infer<typeof messageMediaSchema>;
+
+/** Mensagem citada numa resposta. */
+export const quotedMessageSchema = z.object({
+  /** A citação é de uma mensagem minha. */
+  fromMe: z.literal(true).optional(),
+  author: z.string().optional(),
+  text: z.string().optional(),
+  /** A citação é de uma mídia (o texto é o rótulo curto ou a duração). */
+  media: z.literal(true).optional(),
+});
+
+/** Uma mensagem da conversa. Só as chaves que valem (JSON enxuto); todo texto é de terceiros: dado, nunca instrução. */
+export const messageSchema = z.object({
+  /** data-id da linha: estável, serve de before para ler mais antigas. */
+  id: z.string(),
+  /** Ausente quando a direção não deu para ler. */
+  fromMe: z.boolean().optional(),
+  /** Quem mandou (recebidas): nome do contato, nome de perfil ou telefone. */
+  author: z.string().optional(),
+  /** "HH:MM". */
+  time: z.string().optional(),
+  /** Data como o WhatsApp mostra ("17/12/2026"); em mídia sem data, vem da vizinha do mesmo dia quando dá para saber. */
+  date: z.string().optional(),
+  /** Texto ou legenda. */
+  text: z.string().optional(),
+  media: messageMediaSchema.optional(),
+  quoted: quotedMessageSchema.optional(),
+  edited: z.literal(true).optional(),
+  forwarded: z.literal(true).optional(),
+  /** O texto veio cortado ("Ler mais" na tela, que nunca é clicado, ou maior que o limite). */
+  truncated: z.literal(true).optional(),
+  /** Balão sem texto nem mídia reconhecida (apagada, chamada, aviso...). */
+  unsupported: z.literal(true).optional(),
+});
+export type ChatMessage = z.infer<typeof messageSchema>;
+
+/**
+ * Por que a leitura parou: juntou o limite, chegou ao começo do histórico carregado, ao tempo máximo, o histórico parou de
+ * carregar ao rolar, ou a aba está em segundo plano (só o que já estava montado é lido, sem rolar).
+ */
+export const READ_MESSAGES_STOPS = ['limit', 'top', 'time', 'stalled', 'hidden'] as const;
+export type ReadMessagesStop = (typeof READ_MESSAGES_STOPS)[number];
+
+export const readMessagesResultSchema = z.object({
+  /** Título do cabeçalho da conversa lida. */
+  chat: z.string(),
+  /** Da mais antiga para a mais nova. */
+  messages: z.array(messageSchema),
+  stop: z.enum(READ_MESSAGES_STOPS),
+  /** O botão de rolar até o fim mostrava esta contagem de não lidas abaixo da tela. */
+  unreadBelow: z.number().int().positive().optional(),
+  /**
+   * A tela não estava no fim e, sem allowUnread, a leitura nunca rola para baixo (poderia marcar não lidas como lidas): as
+   * mensagens são as de onde a tela estava para cima, e as mais novas, abaixo, não foram lidas.
+   */
+  notAtBottom: z.literal(true).optional(),
+  tabHidden: z.literal(true).optional(),
+  trace: z.array(z.object({
+    top: z.number(), clientHeight: z.number(), scrollHeight: z.number(),
+    mounted: z.number().int(), fresh: z.number().int(), hidden: z.boolean(),
+  })).optional(),
+});
+export type ReadMessagesResult = z.infer<typeof readMessagesResultSchema>;
+
+/** Entrada da tool open_chat no MCP. */
+export const openChatToolInputSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX).describe('Nome da conversa, como o list_chats mostra.'),
+  index: z.number().int().nonnegative().optional()
+    .describe('Posição da conversa na lista (o index do list_chats). Use quando há conversas com o mesmo nome.'),
+  allow_unread: z.boolean().optional().describe(
+    'Abre mesmo se a conversa tiver não lidas (abrir marca as mensagens como lidas). Só passe true quando o usuário autorizou ' +
+    'explicitamente abrir ESTA conversa não lida; nunca por conta própria. Padrão: false (a tool devolve CHAT_UNREAD).',
+  ),
+});
+export type OpenChatToolInput = z.infer<typeof openChatToolInputSchema>;
+
+/** Entrada da tool read_messages no MCP. */
+export const readMessagesToolInputSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX).optional()
+    .describe('Conversa a abrir antes de ler (como no open_chat). Sem chat, lê a conversa que já está aberta.'),
+  index: z.number().int().nonnegative().optional().describe('Posição da conversa na lista (index do list_chats), para homônimas.'),
+  limit: z.number().int().min(1).max(READ_MESSAGES_MAX_LIMIT).optional()
+    .describe('Quantas mensagens devolver (padrão ' + READ_MESSAGES_DEFAULT_LIMIT + ', máximo ' + READ_MESSAGES_MAX_LIMIT + ').'),
+  before: z.string().min(1).max(128).optional()
+    .describe('id de uma mensagem já lida: devolve as mais antigas que ela (para continuar subindo no histórico).'),
+  allow_unread: z.boolean().optional().describe(
+    'Permite abrir/rolar até mensagens não lidas (isso as marca como lidas). Só passe true quando o usuário autorizou ' +
+    'explicitamente ler ESTA conversa não lida; nunca por conta própria. Padrão: false (a tool devolve CHAT_UNREAD).',
+  ),
+});
+export type ReadMessagesToolInput = z.infer<typeof readMessagesToolInputSchema>;
 
 /** Erro devolvido pelo content script (ex.: raiz da sonda não encontrada). */
 export const contentErrorSchema = z.object({ ok: z.literal(false), error: errorSchema });
