@@ -149,6 +149,16 @@ export const CHAT_LIST_SELECTORS = {
   previewText: entry('[data-testid="last-msg-status"] > span[dir]'),
   /** Dentro da linha: nome de quem mandou a última mensagem, em grupos (vem antes de um span com ":"). */
   previewSender: entry('[data-testid="last-msg-status"] > div > div > span[dir="auto"]'),
+  /**
+   * Dentro da linha: tique de status da última mensagem, só quando ela é minha (recebida não tem). Sonda de 2026-12-18 (23 linhas,
+   * 5 com tique): é o primeiro filho da prévia, `div` sem data-testid, com `span[aria-hidden=true] > svg`; o svg não traz
+   * data-icon, aria-label nem title (nem dá para saber enviada/entregue/lida pelo DOM). O ícone de mídia (chat-msg-symbol) e os de
+   * evento (subtype-*) têm data-testid, por isso ficam de fora. As alternativas são os rótulos antigos (msg-check, msg-dblcheck...).
+   */
+  previewStatusTick: entry(
+    '[data-testid="last-msg-status"] > div:not([data-testid]) > span[aria-hidden="true"] > svg',
+    ['[data-testid="last-msg-status"] [data-icon^="msg-"]', '[data-testid="last-msg-status"] [data-testid^="msg-"]'],
+  ),
   /** Dentro da linha: ícone do tipo de mídia na prévia (foto, áudio...), antes do rótulo curto. */
   previewMediaSymbol: entry('[data-testid="chat-msg-symbol"]'),
   /** Dentro da linha: bolinha de não lidas; o aria-label traz a contagem (veja parseUnreadCount). */

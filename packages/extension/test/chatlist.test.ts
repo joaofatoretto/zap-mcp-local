@@ -66,6 +66,39 @@ describe('readVisibleChats (fixture)', () => {
   });
 });
 
+describe('fromMe (tique de status na prévia)', () => {
+  it('só a conversa cuja última mensagem é minha vem com fromMe', () => {
+    const byName = Object.fromEntries(readVisibleChats(document).map((r) => [r.item.name, r.item]));
+    expect(byName['Bruno Teste']).toEqual({ name: 'Bruno Teste', index: 1, time: '09:15', preview: 'Combinado então', pinned: true, fromMe: true });
+    const mine = Object.values(byName).filter((i) => i.fromMe).map((i) => i.name);
+    expect(mine).toEqual(['Bruno Teste']);
+  });
+
+  it('mídia (chat-msg-symbol) e remetente de grupo não são confundidos com o tique', () => {
+    const media = readChatRow(rowEl(chatRow({ index: 0, title: 'Foto Teste', time: '10:00', preview: 'Foto', media: 'Foto' })))!.item;
+    expect(media).toMatchObject({ media: true });
+    expect(media.fromMe).toBeUndefined();
+    const group = readChatRow(rowEl(chatRow({ index: 0, title: 'Grupo Teste', time: '10:00', preview: 'Oi', sender: 'Ana Exemplo' })))!.item;
+    expect(group.sender).toBe('Ana Exemplo');
+    expect(group.fromMe).toBeUndefined();
+  });
+
+  it('minha mensagem em grupo, minha foto e minha mensagem não lida: fromMe junto com as outras marcas', () => {
+    const g = readChatRow(rowEl(chatRow({ index: 0, title: 'Grupo Teste', time: '10:00', preview: 'Fechado', sender: 'Você', sentByMe: true })))!.item;
+    expect(g).toMatchObject({ sender: 'Você', fromMe: true });
+    const photo = readChatRow(rowEl(chatRow({ index: 0, title: 'Foto Teste', time: '10:00', preview: 'Foto', media: 'Foto', sentByMe: true })))!.item;
+    expect(photo).toMatchObject({ media: true, fromMe: true });
+    const unread = readChatRow(rowEl(chatRow({ index: 0, title: 'Marcada', time: '10:00', preview: 'Ok', sentByMe: true, unreadLabel: 'Não lidas' })))!.item;
+    expect(unread).toMatchObject({ markedUnread: true, fromMe: true });
+  });
+
+  it('o rótulo antigo (data-icon msg-check) também vale', () => {
+    const el = rowEl(chatRow({ index: 0, title: 'Antigo', time: '10:00', preview: 'Ok' }));
+    el.querySelector('[data-testid="last-msg-status"]')!.insertAdjacentHTML('afterbegin', '<span data-icon="msg-dblcheck"></span>');
+    expect(readChatRow(el)!.item.fromMe).toBe(true);
+  });
+});
+
 describe('readChatRow (casos de borda)', () => {
   it('prévia sem title: cai para o texto do span, com emojis', () => {
     const row = rowEl(chatRow({ index: 0, title: 'Ana', time: '10:00', preview: 'x' }));

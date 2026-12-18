@@ -210,6 +210,8 @@ export const chatListItemSchema = z.object({
   sender: z.string().optional(),
   /** A última mensagem é mídia (foto, áudio, vídeo...). */
   media: z.literal(true).optional(),
+  /** A última mensagem foi enviada por mim (a prévia tem o tique de status); ausente quando é de outra pessoa. */
+  fromMe: z.literal(true).optional(),
   /** Quantas mensagens não lidas. */
   unread: z.number().int().positive().optional(),
   /** Marcada como não lida, sem contagem. */
@@ -245,6 +247,27 @@ export const listChatsResultSchema = z.object({
   })).optional(),
 });
 export type ListChatsResult = z.infer<typeof listChatsResultSchema>;
+
+// Tool triage_unread (MCP; usa só o list_chats) -----------------------------------------
+export const TRIAGE_DEFAULT_MAX_CHATS = 30;
+export const TRIAGE_MAX_CHATS = LIST_CHATS_MAX_LIMIT;
+/** Prévias da triagem: padrão mais curto que o da lista (200), porque a triagem junta muitas conversas. */
+export const TRIAGE_DEFAULT_PREVIEW_CHARS = 160;
+/** Orçamento total da resposta (caracteres do JSON): ~3 a 4 mil tokens. */
+export const TRIAGE_DEFAULT_MAX_CHARS = 12_000;
+export const TRIAGE_MIN_MAX_CHARS = 1_000;
+export const TRIAGE_MAX_MAX_CHARS = 100_000;
+
+/** Entrada da tool triage_unread no MCP: o orçamento de tokens da resposta (nomes em snake_case, como o Claude os vê). */
+export const triageUnreadToolInputSchema = z.object({
+  max_chats: z.number().int().min(1).max(TRIAGE_MAX_CHATS).optional()
+    .describe('No máximo quantas conversas devolver, das mais antigas para as mais novas (padrão ' + TRIAGE_DEFAULT_MAX_CHATS + ', máximo ' + TRIAGE_MAX_CHATS + '). As que sobrarem só entram na contagem (omitted).'),
+  preview_chars: z.number().int().min(0).max(LIST_CHATS_PREVIEW_MAX).optional()
+    .describe('Quantos caracteres da prévia (a última mensagem) manter por conversa (padrão ' + TRIAGE_DEFAULT_PREVIEW_CHARS + ', máximo ' + LIST_CHATS_PREVIEW_MAX + '; 0 tira as prévias).'),
+  max_chars: z.number().int().min(TRIAGE_MIN_MAX_CHARS).max(TRIAGE_MAX_MAX_CHARS).optional()
+    .describe('Orçamento total da resposta, em caracteres do JSON (padrão ' + TRIAGE_DEFAULT_MAX_CHARS + '): se estourar, as conversas mais novas saem primeiro (omitted).'),
+});
+export type TriageUnreadToolInput = z.infer<typeof triageUnreadToolInputSchema>;
 
 // Método open_chat ------------------------------------------------------------------
 /**

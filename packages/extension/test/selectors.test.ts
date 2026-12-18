@@ -113,6 +113,11 @@ describe('lista de conversas', () => {
     const photo = chatRow('Helena Fictícia');
     expect(queryFirst(photo, CHAT_LIST_SELECTORS.previewMediaSymbol)).not.toBeNull();
     expect(text(queryFirst(photo, CHAT_LIST_SELECTORS.previewText))).toBe('Foto');
+    // O tique de status só existe na prévia de mensagem minha; o ícone de mídia e o remetente não contam.
+    expect(queryFirst(chatRow('Bruno Teste'), CHAT_LIST_SELECTORS.previewStatusTick)).not.toBeNull();
+    for (const title of ['Ana Exemplo', 'Equipe Inventada', 'Helena Fictícia']) {
+      expect(queryFirst(chatRow(title), CHAT_LIST_SELECTORS.previewStatusTick), title).toBeNull();
+    }
   });
 
   it('emblema de não lidas: contagem, "Não lidas" sem contagem e ausência', () => {
@@ -391,7 +396,7 @@ type Scope = 'doc' | 'chatRow' | 'msgRow';
 const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECTOR_GROUPS)[G], Scope> } = {
   chatList: {
     grid: 'doc', scroller: 'doc', row: 'doc', archivedButton: 'doc', rowIndex: 'chatRow', title: 'chatRow', timestamp: 'chatRow', preview: 'chatRow',
-    previewText: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
+    previewText: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', previewStatusTick: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
     pinned: 'chatRow', mention: 'chatRow', rowClickTarget: 'chatRow',
   },
   conversation: {

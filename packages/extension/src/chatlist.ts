@@ -46,6 +46,8 @@ export function readChatRow(row: Element): ChatRow | null {
   const item: ChatListItem = { name, ...(index === null ? {} : { index }), time, preview: cut(preview, LIST_CHATS_PREVIEW_MAX) };
   if (sender !== '') item.sender = sender;
   if (previewEl && queryFirst(previewEl, c.previewMediaSymbol)) item.media = true;
+  // O tique de status só existe quando a última mensagem é minha. Não confundir com o ícone de mídia (chat-msg-symbol).
+  if (queryFirst(row, c.previewStatusTick)) item.fromMe = true;
   if (unread?.count !== null && unread?.count !== undefined && unread.count > 0) item.unread = unread.count;
   else if (unread) item.markedUnread = true;
   if (queryFirst(row, c.muted)) item.muted = true;

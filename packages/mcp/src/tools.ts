@@ -1,10 +1,12 @@
-import { ErrorCode } from '@zap/shared';
+import { ErrorCode, LIST_CHATS_MAX_LIMIT } from '@zap/shared';
 import type {
   DomProbeParams, ListChatsResult, ListChatsToolInput, OpenChatResult, OpenChatToolInput, ReadMessagesResult, ReadMessagesToolInput,
+  TriageUnreadToolInput,
 } from '@zap/shared';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BridgeError } from './client';
 import type { BridgeClient } from './client';
+import { buildTriage, triageBudget } from './triage';
 
 const text = (value: unknown, isError = false, pretty = true): CallToolResult => ({
   content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, pretty ? 2 : undefined) }],
@@ -114,6 +116,39 @@ export async function listChatsHandler(client: BridgeClient, args: ListChatsTool
     const note = result.tabHidden ? STOP_NOTES.hidden : STOP_NOTES[result.stop];
     // Nomes e prévias são texto de terceiros (as prévias são mensagens): delimitados como no read_messages; a nota fica fora.
     return untrusted(result, note ? ['Nota: ' + note] : []);
+  } catch (err) {
+    return failure(err);
+  }
+}
+
+/** Sempre vai junto da triagem: ela só olha a lista. */
+const TRIAGE_NOTE =
+  'Nota: triagem só com o que a lista mostra (nome, hora, prévia da última mensagem, contagem); nenhuma conversa foi aberta e nada foi marcado como lido. ' +
+  'Para ler o histórico de uma conversa não lida (read_messages), só com autorização explícita do usuário para ela (allow_unread: true).';
+
+/**
+ * Triagem das não lidas: roda o list_chats só com as não lidas (sem abrir nenhuma conversa), ordena da mais antiga para a mais nova,
+ * separa as que esperam resposta do usuário das que esperam o outro e corta no orçamento (max_chats, preview_chars, max_chars).
+ */
+export async function triageUnreadHandler(client: BridgeClient, args: TriageUnreadToolInput = {}): Promise<CallToolResult> {
+  try {
+    const r = await client.rpc('list_chats', { unreadOnly: true, limit: LIST_CHATS_MAX_LIMIT });
+    if (!r.ok) return errorText(r.error);
+    const list = r.result as ListChatsResult;
+    const triage = buildTriage(list, triageBudget(args), new Date(), (v) => escapeJsonForTags(v).length);
+    const note = triage.tabHidden ? STOP_NOTES.hidden : triage.complete ? undefined : STOP_NOTES[triage.stop];
+    const notes = [
+      TRIAGE_NOTE,
+      ...(note ? ['Nota: ' + note] : []),
+      ...(triage.omitted > 0
+        ? ['Nota: ' + triage.omitted + ' conversa(s) não lida(s) mais nova(s) ficaram de fora do orçamento (max_chats, max_chars); aumente o orçamento se precisar delas.']
+        : []),
+      ...(triage.complete || triage.tabHidden || STOP_NOTES[triage.stop]
+        ? []
+        : ['Nota: a lista foi lida até o limite de ' + LIST_CHATS_MAX_LIMIT + ' não lidas; pode haver mais conversas não lidas abaixo.']),
+    ];
+    // Nomes e prévias são texto de terceiros: delimitados como no list_chats; as notas ficam fora.
+    return untrusted(triage, notes);
   } catch (err) {
     return failure(err);
   }
