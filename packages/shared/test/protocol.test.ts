@@ -4,7 +4,8 @@ import {
   domNodeSchema, domProbeParamsSchema, domProbeResultSchema, parseBridgeMessage, parseExtensionMessage,
   listChatsParamsSchema, listChatsResultSchema, listChatsToolInputSchema, pingResultSchema, rpcRequestSchema,
   ErrorCode, Method, openChatParamsSchema, openChatResultSchema, openChatToolInputSchema, readMessagesParamsSchema, readMessagesResultSchema,
-  readMessagesToolInputSchema,
+  readMessagesToolInputSchema, DRAFT_TEXT_MAX, REQUEST_TIMEOUT_MS, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema,
+  clearDraftResultSchema, draftReplyToolInputSchema, draftTextSchema, normalizeDraftText, typeDraftParamsSchema, typeDraftResultSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -158,5 +159,56 @@ describe('open_chat e read_messages', () => {
     expect(readMessagesResultSchema.safeParse({ ...ok, unreadBelow: 0 }).success).toBe(false);
     expect(readMessagesResultSchema.safeParse({ ...ok, messages: [{ ...msg, edited: false }] }).success).toBe(false);
     expect(readMessagesResultSchema.safeParse({ ...ok, messages: [{ ...msg, media: { kind: 'gif' } }] }).success).toBe(false);
+  });
+});
+
+describe('type_draft, clear_draft e draft_reply', () => {
+  it('métodos, códigos de erro e prazos', () => {
+    expect(Method.type_draft).toBe('type_draft');
+    expect(Method.clear_draft).toBe('clear_draft');
+    for (const c of ['COMPOSER_NOT_FOUND', 'CHAT_MISMATCH', 'DRAFT_EXISTS', 'DRAFT_INTERRUPTED', 'DRAFT_MISMATCH', 'DRAFT_NOT_STARTED']) {
+      expect((ErrorCode as Record<string, string>)[c]).toBe(c);
+    }
+    expect(DRAFT_TEXT_MAX).toBe(4000);
+    expect(TYPE_DRAFT_BUDGET_MS).toBeLessThan(TYPE_DRAFT_DEADLINE_MS);
+    expect(TYPE_DRAFT_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
+  });
+
+  it('texto do rascunho: CRLF/CR viram \\n; 1 a 4000 caracteres depois disso; nada em branco; sem caracteres de controle', () => {
+    expect(normalizeDraftText('a\r\nb\rc\nd')).toBe('a\nb\nc\nd');
+    expect(draftTextSchema.parse('Oi\r\nTudo bem? 😀')).toBe('Oi\nTudo bem? 😀');
+    expect(draftTextSchema.safeParse('x'.repeat(DRAFT_TEXT_MAX)).success).toBe(true);
+    expect(draftTextSchema.safeParse('x'.repeat(DRAFT_TEXT_MAX + 1)).success).toBe(false);
+    expect(draftTextSchema.parse('a\r\n'.repeat(2000))).toHaveLength(4000);
+    for (const bad of ['', ' ', '\n\n', ' \r\n ', 'a\tb', 'a\u{0}b', 'a\u{1b}b', 'a\u{7f}b', 'a\u{85}b', 'a\u{b}b', 'a\u{c}b', 'a\u{2028}b', 'a\u{2029}b']) {
+      expect(draftTextSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(draftTextSchema.safeParse(5).success).toBe(false);
+  });
+
+  it('type_draft: allowUnread false por padrão; chat obrigatório e limitado; resultado enxuto', () => {
+    expect(typeDraftParamsSchema.parse({ chat: 'Ana', text: 'Oi' })).toEqual({ chat: 'Ana', text: 'Oi', allowUnread: false });
+    expect(typeDraftParamsSchema.safeParse({ text: 'Oi' }).success).toBe(false);
+    expect(typeDraftParamsSchema.safeParse({ chat: 'x'.repeat(201), text: 'Oi' }).success).toBe(false);
+    const ok = { chat: 'Ana', typed: 2, lines: 1, bursts: 2, verified: true, durationMs: 900 };
+    expect(typeDraftResultSchema.parse({ ...ok, html: '<b>' })).toEqual(ok);
+    expect(typeDraftResultSchema.safeParse({ ...ok, tabHidden: true }).success).toBe(true);
+    expect(typeDraftResultSchema.safeParse({ ...ok, tabHidden: false }).success).toBe(false);
+    expect(typeDraftResultSchema.safeParse({ ...ok, lines: 0 }).success).toBe(false);
+  });
+
+  it('clear_draft: chat e texto obrigatórios; resultado só {cleared: true}', () => {
+    expect(clearDraftParamsSchema.parse({ chat: 'Ana', text: 'Oi\r\n' })).toEqual({ chat: 'Ana', text: 'Oi\n' });
+    expect(clearDraftParamsSchema.safeParse({ chat: 'Ana' }).success).toBe(false);
+    expect(clearDraftResultSchema.safeParse({ cleared: true }).success).toBe(true);
+    expect(clearDraftResultSchema.safeParse({ cleared: false }).success).toBe(false);
+  });
+
+  it('draft_reply (MCP): chat e text obrigatórios; index e allow_unread opcionais', () => {
+    expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', index: 3, allow_unread: true }).success).toBe(true);
+    expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana' }).success).toBe(false);
+    expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'x'.repeat(DRAFT_TEXT_MAX + 1) }).success).toBe(false);
+    expect(draftReplyToolInputSchema.shape.text.description).toContain('Shift+Enter');
+    expect(draftReplyToolInputSchema.shape.allow_unread.description).toContain('explicitamente');
   });
 });

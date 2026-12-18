@@ -104,8 +104,37 @@ export interface Pace {
   now(): number;
 }
 
+/** O que o sleep precisa do ambiente (injetável nos testes). */
+export interface TimerEnv {
+  setTimeout(fn: () => void, ms: number): unknown;
+  MessageChannel?: typeof MessageChannel | undefined;
+}
+
+/**
+ * Espera ms sem encadear timers. Numa aba escondida há mais de 5 min, o Chrome deixa os setTimeout encadeados (agendados de
+ * dentro de outro timer, do 5º nível em diante) acordarem só uma vez POR MINUTO; um laço de `await sleep()` é exatamente isso,
+ * e a espera do open_chat (checagem a cada 150 ms) passava do timeout da bridge. A mensagem de um MessageChannel roda numa
+ * tarefa que não é de timer: o setTimeout agendado nela começa uma corrente nova, e só vale o alinhamento de 1 s das abas
+ * escondidas. Sem MessageChannel, cai no setTimeout simples.
+ */
+export function unchainedSleep(ms: number, env: TimerEnv = globalThis): Promise<void> {
+  return new Promise((resolve) => {
+    const Channel = env.MessageChannel;
+    if (Channel === undefined) {
+      env.setTimeout(resolve, ms);
+      return;
+    }
+    const channel = new Channel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      env.setTimeout(resolve, ms);
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
 export const realPace: Pace = {
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  sleep: (ms) => unchainedSleep(ms),
   random: Math.random,
   now: Date.now,
 };

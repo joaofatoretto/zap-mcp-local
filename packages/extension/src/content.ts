@@ -1,5 +1,9 @@
 import { answerListChats } from './chatlist';
-import { CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, HELLO, answerPing, answerProbe } from './logic';
+import { answerClearDraft, answerTypeDraft } from './draft';
+import {
+  CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, HELLO,
+  answerPing, answerProbe,
+} from './logic';
 import { answerReadMessages } from './messages';
 import { answerOpenChat } from './openchat';
 
@@ -8,6 +12,8 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
   [CONTENT_LIST_CHATS]: { run: (p) => answerListChats(document, p), failure: 'Falha ao ler a lista de conversas.' },
   [CONTENT_OPEN_CHAT]: { run: (p) => answerOpenChat(document, p), failure: 'Falha ao abrir a conversa.' },
   [CONTENT_READ_MESSAGES]: { run: (p) => answerReadMessages(document, p), failure: 'Falha ao ler as mensagens.' },
+  [CONTENT_TYPE_DRAFT]: { run: (p) => answerTypeDraft(document, p), failure: 'Falha ao digitar o rascunho (nada foi enviado).' },
+  [CONTENT_CLEAR_DRAFT]: { run: (p) => answerClearDraft(document, p), failure: 'Falha ao apagar o rascunho.' },
 };
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {

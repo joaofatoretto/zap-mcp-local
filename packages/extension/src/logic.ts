@@ -1,7 +1,8 @@
 import {
   ErrorCode, Method, RECONNECT_MAX_MS, RECONNECT_MIN_MS, WHATSAPP_URL_PATTERN, domProbeParamsSchema,
   contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, openChatParamsSchema, openChatResultSchema,
-  pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema,
+  pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema, typeDraftParamsSchema, typeDraftResultSchema,
+  clearDraftParamsSchema, clearDraftResultSchema,
 } from '@zap/shared';
 import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
@@ -17,6 +18,10 @@ export const CONTENT_LIST_CHATS = 'zap:listChats';
 export const CONTENT_OPEN_CHAT = 'zap:openChat';
 /** Mensagem interna service worker -> content script: lê as mensagens da conversa aberta, rolando o histórico. */
 export const CONTENT_READ_MESSAGES = 'zap:readMessages';
+/** Mensagem interna service worker -> content script: digita um rascunho na caixa de texto da conversa aberta (nunca envia). */
+export const CONTENT_TYPE_DRAFT = 'zap:typeDraft';
+/** Mensagem interna service worker -> content script: apaga um rascunho nosso (só se a caixa tiver exatamente aquele texto). */
+export const CONTENT_CLEAR_DRAFT = 'zap:clearDraft';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -95,6 +100,19 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para read_messages.');
     message = { type: CONTENT_READ_MESSAGES, params: params.data };
     resultSchema = readMessagesResultSchema;
+  } else if (req.method === Method.type_draft) {
+    // O texto nunca vai para a mensagem de erro (é conteúdo do rascunho).
+    const params = typeDraftParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) {
+      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para type_draft (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle).');
+    }
+    message = { type: CONTENT_TYPE_DRAFT, params: params.data };
+    resultSchema = typeDraftResultSchema;
+  } else if (req.method === Method.clear_draft) {
+    const params = clearDraftParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para clear_draft.');
+    message = { type: CONTENT_CLEAR_DRAFT, params: params.data };
+    resultSchema = clearDraftResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }

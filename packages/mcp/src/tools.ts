@@ -1,7 +1,7 @@
-import { ErrorCode, LIST_CHATS_MAX_LIMIT } from '@zap/shared';
+import { ErrorCode, LIST_CHATS_MAX_LIMIT, draftTextSchema } from '@zap/shared';
 import type {
-  DomProbeParams, ListChatsResult, ListChatsToolInput, OpenChatResult, OpenChatToolInput, ReadMessagesResult, ReadMessagesToolInput,
-  TriageUnreadToolInput,
+  DomProbeParams, DraftReplyToolInput, ListChatsResult, ListChatsToolInput, OpenChatResult, OpenChatToolInput, ReadMessagesResult, ReadMessagesToolInput,
+  TriageUnreadToolInput, TypeDraftResult,
 } from '@zap/shared';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BridgeError } from './client';
@@ -28,6 +28,18 @@ const HINTS: Record<string, string> = {
   [ErrorCode.CHAT_OPEN_FAILED]: 'O WhatsApp Web não mostrou a conversa a tempo; tente de novo em alguns segundos.',
   [ErrorCode.MESSAGE_NOT_FOUND]:
     'Use como before o id da mensagem mais antiga devolvida pela leitura anterior; se ela estiver muito longe do fim, a rolagem não chega a tempo.',
+  [ErrorCode.COMPOSER_NOT_FOUND]:
+    'A conversa não tem a caixa de texto ou ela não aceitou o foco/o texto; nada foi enviado. Confira a tela do WhatsApp e tente de novo.',
+  [ErrorCode.CHAT_MISMATCH]:
+    'A conversa aberta não era a pedida (alguém trocou de conversa no meio?); nada foi digitado. Rode de novo, com o index do list_chats se houver homônimas.',
+  [ErrorCode.DRAFT_EXISTS]:
+    'O usuário já tem texto na caixa dessa conversa; nada foi digitado. Peça ao usuário para enviar ou apagar esse texto e só então tente de novo; ' +
+    'nunca tente apagar ou sobrescrever o texto dele.',
+  [ErrorCode.DRAFT_INTERRUPTED]:
+    'A digitação parou no meio porque a tela mudou; nada foi enviado. Avise o usuário para conferir a caixa de texto (pode ter parte do rascunho) ' +
+    'e só tente de novo depois que ele apagar o que sobrou.',
+  [ErrorCode.DRAFT_NOT_STARTED]:
+    'Nada foi digitado: o WhatsApp Web estava lento demais (aba em segundo plano?). Pode tentar de novo; se repetir, peça ao usuário para deixar a aba visível.',
   [ErrorCode.UNAUTHORIZED]: 'O token do arquivo ~/.config/zap/token não bate com o da bridge; reinicie a bridge (pnpm bridge).',
 };
 
@@ -58,6 +70,11 @@ export function escapeJsonForTags(value: unknown): string {
 export function untrusted(value: unknown, notes: string[] = []): CallToolResult {
   return text([...notes, UNTRUSTED_NOTICE, UNTRUSTED_OPEN, escapeJsonForTags(value), UNTRUSTED_CLOSE].join('\n'));
 }
+
+const textOf = (r: CallToolResult): string => {
+  const first = r.content[0];
+  return first && first.type === 'text' ? first.text : '';
+};
 
 function failure(err: unknown): CallToolResult {
   if (err instanceof BridgeError) return text(err.message, true);
@@ -210,6 +227,69 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
       ...(note ? [note] : []),
     ];
     const body = opened ? { ...result, opened: opened.opened, ...(opened.wasUnread ? { wasUnread: true } : {}) } : result;
+    return untrusted(body, notes);
+  } catch (err) {
+    return failure(err);
+  }
+}
+
+/** Sempre vai junto do rascunho: nada é enviado sem o usuário. */
+export const DRAFT_NOTE =
+  'Nota: o rascunho está na caixa de texto da conversa e NADA foi enviado. O usuário revisa, edita se quiser e aperta Enter para enviar (ou apaga).';
+const DRAFT_NOT_VERIFIED =
+  'Nota: no fim, o texto da caixa ficou diferente do pedido (o WhatsApp pode ter trocado algo, como emojis, ou alguém mexeu na caixa); ' +
+  'nada foi corrigido. Peça ao usuário para conferir a caixa antes de enviar.';
+/** O type_draft não respondeu (timeout, extensão caiu): ele pode ter digitado parte ou tudo antes. */
+export const DRAFT_UNKNOWN_NOTE =
+  'Nota: não deu para saber como a digitação terminou: o rascunho pode ter sido digitado em parte ou por inteiro, e nada foi enviado. ' +
+  'Peça ao usuário para conferir a caixa de texto dessa conversa antes de qualquer nova tentativa (uma nova tentativa com o rascunho ' +
+  'na caixa daria DRAFT_EXISTS).';
+const DRAFT_UNKNOWN_CODES: ReadonlySet<string> = new Set([ErrorCode.TIMEOUT, ErrorCode.EXTENSION_DISCONNECTED]);
+const DRAFT_HIDDEN =
+  'Nota: a aba do WhatsApp Web estava em segundo plano, então o texto foi digitado em pedaços maiores (os timers da aba ficam lentos).';
+
+/**
+ * Abre a conversa (como o open_chat) e digita o rascunho na caixa de texto, em ritmo humano, sem nunca enviar. O type_draft
+ * confere que a conversa aberta é a que o open_chat abriu (pelo nome do cabeçalho) e recusa a caixa que já tem texto.
+ */
+export async function draftReplyHandler(client: BridgeClient, args: DraftReplyToolInput): Promise<CallToolResult> {
+  try {
+    // Confere o texto antes de abrir a conversa (o texto nunca volta na mensagem de erro).
+    if (!draftTextSchema.safeParse(args.text).success) {
+      return text(ErrorCode.BAD_REQUEST + ': texto inválido para o rascunho (1 a 4000 caracteres, não vazio, sem caracteres de controle como tab). Nada foi aberto nem digitado.', true);
+    }
+    const o = await client.rpc('open_chat', openParams(args.chat, args.index, args.allow_unread));
+    if (!o.ok) return errorText(o.error);
+    const opened = o.result as OpenChatResult;
+    let r: Awaited<ReturnType<BridgeClient['rpc']>>;
+    try {
+      r = await client.rpc('type_draft', {
+        chat: opened.name,
+        text: args.text,
+        ...(args.allow_unread === undefined ? {} : { allowUnread: args.allow_unread }),
+      });
+    } catch (err) {
+      // A bridge caiu ou não respondeu no meio: a extensão pode ter digitado.
+      const f = failure(err);
+      return text(textOf(f) + '\n' + DRAFT_UNKNOWN_NOTE, true);
+    }
+    if (!r.ok) {
+      const e = errorText(r.error);
+      return DRAFT_UNKNOWN_CODES.has(r.error.code) ? text(textOf(e) + '\n' + DRAFT_UNKNOWN_NOTE, true) : e;
+    }
+    const result = r.result as TypeDraftResult;
+    const tabHidden = result.tabHidden === true || opened.tabHidden === true;
+    const body = {
+      chat: result.chat,
+      opened: opened.opened,
+      ...(opened.wasUnread ? { wasUnread: true } : {}),
+      typed: result.typed,
+      lines: result.lines,
+      verified: result.verified,
+      ...(tabHidden ? { tabHidden: true } : {}),
+    };
+    const notes = [DRAFT_NOTE, ...(result.verified ? [] : [DRAFT_NOT_VERIFIED]), ...(tabHidden ? [DRAFT_HIDDEN] : [])];
+    // O nome da conversa vem da tela (o de grupos é escolhido por terceiros): delimitado; as notas, nossas, ficam fora.
     return untrusted(body, notes);
   } catch (err) {
     return failure(err);

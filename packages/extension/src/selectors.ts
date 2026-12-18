@@ -319,7 +319,11 @@ export const CONVERSATION_SELECTORS = {
 export const COMPOSER_SELECTORS = {
   footer: entry('#main footer', ['footer']),
   box: entry('footer [data-testid="compose-box"]', ['[data-testid="compose-box"]']),
-  /** Campo editável (div role=textbox contenteditable, Lexical). */
+  /**
+   * Campo editável: div[role=textbox][contenteditable=true][data-lexical-editor=true], tabindex 10, aria-label "Digite uma mensagem
+   * para <nome>" (sonda do footer de 2026-12-18). Vazio, é exatamente `<p><br data-lexical-managed-linebreak="true"></p>`; o texto
+   * "Digite uma mensagem" fica num div irmão, FORA do campo. Leia com readComposerText.
+   */
   input: entry(
     '[data-testid="conversation-compose-box-input"]',
     ['footer [role="textbox"][contenteditable="true"]', 'footer [contenteditable="true"]'],
@@ -493,6 +497,42 @@ export function plainText(el: Element): string {
     }
   }
   return out;
+}
+
+/** Elementos de bloco que o Lexical põe direto na caixa de texto (um por parágrafo). */
+const COMPOSER_BLOCKS = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre']);
+
+/** Texto de um nó da caixa de texto: `<br>` do usuário é quebra de linha, o do Lexical não; emoji vira o caractere. */
+function composerNodeText(node: Node): string {
+  if (node.nodeType === 3) return node.nodeValue ?? '';
+  if (node.nodeType !== 1) return '';
+  const el = node as Element;
+  if (el.localName === 'br') return el.hasAttribute('data-lexical-managed-linebreak') ? '' : '\n';
+  if (el.localName === 'img') return el.getAttribute('data-plain-text') ?? el.getAttribute('alt') ?? '';
+  return Array.from(el.childNodes, composerNodeText).join('');
+}
+
+/**
+ * Texto da caixa de texto (Lexical) como o usuário vê: parágrafos (`<p>`) unidos por quebra de linha; dentro de um parágrafo,
+ * `<br>` é quebra de linha, menos o `<br data-lexical-managed-linebreak>` que o Lexical põe para a linha vazia ter altura;
+ * emoji (`<img>`) vira o data-plain-text ou o alt; NBSP vira espaço comum; caracteres invisíveis de formato (\p{Cf}) saem.
+ * Caixa vazia (`<p><br data-lexical-managed-linebreak="true"></p>`, ou sem filhos): ''.
+ */
+export function readComposerText(input: Element): string {
+  const paragraphs: string[] = [];
+  // Texto solto fora de parágrafo não é o que o Lexical faz, mas o usuário o vê como uma linha.
+  let loose: string | null = null;
+  for (const node of Array.from(input.childNodes)) {
+    if (node.nodeType === 1 && COMPOSER_BLOCKS.has((node as Element).localName)) {
+      if (loose !== null) paragraphs.push(loose);
+      loose = null;
+      paragraphs.push(composerNodeText(node));
+    } else {
+      loose = (loose ?? '') + composerNodeText(node);
+    }
+  }
+  if (loose !== null) paragraphs.push(loose);
+  return paragraphs.join('\n').replace(/\xa0/g, ' ').replace(/\p{Cf}/gu, '');
 }
 
 export interface MessageAuthor {

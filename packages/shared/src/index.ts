@@ -37,7 +37,7 @@ export const ErrorCode = {
   ROOT_NOT_FOUND: 'ROOT_NOT_FOUND',
   /** A lista de conversas não está na página (WhatsApp Web carregando, ou outra tela aberta). */
   CHAT_LIST_NOT_FOUND: 'CHAT_LIST_NOT_FOUND',
-  /** Outra operação (list_chats, open_chat ou read_messages) já está rodando na mesma aba. */
+  /** Outra operação (list_chats, open_chat, read_messages, type_draft ou clear_draft) já está rodando na mesma aba. */
   BUSY: 'BUSY',
   /** A conversa tem não lidas (contagem ou marcada como não lida) e allowUnread não foi passado: abrir/rolar marcaria como lidas. */
   CHAT_UNREAD: 'CHAT_UNREAD',
@@ -51,12 +51,24 @@ export const ErrorCode = {
   CHAT_OPEN_FAILED: 'CHAT_OPEN_FAILED',
   /** A mensagem `before` não apareceu ao rolar o histórico dentro do tempo. */
   MESSAGE_NOT_FOUND: 'MESSAGE_NOT_FOUND',
+  /** A conversa aberta não tem a caixa de texto, ou não deu para pôr o foco nela ou escrever nela. */
+  COMPOSER_NOT_FOUND: 'COMPOSER_NOT_FOUND',
+  /** A conversa aberta não é a esperada (o título do cabeçalho mudou): nada foi digitado. */
+  CHAT_MISMATCH: 'CHAT_MISMATCH',
+  /** A caixa de texto já tem texto (provavelmente um rascunho do próprio usuário): nada foi digitado nem focado. */
+  DRAFT_EXISTS: 'DRAFT_EXISTS',
+  /** A conversa ou a caixa mudou enquanto digitava: parou na hora; parte do texto pode estar na caixa (nada foi enviado). */
+  DRAFT_INTERRUPTED: 'DRAFT_INTERRUPTED',
+  /** O prazo acabou antes de começar a digitar (página lenta, aba em segundo plano): nada foi digitado; dá para tentar de novo. */
+  DRAFT_NOT_STARTED: 'DRAFT_NOT_STARTED',
+  /** clear_draft: o texto da caixa não é exatamente o rascunho que nós digitamos; nada foi apagado. */
+  DRAFT_MISMATCH: 'DRAFT_MISMATCH',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 export const Method = {
   ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', open_chat: 'open_chat', read_messages: 'read_messages',
-  reload_extension: 'reload_extension',
+  type_draft: 'type_draft', clear_draft: 'clear_draft', reload_extension: 'reload_extension',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -438,6 +450,86 @@ export const readMessagesToolInputSchema = z.object({
   ),
 });
 export type ReadMessagesToolInput = z.infer<typeof readMessagesToolInputSchema>;
+
+// Métodos type_draft e clear_draft (rascunho na caixa de texto; nada é enviado) -----------------------------
+/** Tamanho máximo do rascunho (depois de trocar CRLF por quebra de linha). */
+export const DRAFT_TEXT_MAX = 4_000;
+/** Prazo do type_draft inteiro (conferências, foco, digitação e conferência final), abaixo do timeout de 30 s da bridge. */
+export const TYPE_DRAFT_DEADLINE_MS = 25_000;
+/** Tempo máximo digitando: textos longos (ou aba em segundo plano, com timers lentos) são digitados em pedaços maiores. */
+export const TYPE_DRAFT_BUDGET_MS = 20_000;
+
+/** Troca CRLF e CR soltos por quebra de linha (\n). Usado pelo schema e para comparar o texto da caixa com o pedido. */
+export function normalizeDraftText(s: string): string {
+  return s.replace(/\r\n?/g, '\n');
+}
+
+/**
+ * Caracteres de controle, menos a quebra de linha (tab também é recusado: na caixa do WhatsApp ele muda o foco), e os separadores
+ * de linha e de parágrafo do Unicode (o editor poderia tratá-los como parágrafo novo; use \n).
+ */
+const DRAFT_CONTROL_RE = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]/;
+
+/** Texto do rascunho: CRLF/CR viram \n; 1 a DRAFT_TEXT_MAX caracteres; não pode ser só espaços; sem caracteres de controle. */
+export const draftTextSchema = z
+  .string()
+  .transform(normalizeDraftText)
+  .pipe(
+    z.string().min(1).max(DRAFT_TEXT_MAX)
+      .refine((s) => s.trim() !== '', { message: 'texto em branco' })
+      .refine((s) => !DRAFT_CONTROL_RE.test(s), { message: 'caractere de controle' }),
+  );
+
+export const typeDraftParamsSchema = z.object({
+  /** Título exato do cabeçalho da conversa (o nome que o open_chat devolveu): se a conversa aberta for outra, nada é digitado. */
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  text: draftTextSchema,
+  /** Só true com autorização explícita do usuário para esta conversa não lida. */
+  allowUnread: z.boolean().default(false),
+});
+export type TypeDraftParams = z.infer<typeof typeDraftParamsSchema>;
+
+export const typeDraftResultSchema = z.object({
+  /** Título do cabeçalho da conversa em que o rascunho foi digitado. */
+  chat: z.string(),
+  /** Caracteres digitados como o usuário os vê (grafemas: um emoji composto conta 1), mais as quebras de linha. */
+  typed: z.number().int().nonnegative(),
+  /** Quantas linhas o texto tem. */
+  lines: z.number().int().positive(),
+  /** Quantas inserções de texto (rajadas) foram feitas: 1 caractere cada no ritmo normal, mais quando o tempo aperta. */
+  bursts: z.number().int().nonnegative(),
+  /** No fim, o texto da caixa é igual ao pedido. false: o usuário precisa conferir antes de enviar (nada é corrigido sozinho). */
+  verified: z.boolean(),
+  durationMs: z.number().int().nonnegative(),
+  /** A aba estava em segundo plano (timers lentos: o texto vai em pedaços maiores). */
+  tabHidden: z.literal(true).optional(),
+});
+export type TypeDraftResult = z.infer<typeof typeDraftResultSchema>;
+
+/** clear_draft: apaga um rascunho que NÓS digitamos (só se a caixa tiver exatamente esse texto). Não é tool do MCP. */
+export const clearDraftParamsSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  text: draftTextSchema,
+});
+export type ClearDraftParams = z.infer<typeof clearDraftParamsSchema>;
+export const clearDraftResultSchema = z.object({ cleared: z.literal(true) });
+export type ClearDraftResult = z.infer<typeof clearDraftResultSchema>;
+
+/** Entrada da tool draft_reply no MCP (nomes em snake_case). */
+export const draftReplyToolInputSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX).describe('Nome da conversa, como o list_chats mostra.'),
+  index: z.number().int().nonnegative().optional()
+    .describe('Posição da conversa na lista (o index do list_chats). Use quando há conversas com o mesmo nome.'),
+  text: z.string().min(1).max(DRAFT_TEXT_MAX).describe(
+    'Texto do rascunho (até ' + DRAFT_TEXT_MAX + ' caracteres). Cada quebra de linha vira uma quebra de linha na caixa (como Shift+Enter): ' +
+    'o texto nunca é enviado. Sem caracteres de controle (tab incluído).',
+  ),
+  allow_unread: z.boolean().optional().describe(
+    'Abre e escreve mesmo se a conversa tiver não lidas (abrir marca as mensagens como lidas). Só passe true quando o usuário autorizou ' +
+    'explicitamente abrir ESTA conversa não lida; nunca por conta própria. Padrão: false (a tool devolve CHAT_UNREAD).',
+  ),
+});
+export type DraftReplyToolInput = z.infer<typeof draftReplyToolInputSchema>;
 
 /** Erro devolvido pelo content script (ex.: raiz da sonda não encontrada). */
 export const contentErrorSchema = z.object({ ok: z.literal(false), error: errorSchema });

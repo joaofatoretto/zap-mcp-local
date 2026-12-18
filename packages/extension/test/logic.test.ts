@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -189,6 +189,56 @@ describe('handleRequest: open_chat e read_messages', () => {
       expect(await handleRequest(rq('read_messages'), tabs({ sendMessage: async () => bad }))).toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
     }
     expect(await handleRequest(rq('read_messages', { limit: 201 }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+  });
+});
+
+describe('handleRequest: type_draft e clear_draft', () => {
+  const rq = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'd1', method, ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+  const okResult = { chat: 'Ana', typed: 5, lines: 2, bursts: 4, verified: true, durationMs: 1200 };
+
+  it('type_draft: encaminha com CRLF normalizado e allowUnread false; valida o resultado', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi\r\nTu' }), tabs({
+      sendMessage: async (_id, m) => ((sent = m), { ...okResult, extra: 'descartado' }),
+    }));
+    expect(sent).toEqual({ type: CONTENT_TYPE_DRAFT, params: { chat: 'Ana', text: 'Oi\nTu', allowUnread: false } });
+    expect(res).toEqual({ type: 'response', id: 'd1', ok: true, result: okResult });
+    for (const bad of [{ ...okResult, verified: 'sim' }, { ...okResult, tabHidden: false }, { cleared: true }]) {
+      expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => bad })))
+        .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    }
+  });
+
+  it('type_draft: texto longo demais, em branco ou com caractere de controle é BAD_REQUEST sem tocar nas abas (e sem o texto na mensagem)', async () => {
+    for (const text of ['x'.repeat(4001), '', '  \n ', 'a\tb', 'a\u{7}b', 'a\u{0}b', 'a\u{85}b']) {
+      const res = await handleRequest(rq('type_draft', { chat: 'Ana', text }), noTabs);
+      expect(res).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      if (text.length > 3) expect(JSON.stringify(res)).not.toContain(text.slice(0, 3));
+    }
+    expect(await handleRequest(rq('type_draft', { chat: '', text: 'Oi' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+    expect(await handleRequest(rq('type_draft', { chat: 'Ana' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+    // 4000 caracteres depois de trocar CRLF: vale.
+    let sent: any;
+    await handleRequest(rq('type_draft', { chat: 'Ana', text: 'a\r\n'.repeat(2000) }), tabs({ sendMessage: async (_id, m) => ((sent = m), okResult) }));
+    expect(sent.params.text).toHaveLength(4000);
+  });
+
+  it('erros do content script passam adiante (DRAFT_EXISTS)', async () => {
+    const res = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({
+      sendMessage: async () => ({ ok: false, error: { code: 'DRAFT_EXISTS', message: 'x' } }),
+    }));
+    expect(res).toMatchObject({ ok: false, error: { code: 'DRAFT_EXISTS' } });
+  });
+
+  it('clear_draft: encaminha e só aceita {cleared: true}', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq('clear_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async (_id, m) => ((sent = m), { cleared: true }) }));
+    expect(sent).toEqual({ type: CONTENT_CLEAR_DRAFT, params: { chat: 'Ana', text: 'Oi' } });
+    expect(res).toEqual({ type: 'response', id: 'd1', ok: true, result: { cleared: true } });
+    expect(await handleRequest(rq('clear_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => ({ cleared: false }) })))
+      .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    expect(await handleRequest(rq('clear_draft', { chat: 'Ana' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
   });
 });
 

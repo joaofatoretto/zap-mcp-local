@@ -5,7 +5,7 @@ import {
   CHAT_LIST_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
   KNOWN_UI_LABELS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
   parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
-  readMessageMeta, readPoll, readVideoDuration, selectorList,
+  readComposerText, readMessageMeta, readPoll, readVideoDuration, selectorList,
 } from '../src/selectors';
 import type { SelectorEntry } from '../src/selectors';
 import {
@@ -380,6 +380,40 @@ describe('compositor e pesquisa', () => {
     const input = queryFirst(document, COMPOSER_SELECTORS.input)!;
     expect(input.getAttribute('contenteditable')).toBe('true');
     expect(input.getAttribute('role')).toBe('textbox');
+  });
+
+  it('campo editável vazio (sonda de 2026-12-18): Lexical, com o br gerenciado; o texto "Digite uma mensagem" fica fora', () => {
+    const input = queryFirst(document, COMPOSER_SELECTORS.input)!;
+    expect(input.getAttribute('tabindex')).toBe('10');
+    expect(input.querySelector('br')?.getAttribute('data-lexical-managed-linebreak')).toBe('true');
+    expect(readComposerText(input)).toBe('');
+    expect(input.parentElement?.textContent).toContain('Digite uma mensagem');
+  });
+
+  it('readComposerText lê a caixa como o usuário vê', () => {
+    const box = document.createElement('div');
+    const read = (html: string): string => {
+      box.innerHTML = html;
+      return readComposerText(box);
+    };
+    expect(read('')).toBe('');
+    expect(read('<p><br data-lexical-managed-linebreak="true"></p>')).toBe('');
+    // Quebra de linha (Shift+Enter) dentro do parágrafo; o br gerenciado no fim não conta.
+    expect(read('<p><span data-lexical-text="true">Oi, Ana</span><br><span data-lexical-text="true">Tudo bem?</span></p>')).toBe('Oi, Ana\nTudo bem?');
+    expect(read('<p>Oi<br><br data-lexical-managed-linebreak="true"></p>')).toBe('Oi\n');
+    // Dois parágrafos.
+    expect(read('<p>Primeira</p><p>Segunda</p>')).toBe('Primeira\nSegunda');
+    expect(read('<p>Primeira</p><p><br data-lexical-managed-linebreak="true"></p><p>Terceira</p>')).toBe('Primeira\n\nTerceira');
+    // Emoji como imagem: data-plain-text, depois alt.
+    expect(read('<p>Bom dia <img data-plain-text="😀" alt="x"> e <img alt="👍"></p>')).toBe('Bom dia 😀 e 👍');
+    // NBSP vira espaço; caracteres invisíveis de formato saem.
+    expect(read('<p>a\u{a0}b\u{200e}c</p>')).toBe('a bc');
+    // Formas reais do Lexical 0.54 (Chromium): quebras dentro do parágrafo, linha vazia e quebra no fim.
+    expect(read('<p><span data-lexical-text="true">Oi, tudo bem?</span><br><span data-lexical-text="true">Amanhã</span><br><br><span data-lexical-text="true">Abraço</span></p>'))
+      .toBe('Oi, tudo bem?\nAmanhã\n\nAbraço');
+    expect(read('<p><span>abc</span><br><br data-lexical-managed-linebreak="true"></p>')).toBe('abc\n');
+    // Texto solto, sem parágrafo, também conta.
+    expect(read('solto')).toBe('solto');
   });
 
   it('caixa de pesquisa é um input, não o compositor', () => {
