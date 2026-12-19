@@ -415,6 +415,24 @@ export const SEARCH_RESULT_SELECTORS = {
   sectionHeader: entry('h2', ['[role="heading"]']),
   /** Onde clicar numa linha de conversa dos resultados (sem cabeçalho de seção visto, só estas contam). */
   chatTarget: entry('[data-testid="cell-frame-container"]', ['[data-testid="message-yourself-row"]']),
+  /** Linha de resultado com o miolo normal da lista (cell-frame-container): a que tem o menu da linha. */
+  withMenu: entry('[data-testid="cell-frame-container"]'),
+  /** A conversa consigo mesmo nos resultados: message-yourself-row no lugar do cell-frame-container, sem menu da linha. */
+  selfRow: entry('[data-testid="message-yourself-row"]'),
+} as const;
+
+/**
+ * Botão de limpar a pesquisa da lista (sessão 1.6). A CONFERIR AO VIVO: a sonda de 2026-12-19 não precisou dele (o select-all +
+ * execCommand('delete') limpou) e não mostrou o rótulo; estes são os rótulos usuais do WhatsApp Web. Só dentro do contêiner da
+ * pesquisa e só com um rótulo de limpar: é a segunda tentativa do clearSearch quando o delete não esvazia a caixa (só com o nosso
+ * texto nela). Fora do SELECTOR_GROUPS porque a fixture da página não tem a pesquisa com texto.
+ */
+export const SEARCH_CLEAR_SELECTORS = {
+  button: entry('[data-testid="chat-list-search-container"] button[aria-label="Cancelar pesquisa"]', [
+    '[data-testid="chat-list-search-container"] button[aria-label="Limpar pesquisa"]',
+    '[data-testid="chat-list-search-container"] button[aria-label="Cancel search"]',
+    '[data-testid="chat-list-search-container"] button[aria-label="Clear search"]',
+  ]),
 } as const;
 /** Textos dos cabeçalhos de seção dos resultados: a de conversas (a única que conta) e a de mensagens. */
 export const SEARCH_CHATS_SECTION_LABELS: ReadonlySet<string> = new Set(['Conversas', 'Chats']);
@@ -638,9 +656,24 @@ const LIST_ITEM_TESTID_RE = /^list-item-(\d+)$/;
 
 /** Posição da conversa na lista: data-chatlist-index (na linha ou num descendente) ou, na falta, o N de list-item-N da linha. */
 export function parseChatRowIndex(row: Element): number | null {
+  return listRowIndex(row) ?? listItemPosition(row);
+}
+
+/**
+ * Só o data-chatlist-index (na linha ou num descendente), sem a alternativa do list-item-N. As linhas da lista de verdade têm (sondas
+ * de 2026-12-17 e 2026-12-18); os resultados da pesquisa não (sonda de 2026-12-19). O open_chat, o mark_unread e o mark_read só
+ * contam como linha da lista as que têm.
+ */
+export function listRowIndex(row: Element): number | null {
   const inner = row.matches('[data-chatlist-index]') ? row : row.querySelector('[data-chatlist-index]');
-  const raw = inner?.getAttribute('data-chatlist-index') ?? LIST_ITEM_TESTID_RE.exec(row.getAttribute('data-testid') ?? '')?.[1];
+  const raw = inner?.getAttribute('data-chatlist-index');
   return raw !== undefined && raw !== null && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : null;
+}
+
+/** O N de list-item-N da linha (na lista, a posição; nos resultados da pesquisa, a posição nos resultados), ou null. */
+export function listItemPosition(row: Element): number | null {
+  const raw = LIST_ITEM_TESTID_RE.exec(row.getAttribute('data-testid') ?? '')?.[1];
+  return raw !== undefined && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : null;
 }
 
 export interface PrePlainText {

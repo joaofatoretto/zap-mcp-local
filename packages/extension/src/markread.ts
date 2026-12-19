@@ -11,11 +11,14 @@ import { ErrorCode, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markReadPara
 import type { MarkReadResult, ProtocolError } from '@zap/shared';
 import { HUMAN_PACE, between, isUnread, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
-import { HIDDEN_UNCONFIRMED_READ_NOTE, MENU_PACE, UNFOCUSED_UNCONFIRMED_READ_NOTE, MIN_TIME_TO_CLICK_ITEM_MS, MIN_TIME_TO_OPEN_MENU_MS, domMarkUnreadPage } from './chatmenu';
+import {
+  HIDDEN_UNCONFIRMED_READ_NOTE, MENU_AFTER_FIND_MS, MENU_PACE, NO_MENU_MESSAGE, UNFOCUSED_UNCONFIRMED_READ_NOTE, MIN_TIME_TO_CLICK_ITEM_MS,
+  MIN_TIME_TO_OPEN_MENU_MS, domMarkUnreadPage,
+} from './chatmenu';
 import type { MarkUnreadPage, MenuItem } from './chatmenu';
 import { exclusive } from './lock';
-import { CLICK_PACE, FIND_SEARCH, findChatRow } from './openchat';
-import type { SearchEditor } from './search';
+import { CLICK_PACE, FIND_SEARCH, findChatRow, withSearchState } from './openchat';
+import type { ClearSearchResult, SearchEditor } from './search';
 import { MARK_READ_LABELS, MARK_UNREAD_LABELS } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
@@ -53,8 +56,10 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
   };
   let hovered = false;
   /** Limpa a pesquisa, se a busca usou (no fim de todo caminho). */
-  let endSearch: () => Promise<void> = async () => {};
-  const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: MARK_UNREAD_BUDGET_MS });
+  let endSearch: () => Promise<ClearSearchResult | null> = async () => null;
+  const found = await findChatRow(page, pace, {
+    name: opts.name, index: opts.index, budgetMs: MARK_UNREAD_BUDGET_MS, deadlineAt: deadline, afterFindMs: MENU_AFTER_FIND_MS, needsMenu: true,
+  });
   if ('ok' in found) return found;
   endSearch = found.clearSearch;
   if (found.viaSearch) deadline -= FIND_SEARCH.clearReserveMs;
@@ -62,12 +67,12 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
   try {
     const finish = async <T>(value: T): Promise<T> => {
       if (hovered) page.unhover(row, pace);
-      await endSearch();
+      const searchState = await endSearch();
       if (page.list.getTop() !== startTop) {
         await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
         page.list.setTop(startTop);
       }
-      return value;
+      return withSearchState(value, searchState);
     };
     const close = async (menu: M): Promise<void> => {
       if (page.isConnected(menu) && page.escape(menu)) await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
@@ -75,6 +80,8 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
     const same = (): ChatRow | null => {
       const fresh = page.reread(row);
       if (fresh === null || fresh.item.name !== row.item.name) return null;
+      // Pela pesquisa: a linha tem que continuar entre os resultados da seção "Conversas".
+      if (found.inResults && !found.inResults()) return null;
       return fresh.index !== null && row.index !== null && fresh.index !== row.index ? null : fresh;
     };
     /** Só a marca manual (sem contagem) pode ser tirada; com contagem chegou mensagem de verdade. */
@@ -98,6 +105,8 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
 
     if (state(row.item) === 'read') return finish(done(true));
     if (state(row.item) === 'count') return finish(countFail());
+    // Nunca passa o ponteiro nem clica com o botão direito numa linha sem menu (o findChatRow com needsMenu já evita).
+    if (row.noMenu) return finish(fail(ErrorCode.MARK_READ_FAILED, NO_MENU_MESSAGE));
     if (!page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
     await pause(CLICK_PACE.hoverMs);
     let fresh = same();
@@ -166,7 +175,7 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
     return finish(done(false));
   } catch (e) {
     // Exceção no meio: a pesquisa que a busca usou não pode ficar com o nosso texto.
-    await found.clearSearch().catch(() => {});
+    await found.clearSearch().catch(() => null);
     throw e;
   }
 }

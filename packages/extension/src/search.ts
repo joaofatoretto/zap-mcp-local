@@ -1,15 +1,16 @@
 // Caixa de pesquisa da lista de conversas (sessão 1.6), usada como uma pessoa: clica na caixa, digita o nome em ritmo humano,
-// grafema por grafema, e no fim apaga o que digitou. Fase 1: as peças e a sonda (search_probe); o open_chat e o mark_unread ainda
-// não usam a pesquisa. Regras: nunca dispara evento de tecla (nada de Enter, que na pesquisa abre o primeiro resultado, nem de
-// Escape); o texto entra só por document.execCommand('insertText') e sai só por execCommand('delete'), os dois injetados pela
-// página (o jsdom não tem execCommand); antes de cada grafema, confere que a aba continua visível, que o foco é a caixa e que ela
-// tem exatamente o que digitamos.
+// grafema por grafema, e no fim apaga o que digitou. Usada pela sonda (search_probe) e, na fase 2, pelo open_chat, mark_unread e
+// mark_read (findChatRow, em openchat.ts). Regras: nunca dispara evento de tecla (nada de Enter, que na pesquisa abre o primeiro
+// resultado, nem de Escape); o texto entra só por document.execCommand('insertText') e sai por execCommand('delete') (os dois
+// injetados pela página; o jsdom não tem execCommand) ou, se o delete não esvaziar a caixa, por um clique de pessoa no botão de
+// limpar da pesquisa; antes de cada grafema, confere que a aba continua visível, que o foco é a caixa e que ela tem exatamente o
+// que digitamos.
 import { ErrorCode } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
 import { between, cleanText, readChatRow } from './chatlist';
 import type { Pace } from './chatlist';
 import { humanClick } from './pointer';
-import { CHAT_LIST_SELECTORS, SEARCH_PROBE_CANDIDATES, SEARCH_SELECTORS, queryAllFirst, queryFirst } from './selectors';
+import { CHAT_LIST_SELECTORS, SEARCH_CLEAR_SELECTORS, SEARCH_PROBE_CANDIDATES, SEARCH_SELECTORS, queryAllFirst, queryFirst } from './selectors';
 
 /** No máximo quantos grafemas vão para a pesquisa (ela casa trechos do nome; o filtro do nome exato é feito nos resultados). */
 export const SEARCH_QUERY_MAX_GRAPHEMES = 40;
@@ -75,8 +76,8 @@ export interface SearchPage {
   /** Uma assinatura do que o painel lateral mostra (só em memória, nunca devolvida): muda quando os resultados mudam. */
   resultsSignature(): string;
   /**
-   * Gancho da fase 2: o botão de limpar a pesquisa, quando a sonda mostrar qual é (hoje a página de verdade não tem). Clica nele,
-   * se achar, e devolve se clicou.
+   * O botão de limpar a pesquisa (SEARCH_CLEAR_SELECTORS, a conferir ao vivo): clique de pessoa nele, se achar, e devolve se clicou.
+   * Só usado quando o delete não esvaziou a caixa e ela ainda tem só o nosso texto.
    */
   clickClearButton?(pace: Pace): Promise<boolean>;
 }
@@ -179,6 +180,9 @@ export async function typeInSearch(page: SearchPage, pace: Pace, query: string, 
   return { ok: true, graphemes: count, durationMs: pace.now() - t0 };
 }
 
+/** Quantas vezes (a cada SEARCH_WAIT.pollMs) conferir a caixa depois do clique no botão de limpar. */
+const CLEAR_BUTTON_POLLS = 5;
+
 export interface ClearSearchOptions {
   /** O texto que nós digitamos (ou íamos digitar). Só apagamos se a caixa tiver ele inteiro ou um começo dele. */
   ours: string;
@@ -205,7 +209,11 @@ export async function clearSearch(page: SearchPage, pace: Pace, opts: ClearSearc
   }
   if (via === undefined && page.value() !== '' && page.clickClearButton) {
     const after = page.value();
-    if (after !== null && opts.ours.startsWith(after) && (await page.clickClearButton(pace)) && page.value() === '') via = 'button';
+    if (after !== null && opts.ours.startsWith(after) && (await page.clickClearButton(pace))) {
+      // A caixa pode esvaziar um instante depois do clique.
+      for (let i = 0; i < CLEAR_BUTTON_POLLS && page.value() !== ''; i++) await pace.sleep(SEARCH_WAIT.pollMs);
+      if (page.value() === '') via = 'button';
+    }
   }
   const left = page.value();
   if (left === '') page.blur();
@@ -286,12 +294,19 @@ export function sideCounts(doc: Document, panel: Element | null): { rows: number
   return { rows: rows.length, readable, gridRowCount: raw && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : null, candidates };
 }
 
+function searchInput(doc: Document): HTMLInputElement | null {
+  const el = queryFirst(doc, SEARCH_SELECTORS.input);
+  return el && typeof (el as HTMLInputElement).value === 'string' ? (el as HTMLInputElement) : null;
+}
+
+/** O texto da caixa de pesquisa da lista, ou null se ela não está na página (só em memória; nunca vai para mensagens nem logs). */
+export function readSearchText(doc: Document): string | null {
+  return searchInput(doc)?.value ?? null;
+}
+
 /** A página de verdade. `editor`: os comandos de edição (padrão: document.execCommand). */
 export function domSearchPage(doc: Document, editor: SearchEditor = execCommandEditor(doc)): SearchPage {
-  const input = (): HTMLInputElement | null => {
-    const el = queryFirst(doc, SEARCH_SELECTORS.input);
-    return el && typeof (el as HTMLInputElement).value === 'string' ? (el as HTMLInputElement) : null;
-  };
+  const input = (): HTMLInputElement | null => searchInput(doc);
   return {
     isHidden: () => doc.visibilityState === 'hidden',
     value: () => input()?.value ?? null,
@@ -317,6 +332,12 @@ export function domSearchPage(doc: Document, editor: SearchEditor = execCommandE
     blur() {
       const el = input();
       if (el && doc.activeElement === el) el.blur();
+    },
+    async clickClearButton(pace) {
+      const btn = queryFirst(doc, SEARCH_CLEAR_SELECTORS.button);
+      if (!btn) return false;
+      await humanClick(btn, pace);
+      return true;
     },
     resultsSignature() {
       const panel = queryFirst(doc, SEARCH_SELECTORS.sidePanel);

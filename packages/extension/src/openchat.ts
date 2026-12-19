@@ -3,15 +3,17 @@
 // dela. Só digita na caixa de pesquisa (search.ts, que sempre a limpa no fim); nunca na caixa de texto, e nunca clica em outra coisa.
 import { ErrorCode, OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS, OPEN_CHAT_WAIT_MS, openChatParamsSchema } from '@zap/shared';
 import type { OpenChatResult, ProtocolError } from '@zap/shared';
-import { SCAN_STEP_WORST_MS, between, cleanText, domChatListView, isUnread, readChatRow, realPace, scanChatList } from './chatlist';
+import { SCAN_STEP_WORST_MS, between, cleanText, domChatListView, isUnread, readChatRow, readChatTotal, realPace, scanChatList } from './chatlist';
 import type { ChatListView, ChatRow, Pace } from './chatlist';
 import { exclusive } from './lock';
 import { CLICK_PACE, humanClick } from './pointer';
-import { SEARCH_TYPE_PACE, clearSearch, domSearchPage, execCommandEditor, searchQuery, splitGraphemes, typeInSearch, waitSearchResults } from './search';
-import type { SearchEditor, SearchPage } from './search';
 import {
-  CHAT_LIST_SELECTORS, CONVERSATION_SELECTORS, SEARCH_CHATS_SECTION_LABELS, SEARCH_MESSAGES_SECTION_LABELS, SEARCH_RESULT_SELECTORS, queryAllFirst,
-  queryFirst,
+  SEARCH_TYPE_PACE, clearSearch, domSearchPage, execCommandEditor, readSearchText, searchQuery, splitGraphemes, typeInSearch, waitSearchResults,
+} from './search';
+import type { ClearSearchResult, SearchEditor, SearchPage } from './search';
+import {
+  CHAT_LIST_SELECTORS, CONVERSATION_SELECTORS, SEARCH_CHATS_SECTION_LABELS, SEARCH_MESSAGES_SECTION_LABELS, SEARCH_RESULT_SELECTORS, listItemPosition,
+  listRowIndex, queryAllFirst, queryFirst,
 } from './selectors';
 
 // O clique de pessoa mora no pointer.ts (a pesquisa também clica); continua exportado daqui para quem já o importa.
@@ -28,6 +30,12 @@ export function foldName(s: string): string {
 /** Uma linha montada da lista, com o que for preciso para clicar nela (no DOM, o elemento). */
 export interface ChatRowHandle<E = unknown> extends ChatRow {
   el: E;
+  /**
+   * A linha não tem o menu da linha: a conversa consigo mesmo nos resultados da pesquisa (message-yourself-row no lugar do
+   * cell-frame-container; sonda de 2026-12-19). O open_chat pode clicar nela; o mark_unread e o mark_read nunca passam o ponteiro
+   * nem clicam com o botão direito nela.
+   */
+  noMenu?: true;
 }
 
 /** O que o open_chat precisa da página. Fácil de imitar nos testes. */
@@ -49,6 +57,11 @@ export interface OpenChatPage<E = unknown> {
   waitOpen(matches: (title: string) => boolean, timeoutMs: number, pace: Pace): Promise<string | null>;
   /** A pesquisa da lista (sessão 1.6). Sem ela (páginas de teste antigas, ou sem execCommand), a busca sem index rola a lista. */
   search?: ChatSearchAccess<E>;
+  /**
+   * O texto da caixa de pesquisa, ou null se ela não está na página (vale também sem acesso à pesquisa). Com texto, o grid mostra os
+   * resultados da pesquisa, não a lista: a busca recusa com SEARCH_NOT_EMPTY antes de ler qualquer linha.
+   */
+  searchText?(): string | null;
 }
 
 export interface OpenChatOptions {
@@ -88,12 +101,22 @@ export interface ChatSearchAccess<E = unknown> {
   box: SearchPage;
   /** Linhas de CONVERSA dos resultados (sem contatos nem mensagens, quando der para separar), com index null (A2). */
   results(): ChatRowHandle<E>[];
+  /**
+   * A seção "Conversas" está inteira entre as linhas montadas (veja readSearchResults). Senão uma homônima pode estar além das
+   * linhas desenhadas, e uma candidata única não prova nada.
+   */
+  complete(): boolean;
 }
 
 /** Orçamento da busca pela pesquisa (ms), dentro dos 25 s do open_chat e do mark_unread. */
 export const FIND_SEARCH = {
-  /** Digitar o nome (até 40 grafemas no ritmo de SEARCH_TYPE_PACE; nenhum grafema começa depois disto). */
+  /** Digitar o nome na primeira tentativa (até 40 grafemas no ritmo de SEARCH_TYPE_PACE; nenhum grafema começa depois disto). */
   typeBudgetMs: 8_000,
+  /**
+   * Teto da digitação com a nova tentativa (depois de o foco sair da caixa), contado do começo da busca; o prazo de quem chama pode
+   * cortar antes (findChatRow com deadlineAt). Com 40 grafemas (o máximo da pesquisa), a nova tentativa precisa de 1,5 s + ~7,3 s.
+   */
+  typeMaxMs: 13_000,
   /** Esperar os resultados (na sonda, assentam 0,5 a 0,9 s depois da digitação). */
   resultsWaitMs: 3_000,
   /** Pausa antes da segunda tentativa de digitar, quando o foco saiu da caixa (o WhatsApp o pôs na caixa de texto da conversa). */
@@ -105,13 +128,25 @@ export const FIND_SEARCH = {
 } as const;
 
 /** O que a busca de uma linha precisa da página (o open_chat, o mark_unread e o mark_read usam a mesma). */
-export type FindChatRowPage<E> = Pick<OpenChatPage<E>, 'list' | 'rows' | 'isHidden' | 'search'>;
+export type FindChatRowPage<E> = Pick<OpenChatPage<E>, 'list' | 'rows' | 'isHidden' | 'search' | 'searchText'>;
 
 export interface FindChatRowOptions {
   name: string;
   index?: number | undefined;
-  /** Tempo máximo rolando a lista (sem começar passo que passe dele). */
+  /** Tempo máximo procurando (pela pesquisa e rolando a lista), contado do começo da busca (sem começar passo que passe dele). */
   budgetMs: number;
+  /**
+   * Prazo do método inteiro (no relógio do pace). Com ele, a digitação na pesquisa (e a nova tentativa, quando o foco sai da caixa)
+   * termina a tempo de sobrar a espera dos resultados, a reserva da limpeza e afterFindMs.
+   */
+  deadlineAt?: number;
+  /** Quanto o método ainda precisa do prazo depois de achar a linha (sem contar a limpeza da pesquisa). */
+  afterFindMs?: number;
+  /**
+   * O método precisa do menu da linha (mark_unread, mark_read): um resultado da pesquisa sem menu (a conversa consigo mesmo) não
+   * serve; a pesquisa é limpa e a linha é procurada rolando a lista, onde ela tem o menu.
+   */
+  needsMenu?: boolean;
 }
 
 /** Linha achada, e como desfazer o que a busca mexeu (a rolagem da lista, a pesquisa). */
@@ -121,22 +156,68 @@ export interface FoundChatRow<E> {
   restore: () => Promise<void>;
   /**
    * Só limpa a pesquisa, se a busca usou (sem mexer na rolagem): o fim de todo fluxo que achou a linha pela pesquisa, também no
-   * sucesso. Pode ser chamada mais de uma vez (só a primeira faz algo).
+   * sucesso. Pode ser chamada mais de uma vez (só a primeira faz algo; as outras devolvem o mesmo resultado). null: nada a limpar.
    */
-  clearSearch: () => Promise<void>;
+  clearSearch: () => Promise<ClearSearchResult | null>;
   /** A linha veio da pesquisa (a caixa tem o nosso texto até o clearSearch). */
   viaSearch?: true;
+  /** Na pesquisa: a linha ainda está entre os resultados da seção "Conversas" (a releitura antes do clique exige isso). */
+  inResults?: () => boolean;
 }
 
 const noop = async (): Promise<void> => {};
+const noSearch = async (): Promise<null> => null;
+
+/** Mensagem do SEARCH_NOT_EMPTY quando a caixa de pesquisa já tem texto: com ela, o grid mostra os resultados, não a lista. */
+const SEARCH_NOT_EMPTY_MESSAGE =
+  'A caixa de pesquisa do WhatsApp tem texto (o usuário pode estar usando): com ela, a lista mostra os resultados da pesquisa e não as ' +
+  'conversas, então não li nenhuma linha nem mexi em nada. Peça ao usuário para limpar a pesquisa do WhatsApp e tente de novo.';
+
+/** A caixa de pesquisa da lista existe e tem texto (de quem for). */
+function searchHasText<E>(page: Pick<OpenChatPage<E>, 'search' | 'searchText'>): boolean {
+  const v = page.searchText ? page.searchText() : page.search ? page.search.box.value() : null;
+  return v !== null && v !== '';
+}
+
+/** Frase sobre como a caixa de pesquisa ficou, para as mensagens de erro (só contagens; nunca o texto dela). */
+export function searchStateTail(c: ClearSearchResult | null): string {
+  if (c === null) return '';
+  if (c.empty) return ' A pesquisa do WhatsApp foi limpa.';
+  if (c.valueLength < 0) return ' A caixa de pesquisa sumiu da página.';
+  if (!c.ours) return ' A caixa de pesquisa ficou com um texto que não é nosso: não mexi nele.';
+  return ' ATENÇÃO: não consegui limpar a pesquisa do WhatsApp (' + c.valueLength + ' caracteres do nome que digitei ficaram nela); ' +
+    'avise o usuário para apagá-la.';
+}
+
+/** Numa falha, acrescenta à mensagem que a pesquisa não ficou vazia (se for o caso). Sucessos passam sem mudar. */
+export function withSearchState<T>(value: T, c: ClearSearchResult | null | undefined): T {
+  if (!c || c.empty) return value;
+  const v = value as unknown as Partial<Failure>;
+  if (v.ok !== false || !v.error) return value;
+  return { ...v, error: { ...v.error, message: v.error.message + searchStateTail(c) } } as unknown as T;
+}
+
+/**
+ * Pior caso da digitação de `graphemes` grafemas na pesquisa (ms), sem as pausas longas ocasionais: o clique na caixa, a pausa antes
+ * do primeiro grafema e o intervalo máximo entre eles.
+ */
+export function searchTypingWorstMs(graphemes: number): number {
+  return CLICK_PACE.pressMs[1] + SEARCH_TYPE_PACE.beforeTypeMs[1] + Math.max(0, graphemes - 1) * SEARCH_TYPE_PACE.graphemeMs[1];
+}
 
 /**
  * Acha a linha pela pesquisa da lista (sem index): digita o nome, espera os resultados e fica com os de nome exato (na falta, sem
- * maiúsculas/acentos): nenhum, CHAT_NOT_FOUND; mais de um, CHAT_AMBIGUOUS (na pesquisa não dá para saber a posição na lista); um, a
- * linha, com a limpeza da pesquisa. Toda falha depois de digitar limpa a pesquisa antes de voltar (também numa exceção).
- * 'unavailable': a caixa não está na página, nada foi tocado (quem chamou rola a lista como antes).
+ * maiúsculas/acentos) da seção "Conversas": nenhum, CHAT_NOT_FOUND; mais de um, CHAT_AMBIGUOUS (na pesquisa não dá para saber a
+ * posição na lista); um só, mas com a seção "Conversas" passando das linhas montadas, CHAT_AMBIGUOUS também (uma homônima pode estar
+ * além delas); um, a linha, com a limpeza da pesquisa. Os resultados que não vêm (a lista não muda, ou não para de mudar):
+ * SEARCH_INTERRUPTED sem clicar. Toda falha depois de digitar limpa a pesquisa antes de voltar (também numa exceção), e a mensagem
+ * diz como a caixa ficou. 'unavailable': a caixa não está na página, nada foi tocado (quem chamou rola a lista como antes).
+ * typeEndAt: nenhum grafema começa depois dele (padrão: FIND_SEARCH.typeBudgetMs do começo).
  */
-async function findBySearch<E>(search: ChatSearchAccess<E>, pace: Pace, name: string): Promise<FoundChatRow<E> | Failure | 'unavailable'> {
+async function findBySearch<E>(
+  search: ChatSearchAccess<E>, pace: Pace, name: string, opts: { typeEndAt?: number | undefined },
+): Promise<FoundChatRow<E> | Failure | 'unavailable'> {
+  const t0 = pace.now();
   const target = cleanText(name);
   const folded = foldName(target);
   const query = searchQuery(name);
@@ -145,72 +226,99 @@ async function findBySearch<E>(search: ChatSearchAccess<E>, pace: Pace, name: st
   const sigBefore = box.resultsSignature();
   let typedOurs = false;
   let cleared = false;
-  const clear = async (): Promise<void> => {
-    if (cleared || !typedOurs) return;
+  let cleanup: ClearSearchResult | null = null;
+  const clear = async (): Promise<ClearSearchResult | null> => {
+    if (cleared || !typedOurs) return cleanup;
     cleared = true;
     const sigDuring = box.resultsSignature();
-    const c = await clearSearch(box, pace, { ours: query });
-    if (c.empty) await waitSearchResults(box, pace, { before: sigDuring, timeoutMs: FIND_SEARCH.clearWaitMs, stableMs: 300 });
+    cleanup = await clearSearch(box, pace, { ours: query });
+    if (cleanup.empty) await waitSearchResults(box, pace, { before: sigDuring, timeoutMs: FIND_SEARCH.clearWaitMs, stableMs: 300 });
+    return cleanup;
   };
+  /** Limpa a pesquisa e falha, dizendo na mensagem como a caixa ficou. */
+  const failCleared = async (code: string, message: string): Promise<Failure> => fail(code, message + searchStateTail(await clear()));
   try {
-    const typeDeadline = pace.now() + FIND_SEARCH.typeBudgetMs;
-    let typed = await typeInSearch(box, pace, query, { deadlineAt: typeDeadline });
+    const typeEnd = opts.typeEndAt ?? t0 + FIND_SEARCH.typeBudgetMs;
+    let typed = await typeInSearch(box, pace, query, { deadlineAt: Math.min(t0 + FIND_SEARCH.typeBudgetMs, typeEnd) });
     // Logo depois de uma conversa abrir, o WhatsApp move o foco para a caixa de texto dela (sonda de 2026-12-19): a digitação para na
-    // conferência do foco. Uma nova tentativa, depois de ~1,5 s, se a caixa ficou vazia e o prazo da digitação ainda cabe o nome.
+    // conferência do foco. Uma nova tentativa, depois de ~1,5 s, se a caixa ficou vazia e o prazo da digitação ainda cabe a pausa e
+    // o nome inteiro no ritmo mais lento (com o prazo do método: qualquer nome, que a pesquisa corta em 40 grafemas).
     if (!typed.ok && typed.reason === 'focus' && typed.cleanup?.empty === true
-      && typeDeadline - pace.now() >= FIND_SEARCH.retryPauseMs + splitGraphemes(query).length * SEARCH_TYPE_PACE.graphemeMs[1]) {
+      && typeEnd - pace.now() >= FIND_SEARCH.retryPauseMs + searchTypingWorstMs(splitGraphemes(query).length)) {
       await pace.sleep(FIND_SEARCH.retryPauseMs);
-      typed = await typeInSearch(box, pace, query, { deadlineAt: typeDeadline });
+      typed = await typeInSearch(box, pace, query, { deadlineAt: typeEnd });
     }
     if (!typed.ok) {
       // A digitação que parou no meio já limpou o que era nosso (a mensagem diz como a caixa ficou).
       if (typed.touched) return fail(typed.error.code, 'Não consegui pesquisar a conversa na lista: ' + typed.error.message);
       if (typed.error.code === ErrorCode.SEARCH_NOT_FOUND) return 'unavailable';
-      if (typed.error.code === ErrorCode.SEARCH_NOT_EMPTY) {
-        return fail(
-          ErrorCode.SEARCH_NOT_EMPTY,
-          'A conversa não está entre as linhas montadas da lista e a caixa de pesquisa já tem texto (o usuário pode estar usando): não mexi em nada. ' +
-          'Peça ao usuário para limpar a pesquisa, ou use list_chats e passe o index.',
-        );
-      }
+      if (typed.error.code === ErrorCode.SEARCH_NOT_EMPTY) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
       return fail(typed.error.code, typed.error.message);
     }
     typedOurs = true;
-    await waitSearchResults(box, pace, { before: sigBefore, timeoutMs: FIND_SEARCH.resultsWaitMs });
+    const waited = await waitSearchResults(box, pace, { before: sigBefore, timeoutMs: FIND_SEARCH.resultsWaitMs });
+    if (waited.reason !== 'changed') {
+      return failCleared(
+        ErrorCode.SEARCH_INTERRUPTED,
+        'Os resultados da pesquisa do WhatsApp não vieram a tempo (' + (waited.reason === 'quiet' ? 'a lista não mudou' : 'a lista não parou de mudar') +
+        '); nada foi clicado. Tente de novo.',
+      );
+    }
     const rows = search.results();
     const exact = rows.filter((r) => r.item.name === target);
     const candidates = exact.length > 0 ? exact : rows.filter((r) => foldName(r.item.name) === folded);
+    const complete = search.complete();
     if (candidates.length === 0) {
-      await clear();
-      return fail(ErrorCode.CHAT_NOT_FOUND, 'A pesquisa da lista não achou nenhuma conversa com esse nome (a pesquisa foi limpa).');
+      return failCleared(
+        ErrorCode.CHAT_NOT_FOUND,
+        complete ? 'A pesquisa do WhatsApp não achou nenhuma conversa com esse nome.'
+          : 'A pesquisa do WhatsApp não mostrou nenhuma conversa com esse nome entre os resultados desenhados na tela (a seção de conversas continua além deles).',
+      );
     }
     if (candidates.length > 1) {
-      await clear();
-      return fail(
+      return failCleared(
         ErrorCode.CHAT_AMBIGUOUS,
-        candidates.length + ' conversas com esse nome na pesquisa da lista (a pesquisa foi limpa); nela não dá para saber a posição de cada uma. ' +
+        candidates.length + ' conversas com esse nome na pesquisa do WhatsApp; nela não dá para saber a posição de cada uma. ' +
         'Rode list_chats e passe o index da certa (homônimas além do alcance do list_chats ainda não dá para distinguir).',
       );
     }
-    return { row: candidates[0]!, restore: clear, clearSearch: clear, viaSearch: true };
+    if (!complete) {
+      // O draft_reply digitaria o rascunho na conversa achada: sem ver a seção inteira, uma homônima pode estar além das linhas desenhadas.
+      return failCleared(
+        ErrorCode.CHAT_AMBIGUOUS,
+        'A pesquisa do WhatsApp tem mais conversas do que as desenhadas na tela: não dá para garantir que a achada é a única com esse nome, ' +
+        'então nada foi clicado. Rode list_chats e passe o index da certa (homônimas além do alcance do list_chats ainda não dá para distinguir).',
+      );
+    }
+    const row = candidates[0]!;
+    const el = row.el;
+    return {
+      row, restore: async () => { await clear(); }, clearSearch: clear, viaSearch: true,
+      inResults: () => search.results().some((r) => r.el === el),
+    };
   } catch (e) {
     // Exceção no meio: pode ter digitado; a limpeza só apaga o nosso texto (ou um começo dele).
     typedOurs = true;
-    await clear().catch(() => {});
+    await clear().catch(() => null);
     throw e;
   }
 }
 
 /**
- * Acha a linha da conversa `name` (usada pelo open_chat, pelo mark_unread e pelo mark_read). Procura primeiro nas linhas montadas
- * (nome exato e, na falta, sem maiúsculas/acentos; homônimas sem index dão CHAT_AMBIGUOUS). Se não achar e a aba estiver visível:
+ * Acha a linha da conversa `name` (usada pelo open_chat, pelo mark_unread e pelo mark_read). Caixa de pesquisa com texto (o grid
+ * mostra os resultados dela, não a lista): SEARCH_NOT_EMPTY antes de ler qualquer linha. Procura primeiro nas linhas montadas da
+ * lista (só as com data-chatlist-index; nome exato e, na falta, sem maiúsculas/acentos; homônimas sem index dão CHAT_AMBIGUOUS). Se
+ * não achar e a aba estiver visível:
  * - sem index, usa a pesquisa da lista (sessão 1.6, findBySearch), que alcança qualquer conversa; sem a caixa de pesquisa na página
- *   (ou numa página sem acesso à pesquisa), percorre a lista como antes;
+ *   (ou numa página sem acesso à pesquisa), percorre a lista como antes. Com needsMenu, um resultado sem menu (a conversa consigo
+ *   mesmo) não serve: limpa a pesquisa e percorre a lista atrás da linha normal, no que sobrar do budgetMs;
  * - com index (a posição que o list_chats devolve), percorre a lista a partir do topo (como o list_chats) até essa posição ou o
  *   tempo acabar; nunca escolhe outra posição antes de a lista passar dela.
  * Aba escondida: só as linhas montadas (nem rola, nem pesquisa). Em toda falha a pesquisa já foi limpa e a rolagem já voltou.
  */
 export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts: FindChatRowOptions): Promise<FoundChatRow<E> | Failure> {
+  const start = pace.now();
+  if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
   const target = cleanText(opts.name);
   const folded = foldName(target);
   const hidden = page.isHidden();
@@ -243,9 +351,27 @@ export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts:
   };
 
   take();
+  /** A pesquisa só achou um resultado sem menu (a conversa consigo mesmo) e o método precisa do menu: a lista é percorrida. */
+  let menulessInSearch = false;
   if (!done() && !hidden && opts.index === undefined && page.search) {
-    const viaSearch = await findBySearch(page.search, pace, opts.name);
-    if (viaSearch !== 'unavailable') return viaSearch;
+    const typeEndAt = opts.deadlineAt === undefined ? undefined : Math.min(
+      start + FIND_SEARCH.typeMaxMs,
+      opts.deadlineAt - FIND_SEARCH.resultsWaitMs - FIND_SEARCH.clearReserveMs - (opts.afterFindMs ?? 0),
+    );
+    const viaSearch = await findBySearch(page.search, pace, opts.name, { typeEndAt });
+    if (viaSearch !== 'unavailable') {
+      if ('ok' in viaSearch || !(opts.needsMenu && viaSearch.row.noMenu)) return viaSearch;
+      // Nunca passa o ponteiro nem clica com o botão direito numa linha sem menu: limpa a pesquisa e procura a linha normal na lista.
+      const c = await viaSearch.clearSearch();
+      if (!c?.empty) {
+        return fail(
+          ErrorCode.CHAT_NOT_FOUND,
+          'A pesquisa do WhatsApp só achou a conversa numa linha sem menu (a conversa consigo mesmo) e não consegui limpar a pesquisa para ' +
+          'procurá-la na lista; nada foi clicado.' + searchStateTail(c),
+        );
+      }
+      menulessInSearch = true;
+    }
   }
   let restore: () => Promise<void> = noop;
   let stop: string | null = null;
@@ -257,7 +383,8 @@ export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts:
     seen.clear();
     maxIndex = -1;
     const scan = await scanChatList(page.list, pace, {
-      budgetMs: opts.budgetMs, reserveMs: SCAN_STEP_WORST_MS, take, seen: () => seen.size, done,
+      // Depois da pesquisa (needsMenu), só o que sobrou do orçamento.
+      budgetMs: Math.max(0, opts.budgetMs - (pace.now() - start)), reserveMs: SCAN_STEP_WORST_MS, take, seen: () => seen.size, done,
       isHidden: () => page.isHidden(),
     });
     restore = scan.restore;
@@ -276,6 +403,13 @@ export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts:
       );
     }
     const why = stop === 'time' ? ' (parou no tempo máximo)' : stop === 'stalled' ? ' (a lista parou de atualizar ao rolar)' : '';
+    if (menulessInSearch) {
+      return fail(
+        ErrorCode.CHAT_NOT_FOUND,
+        'A pesquisa do WhatsApp só achou a conversa numa linha sem menu (a conversa consigo mesmo); limpei a pesquisa, mas não achei a linha ' +
+        'dela na lista (' + seen.size + ' conversas vistas)' + why + '. Nada foi clicado.',
+      );
+    }
     if (!reachedIndex) {
       return fail(ErrorCode.CHAT_NOT_FOUND, 'A lista não chegou à posição ' + opts.index + ' (' + seen.size + ' conversas vistas)' + why + '.');
     }
@@ -287,7 +421,7 @@ export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts:
     return fail(ErrorCode.CHAT_AMBIGUOUS, picked.ambiguous.length + ' conversas com esse nome (index ' + where + '); passe o index da certa.');
   }
 
-  return { row: picked.row, restore, clearSearch: noop };
+  return { row: picked.row, restore, clearSearch: noSearch };
 }
 
 /**
@@ -301,9 +435,10 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   // Pior caso, aba visível. Pela lista (com index, ou sem a caixa de pesquisa): busca até OPEN_CHAT_BUDGET_MS (15 s, sem começar
   // passo que passe disso), volta da rolagem 0,6 s, ajuste 0,6 s + olhar 0,52 s + clique 0,14 s, e a espera limitada ao que sobra do
   // prazo de 25 s. Pela pesquisa: clique na caixa 0,14 s + pausa 0,4 s + digitação até FIND_SEARCH.typeBudgetMs (8 s, nenhum grafema
-  // depois disso) + resultados até 3 s, ajuste 0,6 s + olhar 0,52 s + clique 0,14 s (~13 s), a espera cortada ao prazo menos
-  // FIND_SEARCH.clearReserveMs (1,5 s), e a limpeza (clique na caixa 0,14 s + delete + até 1 s esperando a lista voltar) dentro dessa
-  // reserva. Nos dois casos termina em ~25 s, abaixo dos 30 s da bridge. Aba escondida: o Chrome estica os timers (1 s cada, ou
+  // depois disso; com a nova tentativa depois de o foco sair da caixa, até FIND_SEARCH.typeMaxMs, 13 s, do começo da busca) +
+  // resultados até 3 s, ajuste 0,6 s + olhar 0,52 s + clique 0,14 s (~18 s), a espera cortada ao prazo menos
+  // FIND_SEARCH.clearReserveMs (1,5 s), e a limpeza (clique na caixa 0,14 s + delete, talvez o botão de limpar + 0,5 s, + até 1 s
+  // esperando a lista voltar) dentro dessa reserva. Nos dois casos termina em ~25 s, abaixo dos 30 s da bridge. Aba escondida: o Chrome estica os timers (1 s cada, ou
   // mais), então não há pausas de olhar.
   const t0 = pace.now();
   let deadline = t0 + (opts.deadlineMs ?? OPEN_CHAT_DEADLINE_MS);
@@ -311,6 +446,9 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   const folded = foldName(target);
   const hidden = page.isHidden();
   const titleMatches = (title: string): boolean => cleanText(title) === target || foldName(title) === folded;
+  // Com texto na pesquisa, o grid mostra os resultados dela (linhas de mensagem sem bolinha, list-item-N que não é a posição na
+  // lista): nem o atalho "já aberta" nem a busca leem linha nenhuma.
+  if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
 
   // Atalho "já aberta" só com o nome exato e sem index: com homônimas, o cabeçalho não diz qual delas está aberta. Se as linhas
   // montadas mostram duas ou mais com esse nome, é ambíguo (nunca diz que "a" conversa já está aberta).
@@ -332,16 +470,25 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
     };
   }
 
-  const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? OPEN_CHAT_BUDGET_MS });
+  const found = await findChatRow(page, pace, {
+    name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? OPEN_CHAT_BUDGET_MS, deadlineAt: deadline, afterFindMs: OPEN_AFTER_FIND_MS,
+  });
   if ('ok' in found) return found;
   // A limpeza da pesquisa tem a sua reserva no fim do prazo.
   if (found.viaSearch) deadline -= FIND_SEARCH.clearReserveMs;
+  let result: OpenChatResult | Failure;
   try {
-    return await clickFound(page, pace, opts, found, deadline, { hidden, titleMatches });
-  } finally {
-    await found.clearSearch();
+    result = await clickFound(page, pace, opts, found, deadline, { hidden, titleMatches });
+  } catch (e) {
+    await found.clearSearch().catch(() => null);
+    throw e;
   }
+  // A pesquisa é limpa no fim, sempre; numa falha, a mensagem diz se ela ficou com texto.
+  return withSearchState(result, await found.clearSearch());
 }
+
+/** O que o open_chat precisa do prazo depois de achar a linha: ajuste, olhar, clique e a espera mínima depois dele. */
+const OPEN_AFTER_FIND_MS = CLICK_PACE.settleMs[1] + CLICK_PACE.hoverMs[1] + CLICK_PACE.pressMs[1] + MIN_WAIT_AFTER_CLICK_MS;
 
 /** O resto do open_chat depois de achar a linha (as conferências, o clique e a espera). */
 async function clickFound<E>(
@@ -363,6 +510,11 @@ async function clickFound<E>(
   if (fresh === null || fresh.item.name !== row.item.name || (fresh.index !== null && row.index !== null && fresh.index !== row.index)) {
     await restore();
     return fail(ErrorCode.CHAT_OPEN_FAILED, 'A linha da conversa mudou de lugar antes do clique; tente de novo.');
+  }
+  // Pela pesquisa: a linha relida tem que continuar entre os resultados da seção "Conversas" (não virou uma mensagem achada).
+  if (found.inResults && !found.inResults()) {
+    await restore();
+    return fail(ErrorCode.CHAT_OPEN_FAILED, 'A linha saiu dos resultados de conversas da pesquisa antes do clique; nada foi clicado. Tente de novo.');
   }
   row = { ...row, item: fresh.item };
   const wasUnread = isUnread(row.item);
@@ -403,9 +555,13 @@ function unreadFailure(): Failure {
 // Página de verdade
 // ---------------------------------------------------------------------------------------------
 
-/** Linhas montadas da lista, com o elemento, na ordem da tela (mesma regra do readVisibleChats). */
+/**
+ * Linhas montadas da lista, com o elemento, na ordem da tela (mesma regra do readVisibleChats). Só as com data-chatlist-index: as
+ * linhas da lista de verdade têm; os resultados da pesquisa não (o list-item-N deles é a posição nos resultados).
+ */
 function mountedRows(doc: Document): ChatRowHandle<Element>[] {
   return queryAllFirst(doc, CHAT_LIST_SELECTORS.row)
+    .filter((el) => listRowIndex(el) !== null)
     .map((el, domOrder) => ({ el, domOrder, top: el.getBoundingClientRect().top, read: readChatRow(el) }))
     .filter((r): r is typeof r & { read: ChatRow } => r.read !== null)
     .sort((a, b) => a.top - b.top || (a.read.index ?? a.domOrder) - (b.read.index ?? b.domOrder))
@@ -421,33 +577,90 @@ export function readHeaderTitle(doc: ParentNode): string | null {
   return t === '' ? null : t;
 }
 
+/** Seção de uma linha dos resultados da pesquisa ('none': antes de qualquer cabeçalho). */
+export type SearchSection = 'chats' | 'messages' | 'other' | 'none';
+
+/** Uma linha do grid durante a pesquisa (só em memória: tem o elemento e o que o readChatRow leu). */
+export interface SearchResultRow {
+  el: Element;
+  section: SearchSection;
+  /** A linha é um cabeçalho de seção (h2). */
+  header: boolean;
+  read: ChatRow | null;
+  /** message-yourself-row (a conversa consigo mesmo). */
+  selfRow: boolean;
+  /** Tem o cell-frame-container (o miolo com o menu da linha). */
+  withMenu: boolean;
+  /** O N do list-item-N (a posição nos resultados), ou null. */
+  listItem: number | null;
+}
+
+export interface SearchResultsView {
+  rows: SearchResultRow[];
+  /** As linhas de conversa (veja readSearchResults), com index null. */
+  chats: ChatRowHandle<Element>[];
+  /** A seção "Conversas" está inteira entre as linhas montadas, e por qual prova (null: não dá para provar). */
+  complete: boolean;
+  proof: 'header' | 'rowcount' | 'bottom' | null;
+}
+
+/** A lista (o #pane-side) está rolada até o fim e tem altura (no jsdom, sem layout, nunca). */
+function scrollerAtBottom(doc: Document): boolean {
+  const s = queryFirst(doc, CHAT_LIST_SELECTORS.scroller) as HTMLElement | null;
+  if (!s || !(s.clientHeight > 0)) return false;
+  return s.scrollTop + s.clientHeight >= s.scrollHeight - 2;
+}
+
 /**
- * As linhas de CONVERSA dos resultados da pesquisa (sonda ao vivo de 2026-12-19): no mesmo grid da lista, em seções com uma linha de
- * cabeçalho (h2: "Conversas", "Mensagens", talvez "Contatos"). Só contam as linhas legíveis da seção "Conversas"; sem nenhum
- * cabeçalho visto ainda, valem as que têm onde clicar (cell-frame-container ou message-yourself-row), nunca depois de "Mensagens".
- * O index sai null: o N delas é a posição nos resultados, nunca a da lista.
+ * Os resultados da pesquisa (sonda ao vivo de 2026-12-19): no mesmo grid da lista, em seções com uma linha de cabeçalho (h2:
+ * "Conversas", "Mensagens", talvez "Contatos"). Conversas (`chats`) são as linhas legíveis da seção "Conversas"; sem nenhum cabeçalho
+ * visto ainda, as que têm onde clicar (cell-frame-container ou message-yourself-row), nunca depois de outra seção. O index sai null
+ * (o N delas é a posição nos resultados, nunca a da lista); a linha sem cell-frame-container (a conversa consigo mesmo) sai com
+ * noMenu. A seção "Conversas" está inteira (`complete`) se for provável que nenhuma linha dela ficou sem montar:
+ * - 'header': há um cabeçalho de outra seção montado depois dela;
+ * - 'rowcount': a linha de maior list-item-N montada é a última do grid (N + 1 >= aria-rowcount; a conferir ao vivo se o
+ *   aria-rowcount muda com a pesquisa e se conta os cabeçalhos);
+ * - 'bottom': a lista está rolada até o fim (tudo o que sobra está na tela, então montado).
+ * Sem prova, uma candidata única não basta (findBySearch: CHAT_AMBIGUOUS).
  */
-function searchChatResults(doc: Document): ChatRowHandle<Element>[] {
-  const rows = queryAllFirst(doc, CHAT_LIST_SELECTORS.row)
+export function readSearchResults(doc: Document): SearchResultsView {
+  const els = queryAllFirst(doc, CHAT_LIST_SELECTORS.row)
     .map((el, domOrder) => ({ el, domOrder, top: el.getBoundingClientRect().top }))
     .sort((a, b) => a.top - b.top || a.domOrder - b.domOrder);
-  const out: ChatRowHandle<Element>[] = [];
-  let section: 'chats' | 'messages' | 'other' | null = null;
-  for (const { el } of rows) {
+  const rows: SearchResultRow[] = [];
+  const chats: ChatRowHandle<Element>[] = [];
+  let section: SearchSection = 'none';
+  let headerAfterChats = false;
+  let maxItem: number | null = null;
+  for (const { el } of els) {
+    const listItem = listItemPosition(el);
+    if (listItem !== null && (maxItem === null || listItem > maxItem)) maxItem = listItem;
     const head = queryFirst(el, SEARCH_RESULT_SELECTORS.sectionHeader);
     if (head) {
       const label = cleanText(head.textContent ?? '');
-      section = SEARCH_CHATS_SECTION_LABELS.has(label) ? 'chats' : SEARCH_MESSAGES_SECTION_LABELS.has(label) ? 'messages' : 'other';
+      const next: SearchSection = SEARCH_CHATS_SECTION_LABELS.has(label) ? 'chats' : SEARCH_MESSAGES_SECTION_LABELS.has(label) ? 'messages' : 'other';
+      if (section === 'chats' && next !== 'chats') headerAfterChats = true;
+      section = next;
+      rows.push({ el, section, header: true, read: null, selfRow: false, withMenu: false, listItem });
       continue;
     }
-    if (section !== null && section !== 'chats') continue;
     const read = readChatRow(el);
+    const selfRow = queryFirst(el, SEARCH_RESULT_SELECTORS.selfRow) !== null;
+    const withMenu = !selfRow && queryFirst(el, SEARCH_RESULT_SELECTORS.withMenu) !== null;
+    rows.push({ el, section, header: false, read, selfRow, withMenu, listItem });
     if (read === null) continue;
-    if (section === null && !queryFirst(el, SEARCH_RESULT_SELECTORS.chatTarget)) continue;
+    if (section === 'none' ? !queryFirst(el, SEARCH_RESULT_SELECTORS.chatTarget) : section !== 'chats') continue;
     const { index: _index, ...item } = read.item;
-    out.push({ index: null, item, el });
+    chats.push({ index: null, item, el, ...(withMenu ? {} : { noMenu: true as const }) });
   }
-  return out;
+  let proof: SearchResultsView['proof'] = null;
+  if (headerAfterChats) proof = 'header';
+  else {
+    const total = readChatTotal(doc);
+    if (total !== null && maxItem !== null && maxItem + 1 >= total) proof = 'rowcount';
+    else if (scrollerAtBottom(doc)) proof = 'bottom';
+  }
+  return { rows, chats, complete: proof !== null, proof };
 }
 
 /**
@@ -459,8 +672,9 @@ function domChatSearch(doc: Document, editor?: SearchEditor): ChatSearchAccess<E
   if (ed === null) return undefined;
   return {
     box: domSearchPage(doc, ed),
-    // A2: o data-chatlist-index dos resultados não é a posição na lista; sai como null (nunca casa com o index pedido).
-    results: () => searchChatResults(doc),
+    // A2: o list-item-N dos resultados não é a posição na lista; sai como null (nunca casa com o index pedido).
+    results: () => readSearchResults(doc).chats,
+    complete: () => readSearchResults(doc).complete,
   };
 }
 
@@ -472,9 +686,18 @@ export function domOpenChatPage(doc: Document, editor?: SearchEditor): OpenChatP
   const search = domChatSearch(doc, editor);
   return {
     ...(search ? { search } : {}),
+    searchText: () => readSearchText(doc),
     list,
     rows: () => mountedRows(doc),
-    reread: (row) => (row.el.isConnected ? readChatRow(row.el) : null),
+    reread(row) {
+      if (!row.el.isConnected) return null;
+      // Uma linha da lista continua da lista (com data-chatlist-index); a de um resultado da pesquisa sai sem index, como na busca.
+      if (row.index !== null && listRowIndex(row.el) === null) return null;
+      const read = readChatRow(row.el);
+      if (read === null || row.index !== null) return read;
+      const { index: _index, ...item } = read.item;
+      return { index: null, item };
+    },
     headerTitle: () => readHeaderTitle(doc),
     isHidden: () => doc.visibilityState === 'hidden',
     bringIntoView(row) {

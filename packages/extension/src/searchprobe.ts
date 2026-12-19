@@ -9,12 +9,12 @@ import { between, cleanText, isUnread, readChatRow, realPace } from './chatlist'
 import type { Pace } from './chatlist';
 import { humanHover, humanRightClick, humanUnhover, pressEscape } from './chatmenu';
 import { exclusive } from './lock';
-import { CLICK_PACE, foldName, humanClick } from './openchat';
+import { CLICK_PACE, foldName, humanClick, readSearchResults } from './openchat';
 import { probeDom } from './probe';
 import { maskShape, redactAttributes } from './redact';
 import {
-  CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, KNOWN_UI_LABELS, MENU_ITEM_LABELS, SEARCH_SECTION_LABELS, SEARCH_SELECTORS, queryAllFirst,
-  queryFirst, selectorList,
+  CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, KNOWN_UI_LABELS, MENU_ITEM_LABELS, SEARCH_SECTION_LABELS, SEARCH_SELECTORS, listRowIndex,
+  queryAllFirst, queryFirst, selectorList,
 } from './selectors';
 import { SEARCH_WAIT, clearSearch, domSearchPage, searchQuery, sideCounts, splitGraphemes, typeInSearch, waitSearchResults } from './search';
 import type { ClearSearchResult, SearchEditor } from './search';
@@ -31,6 +31,8 @@ export const SEARCH_PROBE_MIN_MENU_MS = 6_000;
 /** Esperas do menu (ms), como no mark_unread. */
 const MENU_WAIT = { buttonMs: 1_500, openMs: 2_000, closeMs: 2_000, pollMs: 100 } as const;
 const MAX_KNOWN_TEXTS = 30;
+/** No máximo quantas linhas do grid vão em resultRows. */
+export const SEARCH_PROBE_MAX_RESULT_ROWS = 80;
 const MAX_SEARCH_BUTTONS = 12;
 
 /** Cadeia de elementos até a raiz do painel, com role e data-testid já redigidos (estrito) e ids só os estruturais. */
@@ -58,6 +60,34 @@ function knownTexts(panel: Element): SearchProbeResult['knownTexts'] {
     out.push({ label, chain: chainOf(el, panel) });
   }
   return out;
+}
+
+/**
+ * As linhas do grid durante a busca, por seção, só com marcas (veja resultRows no searchProbeResultSchema), e a seção "Conversas"
+ * como o open_chat a lê. Nenhum nome sai daqui: `exact` só diz se o nome lido é o pesquisado.
+ */
+function resultRows(doc: Document, target: string): Pick<SearchProbeResult, 'resultRows' | 'chatsSection'> {
+  const view = readSearchResults(doc);
+  const rows = view.rows.slice(0, SEARCH_PROBE_MAX_RESULT_ROWS).map((r) => ({
+    section: r.section,
+    header: r.header,
+    listItem: r.listItem,
+    chatlistIndex: listRowIndex(r.el) !== null,
+    readable: r.read !== null,
+    exact: r.read !== null && r.read.item.name === target,
+    unreadCount: r.read?.item.unread ?? null,
+    markedUnread: r.read?.item.markedUnread === true,
+    selfRow: r.selfRow,
+    withMenu: r.withMenu,
+  }));
+  const items = view.rows.map((r) => r.listItem).filter((n): n is number => n !== null);
+  return {
+    resultRows: rows,
+    chatsSection: {
+      chats: view.chats.length, exact: view.chats.filter((c) => c.item.name === target).length, complete: view.complete, proof: view.proof,
+      maxListItem: items.length > 0 ? Math.max(...items) : null,
+    },
+  };
 }
 
 /** Rótulo de um botão ou item: em claro só se for exatamente um rótulo fixo conhecido; senão a forma mascarada. */
@@ -189,6 +219,7 @@ export async function searchProbe(doc: Document, params: SearchProbeParams, pace
       const probe = probeDom(panel, { maxDepth: params.maxDepth, maxNodes: params.maxNodes, collapseRepeats: false, strict: true, maxBytes: 600_000 });
       const base = {
         typed: typed.graphemes, queryGraphemes: splitGraphemes(query).length, valueMatched, wait, before, during, exact,
+        ...resultRows(doc, target),
         knownTexts: knownTexts(panel), searchButtons: searchButtons(doc), tree: probe.tree, treeStats: probe.stats,
       };
       if (!params.menu) return base;

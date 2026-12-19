@@ -1016,6 +1016,35 @@ export const searchProbeResultSchema = z.object({
     matches: z.number().int(), unread: z.number().int(), indexes: z.array(z.number().int()), withoutIndex: z.number().int(),
     loose: z.number().int(),
   }),
+  /**
+   * Cada linha do grid durante a busca, de cima para baixo (no máximo SEARCH_PROBE_MAX_RESULT_ROWS): a seção em que está (a dos
+   * cabeçalhos h2: chats = "Conversas", messages = "Mensagens", other = outra, none = antes de qualquer cabeçalho) e só marcas, nunca
+   * nomes nem prévias. unreadCount é a contagem do emblema; markedUnread, a bolinha sem contagem ("Marcar como não lida").
+   */
+  resultRows: z.array(z.object({
+    section: z.enum(['chats', 'messages', 'other', 'none']),
+    header: z.boolean(),
+    /** O N do list-item-N (a posição nos resultados). */
+    listItem: z.number().int().nullable(),
+    /** Tem data-chatlist-index (as linhas da lista têm; os resultados, pela sonda de 2026-12-19, não). */
+    chatlistIndex: z.boolean(),
+    readable: z.boolean(),
+    /** O nome lido é exatamente o pesquisado. */
+    exact: z.boolean(),
+    unreadCount: z.number().int().nullable(),
+    markedUnread: z.boolean(),
+    /** message-yourself-row (a conversa consigo mesmo) e cell-frame-container (o miolo com o menu da linha). */
+    selfRow: z.boolean(),
+    withMenu: z.boolean(),
+  })).optional(),
+  /**
+   * A seção "Conversas" como o open_chat a lê (readSearchResults): quantas conversas, quantas com o nome exato, se ela está inteira
+   * entre as linhas montadas e por qual prova (header, rowcount, bottom; null: sem prova), e o maior list-item-N montado.
+   */
+  chatsSection: z.object({
+    chats: z.number().int(), exact: z.number().int(), complete: z.boolean(), proof: z.enum(['header', 'rowcount', 'bottom']).nullable(),
+    maxListItem: z.number().int().nullable(),
+  }).optional(),
   /** Textos fixos da interface (cabeçalhos de seção dos resultados) achados no painel, com a cadeia de elementos (mascarada). */
   knownTexts: z.array(z.object({ label: z.string(), chain: z.array(z.string()) })),
   /** Botões da caixa de pesquisa durante a busca (onde está o de limpar): cadeia mascarada e rótulo só se for fixo da interface. */

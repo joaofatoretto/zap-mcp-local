@@ -26,12 +26,19 @@ const HINTS: Record<string, string> = {
   [ErrorCode.BUSY]: 'Espere a leitura anterior terminar (leva até uns 20 s).',
   [ErrorCode.CHAT_UNREAD]:
     'A conversa tem não lidas e não foi aberta (abrir marcaria como lidas). Use a prévia do list_chats; só repita com allow_unread: true se o usuário autorizou explicitamente abrir esta conversa.',
-  [ErrorCode.CHAT_NOT_FOUND]: 'Confira o nome exato com list_chats (conversas arquivadas não são procuradas); se a aba estiver em segundo plano, deixe-a visível.',
-  [ErrorCode.CHAT_AMBIGUOUS]: 'Há mais de uma conversa com esse nome: rode list_chats e passe o index da conversa certa.',
+  [ErrorCode.CHAT_NOT_FOUND]:
+    'Confira o nome exato com list_chats. Sem index, fora das linhas montadas, a conversa foi procurada pela pesquisa do WhatsApp e ela não achou ' +
+    '(se a pesquisa alcança as conversas arquivadas ainda está a conferir); com index, a lista foi percorrida até onde deu. ' +
+    'Se a aba estiver em segundo plano, deixe-a visível (a pesquisa precisa dela).',
+  [ErrorCode.CHAT_AMBIGUOUS]:
+    'Há (ou pode haver, quando a pesquisa do WhatsApp tem mais conversas do que as desenhadas na tela) mais de uma conversa com esse nome: ' +
+    'rode list_chats e passe o index da conversa certa.',
   [ErrorCode.SEARCH_NOT_EMPTY]:
-    'A caixa de pesquisa da lista de conversas tem texto (o usuário pode estar usando) e nada foi mexido: peça ao usuário para limpá-la, ou use list_chats e passe o index.',
+    'A caixa de pesquisa do WhatsApp tem texto (o usuário pode estar usando): com ela, a lista mostra os resultados da pesquisa e não as conversas, ' +
+    'então nada foi lido nem mexido. Peça ao usuário para limpar a pesquisa do WhatsApp e tente de novo; nunca tente apagar o texto dele.',
   [ErrorCode.SEARCH_INTERRUPTED]:
-    'A digitação na pesquisa da lista parou (o foco ou o texto da caixa mudou, ou o tempo acabou); nada foi aberto. A mensagem diz se a pesquisa ficou vazia; se não ficou, avise o usuário. Tente de novo com o WhatsApp visível e sem mexer nele.',
+    'A pesquisa do WhatsApp parou (o foco ou o texto da caixa mudou, o tempo acabou, ou os resultados não vieram a tempo); nada foi aberto nem clicado. ' +
+    'A mensagem diz se a pesquisa ficou vazia; se não ficou, avise o usuário. Tente de novo com o WhatsApp visível e sem mexer nele.',
   [ErrorCode.TAB_HIDDEN]: 'Deixe a janela do Chrome visível com a aba do WhatsApp na frente e tente de novo.',
   [ErrorCode.CHAT_NOT_OPEN]: 'Nenhuma conversa aberta: passe chat (ou use open_chat antes).',
   [ErrorCode.CHAT_OPEN_FAILED]: 'O WhatsApp Web não mostrou a conversa a tempo; tente de novo em alguns segundos.',

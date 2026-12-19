@@ -9,9 +9,9 @@ import type { DomNode, MarkUnreadResult, MenuProbeResult, ProtocolError } from '
 import { HUMAN_PACE, between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
 import { exclusive } from './lock';
-import { CLICK_PACE, FIND_SEARCH, domOpenChatPage, findChatRow, humanClick, readHeaderTitle } from './openchat';
+import { CLICK_PACE, FIND_SEARCH, domOpenChatPage, findChatRow, humanClick, readHeaderTitle, withSearchState } from './openchat';
 import type { ChatRowHandle, OpenChatPage } from './openchat';
-import type { SearchEditor } from './search';
+import type { ClearSearchResult, SearchEditor } from './search';
 import { probeDom } from './probe';
 import { MousePointer, pickPoint } from './pointer';
 import { messageMenuProbe } from './quoteprobe';
@@ -204,6 +204,11 @@ export const UNFOCUSED_UNCONFIRMED_READ_NOTE =
 export const MIN_TIME_TO_OPEN_MENU_MS = 7_000;
 /** Abaixo disto de prazo restante, não clica no item (não daria tempo de conferir o emblema); fecha o menu. */
 export const MIN_TIME_TO_CLICK_ITEM_MS = 1_500;
+/** O que o mark_unread e o mark_read precisam do prazo depois de achar a linha: ajuste, olhar e o mínimo para abrir o menu. */
+export const MENU_AFTER_FIND_MS = CLICK_PACE.settleMs[1] + CLICK_PACE.hoverMs[1] + MIN_TIME_TO_OPEN_MENU_MS;
+/** A linha achada não tem o menu da linha (a conversa consigo mesmo nos resultados da pesquisa): nada é tocado nela. */
+export const NO_MENU_MESSAGE =
+  'A linha achada não tem o menu da linha (a conversa consigo mesmo nos resultados da pesquisa); nada foi clicado.';
 
 /** Um item do menu aberto, com o rótulo limpo (aria-label, ou o texto quando não há aria-label). */
 export interface MenuItem<M> {
@@ -212,7 +217,7 @@ export interface MenuItem<M> {
 }
 
 /** O que o mark_unread precisa da página. Fácil de imitar nos testes (E: linha; M: elementos do menu). */
-export interface MarkUnreadPage<E = unknown, M = unknown> extends Pick<OpenChatPage<E>, 'list' | 'rows' | 'reread' | 'isHidden' | 'bringIntoView' | 'search'> {
+export interface MarkUnreadPage<E = unknown, M = unknown> extends Pick<OpenChatPage<E>, 'list' | 'rows' | 'reread' | 'isHidden' | 'bringIntoView' | 'search' | 'searchText'> {
   /** Passa o ponteiro por cima do miolo da linha (sem apertar nada). false se não achou o miolo. */
   hover(row: ChatRowHandle<E>, pace: Pace): boolean;
   /** O ponteiro sai de cima do miolo em que o hover passou (pointerout/leave, mouseout/leave; nada mais). */
@@ -290,31 +295,33 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
   // Pior caso (aba visível): busca até 15 s (sem começar passo que passe disso), ajuste 0,6 s + olhar 0,52 s; só abre o menu com
   // pelo menos 7 s de prazo: seta 1,5 s + olhar 0,52 s + clique 0,14 s + menu 2 s + olhar 0,52 s; só clica no item com 1,5 s
   // de prazo; a conferência e o fechamento do menu são cortados ao prazo de 25 s; a volta da rolagem, 0,6 s. Abaixo dos 30 s da bridge.
-  // Pela pesquisa (sem index, conversa fora das linhas montadas; sessão 1.6): clique na caixa + pausa ~0,5 s, digitação até 8 s,
-  // resultados até 3 s (~11,5 s); o prazo do resto fica 1,5 s menor (FIND_SEARCH.clearReserveMs) para a limpeza da pesquisa no fim,
-  // e o menu ainda precisa de MIN_TIME_TO_OPEN_MENU_MS: sobram ~12 s, o bastante.
+  // Pela pesquisa (sem index, conversa fora das linhas montadas; sessão 1.6): clique na caixa + pausa ~0,5 s, digitação até 8 s e,
+  // com a nova tentativa depois de o foco sair da caixa, até o prazo menos os resultados (3 s), a reserva da limpeza (1,5 s,
+  // FIND_SEARCH.clearReserveMs) e MENU_AFTER_FIND_MS (~12,4 s do começo: cabe a pausa de 1,5 s e 40 grafemas no ritmo mais lento se o
+  // foco saiu nos primeiros ~3,5 s); o menu ainda tem os seus MIN_TIME_TO_OPEN_MENU_MS. Um resultado sem menu (a conversa consigo
+  // mesmo) faz a pesquisa ser limpa e a lista ser percorrida no que sobrou dos 15 s da busca.
   const t0 = pace.now();
   let deadline = t0 + (opts.deadlineMs ?? MARK_UNREAD_DEADLINE_MS);
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));
   const hidden = page.isHidden();
   const startTop = page.list.getTop();
   /** Limpa a pesquisa, se a busca usou (no fim de todo caminho, depois do clique no item e da conferência). */
-  let endSearch: () => Promise<void> = async () => {};
+  let endSearch: () => Promise<ClearSearchResult | null> = async () => null;
   const pause = async (range: readonly [number, number]): Promise<void> => {
     if (!page.isHidden()) await pace.sleep(between(pace, range));
   };
   /**
-   * Tira o ponteiro de cima da linha (se passou por ela), limpa a pesquisa (se a busca usou) e devolve a rolagem da lista para onde
-   * estava no começo.
+   * Tira o ponteiro de cima da linha (se passou por ela), limpa a pesquisa (se a busca usou; numa falha, a mensagem diz se ela ficou
+   * com texto) e devolve a rolagem da lista para onde estava no começo.
    */
   const finish = async <T>(value: T): Promise<T> => {
     if (hovered) page.unhover(row, pace);
-    await endSearch();
+    const searchState = await endSearch();
     if (page.list.getTop() !== startTop) {
       await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
       page.list.setTop(startTop);
     }
-    return value;
+    return withSearchState(value, searchState);
   };
   let hovered = false;
   /** Fecha, sem escolher nada, o menu que nós abrimos (antes de qualquer clique num item): Escape dentro dele e espera ele sumir. */
@@ -322,7 +329,10 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
     if (page.isConnected(menu) && page.escape(menu)) await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
   };
 
-  const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? MARK_UNREAD_BUDGET_MS });
+  const found = await findChatRow(page, pace, {
+    name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? MARK_UNREAD_BUDGET_MS, deadlineAt: deadline, afterFindMs: MENU_AFTER_FIND_MS,
+    needsMenu: true,
+  });
   if ('ok' in found) return found;
   endSearch = found.clearSearch;
   if (found.viaSearch) deadline -= FIND_SEARCH.clearReserveMs;
@@ -336,14 +346,17 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
       ...(hidden || page.isHidden() || extra.unconfirmed ? { tabHidden: true as const } : {}),
       ...(extra.unconfirmed ? { confirmed: false as const, note: HIDDEN_UNCONFIRMED_UNREAD_NOTE } : {}),
     });
-    /** Relê a linha: null se ela saiu da página, mudou de nome ou de posição. */
+    /** Relê a linha: null se ela saiu da página, mudou de nome ou de posição, ou (pela pesquisa) saiu dos resultados de conversas. */
     const same = (): ChatRow | null => {
       const fresh = page.reread(row);
       if (fresh === null || fresh.item.name !== row.item.name) return null;
+      if (found.inResults && !found.inResults()) return null;
       return fresh.index !== null && row.index !== null && fresh.index !== row.index ? null : fresh;
     };
 
     if (isUnread(row.item)) return finish(done({ alreadyUnread: true }));
+    // Nunca passa o ponteiro nem clica com o botão direito numa linha sem menu (o findChatRow com needsMenu já evita).
+    if (row.noMenu) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, NO_MENU_MESSAGE));
     if (!page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
     await pause(CLICK_PACE.hoverMs);
     let fresh = same();
@@ -450,7 +463,7 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
     return finish(done());
   } catch (e) {
     // Exceção no meio: a pesquisa que a busca usou não pode ficar com o nosso texto.
-    await found.clearSearch().catch(() => {});
+    await found.clearSearch().catch(() => null);
     throw e;
   }
 }
@@ -473,6 +486,7 @@ export function domMarkUnreadPage(doc: Document, editor?: SearchEditor): MarkUnr
   let hoveredEl: Element | null = null;
   return {
     ...(base.search ? { search: base.search } : {}),
+    ...(base.searchText ? { searchText: base.searchText } : {}),
     list: base.list,
     rows: () => base.rows(),
     reread: (row) => base.reread(row),

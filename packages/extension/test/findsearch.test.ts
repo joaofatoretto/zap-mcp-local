@@ -5,10 +5,13 @@ import { MARK_UNREAD_DEADLINE_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readChatRow } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
-import { answerMarkUnread, answerMenuProbe } from '../src/chatmenu';
+import { MENU_AFTER_FIND_MS, answerMarkUnread, answerMenuProbe } from '../src/chatmenu';
 import { answerMarkRead } from '../src/markread';
-import { FIND_SEARCH, answerOpenChat } from '../src/openchat';
+import { FIND_SEARCH, answerOpenChat, domOpenChatPage, openChat, readSearchResults, searchTypingWorstMs } from '../src/openchat';
+import { answerSearchProbe } from '../src/searchprobe';
 import { CONTEXT_BUTTON_HTML, MARKED_UNREAD_BADGE_HTML, ROW_MENU_LABELS, ROW_MENU_LABELS_UNREAD, menuHtml } from './fixtures/chatmenu-2026-12';
+import { SEARCH_SCENARIOS, searchResultRow, searchResultsHtml } from './fixtures/search-2026-12';
+import type { SearchSectionSpec } from './fixtures/search-2026-12';
 import { fakeEditor } from './fixtures/search-editor';
 import { CHAT_ROWS, WHATSAPP_APP_HTML, chatRow } from './fixtures/whatsapp-2026-12';
 import type { ChatRowSpec } from './fixtures/whatsapp-2026-12';
@@ -53,30 +56,74 @@ interface FakeOptions {
   extraRows?: ChatRowSpec[];
   /** Depois do clique em "Marcar como não lida", aparece uma homônima marcada nos resultados. */
   twinAfterMark?: boolean;
+  /** Os resultados para um texto de pesquisa (q em minúsculas); undefined: o padrão (veja defaultResults). */
+  results?: (q: string) => SearchSectionSpec[] | undefined;
+  /** Só as linhas de resultado com list-item-N menor que isto ficam montadas. */
+  mountedUpTo?: number;
+  /** Durante a pesquisa, o aria-rowcount do grid passa a ser o total dos resultados (padrão: fica o da lista). */
+  rowCountFromResults?: boolean;
+  /** A pesquisa não muda a lista (os resultados nunca vêm). */
+  frozen?: boolean;
+  /** Linhas que a lista ganha quando a pesquisa é limpa (a conversa consigo mesmo, na lista, com o menu normal). */
+  afterClear?: ChatRowSpec[];
+  /** A caixa de pesquisa tem o botão "Cancelar pesquisa", que a esvazia. */
+  clearButton?: boolean;
+}
+
+const spec = (r: ChatRowSpec): Omit<ChatRowSpec, 'index'> => {
+  const { index: _index, ...rest } = r;
+  return rest;
+};
+
+/** Como na sonda: "Conversas" com as conversas e "Mensagens" com mensagens achadas (legíveis, com o nome da conversa). */
+function defaultResults(q: string, readNow: Set<string>): SearchSectionSpec[] {
+  const hits = [...CHAT_ROWS, ...FAR].filter((r) => r.title.toLowerCase().includes(q))
+    .map((r) => (readNow.has(r.title) ? { ...spec(r), unreadLabel: undefined, unreadText: undefined } : spec(r)) as Omit<ChatRowSpec, 'index'>);
+  return [
+    { label: 'Conversas', rows: hits.map((s) => ({ spec: s })) },
+    { label: 'Mensagens', rows: hits.map((s) => ({ spec: { ...s, preview: 'trecho inventado' }, kind: 'message' as const })) },
+  ];
 }
 
 /**
- * WhatsApp falso: a pesquisa filtra a lista e as conversas distantes pelo texto da caixa (com um cabeçalho de seção antes) e volta a
- * lista quando a caixa esvazia; clicar numa linha abre a conversa (o título do cabeçalho muda); o menu da linha abre pela seta, os
- * itens marcam/desmarcam, Escape dentro do menu fecha. Registra tudo o que a página viu, na ordem.
+ * WhatsApp falso: a pesquisa mostra os resultados no grid da lista (search-2026-12: seções com cabeçalho h2, sem data-chatlist-index)
+ * e volta a lista quando a caixa esvazia; clicar numa linha abre a conversa (o título do cabeçalho muda, e ela fica lida nos
+ * resultados); o menu da linha abre pela seta, os itens marcam/desmarcam, Escape dentro do menu fecha. Registra tudo o que a página
+ * viu, na ordem.
  */
 function installFakeWhatsApp(o: FakeOptions = {}): string[] {
+  // Uma página falsa por vez: os ouvintes da anterior (no document) saem.
+  dispose?.();
   document.body.innerHTML = WHATSAPP_APP_HTML;
   const log: string[] = [];
   const ac = new AbortController();
   const opt = { capture: true, signal: ac.signal };
   const grid = document.querySelector('[data-testid="chat-list"] [role="grid"]')!;
   if (o.extraRows) grid.insertAdjacentHTML('beforeend', o.extraRows.map(chatRow).join(''));
-  const all = grid.innerHTML;
+  let all = grid.innerHTML;
+  const listRowCount = grid.getAttribute('aria-rowcount')!;
+  const readNow = new Set<string>();
+  if (o.clearButton) {
+    document.querySelector('[data-testid="chat-list-search-container"] input')!.parentElement!
+      .insertAdjacentHTML('afterend', '<div><button aria-label="Cancelar pesquisa" type="button"><span aria-hidden="true"></span></button></div>');
+  }
   const titleOf = (row: Element | null): string => row?.querySelector('[data-testid="cell-frame-title"] span[title]')?.getAttribute('title') ?? '?';
   input().addEventListener('input', () => {
     const q = input().value.toLowerCase();
     log.push('search:' + q.length);
-    // Como na sonda: cabeçalho "Conversas", as conversas, e "Mensagens" com mensagens achadas (legíveis, com o nome da conversa).
-    const hits = [...CHAT_ROWS, ...FAR].filter((r) => r.title.toLowerCase().includes(q));
-    grid.innerHTML = q === '' ? all
-      : '<div role="row"><h2><span>Conversas</span></h2></div>' + hits.map(chatRow).join('')
-        + '<div role="row"><h2><span>Mensagens</span></h2></div>' + hits.map((r) => chatRow({ ...r, index: 90, preview: 'trecho inventado' })).join('');
+    if (q === '') {
+      if (o.afterClear) {
+        all += o.afterClear.map(chatRow).join('');
+        o.afterClear = undefined;
+      }
+      grid.innerHTML = all;
+      grid.setAttribute('aria-rowcount', listRowCount);
+      return;
+    }
+    if (o.frozen) return;
+    const res = searchResultsHtml(o.results?.(q) ?? defaultResults(q, readNow), { ...(o.mountedUpTo !== undefined ? { mountedUpTo: o.mountedUpTo } : {}) });
+    grid.innerHTML = res.html;
+    if (o.rowCountFromResults) grid.setAttribute('aria-rowcount', String(res.rowCount));
   }, opt);
   let menuRow: Element | null = null;
   const closeMenu = (): void => document.querySelectorAll('[data-fake-layer]').forEach((l) => l.remove());
@@ -112,7 +159,7 @@ function installFakeWhatsApp(o: FakeOptions = {}): string[] {
         slot.insertAdjacentHTML('beforeend', MARKED_UNREAD_BADGE_HTML);
         if (o.twinAfterMark) {
           // Na seção "Conversas", logo abaixo da linha marcada.
-          menuRow!.insertAdjacentHTML('afterend', chatRow({ ...FAR[0]!, index: 9, unreadLabel: 'Não lidas' }));
+          menuRow!.insertAdjacentHTML('afterend', searchResultRow({ spec: { ...spec(FAR[0]!), unreadLabel: 'Não lidas' } }, 99));
         }
       }
       if (label === 'Marcar como lida') menuRow?.querySelector('[data-testid="icon-unread-count"]')?.parentElement?.remove();
@@ -123,9 +170,18 @@ function installFakeWhatsApp(o: FakeOptions = {}): string[] {
       log.push('click:search');
       return;
     }
+    if (t.closest('button[aria-label="Cancelar pesquisa"]')) {
+      log.push('click:clear');
+      input().value = '';
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
     const row = t.closest('[role="row"]');
     log.push('click:' + (row ? 'row:' + titleOf(row) : t.localName));
-    if (row && o.opens !== false) document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.textContent = titleOf(row);
+    if (row && o.opens !== false) {
+      document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.textContent = titleOf(row);
+      readNow.add(titleOf(row));
+    }
   }, opt);
   document.addEventListener('contextmenu', () => log.push('contextmenu'), opt);
   for (const type of ['keydown', 'keyup', 'keypress']) {
@@ -163,16 +219,9 @@ describe('open_chat pela pesquisa', () => {
   });
 
   it('só a seção "Conversas" conta: a mesma conversa em "Mensagens" não a torna ambígua; a conversa consigo mesmo abre pelo message-yourself-row', async () => {
-    const log = installFakeWhatsApp();
+    const log = installFakeWhatsApp({ results: (q) => (q.startsWith('eu') ? SEARCH_SCENARIOS.selfChat : undefined) });
     expect(await answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), fakeEditor(document))).toMatchObject({ opened: true });
     cleared();
-    // Resultado da conversa consigo mesmo: sem cell-frame-container, o clique vai no message-yourself-row.
-    const grid = document.querySelector('[data-testid="chat-list"] [role="grid"]')!;
-    input().addEventListener('input', () => {
-      if (!input().value.toLowerCase().startsWith('eu')) return;
-      grid.innerHTML = '<div role="row"><h2><span>Conversas</span></h2></div>'
-        + chatRow({ index: 0, title: 'Eu Inventado', time: '', preview: 'nota' }).replace('data-testid="cell-frame-container"', 'data-testid="message-yourself-row"');
-    });
     const n = log.length;
     expect(await answerOpenChat(document, { name: 'Eu Inventado' }, fakePace(), fakeEditor(document))).toEqual({ name: 'Eu Inventado', opened: true });
     expect(log.slice(n).filter((l) => l.startsWith('click:row'))).toEqual(['click:row:Eu Inventado']);
@@ -210,7 +259,6 @@ describe('open_chat pela pesquisa', () => {
 
   it('a mensagem chega entre a busca e o clique (segunda conferência): CHAT_UNREAD sem clicar, pesquisa limpa', async () => {
     const log = installFakeWhatsApp();
-    const { domOpenChatPage, openChat } = await import('../src/openchat');
     const page = domOpenChatPage(document, fakeEditor(document))!;
     // A releitura logo antes do clique vê a contagem que acabou de chegar na linha do resultado.
     const reread = page.reread;
@@ -285,7 +333,6 @@ describe('open_chat pela pesquisa', () => {
   it('exceção depois de achar (no clique): a pesquisa é limpa no finally', async () => {
     installFakeWhatsApp();
     // A exceção vem da página (o clique), depois de a pesquisa achar a linha.
-    const { domOpenChatPage, openChat } = await import('../src/openchat');
     const page = domOpenChatPage(document, fakeEditor(document))!;
     page.click = async () => { throw new Error('clique falhou'); };
     await expect(openChat(page, fakePace(), { name: 'Zeca Distante', allowUnread: false })).rejects.toThrow('clique falhou');
@@ -413,5 +460,333 @@ describe('homônimas sem index (T2)', () => {
     const log = installFakeWhatsApp({ extraRows: [bruno] });
     expect(await answerMenuProbe(document, { target: 'row', name: 'Bruno Teste' }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
     expect(log).toEqual([]);
+  });
+});
+
+describe('pesquisa com texto do usuário (SEARCH_NOT_EMPTY antes de ler qualquer linha)', () => {
+  /** O usuário digitou na pesquisa: o grid mostra os resultados dele (com uma linha de mensagem que tem o nome de uma conversa montada). */
+  const userTyped = (log: string[]): void => {
+    input().value = 'texto do usuário';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    log.length = 0;
+  };
+
+  it('open_chat, mark_unread e mark_read: SEARCH_NOT_EMPTY sem tocar em nada (também com o nome de uma conversa da lista)', async () => {
+    const log = installFakeWhatsApp({
+      results: () => [{ label: 'Mensagens', rows: [{ spec: spec(CHAT_ROWS[1]!), kind: 'message' }] }],
+    });
+    userTyped(log);
+    const ed = fakeEditor(document);
+    for (const r of [
+      await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace(), ed),
+      await answerOpenChat(document, { name: 'Bruno Teste', index: 1 }, fakePace(), ed),
+      await answerMarkUnread(document, { name: 'Bruno Teste' }, fakePace(), ed),
+      await answerMarkRead(document, { name: 'Diego Fictício' }, fakePace(), ed),
+    ]) {
+      expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringContaining('limpar a pesquisa do WhatsApp') } });
+    }
+    expect(ed.inserted).toEqual([]);
+    expect(log).toEqual([]);
+    expect(input().value).toBe('texto do usuário');
+  });
+
+  it('o atalho "já aberta" também recusa (não lê as linhas dos resultados), mesmo sem como digitar na pesquisa', async () => {
+    const log = installFakeWhatsApp();
+    expect(header()).toBe(CHAT_ROWS[0]!.title);
+    userTyped(log);
+    // Sem editor: o jsdom não tem execCommand, então a página não tem acesso à pesquisa; a caixa com texto continua valendo.
+    expect(await answerOpenChat(document, { name: CHAT_ROWS[0]!.title }, fakePace()))
+      .toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY' } });
+    expect(await answerMarkUnread(document, { name: 'Zeca Distante' }, fakePace())).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY' } });
+    expect(log).toEqual([]);
+  });
+
+  it('as linhas da lista são só as com data-chatlist-index: resultados no grid (sem ele) nunca contam como linhas montadas', async () => {
+    installFakeWhatsApp();
+    const page = domOpenChatPage(document)!;
+    expect(page.rows().map((r) => r.index)).toEqual(CHAT_ROWS.map((r) => r.index));
+    // O grid com os resultados (list-item-N sem data-chatlist-index) e a caixa já vazia: nenhuma linha da lista.
+    const grid = document.querySelector('[data-testid="chat-list"] [role="grid"]')!;
+    grid.innerHTML = searchResultsHtml(SEARCH_SCENARIOS.chatsAndMessages).html;
+    expect(page.rows()).toEqual([]);
+    expect(await answerOpenChat(document, { name: 'Rita Exemplo', allowUnread: true }, fakePace()))
+      .toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND' } });
+  });
+});
+
+describe('seções dos resultados (readSearchResults)', () => {
+  const show = (sections: SearchSectionSpec[], o: { mountedUpTo?: number; rowCount?: boolean } = {}): void => {
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    const grid = document.querySelector('[data-testid="chat-list"] [role="grid"]')!;
+    const res = searchResultsHtml(sections, o.mountedUpTo !== undefined ? { mountedUpTo: o.mountedUpTo } : {});
+    grid.innerHTML = res.html;
+    if (o.rowCount) grid.setAttribute('aria-rowcount', String(res.rowCount));
+  };
+  const names = (): string[] => readSearchResults(document).chats.map((c) => c.item.name);
+
+  it('só a seção "Conversas" conta, sem index; a mensagem com o nome de uma conversa não lida fica de fora', () => {
+    show(SEARCH_SCENARIOS.chatsAndMessages);
+    const v = readSearchResults(document);
+    expect(v.chats).toHaveLength(1);
+    expect(v.chats[0]).toMatchObject({ index: null, item: { name: 'Rita Exemplo', unread: 2 } });
+    expect(v.chats[0]!.item.index).toBeUndefined();
+    expect(v.rows.map((r) => r.section + (r.header ? ':h' : ''))).toEqual(['chats:h', 'chats', 'messages:h', 'messages']);
+    // A linha de mensagem é legível (tem o nome) e não mostra a não lida da conversa.
+    expect(v.rows[3]!.read?.item).toMatchObject({ name: 'Rita Exemplo' });
+    expect(v.rows[3]!.read?.item.unread).toBeUndefined();
+    expect(v).toMatchObject({ complete: true, proof: 'header' });
+  });
+
+  it('variante com "Contatos": nem os contatos contam; o cabeçalho deles prova que "Conversas" acabou', () => {
+    show(SEARCH_SCENARIOS.withContacts);
+    expect(names()).toEqual(['Sara Modelo']);
+    expect(readSearchResults(document)).toMatchObject({ complete: true, proof: 'header' });
+  });
+
+  it('a conversa só em "Mensagens" não é conversa; a conversa consigo mesmo sai com noMenu', () => {
+    show(SEARCH_SCENARIOS.onlyInMessages);
+    expect(names()).toEqual(['Teresa Outra']);
+    show(SEARCH_SCENARIOS.selfChat);
+    const v = readSearchResults(document);
+    expect(v.chats).toEqual([expect.objectContaining({ index: null, noMenu: true, item: expect.objectContaining({ name: 'Eu Inventado' }) })]);
+    expect(v.rows[1]).toMatchObject({ selfRow: true, withMenu: false });
+  });
+
+  it('a seção "Conversas" além das linhas montadas não está inteira; provas: outro cabeçalho, aria-rowcount, lista no fim', () => {
+    show(SEARCH_SCENARIOS.twinBeyondMounted, { mountedUpTo: 20 });
+    expect(names().filter((n) => n === 'Vera Teste')).toHaveLength(1);
+    expect(readSearchResults(document)).toMatchObject({ complete: false, proof: null });
+    // aria-rowcount dos resultados com a última linha fora: continua sem prova.
+    show(SEARCH_SCENARIOS.twinBeyondMounted, { mountedUpTo: 20, rowCount: true });
+    expect(readSearchResults(document).complete).toBe(false);
+    // Tudo montado: o cabeçalho de "Mensagens" prova.
+    show(SEARCH_SCENARIOS.twinBeyondMounted);
+    expect(readSearchResults(document)).toMatchObject({ complete: true, proof: 'header' });
+    // Sem cabeçalho: só o aria-rowcount (a última linha montada) ou a lista rolada até o fim.
+    show(SEARCH_SCENARIOS.noHeader);
+    expect(names()).toEqual(['Wilma Fictícia']);
+    expect(readSearchResults(document).complete).toBe(false);
+    show(SEARCH_SCENARIOS.noHeader, { rowCount: true });
+    expect(readSearchResults(document)).toMatchObject({ complete: true, proof: 'rowcount' });
+    show(SEARCH_SCENARIOS.noHeader);
+    const pane = document.querySelector('#pane-side')!;
+    Object.defineProperty(pane, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: 600 });
+    expect(readSearchResults(document)).toMatchObject({ complete: true, proof: 'bottom' });
+  });
+});
+
+describe('homônima além das linhas montadas dos resultados', () => {
+  it('uma só candidata com a seção "Conversas" passando das linhas montadas: CHAT_AMBIGUOUS, nada clicado, pesquisa limpa', async () => {
+    const log = installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.twinBeyondMounted, mountedUpTo: 20, rowCountFromResults: true });
+    const r = await answerOpenChat(document, { name: 'Vera Teste' }, fakePace(), fakeEditor(document));
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: expect.stringContaining('mais conversas do que as desenhadas') } });
+    if (!('ok' in r)) throw new Error('esperava falha');
+    expect(r.error.message).not.toContain('Vera');
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    cleared();
+    // O mark_unread também: nem ponteiro nem menu.
+    const log2 = installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.twinBeyondMounted, mountedUpTo: 20 });
+    expect(await answerMarkUnread(document, { name: 'Vera Teste' }, fakePace(), fakeEditor(document)))
+      .toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    expect(log2.some((l) => l.startsWith('hover') || l.startsWith('button'))).toBe(false);
+    cleared();
+  });
+
+  it('a seção inteira montada (sem cabeçalho, provada pelo aria-rowcount): a candidata única abre', async () => {
+    installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.noHeader, rowCountFromResults: true });
+    expect(await answerOpenChat(document, { name: 'Wilma Fictícia' }, fakePace(), fakeEditor(document))).toEqual({ name: 'Wilma Fictícia', opened: true });
+    cleared();
+    // Sem prova nenhuma: CHAT_AMBIGUOUS.
+    installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.noHeader });
+    expect(await answerOpenChat(document, { name: 'Wilma Fictícia' }, fakePace(), fakeEditor(document)))
+      .toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    cleared();
+  });
+
+  it('a conversa que só aparece em "Mensagens": CHAT_NOT_FOUND, nada clicado', async () => {
+    const log = installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.onlyInMessages });
+    expect(await answerOpenChat(document, { name: 'Ulisses Só Mensagem' }, fakePace(), fakeEditor(document)))
+      .toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND', message: expect.stringContaining('foi limpa') } });
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    cleared();
+  });
+});
+
+describe('conversa consigo mesmo achada pela pesquisa (sem menu da linha)', () => {
+  const SELF: ChatRowSpec = { index: 8, title: 'Eu Inventado', time: 'ontem', preview: 'nota inventada', unreadLabel: undefined };
+  const selfResults = (q: string): SearchSectionSpec[] | undefined => (q.startsWith('eu') ? SEARCH_SCENARIOS.selfChat : undefined);
+
+  it('mark_unread: limpa a pesquisa e acha a linha normal na lista, onde abre o menu; nunca toca no resultado sem menu', async () => {
+    const log = installFakeWhatsApp({ results: selfResults, afterClear: [SELF] });
+    const r = await answerMarkUnread(document, { name: 'Eu Inventado' }, fakePace(), fakeEditor(document));
+    expect(r).toEqual({ name: 'Eu Inventado', index: 8, markedUnread: true });
+    const a = acts(log);
+    expect(a.indexOf('search:0')).toBeLessThan(a.indexOf('hover:Eu Inventado'));
+    expect(a).toContain('button:Eu Inventado');
+    expect(log).not.toContain('contextmenu');
+    cleared();
+  });
+
+  it('mark_unread e mark_read: a linha não está na lista depois de limpar a pesquisa: CHAT_NOT_FOUND claro, nenhum ponteiro nem botão direito', async () => {
+    for (const call of [answerMarkUnread, answerMarkRead]) {
+      const log = installFakeWhatsApp({ results: selfResults });
+      const r = await call(document, { name: 'Eu Inventado' }, fakePace(), fakeEditor(document));
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND', message: expect.stringContaining('sem menu') } });
+      expect(log.some((l) => l.startsWith('hover') || l.startsWith('button') || l === 'contextmenu' || l.startsWith('item'))).toBe(false);
+      cleared();
+      dispose?.();
+    }
+  });
+});
+
+describe('releitura antes do clique, resultados que não vêm e limpeza', () => {
+  /** Na releitura, um cabeçalho "Mensagens" aparece logo acima da linha: ela passa a ser uma mensagem achada. */
+  const moveToMessages = (el: unknown): void => {
+    (el as Element).insertAdjacentHTML('beforebegin', '<div role="row" data-testid="list-item-50"><div><h2><span>Mensagens</span></h2></div></div>');
+  };
+
+  it('open_chat: a linha relida saiu da seção "Conversas": CHAT_OPEN_FAILED sem clicar, pesquisa limpa', async () => {
+    const log = installFakeWhatsApp();
+    const page = domOpenChatPage(document, fakeEditor(document))!;
+    const reread = page.reread;
+    page.reread = (row) => {
+      moveToMessages(row.el);
+      return reread(row);
+    };
+    expect(await openChat(page, fakePace(), { name: 'Zeca Distante', allowUnread: false }))
+      .toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('resultados de conversas') } });
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    cleared();
+  });
+
+  it('mark_unread: a linha relida saiu da seção "Conversas": MARK_UNREAD_FAILED sem ponteiro nem menu', async () => {
+    const log = installFakeWhatsApp();
+    const { domMarkUnreadPage, markUnread } = await import('../src/chatmenu');
+    const page = domMarkUnreadPage(document, fakeEditor(document))!;
+    const reread = page.reread;
+    page.reread = (row) => {
+      moveToMessages(row.el);
+      return reread(row);
+    };
+    expect(await markUnread(page, fakePace(), { name: 'Zeca Distante' })).toMatchObject({ ok: false, error: { code: 'MARK_UNREAD_FAILED' } });
+    expect(log.some((l) => l.startsWith('hover') || l.startsWith('button'))).toBe(false);
+    cleared();
+  });
+
+  it('os resultados não vêm (a lista não muda): SEARCH_INTERRUPTED pedindo para tentar de novo, nada clicado, pesquisa limpa', async () => {
+    const log = installFakeWhatsApp({ frozen: true });
+    const r = await answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), fakeEditor(document));
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_INTERRUPTED', message: expect.stringContaining('não vieram') } });
+    if (!('ok' in r)) throw new Error('esperava falha');
+    expect(r.error.message).toContain('Tente de novo');
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    cleared();
+  });
+
+  it('o delete não esvazia a caixa: clica no botão de limpar da pesquisa (clique de pessoa) e a caixa fica vazia', async () => {
+    const log = installFakeWhatsApp({ clearButton: true });
+    const ed = { ...fakeEditor(document), delete: () => false };
+    const r = await answerOpenChat(document, { name: 'Ninguém Inventado' }, fakePace(), ed);
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND', message: expect.stringContaining('foi limpa') } });
+    // O foco ainda está na caixa: selecionar tudo, o delete recusado, e o botão.
+    expect(acts(log)).toEqual(['click:search', 'click:clear', 'search:0']);
+    cleared();
+  });
+
+  it('nem o delete nem o botão: o erro diz que a pesquisa ficou com o nosso texto (só a contagem), e o sucesso não apaga nada além dele', async () => {
+    installFakeWhatsApp();
+    const ed = { ...fakeEditor(document), delete: () => false };
+    const r = await answerOpenChat(document, { name: 'Ninguém Inventado' }, fakePace(), ed);
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND', message: expect.stringContaining('ATENÇÃO') } });
+    if (!('ok' in r)) throw new Error('esperava falha');
+    expect(r.error.message).toContain('17 caracteres');
+    expect(r.error.message).not.toContain('Ninguém');
+    expect(input().value).toBe('Ninguém Inventado');
+  });
+
+  it('a falha depois do clique (a conversa não abre) também diz que a pesquisa ficou com texto', async () => {
+    installFakeWhatsApp({ opens: false });
+    const ed = { ...fakeEditor(document), delete: () => false };
+    expect(await answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), ed))
+      .toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('não consegui limpar a pesquisa') } });
+  });
+});
+
+describe('open_chat pela pesquisa seguido de mark_unread pela pesquisa (remarcação da sessão 2.5)', () => {
+  // Nome com mais de 40 grafemas: a pesquisa digita só os 40 primeiros.
+  const LONG: ChatRowSpec = {
+    index: 9, title: 'Conversa Teste Com Um Nome Bem Compridíssimo Inventado', time: '01/11/2026', preview: 'Oi', unreadLabel: '1 mensagem não lida', unreadText: '1',
+  };
+
+  it('o foco vai para a caixa de texto da conversa na primeira tentativa do mark_unread: espera, digita de novo os 40 grafemas e marca', async () => {
+    const log = installFakeWhatsApp({
+      results: (q) => (q.startsWith('conversa teste com') ? [
+        { label: 'Conversas', rows: [{ spec: header() === LONG.title ? { ...spec(LONG), unreadLabel: undefined, unreadText: undefined } : spec(LONG) }] },
+        { label: 'Mensagens', rows: [] },
+      ] : undefined),
+    });
+    expect(await answerOpenChat(document, { name: LONG.title, allowUnread: true }, fakePace(), fakeEditor(document)))
+      .toEqual({ name: LONG.title, opened: true, wasUnread: true });
+    cleared();
+    // Logo depois de abrir, o WhatsApp põe o foco na caixa de texto da conversa (no meio da primeira tentativa de digitar).
+    const composer = document.querySelector('[data-testid="conversation-compose-box-input"]') as HTMLElement;
+    const ed = fakeEditor(document, (n) => { if (n === 3) composer.focus(); });
+    const n0 = log.length;
+    const pace = fakePace(29);
+    const r = await answerMarkUnread(document, { name: LONG.title }, pace, ed);
+    expect(r).toEqual({ name: LONG.title, markedUnread: true });
+    expect(ed.inserted).toHaveLength(3 + 40);
+    expect(pace.now()).toBeLessThanOrEqual(MARK_UNREAD_DEADLINE_MS);
+    const a = acts(log.slice(n0));
+    // A primeira tentativa limpa o que digitou; a segunda pesquisa, marca pelo menu e só então limpa.
+    expect(a.filter((l) => l === 'search:0')).toHaveLength(2);
+    expect(a.indexOf('item:Marcar como não lida')).toBeGreaterThan(a.indexOf('search:0'));
+    expect(a.lastIndexOf('search:0')).toBeGreaterThan(a.indexOf('item:Marcar como não lida'));
+    expect(log.some((l) => l.startsWith('key'))).toBe(false);
+    cleared();
+  });
+
+  it('a nova tentativa cabe no prazo para os 40 grafemas da pesquisa (até no ritmo mais lento)', () => {
+    // O mark_unread: 25 s menos os resultados, a reserva da limpeza e o que o menu precisa; sobra para a pausa e 40 grafemas.
+    const end = MARK_UNREAD_DEADLINE_MS - FIND_SEARCH.resultsWaitMs - FIND_SEARCH.clearReserveMs - MENU_AFTER_FIND_MS;
+    expect(end).toBeLessThanOrEqual(FIND_SEARCH.typeMaxMs);
+    expect(FIND_SEARCH.retryPauseMs + searchTypingWorstMs(40)).toBeLessThan(end - 3_000);
+  });
+});
+
+describe('search_probe: marcas de não lida e seção por linha (sem nomes)', () => {
+  it('cada linha traz a seção, a contagem ou a bolinha e se tem menu; a seção "Conversas" diz se está inteira', async () => {
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    const grid = document.querySelector('[data-testid="chat-list"] [role="grid"]')!;
+    const all = grid.innerHTML;
+    const sections: SearchSectionSpec[] = [
+      {
+        label: 'Conversas',
+        rows: [
+          { spec: { title: 'Rita Exemplo', time: '03/11/2026', preview: 'Combinado', unreadLabel: '2 mensagens não lidas', unreadText: '2' } },
+          { spec: { title: 'Rita Exemplo Marcada', time: '02/11/2026', preview: 'Ok', unreadLabel: 'Não lidas' } },
+          { spec: { title: 'Eu Inventado', time: '', preview: 'nota' }, kind: 'self' },
+        ],
+      },
+      { label: 'Mensagens', rows: [{ spec: { title: 'Rita Exemplo', time: '03/11/2026', preview: 'trecho inventado' }, kind: 'message' }] },
+    ];
+    input().addEventListener('input', () => {
+      grid.innerHTML = input().value === '' ? all : searchResultsHtml(sections).html;
+    });
+    const r = await answerSearchProbe(document, { query: 'Rita Exemplo' }, fakePace(), fakeEditor(document));
+    if ('ok' in r) throw new Error(r.error.code);
+    expect(r.resultRows).toEqual([
+      { section: 'chats', header: true, listItem: 0, chatlistIndex: false, readable: false, exact: false, unreadCount: null, markedUnread: false, selfRow: false, withMenu: false },
+      { section: 'chats', header: false, listItem: 1, chatlistIndex: false, readable: true, exact: true, unreadCount: 2, markedUnread: false, selfRow: false, withMenu: true },
+      { section: 'chats', header: false, listItem: 2, chatlistIndex: false, readable: true, exact: false, unreadCount: null, markedUnread: true, selfRow: false, withMenu: true },
+      { section: 'chats', header: false, listItem: 3, chatlistIndex: false, readable: true, exact: false, unreadCount: null, markedUnread: false, selfRow: true, withMenu: false },
+      { section: 'messages', header: true, listItem: 4, chatlistIndex: false, readable: false, exact: false, unreadCount: null, markedUnread: false, selfRow: false, withMenu: false },
+      { section: 'messages', header: false, listItem: 5, chatlistIndex: false, readable: true, exact: true, unreadCount: null, markedUnread: false, selfRow: false, withMenu: true },
+    ]);
+    expect(r.chatsSection).toEqual({ chats: 3, exact: 1, complete: true, proof: 'header', maxListItem: 5 });
+    const json = JSON.stringify(r);
+    for (const s of ['Rita', 'Eu Inventado', 'Combinado', 'trecho inventado']) expect(json, s).not.toContain(s);
+    cleared();
   });
 });
