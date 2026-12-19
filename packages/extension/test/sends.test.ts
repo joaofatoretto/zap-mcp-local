@@ -487,3 +487,91 @@ describe('fila de envios: aprovação vence e tick falha fechado (revisão de se
     expect(s.calls).toHaveLength(1);
   });
 });
+
+describe('fila de envios: conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
+  const ana = { chat: 'Ana Exemplo', text: SECRET, newChat: true as const };
+  const out = (code: string, extra: Record<string, unknown> = {}): SendReply => ({
+    ok: true, outcome: { ok: false, stage: 'open', error: { code, message: 'contagem 3' }, quote: 'none', ...extra } as never,
+  });
+
+  async function approvedNew(s: ReturnType<typeof setup>) {
+    const p = await s.drafts.propose(ana);
+    if (!p.ok) throw new Error('propose');
+    const a = await s.sends.approve(p.value.id, SECRET);
+    if (!a.ok) throw new Error('approve');
+    return p.value.id;
+  }
+
+  it('aprovar preserva newChat; list_sends mostra newChat: true (sem o texto); o send_approved leva newChat', async () => {
+    const s = setup();
+    const id = await approvedNew(s);
+    expect((await s.sends.state()).sends).toMatchObject([{ id, chat: 'Ana Exemplo', newChat: true, status: 'approved' }]);
+    const sum = await s.sends.summaries();
+    expect(listSendsResultSchema.safeParse(sum).success).toBe(true);
+    expect(sum.sends[0]).toMatchObject({ id, newChat: true, quoting: false });
+    expect(sum.sends[0]).not.toHaveProperty('index');
+    expect(JSON.stringify(sum)).not.toContain('segredo');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe(id);
+    expect(s.calls[0]!.draft).toEqual({ chat: 'Ana Exemplo', text: SECRET, newChat: true });
+    // O send_draft do fim do fluxo vem com o título do cabeçalho da conversa aberta pela pesquisa (mesmo nome, sem acento/caixa).
+    expect(await s.sends.authorize({ chat: 'ana exemplo', ticket: s.calls[0]!.ticket })).toEqual({ ok: true, value: { chat: 'ana exemplo', text: SECRET, quoting: false } });
+  });
+
+  it('um envio sem newChat continua sem newChat no payload e no resumo', async () => {
+    const s = setup();
+    await approved(s);
+    expect((await s.sends.summaries()).sends[0]).not.toHaveProperty('newChat');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    await s.sends.tick(s.ctx());
+    expect(s.calls[0]!.draft).toEqual({ chat: 'Fulana Teste', text: SECRET });
+  });
+
+  it('cancelar volta aos rascunhos ainda com newChat', async () => {
+    const s = setup();
+    const id = await approvedNew(s);
+    expect(await s.sends.cancel(id)).toEqual({ ok: true, value: { cancelled: true } });
+    expect((await s.drafts.state()).drafts).toMatchObject([{ id, chat: 'Ana Exemplo', text: SECRET, newChat: true, status: 'pending' }]);
+  });
+
+  it('a pesquisa do contato falha: item failed com a mensagem própria, a fila para; nada foi enviado', async () => {
+    const s = setup();
+    const id = await approvedNew(s);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx());
+    s.reply(out('CONTACT_AMBIGUOUS'));
+    await r.started!.done;
+    const st = await s.sends.state();
+    expect(st.sends[0]).toMatchObject({ id, status: 'failed', newChat: true, error: { code: 'CONTACT_AMBIGUOUS' } });
+    expect(st.sends[0]!.error!.message).toContain('Nada foi digitado nem enviado');
+    expect(st.halted).toMatchObject({ code: 'CONTACT_AMBIGUOUS' });
+    expect(s.count()).toBeUndefined();
+  });
+
+  it('sendFailure: CONTACT_NOT_FOUND, CONTACT_AMBIGUOUS, CONTACT_SEARCH_FAILED e o CHAT_UNREAD de conversa nova', () => {
+    for (const code of ['CONTACT_NOT_FOUND', 'CONTACT_AMBIGUOUS']) {
+      const m = sendFailure(out(code), false, true);
+      expect(m.code).toBe(code);
+      expect(m.message).toContain('nada foi aberto');
+      expect(m.message).toContain('Nada foi digitado nem enviado');
+      expect(m.message).toContain('como o contato está salvo no celular');
+      expect(m.message).toContain('proposta nova com o nome exato');
+      expect(m.message).toContain('número não salvo não vale aqui');
+      expect(m.message).not.toContain('contagem 3');
+    }
+    expect(sendFailure(out('CONTACT_SEARCH_FAILED'), false, true).message).toMatch(/nada foi aberto.*Nada foi digitado nem enviado\.$/);
+    expect(sendFailure(out('CHAT_UNREAD'), false, true).message).toMatch(/Já existe uma conversa com esse contato, com mensagens não lidas; ela não foi aberta e nada foi enviado/);
+    expect(sendFailure(out('CHAT_UNREAD'), false).message).toBe('A conversa tem mensagens não lidas; nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.');
+  });
+
+  it('do storage: newChat válido fica; estragado (não true, com index ou com número) descarta a entrada', async () => {
+    const base = { text: 'oi', status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0 + 9000, updatedAt: T0 };
+    const s = setup({ sends: { sends: [
+      { ...base, id: 's1', chat: 'Ana Exemplo', newChat: true }, { ...base, id: 's2', chat: 'Ana Exemplo', newChat: 'sim' },
+      { ...base, id: 's3', chat: 'Ana Exemplo', newChat: true, index: 0 }, { ...base, id: 's4', chat: '12345', newChat: true },
+      { ...base, id: 's5', chat: 'Bruno Teste' },
+    ] } });
+    expect((await s.sends.state()).sends.map((e) => [e.id, e.newChat])).toEqual([['s1', true], ['s5', undefined]]);
+  });
+});

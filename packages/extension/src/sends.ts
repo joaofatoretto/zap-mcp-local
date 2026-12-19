@@ -4,6 +4,7 @@ import {
 } from '@zap/shared';
 import type { DraftPayload, ListSendsResult, ProtocolError, SendDraftContentParams, SendStatus, SendSummary } from '@zap/shared';
 import type { SendReply } from './connection';
+import { CONTACT_FAILURES, CONTACT_WHAT_TO_DO } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
 
@@ -37,6 +38,8 @@ export interface SendEntry {
   index?: number;
   text: string;
   quote?: string;
+  /** Sessão 4.2: conversa nova com um contato salvo (o fluxo abre a conversa com open_contact). Sem index nem quote. */
+  newChat?: true;
   status: SendStatus;
   /** Por que falhou (pt-BR, sem o texto). */
   error?: ProtocolError;
@@ -139,6 +142,8 @@ function parseEntry(raw: unknown): SendEntry | null {
     chat: r.chat, text: r.text,
     ...(r.index !== undefined ? { index: r.index } : {}),
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
+    // Um newChat que não é true (estragado) faz o schema recusar a entrada.
+    ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
   });
   if (!id.success || !payload.success) return null;
   if (!(SEND_STATUSES as readonly unknown[]).includes(r.status)) return null;
@@ -189,13 +194,16 @@ export function parseSendState(raw: unknown): SendState {
 export function summarizeSend(e: SendEntry): SendSummary {
   return {
     id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
-    quoting: e.quote !== undefined, notBefore: e.notBefore, ...(e.error ? { error: e.error.code } : {}),
+    quoting: e.quote !== undefined, ...(e.newChat ? { newChat: true as const } : {}), notBefore: e.notBefore, ...(e.error ? { error: e.error.code } : {}),
     approvedAt: e.approvedAt, updatedAt: e.updatedAt,
   };
 }
 
 function payloadOf(e: SendEntry): DraftPayload {
-  return { chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}) };
+  return {
+    chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}),
+    ...(e.newChat ? { newChat: true as const } : {}),
+  };
 }
 
 const CHECK_CHAT = 'Confira a conversa no WhatsApp antes de retomar.';
@@ -204,8 +212,11 @@ const NOTHING_SENT = 'Nada foi enviado.';
 const TYPED_LEFT = 'O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo.';
 const QUOTE_LEFT = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
 
-/** Mensagem para o usuário (pt-BR) de um envio que não deu certo. Nunca traz o texto nem o bilhete. */
-export function sendFailure(reply: SendReply, quoting: boolean): ProtocolError {
+/**
+ * Mensagem para o usuário (pt-BR) de um envio que não deu certo. Nunca traz o texto nem o bilhete. newChat: o envio é para uma
+ * conversa nova com um contato salvo (sessão 4.2).
+ */
+export function sendFailure(reply: SendReply, quoting: boolean, newChat = false): ProtocolError {
   if (!reply.ok) {
     switch (reply.code) {
       case 'NOT_CONNECTED':
@@ -233,7 +244,16 @@ export function sendFailure(reply: SendReply, quoting: boolean): ProtocolError {
   } else {
     switch (error.code) {
       case ErrorCode.CHAT_UNREAD:
-        message = 'A conversa tem mensagens não lidas; nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.';
+        message = newChat
+          ? 'Já existe uma conversa com esse contato, com mensagens não lidas; ela não foi aberta e nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.'
+          : 'A conversa tem mensagens não lidas; nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.';
+        break;
+      case ErrorCode.CONTACT_NOT_FOUND:
+      case ErrorCode.CONTACT_AMBIGUOUS:
+        message = CONTACT_FAILURES[error.code] + ' Nada foi digitado nem enviado. ' + CONTACT_WHAT_TO_DO;
+        break;
+      case ErrorCode.CONTACT_SEARCH_FAILED:
+        message = CONTACT_FAILURES[error.code] + ' Nada foi digitado nem enviado.';
         break;
       case ErrorCode.DRAFT_EXISTS:
         message = 'Já há texto seu na caixa dessa conversa; nada foi digitado nem enviado. Envie ou apague o que está lá e aprove de novo.';
@@ -406,7 +426,7 @@ export function createSendQueue(opts: {
           };
         }
       } else {
-        const error = sendFailure(reply, e?.quote !== undefined);
+        const error = sendFailure(reply, e?.quote !== undefined, e?.newChat === true);
         if (e) {
           e.status = 'failed';
           e.error = error;
@@ -434,7 +454,7 @@ export function createSendQueue(opts: {
       const t = now();
       const entry: SendEntry = {
         id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text,
-        ...(d.quote !== undefined ? { quote: d.quote } : {}), status: 'approved',
+        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...(d.newChat ? { newChat: true as const } : {}), status: 'approved',
         createdAt: d.createdAt, approvedAt: t, notBefore: t + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS), updatedAt: t,
       };
       s.sends = [...s.sends, entry];
@@ -448,7 +468,8 @@ export function createSendQueue(opts: {
       if (e.status === 'sending') return sendingNow();
       const r = await opts.drafts.restore({
         id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text,
-        ...(e.quote !== undefined ? { quote: e.quote } : {}), status: 'pending', createdAt: e.createdAt, updatedAt: e.updatedAt,
+        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...(e.newChat ? { newChat: true as const } : {}), status: 'pending',
+        createdAt: e.createdAt, updatedAt: e.updatedAt,
       });
       if (!r.ok) return r;
       s.sends = s.sends.filter((x) => x !== e);

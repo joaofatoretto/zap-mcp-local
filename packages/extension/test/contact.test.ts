@@ -1,0 +1,682 @@
+// @vitest-environment jsdom
+import { CONTACT_RESULTS_MAX, OPEN_CONTACT_DEADLINE_MS } from '@zap/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Pace } from '../src/chatlist';
+import {
+  CONTACT_RESULTS_WAIT, answerOpenContact, domContactPage, isContactSection, matchContacts, openContact,
+} from '../src/contact';
+import type { ContactItem, ContactPage } from '../src/contact';
+import { CLICK_PACE } from '../src/openchat';
+import contactSource from '../src/contact.ts?raw';
+import {
+  NO_QUERY_RESULTS, SELF_NAME, conversationHtml, drawerHtml, newChatPageHtml,
+} from './fixtures/newchat-2026-12';
+import type { ResultSpec } from './fixtures/newchat-2026-12';
+import type { ChatRowSpec } from './fixtures/whatsapp-2026-12';
+
+// Nomes inventados.
+const BRUNO = 'Bruno Teste';
+const FIXTURE_NAMES = ['Bruno', 'Ana Exemplo', 'Carla Modelo', SELF_NAME, 'Grupos', 'Brúno', 'bruno'];
+
+function fakePace(seed = 7) {
+  let now = 0;
+  let s = seed;
+  const pace: Pace = {
+    sleep: async (ms) => { now += ms; },
+    random: () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648),
+    now: () => now,
+  };
+  return pace;
+}
+
+type Ev = { kind: 'click'; el: string } | { kind: 'key'; type: string; ch: string } | { kind: 'insert'; s: string };
+
+interface FakeOptions {
+  button?: boolean | 'disabled';
+  /** O painel nunca mostra a pesquisa. */
+  noSearch?: boolean;
+  focusOk?: boolean;
+  /** A pesquisa descarta o texto a partir deste caractere (o React perdeu a mudança). */
+  dropFrom?: number;
+  /** insertText recusa (o foco saiu) a partir desta inserção. */
+  rejectFrom?: number;
+  /** Resultados com algo na pesquisa (padrão: um contato BRUNO sob "Contatos"). */
+  results?: readonly ResultSpec[];
+  /** Resultados a partir da leitura N (para mudar antes do clique ou nunca assentar). */
+  resultsAt?: (read: number) => readonly ResultSpec[] | null;
+  unread?: boolean | null | ((call: number) => boolean | null);
+  failOpen?: boolean;
+  /** Título do cabeçalho depois do clique na linha (padrão: o título da linha). */
+  header?: string;
+  hidden?: boolean;
+}
+
+/** Página falsa: o botão abre o painel, o texto digitado vai para a pesquisa, a linha abre a conversa. */
+function fakePage(o: FakeOptions, pace: Pace) {
+  const events: Ev[] = [];
+  let panel = false;
+  let focused = false;
+  let query = '';
+  let inserts = 0;
+  let reads = 0;
+  let unreadCalls = 0;
+  let header: string | null = null;
+  void pace;
+  const toItems = (specs: readonly ResultSpec[]): ContactItem<string>[] =>
+    specs.map((s, i) =>
+      'header' in s ? { kind: 'header', text: s.header }
+        : 'self' in s ? { kind: 'row', el: 'self', title: s.self, self: true }
+        : { kind: 'row', el: 'row:' + i + ':' + s.contact, title: s.contact, self: false });
+  const page: ContactPage<string> = {
+    isHidden: () => o.hidden ?? false,
+    newChatButton: () => (o.button === false ? null : { el: 'button', disabled: o.button === 'disabled' }),
+    hasSearch: () => panel && !o.noSearch,
+    async focusSearch() {
+      focused = o.focusOk ?? true;
+      return focused;
+    },
+    insertText(s) {
+      events.push({ kind: 'insert', s });
+      if (!focused || (o.rejectFrom !== undefined && inserts >= o.rejectFrom)) return false;
+      if (o.dropFrom === undefined || inserts < o.dropFrom) query += s;
+      inserts++;
+      return true;
+    },
+    key(type, ch) {
+      events.push({ kind: 'key', type, ch });
+    },
+    searchValue: () => (panel ? query : null),
+    results() {
+      if (!panel) return null;
+      reads++;
+      if (o.resultsAt) {
+        const at = o.resultsAt(reads);
+        return at === null ? null : toItems(at);
+      }
+      return toItems(query === '' ? NO_QUERY_RESULTS : o.results ?? [{ header: 'Contatos' }, { contact: BRUNO }]);
+    },
+    backButton: () => (panel ? 'back' : null),
+    listedUnread: () => {
+      unreadCalls++;
+      return typeof o.unread === 'function' ? o.unread(unreadCalls) : o.unread ?? null;
+    },
+    async click(el) {
+      events.push({ kind: 'click', el });
+      if (el === 'button') panel = true;
+      else if (el === 'back') panel = false;
+      else {
+        panel = false;
+        if (!o.failOpen) header = o.header ?? el.split(':').slice(2).join(':');
+      }
+    },
+    async waitOpen(matches, timeoutMs, p) {
+      if (header !== null && matches(header)) return header;
+      await p.sleep(timeoutMs);
+      return null;
+    },
+  };
+  const clicks = (): string[] => events.filter((e): e is Ev & { kind: 'click' } => e.kind === 'click').map((e) => e.el);
+  return { page, events, clicks, query: () => query };
+}
+
+function expectNoEnter(events: Ev[]): void {
+  for (const e of events) {
+    if (e.kind !== 'key') continue;
+    expect(Array.from(e.ch)).toHaveLength(1);
+    expect(e.ch).not.toMatch(/[\r\n\t]/);
+  }
+}
+
+/** Nenhuma falha clica numa linha; nenhum evento de tecla fora de um caractere imprimível; mensagem sem nomes da fixture. */
+function expectSafeFailure(r: unknown, clicks: string[], events: Ev[]): void {
+  expect(r).toMatchObject({ ok: false });
+  expect(clicks.filter((c) => c.startsWith('row:') || c === 'self')).toEqual([]);
+  expectNoEnter(events);
+  const message = (r as { error: { message: string } }).error.message;
+  for (const n of FIXTURE_NAMES) expect(message.toLowerCase(), message).not.toContain(n.toLowerCase());
+}
+
+describe('isContactSection e matchContacts', () => {
+  it('rótulos conhecidos (sem maiúsculas nem acentos), uma letra só e "#" são de contatos; outros cabeçalhos não', () => {
+    for (const h of ['Contatos', 'CONTATOS', 'Contacts', 'Contatos no WhatsApp', 'contacts on whatsapp', 'B', 'é', '#']) expect(isContactSection(h), h).toBe(true);
+    for (const h of ['Grupos', 'Conversas', 'Groups', 'Chats', 'Mensagens', 'Outros contatos', 'AB', '', '##']) expect(isContactSection(h), h).toBe(false);
+  });
+
+  it('a seção de cada linha é a do último cabeçalho antes dela; sem cabeçalho antes não é contato; a "(você)" nunca é candidata', () => {
+    const items: ContactItem<string>[] = [
+      { kind: 'row', el: 'x', title: BRUNO, self: false },
+      { kind: 'header', text: 'Contatos' },
+      { kind: 'row', el: 'a', title: 'bruno teste', self: false },
+      { kind: 'row', el: 'b', title: 'Carla Modelo', self: false },
+      { kind: 'header', text: 'Grupos' },
+      { kind: 'row', el: 'g', title: 'Brúno Teste', self: false },
+      { kind: 'row', el: 's', title: BRUNO, self: true },
+      { kind: 'row', el: 'n', title: null, self: false },
+    ];
+    const m = matchContacts(items, BRUNO);
+    expect(m.rows).toBe(5);
+    expect(m.candidates.map((c) => c.el)).toEqual(['a']);
+    expect(m.others).toBe(3);
+  });
+});
+
+describe('openContact (página falsa)', () => {
+  it('um contato exato: botão, digitação, clique na linha; devolve o título do cabeçalho', async () => {
+    const pace = fakePace();
+    const f = fakePage({}, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toEqual({ name: BRUNO, opened: true });
+    expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO]);
+    expect(f.query()).toBe(BRUNO);
+    // Um caractere por inserção, com keydown antes e keyup depois (o espaço também é tecla).
+    expect(f.events.filter((e) => e.kind === 'insert')).toHaveLength(BRUNO.length);
+    expect(f.events.filter((e) => e.kind === 'key')).toHaveLength(2 * BRUNO.length);
+    expect(f.events.slice(0, 4).map((e) => e.kind)).toEqual(['click', 'key', 'insert', 'key']);
+    expectNoEnter(f.events);
+    expect(pace.now()).toBeLessThan(OPEN_CONTACT_DEADLINE_MS);
+  });
+
+  it('pausas de pessoa: entre os caracteres, e o mínimo dos resultados depois do último', async () => {
+    const pace = fakePace();
+    const f = fakePage({}, pace);
+    const at: number[] = [];
+    const results = f.page.results.bind(f.page);
+    f.page.results = () => (at.push(pace.now()), results());
+    const typedAt: number[] = [];
+    const insert = f.page.insertText.bind(f.page);
+    f.page.insertText = (s) => (typedAt.push(pace.now()), insert(s));
+    await openContact(f.page, pace, { name: BRUNO });
+    expect(at[0]! - typedAt[typedAt.length - 1]!).toBeGreaterThanOrEqual(CONTACT_RESULTS_WAIT.minWaitMs);
+    expect(new Set(typedAt).size).toBe(typedAt.length);
+  });
+
+  it('sem maiúsculas nem acentos: abre (o resultado traz o nome como está salvo)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ header: 'Contatos' }, { contact: 'Brúno Teste' }] }, pace);
+    expect(await openContact(f.page, pace, { name: 'bruno teste' })).toEqual({ name: 'Brúno Teste', opened: true });
+    expect(f.clicks()).toEqual(['button', 'row:1:Brúno Teste']);
+  });
+
+  it('sob o índice alfabético (cabeçalho de uma letra) também é contato; outros contatos na lista não atrapalham', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ header: 'B' }, { contact: 'Bruna Teste' }, { contact: BRUNO }, { contact: 'Bruno Testes' }] }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toMatchObject({ opened: true });
+    expect(f.clicks()).toEqual(['button', 'row:2:' + BRUNO]);
+  });
+
+  it('nenhum contato com o nome: CONTACT_NOT_FOUND e o painel fechado (voltar)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ header: 'Contatos' }, { contact: 'Bruna Teste' }] }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_NOT_FOUND' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
+  });
+
+  it('lista vazia (sem resultados): CONTACT_NOT_FOUND', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [] }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toMatchObject({ ok: false, error: { code: 'CONTACT_NOT_FOUND' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+  });
+
+  it('linha com o nome mas sem cabeçalho de contatos antes: não é contato (CONTACT_AMBIGUOUS), sem clicar nela', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ contact: BRUNO }] }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS' } });
+    expectSafeFailure(r, f.clicks(), f.events);
+  });
+
+  it('dois homônimos na seção de contatos: CONTACT_AMBIGUOUS, painel fechado', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ header: 'Contatos' }, { contact: BRUNO }, { contact: 'BRUNO TESTE' }] }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS', message: expect.stringContaining('2 contatos') } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
+  });
+
+  it('homônimo sob um cabeçalho que não é de contatos ("Grupos"): CONTACT_AMBIGUOUS', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ header: 'Contatos' }, { contact: BRUNO }, { header: 'Grupos' }, { contact: BRUNO }] }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
+  });
+
+  it('só a linha "(você)" casa: erro sem clicar nela', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ self: SELF_NAME }, { header: 'Contatos' }, { contact: 'Ana Exemplo' }] }, pace);
+    const r = await openContact(f.page, pace, { name: SELF_NAME });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
+  });
+
+  it('a "(você)" com o nome e também um contato com ele: CONTACT_AMBIGUOUS', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ self: BRUNO }, { header: 'Contatos' }, { contact: BRUNO }] }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+  });
+
+  it('resultados demais (mais que CONTACT_RESULTS_MAX linhas): CONTACT_AMBIGUOUS pedindo o nome completo', async () => {
+    const pace = fakePace();
+    const many: ResultSpec[] = [{ self: SELF_NAME }, { header: 'Contatos' }, { contact: BRUNO }];
+    for (let i = 0; i < CONTACT_RESULTS_MAX; i++) many.push({ contact: 'Bruno Inventado ' + String.fromCharCode(65 + i) });
+    const f = fakePage({ results: many }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS', message: expect.stringContaining('nome completo') } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
+    // Exatamente o máximo (a "(você)" e os cabeçalhos não contam): abre.
+    const pace2 = fakePace();
+    const f2 = fakePage({ results: many.slice(0, many.length - 1) }, pace2);
+    expect(await openContact(f2.page, pace2, { name: BRUNO })).toMatchObject({ opened: true });
+  });
+
+  it('o título do candidato com forma de telefone (contato sem nome): CONTACT_NOT_FOUND sem clicar', async () => {
+    // Defensivo: o nome pedido nunca é número; aqui a página devolve um número que "casa".
+    const pace = fakePace();
+    const f = fakePage({}, pace);
+    const results = f.page.results.bind(f.page);
+    f.page.results = () => (results() === null ? null : [{ kind: 'header', text: 'Contatos' }, { kind: 'row', el: 'row:1:x', title: '1234567', self: false }]);
+    const r = await openContact(f.page, pace, { name: '1234567' });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_NOT_FOUND' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+  });
+
+  it('a pesquisa não ficou com o texto (o React descartou): CONTACT_SEARCH_FAILED, painel fechado', async () => {
+    const pace = fakePace();
+    const f = fakePage({ dropFrom: 3 }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_SEARCH_FAILED' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
+  });
+
+  it('a pesquisa recusa a inserção (o foco saiu) ou não recebe o foco: CONTACT_SEARCH_FAILED, para de digitar', async () => {
+    for (const o of [{ rejectFrom: 2 }, { focusOk: false }] as FakeOptions[]) {
+      const pace = fakePace();
+      const f = fakePage(o, pace);
+      const r = await openContact(f.page, pace, { name: BRUNO });
+      expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_SEARCH_FAILED' } });
+      expect(f.clicks()).toEqual(['button', 'back']);
+      expect(f.events.filter((e) => e.kind === 'insert').length).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it('botão ausente ou desabilitado: CONTACT_SEARCH_FAILED sem clique nenhum', async () => {
+    for (const button of [false, 'disabled'] as const) {
+      const pace = fakePace();
+      const f = fakePage({ button }, pace);
+      const r = await openContact(f.page, pace, { name: BRUNO });
+      expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_SEARCH_FAILED' } });
+      expect(f.events).toEqual([]);
+    }
+  });
+
+  it('o painel não mostra a pesquisa: CONTACT_SEARCH_FAILED, fecha o painel, nada digitado, dentro do prazo', async () => {
+    const pace = fakePace();
+    const f = fakePage({ noSearch: true }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toMatchObject({ ok: false, error: { code: 'CONTACT_SEARCH_FAILED' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expect(f.events.filter((e) => e.kind !== 'click')).toEqual([]);
+    expect(pace.now()).toBeLessThan(OPEN_CONTACT_DEADLINE_MS);
+  });
+
+  it('não lidas na lista: CHAT_UNREAD sem clicar na linha (painel fechado); também quando aparecem logo antes do clique', async () => {
+    for (const unread of [true, (n: number) => (n > 1 ? true : null)]) {
+      const pace = fakePace();
+      const f = fakePage({ unread }, pace);
+      const r = await openContact(f.page, pace, { name: BRUNO });
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+      expect(f.clicks()).toEqual(['button', 'back']);
+      expectSafeFailure(r, f.clicks(), f.events);
+    }
+    const pace = fakePace();
+    const f = fakePage({ unread: false }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toMatchObject({ opened: true });
+  });
+
+  it('a linha mudou antes do clique (outro título, um homônimo novo, outra seção, sumiu): CHAT_OPEN_FAILED sem clicar', async () => {
+    const changes: (readonly ResultSpec[])[] = [
+      [{ header: 'Contatos' }, { contact: 'Bruna Teste' }],
+      [{ header: 'Contatos' }, { contact: BRUNO }, { contact: BRUNO }],
+      [{ header: 'Grupos' }, { contact: BRUNO }],
+      [],
+    ];
+    for (const later of changes) {
+      const pace = fakePace();
+      const stable: readonly ResultSpec[] = [{ header: 'Contatos' }, { contact: BRUNO }];
+      // As duas leituras da espera iguais; a releitura antes do clique (a 3a) é outra.
+      const f = fakePage({ resultsAt: (n) => (n <= 2 ? stable : later) }, pace);
+      const r = await openContact(f.page, pace, { name: BRUNO });
+      expect(r, JSON.stringify(later)).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+      expect(f.clicks()).toEqual(['button', 'back']);
+      expectSafeFailure(r, f.clicks(), f.events);
+    }
+  });
+
+  it('resultados que não param de mudar: CONTACT_SEARCH_FAILED dentro do teto, sem clicar', async () => {
+    const pace = fakePace();
+    const f = fakePage({ resultsAt: (n) => [{ header: 'Contatos' }, { contact: BRUNO }, { contact: 'Ana ' + n }] }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_SEARCH_FAILED' } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expect(pace.now()).toBeLessThan(OPEN_CONTACT_DEADLINE_MS);
+  });
+
+  it('o painel some durante a espera dos resultados: CONTACT_SEARCH_FAILED', async () => {
+    const pace = fakePace();
+    const f = fakePage({ resultsAt: (n) => (n === 1 ? [{ header: 'Contatos' }, { contact: BRUNO }] : null) }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toMatchObject({ ok: false, error: { code: 'CONTACT_SEARCH_FAILED' } });
+    expect(f.clicks().filter((c) => c.startsWith('row:'))).toEqual([]);
+  });
+
+  it('a conversa não abriu (ou abriu outra): CHAT_OPEN_FAILED dizendo que pode ter aberto, dentro do prazo', async () => {
+    for (const o of [{ failOpen: true }, { header: 'Ana Exemplo' }] as FakeOptions[]) {
+      const pace = fakePace();
+      const f = fakePage(o, pace);
+      const r = await openContact(f.page, pace, { name: BRUNO });
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('pode ter aberto') } });
+      expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO]);
+      expect(pace.now()).toBeLessThanOrEqual(OPEN_CONTACT_DEADLINE_MS);
+      for (const n of FIXTURE_NAMES) expect((r as { error: { message: string } }).error.message).not.toContain(n);
+    }
+  });
+
+  it('timers lentos: sem tempo antes do clique na linha, CONTACT_SEARCH_FAILED sem clicar', async () => {
+    const pace = fakePace();
+    const f = fakePage({}, pace);
+    // A pausa de olhar logo antes do clique (depois da primeira conferência das não lidas) leva 30 s: não sobra tempo para a
+    // conversa carregar antes do prazo.
+    let checked = false;
+    const listed = f.page.listedUnread.bind(f.page);
+    f.page.listedUnread = (n) => ((checked = true), listed(n));
+    const slow: Pace = { ...pace, sleep: async (ms) => pace.sleep(checked && ms >= CLICK_PACE.hoverMs[0] && ms <= CLICK_PACE.hoverMs[1] ? 30_000 : ms) };
+    const r = await openContact(f.page, slow, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_SEARCH_FAILED', message: expect.stringContaining('antes do clique') } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+  });
+
+  it('nome longo: termina de digitar dentro do orçamento (o resto sem pausas) e abre', async () => {
+    const pace = fakePace();
+    const long = 'Bruno Teste da Silva Inventado de Oliveira Exemplo Modelo Fulano Beltrano Sicrano Teste Final';
+    const f = fakePage({ results: [{ header: 'Contatos' }, { contact: long }] }, pace);
+    expect(await openContact(f.page, pace, { name: long, typingBudgetMs: 3_000 })).toMatchObject({ opened: true });
+    expect(f.query()).toBe(long);
+    expect(pace.now()).toBeLessThan(OPEN_CONTACT_DEADLINE_MS);
+  });
+
+  it('emoji no nome: inserido sem evento de tecla; letras com keydown/keyup', async () => {
+    const pace = fakePace();
+    const name = 'Bruno 👨‍👩‍👧 Teste';
+    const f = fakePage({ results: [{ header: 'Contatos' }, { contact: name }] }, pace);
+    expect(await openContact(f.page, pace, { name })).toMatchObject({ opened: true });
+    expect(f.query()).toBe(name);
+    const keyed = f.events.filter((e): e is Ev & { kind: 'key' } => e.kind === 'key').map((e) => e.ch);
+    expect(keyed.join('')).toBe('BBrruunnoo    TTeessttee');
+    expectNoEnter(f.events);
+  });
+
+  it('aba escondida: sem pausas de pessoa (só as esperas da página), marca tabHidden', async () => {
+    const pace = fakePace();
+    const f = fakePage({ hidden: true }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toEqual({ name: BRUNO, opened: true, tabHidden: true });
+    expect(pace.now()).toBe(CONTACT_RESULTS_WAIT.minWaitMs + CONTACT_RESULTS_WAIT.gapMs);
+  });
+
+  it('nunca usa o cabeçalho da conversa aberta como atalho: sempre o painel', () => {
+    expect(contactSource).not.toContain('readHeaderTitle');
+    expect(contactSource).not.toContain('headerTitle');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// A página de verdade (jsdom) com a fixture do painel
+// ---------------------------------------------------------------------------------------------
+
+type ExecCommand = (c: string, u?: boolean, v?: string) => boolean;
+const setExecCommand = (fn: ExecCommand): void => {
+  (document as unknown as { execCommand: ExecCommand }).execCommand = fn;
+};
+
+describe('domContactPage (fixture)', () => {
+  it('acha o botão, a pesquisa DO PAINEL (não a da lista), os itens em ordem e o voltar', () => {
+    document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ reverse: true }) });
+    const page = domContactPage(document);
+    expect(page.newChatButton()?.disabled).toBe(false);
+    expect(page.hasSearch()).toBe(true);
+    expect(page.searchValue()).toBe('');
+    const items = page.results()!;
+    expect(items.map((i) => (i.kind === 'header' ? 'h:' + i.text : (i.self ? 's:' : 'r:') + i.title))).toEqual([
+      's:' + SELF_NAME, 'h:#', 'r:Ana Exemplo', 'r:Bruno Teste', 'r:Carla Modelo',
+    ]);
+    // Onde clicar: o role=button filho do item; o título não é o subtítulo (que também tem title).
+    const bruno = items[3] as ContactItem<Element> & { kind: 'row' };
+    expect(bruno.el.getAttribute('role')).toBe('button');
+    expect(bruno.el.parentElement?.getAttribute('data-testid')).toBe('list-item-3');
+    expect(page.backButton()?.getAttribute('aria-label')).toBe('Voltar');
+  });
+
+  it('sem o painel: sem pesquisa, sem resultados (null) e sem voltar; painel sem lista: []; botão desabilitado ou ausente', () => {
+    document.body.innerHTML = newChatPageHtml();
+    const page = domContactPage(document);
+    expect(page.hasSearch()).toBe(false);
+    expect(page.searchValue()).toBeNull();
+    expect(page.results()).toBeNull();
+    expect(page.backButton()).toBeNull();
+    document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ list: false }) });
+    expect(domContactPage(document).results()).toEqual([]);
+    document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ search: false }) });
+    expect(domContactPage(document).hasSearch()).toBe(false);
+    document.body.innerHTML = newChatPageHtml({ button: 'disabled' });
+    expect(domContactPage(document).newChatButton()?.disabled).toBe(true);
+    document.body.innerHTML = newChatPageHtml({ button: 'none' });
+    expect(domContactPage(document).newChatButton()).toBeNull();
+  });
+
+  it('o texto só entra na pesquisa do painel com o foco; a pesquisa da lista nunca recebe nada', async () => {
+    document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml() });
+    const calls: string[] = [];
+    setExecCommand((c, _u, v) => {
+      calls.push(c);
+      const el = document.activeElement as HTMLInputElement | null;
+      if (c !== 'insertText' || !el || el.localName !== 'input') return false;
+      el.value += v ?? '';
+      return true;
+    });
+    const page = domContactPage(document);
+    expect(page.insertText('x')).toBe(false);
+    expect(await page.focusSearch(fakePace())).toBe(true);
+    expect(page.insertText('B')).toBe(true);
+    expect(page.searchValue()).toBe('B');
+    const mainSearch = document.querySelector('#side input') as HTMLInputElement;
+    expect(mainSearch.value).toBe('');
+    mainSearch.focus();
+    expect(page.insertText('r')).toBe(false);
+    expect(calls).toEqual(['insertText']);
+  });
+
+  it('listedUnread: só a linha montada da lista com o mesmo nome (sem maiúsculas nem acentos)', () => {
+    document.body.innerHTML = newChatPageHtml({
+      rows: [
+        { index: 0, title: 'Brúno Teste', time: '10:00', preview: 'oi', unreadLabel: '2 mensagens não lidas', unreadText: '2' },
+        { index: 1, title: 'Ana Exemplo', time: '09:00', preview: 'tchau' },
+      ],
+    });
+    const page = domContactPage(document);
+    expect(page.listedUnread(BRUNO)).toBe(true);
+    expect(page.listedUnread('Ana Exemplo')).toBe(false);
+    expect(page.listedUnread('Carla Modelo')).toBeNull();
+  });
+});
+
+describe('answerOpenContact (fixture de ponta a ponta)', () => {
+  interface Rec { type: string; key?: string; target: string }
+  let recorded: Rec[] = [];
+  let execCalls: string[] = [];
+  let cleanup: (() => void)[] = [];
+  const describeTarget = (t: EventTarget | null): string => {
+    if (!(t instanceof Element)) return 'outro';
+    if (t.closest('[data-testid="chatlist-header"]')) return 'botão';
+    if (t.closest('#side')) return 'lista';
+    const item = t.closest('[data-testid^="list-item-"]');
+    if (item) return item.getAttribute('data-testid')!;
+    if (t.closest('button[aria-label="Voltar"]')) return 'voltar';
+    if (t.closest('[data-testid="new-chat-drawer"] input')) return 'pesquisa';
+    return 'outro';
+  };
+
+  /** Monta a página e simula o WhatsApp: o botão abre o painel, a pesquisa filtra, a linha abre a conversa, o voltar fecha. */
+  function mount(o: {
+    results?: (q: string) => readonly ResultSpec[];
+    openTitle?: (row: string) => string | null;
+    rows?: readonly ChatRowSpec[];
+  } = {}) {
+    for (const c of cleanup) c();
+    cleanup = [];
+    document.body.innerHTML = newChatPageHtml(o.rows ? { rows: o.rows } : {});
+    const slot = (name: string): Element => document.querySelector('[data-zap-slot="' + name + '"]')!;
+    const defaults = (q: string): readonly ResultSpec[] => [{ header: 'Contatos' }, { contact: q === BRUNO ? BRUNO : 'Ana Exemplo' }];
+    /** Troca só a lista de resultados (a pesquisa continua o mesmo input, com o foco). */
+    const render = (q: string): void => {
+      const list = slot('drawer').querySelector('[data-testid="contact-list-key"]')!;
+      const tmp = document.createElement('div');
+      tmp.innerHTML = drawerHtml({ results: q === '' ? NO_QUERY_RESULTS : (o.results ?? defaults)(q) });
+      list.replaceWith(tmp.querySelector('[data-testid="contact-list-key"]')!);
+    };
+    execCalls = [];
+    setExecCommand((c, _u, v) => {
+      execCalls.push(c);
+      const el = document.activeElement as HTMLInputElement | null;
+      if (c !== 'insertText' || !el || el.localName !== 'input') return false;
+      el.value += v ?? '';
+      render(el.value);
+      return true;
+    });
+    const onClick = (e: Event): void => {
+      const where = describeTarget(e.target);
+      if (where === 'botão') slot('drawer').innerHTML = drawerHtml();
+      else if (where === 'voltar') slot('drawer').innerHTML = '';
+      else if (where.startsWith('list-item-')) {
+        const row = (e.target as Element).closest('[data-testid^="list-item-"]')!;
+        const title = row.querySelector('[data-testid="cell-frame-title"] span[title]')!.getAttribute('title')!;
+        slot('drawer').innerHTML = '';
+        const opened = o.openTitle ? o.openTitle(title) : title;
+        if (opened !== null) slot('main').innerHTML = conversationHtml(opened);
+      }
+    };
+    recorded = [];
+    const record = (e: Event): void => {
+      recorded.push({ type: e.type, ...(e instanceof KeyboardEvent ? { key: e.key } : {}), target: describeTarget(e.target) });
+    };
+    for (const type of ['keydown', 'keypress', 'keyup', 'click', 'submit', 'beforeinput']) {
+      window.addEventListener(type, record, true);
+      cleanup.push(() => window.removeEventListener(type, record, true));
+    }
+    document.addEventListener('click', onClick);
+    cleanup.push(() => document.removeEventListener('click', onClick));
+  }
+
+  beforeEach(() => {
+    cleanup = [];
+  });
+  afterEach(() => {
+    for (const c of cleanup) c();
+  });
+
+  const clicked = (): string[] => recorded.filter((r) => r.type === 'click').map((r) => r.target);
+  const noEnter = (): void => {
+    expect(recorded.filter((r) => r.type === 'keypress' || r.type === 'submit' || r.type === 'beforeinput')).toEqual([]);
+    for (const r of recorded.filter((x) => x.type === 'keydown' || x.type === 'keyup')) {
+      expect(Array.from(r.key ?? '')).toHaveLength(1);
+      expect(r.target).toBe('pesquisa');
+    }
+  };
+
+  it('abre: clica no botão, digita na pesquisa do painel, clica só na linha conferida; nada de Enter', async () => {
+    mount();
+    const r = await answerOpenContact(document, { name: BRUNO }, fakePace());
+    expect(r).toEqual({ name: BRUNO, opened: true });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'list-item-1']);
+    expect(execCalls).toEqual(Array(BRUNO.length).fill('insertText'));
+    expect(recorded.filter((x) => x.type === 'keydown').map((x) => x.key).join('')).toBe(BRUNO);
+    expect((document.querySelector('#side input') as HTMLInputElement).value).toBe('');
+    noEnter();
+  });
+
+  it('nenhum contato: CONTACT_NOT_FOUND, fecha pelo voltar, nenhuma linha clicada', async () => {
+    mount({ results: () => [{ header: 'Contatos' }, { contact: 'Ana Exemplo' }] });
+    const r = await answerOpenContact(document, { name: BRUNO }, fakePace());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_NOT_FOUND' } });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'voltar']);
+    expect(document.querySelector('[data-testid="new-chat-drawer"]')).toBeNull();
+    noEnter();
+  });
+
+  it('homônimo em "Grupos": CONTACT_AMBIGUOUS; não lidas: CHAT_UNREAD; nenhum clica numa linha', async () => {
+    mount({ results: () => [{ header: 'Contatos' }, { contact: BRUNO }, { header: 'Grupos' }, { contact: BRUNO }] });
+    expect(await answerOpenContact(document, { name: BRUNO }, fakePace())).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS' } });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'voltar']);
+    noEnter();
+    mount({ rows: [{ index: 0, title: BRUNO, time: '10:00', preview: 'oi', unreadLabel: '1 mensagem não lida', unreadText: '1' }] });
+    expect(await answerOpenContact(document, { name: BRUNO }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'voltar']);
+    noEnter();
+  });
+
+  it('a conversa não abre: CHAT_OPEN_FAILED depois do clique', async () => {
+    mount({ openTitle: () => null });
+    const r = await answerOpenContact(document, { name: BRUNO }, fakePace());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'list-item-1']);
+    noEnter();
+  });
+
+  it('params inválidos (número, @, controle, vazio, extra): BAD_REQUEST sem clicar nem digitar, sem o nome na mensagem', async () => {
+    mount();
+    const bad: unknown[] = [
+      undefined, {}, { name: '' }, { name: '+55 11 90000-0000' }, { name: '5511900000000' }, { name: 'Bruno 123456' }, { name: '@bruno' },
+      { name: 'Bruno\nTeste' }, { name: 'Bruno\x07' }, { name: ' Bruno' }, { name: 'x'.repeat(101) }, { name: BRUNO, index: 1 }, { name: 3 },
+    ];
+    for (const p of bad) {
+      const r = await answerOpenContact(document, p, fakePace());
+      expect(r, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect((r as { error: { message: string } }).error.message).not.toContain('Bruno');
+    }
+    expect(recorded).toEqual([]);
+    expect(execCalls).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Código-fonte
+// ---------------------------------------------------------------------------------------------
+
+describe('código-fonte do contact.ts', () => {
+  const code = contactSource;
+  it('nunca usa a tecla Enter, insertParagraph, keypress, submit, clique de DOM, botão de enviar ou partes internas do WhatsApp', () => {
+    expect(code).not.toMatch(/['"`](?:Numpad)?Enter['"`]/);
+    expect(code).not.toMatch(/(keyCode|which|charCode)\s*:\s*13\b/);
+    expect(code).not.toContain('insertParagraph');
+    expect(code).not.toContain('insertLineBreak');
+    expect(code).not.toContain('keypress');
+    expect(code).not.toMatch(/submit/i);
+    expect(code).not.toContain('pressEnter');
+    expect(code).not.toMatch(/\.click\(\)/);
+    expect(code).not.toMatch(/send/i);
+    expect(code).not.toMatch(/__lexical|window\.Store|webpack|wa-js/i);
+    expect(code).not.toMatch(/console\./);
+  });
+
+  it('não cria eventos: as teclas só pelo dispatchCharKey (um caractere imprimível) e o execCommand só insere texto', () => {
+    expect(code).not.toMatch(/dispatchEvent\(|new \w*Event\(/);
+    expect(code.match(/dispatchCharKey\(/g)).toHaveLength(1);
+    const commands = [...code.matchAll(/execCommand\('([^']+)'/g)].map((m) => m[1]);
+    expect(commands).toEqual(['insertText']);
+    expect(code).not.toMatch(/execCommand\([^'"]/);
+  });
+});

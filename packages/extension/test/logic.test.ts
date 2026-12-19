@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { DraftMethods, SendMethods, TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -204,6 +204,49 @@ describe('handleRequest: open_self_chat', () => {
     expect(await handleRequest(rq({ name: 'x' }), noTabs)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await handleRequest(rq(), tabs({ sendMessage: async () => ({ name: 'Fulana', opened: false }) })))
       .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+  });
+});
+
+describe('handleRequest: open_contact (sessão 4.2)', () => {
+  const rq = (params?: unknown) => ({ type: 'request' as const, id: 'c1', method: 'open_contact', ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+
+  it('encaminha o nome ao content script, conta na trava e valida o resultado (campos extras saem)', async () => {
+    let sent: unknown;
+    const taken: (string | undefined)[] = [];
+    const limiter = { take: async (m?: string) => (taken.push(m), { ok: true as const }) };
+    const res = await handleRequest(rq({ name: 'Bruno Teste' }), tabs({
+      sendMessage: async (_id, m) => ((sent = m), { name: 'Bruno Teste', opened: true, extra: 'x' }),
+    }), undefined, limiter);
+    expect(sent).toEqual({ type: CONTENT_OPEN_CONTACT, params: { name: 'Bruno Teste' } });
+    expect(taken).toEqual(['open_contact']);
+    expect(res).toEqual({ type: 'response', id: 'c1', ok: true, result: { name: 'Bruno Teste', opened: true } });
+    expect(await handleRequest(rq({ name: 'Bruno Teste' }), tabs({ sendMessage: async () => ({ name: 'Bruno Teste', opened: false }) })))
+      .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    // Os erros do content script passam adiante.
+    for (const code of ['CONTACT_NOT_FOUND', 'CONTACT_AMBIGUOUS', 'CONTACT_SEARCH_FAILED', 'CHAT_UNREAD', 'BUSY']) {
+      expect(await handleRequest(rq({ name: 'Bruno Teste' }), tabs({ sendMessage: async () => ({ ok: false, error: { code, message: 'x' } }) })))
+        .toMatchObject({ ok: false, error: { code } });
+    }
+  });
+
+  it('trava cheia: RATE_LIMITED sem mandar nada à aba', async () => {
+    let sent = 0;
+    const res = await handleRequest(rq({ name: 'Bruno Teste' }), tabs({ sendMessage: async () => (sent++, { name: 'x', opened: true }) }), undefined,
+      { take: async () => ({ ok: false, message: 'devagar' }) });
+    expect(res).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+    expect(sent).toBe(0);
+  });
+
+  it('params inválidos (número, @, controle, extra) são BAD_REQUEST sem tocar nas abas nem na trava, sem o nome na mensagem', async () => {
+    const limiter = { take: async () => { throw new Error('não deveria contar'); } };
+    const bad = [undefined, {}, { name: '' }, { name: '+55 11 90000-0000' }, { name: '@bruno' }, { name: 'Bruno\nTeste' }, { name: 'Bruno Teste', index: 0 }, { name: 'Bruno Teste', allowUnread: true }];
+    for (const p of bad) {
+      const res = await handleRequest(rq(p), noTabs, undefined, limiter);
+      expect(res, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(res)).not.toContain('bruno');
+      expect(JSON.stringify(res)).not.toContain('90000');
+    }
   });
 });
 

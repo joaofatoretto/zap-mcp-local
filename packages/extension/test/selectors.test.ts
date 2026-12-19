@@ -13,6 +13,7 @@ import {
   CHAT_LIST_ROW_COUNT, CHAT_ROWS, GROUP_ALBUM_ID, GROUP_POLL_HTML, GROUP_POLL_ID, GROUP_MESSAGE_HTML, GROUP_MESSAGE_IDS, MEDIA_IDS, MEDIA_MESSAGES_HTML, MESSAGES, WHATSAPP_APP_HTML,
 } from './fixtures/whatsapp-2026-12';
 import { CONTEXT_BUTTON_HTML, HEADER_MENU_BUTTON_HTML, ROW_MENU_LABELS, menuHtml } from './fixtures/chatmenu-2026-12';
+import { drawerHtml, newChatPageHtml } from './fixtures/newchat-2026-12';
 import { MESSAGE_MENU_BUTTON_HTML, MESSAGE_MENU_LABELS, REACTION_BAR_HTML, REACTION_BUTTON_HTML, insertQuoteStrip, messageMenuHtml } from './fixtures/quote-2026-12';
 
 const text = (el: Element | null): string | undefined => el?.textContent?.trim();
@@ -782,5 +783,61 @@ describe('menu da mensagem e citação pendente (MESSAGE_MENU_SELECTORS)', () =>
     expect(json).not.toContain('Ana Exemplo');
     expect(json).not.toContain('Mandei ontem');
     expect(json).toContain('popup_panel');
+  });
+});
+
+// Painel "Nova conversa" (sessões 2.1 e 4.2). Onde cada entrada é procurada: no documento, no painel aberto, na lista de
+// resultados ou num item dela. A tabela é tipada: uma entrada nova em NEW_CHAT_SELECTORS sem escopo aqui não compila.
+type NewChatScope = 'doc' | 'drawer' | 'list' | 'selfItem' | 'contactItem' | 'headerItem';
+const NEW_CHAT_SCOPES: Record<keyof typeof NEW_CHAT_SELECTORS, NewChatScope> = {
+  button: 'doc', drawer: 'doc', selfRow: 'drawer', youLabel: 'selfItem', entryName: 'selfItem', back: 'drawer',
+  search: 'drawer', contactList: 'drawer', resultItem: 'list', sectionHeader: 'headerItem', resultTitle: 'contactItem', resultClickTarget: 'contactItem',
+};
+
+describe('painel "Nova conversa" (NEW_CHAT_SELECTORS)', () => {
+  const load = () => {
+    document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ query: 'Bru', results: [{ self: 'Fulana Teste' }, { header: 'Contatos' }, { contact: 'Bruno Teste' }] }) });
+    const drawer = document.querySelector('[data-testid="new-chat-drawer"]')!;
+    const list = drawer.querySelector('[data-testid="contact-list-key"]')!;
+    const item = (n: number): Element => list.querySelector('[data-testid="list-item-' + n + '"]')!;
+    return { drawer, list, selfItem: item(0), headerItem: item(1), contactItem: item(2) };
+  };
+
+  it('cada entrada acha o elemento certo na fixture, no escopo certo', () => {
+    const roots = load();
+    const found = new Map<string, Element | null>();
+    for (const [key, scope] of Object.entries(NEW_CHAT_SCOPES)) {
+      const root: ParentNode = scope === 'doc' ? document : roots[scope];
+      found.set(key, queryFirst(root, NEW_CHAT_SELECTORS[key as keyof typeof NEW_CHAT_SELECTORS]));
+    }
+    expect([...found].filter(([, el]) => el === null).map(([k]) => k)).toEqual([]);
+    expect(found.get('search')?.getAttribute('placeholder')).toBe('Pesquisar nome, número ou @nome de usuário');
+    expect(queryAllFirst(roots.list, NEW_CHAT_SELECTORS.resultItem)).toHaveLength(3);
+    expect(found.get('sectionHeader')?.textContent).toBe('Contatos');
+    expect(found.get('resultTitle')?.getAttribute('title')).toBe('Bruno Teste');
+    expect(found.get('resultClickTarget')?.parentElement).toBe(roots.contactItem);
+    // O cabeçalho não tem linha; a linha de contato não tem cabeçalho nem rótulo "(você)".
+    expect(queryFirst(roots.headerItem, NEW_CHAT_SELECTORS.resultTitle)).toBeNull();
+    expect(queryFirst(roots.contactItem, NEW_CHAT_SELECTORS.sectionHeader)).toBeNull();
+    expect(queryFirst(roots.contactItem, NEW_CHAT_SELECTORS.youLabel)).toBeNull();
+  });
+
+  it('a pesquisa do painel nunca é a da lista de conversas, e a da lista continua a mesma com o painel aberto', () => {
+    const { drawer } = load();
+    const panelSearch = queryFirst(drawer, NEW_CHAT_SELECTORS.search)!;
+    const listSearch = queryFirst(document, SEARCH_SELECTORS.input)!;
+    expect(panelSearch).not.toBe(listSearch);
+    expect(listSearch.closest('#side')).not.toBeNull();
+    expect(panelSearch.closest('[data-testid="new-chat-drawer"]')).toBe(drawer);
+  });
+
+  it('alternativas: sem os data-testid dos itens e da pesquisa, o role=listitem e o placeholder; o título não cai no subtítulo', () => {
+    const { drawer, list, contactItem } = load();
+    list.querySelectorAll('[data-testid^="list-item-"]').forEach((el) => el.removeAttribute('data-testid'));
+    expect(queryAllFirst(list, NEW_CHAT_SELECTORS.resultItem)).toHaveLength(3);
+    drawer.querySelector('[data-testid="chat-list-search-container"]')!.removeAttribute('data-testid');
+    expect(queryFirst(drawer, NEW_CHAT_SELECTORS.search)?.getAttribute('data-tab')).toBe('3');
+    contactItem.querySelector('[data-testid="cell-frame-title"] span[title]')!.removeAttribute('title');
+    expect(queryFirst(contactItem, NEW_CHAT_SELECTORS.resultTitle)?.textContent).toBe('Bruno Teste');
   });
 });

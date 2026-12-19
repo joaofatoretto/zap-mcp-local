@@ -2,7 +2,7 @@ import {
   ErrorCode, Method, RECONNECT_MAX_MS, RECONNECT_MIN_MS, WHATSAPP_URL_PATTERN, domProbeParamsSchema,
   contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, openChatParamsSchema, openChatResultSchema,
   pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema, typeDraftParamsSchema, typeDraftResultSchema,
-  clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema,
+  clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema, openContactParamsSchema, openContactResultSchema,
   menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
   quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
@@ -31,6 +31,11 @@ export const CONTENT_TYPE_DRAFT = 'zap:typeDraft';
 export const CONTENT_CLEAR_DRAFT = 'zap:clearDraft';
 /** Mensagem interna service worker -> content script: abre a conversa consigo mesmo pelo painel "Nova conversa" (teste manual). */
 export const CONTENT_OPEN_SELF_CHAT = 'zap:openSelfChat';
+/**
+ * Mensagem interna service worker -> content script: abre a conversa com um contato salvo pela pesquisa do painel "Nova conversa"
+ * (sessão 4.2; o primeiro passo do aceite e do envio de um rascunho com newChat).
+ */
+export const CONTENT_OPEN_CONTACT = 'zap:openContact';
 /** Mensagem interna service worker -> content script: sonda do menu da conversa (abre e fecha com Escape; nunca clica num item). */
 export const CONTENT_MENU_PROBE = 'zap:menuProbe';
 /** Mensagem interna service worker -> content script: marca uma conversa como não lida pelo menu da linha (como uma pessoa). */
@@ -213,6 +218,14 @@ export async function handleRequest(
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_self_chat (não recebe nenhum).');
     message = { type: CONTENT_OPEN_SELF_CHAT, params: params.data };
     resultSchema = openSelfChatResultSchema;
+  } else if (req.method === Method.open_contact) {
+    // O nome nunca vai para a mensagem de erro.
+    const params = openContactParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) {
+      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_contact (name: o nome de um contato salvo, sem @, sem forma de telefone).');
+    }
+    message = { type: CONTENT_OPEN_CONTACT, params: params.data };
+    resultSchema = openContactResultSchema;
   } else if (req.method === Method.menu_probe) {
     const params = menuProbeParamsSchema.safeParse(req.params ?? {});
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para menu_probe.');

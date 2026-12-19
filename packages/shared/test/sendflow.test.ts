@@ -194,3 +194,53 @@ describe('runSendFlow', () => {
     }
   });
 });
+
+describe('runSendFlow com newChat (sessão 4.2: conversa nova com um contato salvo)', () => {
+  const contact = ok({ name: 'Ana Exemplo', opened: true });
+  const newChat: SendFlowArgs = { chat: 'ana exemplo', text: 'Oi, Ana!', ticket: TICKET, newChat: true };
+
+  it('open_contact {name}, type_draft e send_draft com o bilhete; nunca open_chat nem allowUnread', async () => {
+    const f = fakeRpc({ open_contact: contact });
+    const o = await runSendFlow(f.rpc, newChat);
+    expect(f.seen).toEqual([
+      { method: 'open_contact', params: { name: 'ana exemplo' } },
+      { method: 'type_draft', params: { chat: 'Ana Exemplo', text: 'Oi, Ana!' } },
+      { method: 'send_draft', params: { chat: 'Ana Exemplo', ticket: TICKET } },
+    ]);
+    expect(o).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, sent });
+    checked(o, f);
+  });
+
+  it('erros do open_contact param no stage open: nada digitado, nenhum send_draft', async () => {
+    for (const code of ['CONTACT_NOT_FOUND', 'CONTACT_AMBIGUOUS', 'CONTACT_SEARCH_FAILED', 'CHAT_UNREAD', 'RATE_LIMITED']) {
+      const f = fakeRpc({ open_contact: err(code) });
+      const o = await runSendFlow(f.rpc, newChat);
+      expect(f.methods(), code).toEqual(['open_contact']);
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: 'x' }, quote: 'none' });
+      checked(o, f);
+    }
+  });
+
+  it('o send_draft só sai depois de um type_draft verified', async () => {
+    const f = fakeRpc({ open_contact: contact, type_draft: ok({ ...typed, verified: false }) });
+    const o = await runSendFlow(f.rpc, newChat);
+    expect(f.methods()).toEqual(['open_contact', 'type_draft']);
+    expect(o).toMatchObject({ ok: false, stage: 'type', error: { code: 'SEND_MISMATCH' }, typedLeft: true });
+    const g = fakeRpc({ open_contact: contact, type_draft: err('DRAFT_EXISTS') });
+    expect(await runSendFlow(g.rpc, newChat)).toMatchObject({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS' } });
+    expect(g.methods()).toEqual(['open_contact', 'type_draft']);
+  });
+
+  it('com index, quote ou nome inválido: BAD_REQUEST sem nenhum RPC', async () => {
+    for (const args of [
+      { ...newChat, index: 1 }, { ...newChat, quote: 'MSG1' }, { ...newChat, chat: '+55 (11) 9999-0000' }, { ...newChat, chat: '@ana' },
+      { ...newChat, chat: '12345' },
+    ]) {
+      const f = fakeRpc({ open_contact: contact });
+      const o = await runSendFlow(f.rpc, args);
+      expect(f.seen, JSON.stringify(args)).toEqual([]);
+      expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(sendFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+  });
+});

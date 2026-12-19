@@ -346,3 +346,57 @@ describe('send_draft pelo /rpc', () => {
     expect(r.json.error.code).toBe('FORBIDDEN');
   });
 });
+
+describe('envio aprovado de uma conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
+  const contact = { open_contact: { ok: true, result: { name: 'Ana Exemplo', opened: true } } };
+
+  it('o fluxo: open_contact {name}, type_draft e send_draft {chat, ticket}; contado e auditado com tool send_approved e chat = o nome', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod(contact));
+    const res = await ext.send('n1', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
+    expect(res.outcome).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, sent });
+    expect(ext.seen).toEqual([
+      { method: 'open_contact', params: { name: 'Ana Exemplo' } },
+      { method: 'type_draft', params: { chat: 'Ana Exemplo', text: SECRET_TEXT } },
+      { method: 'send_draft', params: { chat: 'Ana Exemplo', ticket: TICKET } },
+    ]);
+    const lines = s.lines();
+    expect(lines.map((l) => l.method)).toEqual(['open_contact', 'type_draft', 'send_draft']);
+    expect(lines.every((l) => l.tool === 'send_approved' && l.result === 'ok' && l.chat === 'Ana Exemplo')).toBe(true);
+    expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation']);
+    expect(new Set(lines.map((l) => l.call)).size).toBe(1);
+    for (const secret of [SECRET_TEXT, TICKET]) expect(s.raw()).not.toContain(secret);
+    expect(s.logs).toContain('envio do painel: ok');
+  });
+
+  it('erro da pesquisa do contato: para no open_contact; nada digitado, nenhum send_draft', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ open_contact: { ok: false, error: { code: 'CONTACT_AMBIGUOUS', message: '2 contatos' } } }));
+    const res = await ext.send('n2', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
+    expect(ext.methods()).toEqual(['open_contact']);
+    expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code: 'CONTACT_AMBIGUOUS', message: '2 contatos' }, quote: 'none' });
+    expect(s.logs).toContain('envio do painel: CONTACT_AMBIGUOUS');
+  });
+
+  it('o type_draft não conferiu: o send_draft não sai', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, type_draft: { ok: true, result: { ...typed, verified: false } } }));
+    const res = await ext.send('n3', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
+    expect(ext.methods()).toEqual(['open_contact', 'type_draft']);
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'type', error: { code: 'SEND_MISMATCH' } });
+  });
+
+  it('newChat inválido (com quote, com index, com número, com @): BAD_REQUEST sem nenhum passo', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod(contact));
+    const base = { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true };
+    const bad = [{ ...base, quote: 'MSG1' }, { ...base, index: 1 }, { ...base, chat: '+55 (11) 9999-0000' }, { ...base, chat: 'Ana 123456' }, { ...base, chat: '@ana' }];
+    for (const [i, draft] of bad.entries()) {
+      const res = await ext.send('nb' + i, draft);
+      expect(res.outcome, JSON.stringify(draft)).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(JSON.stringify(res)).not.toContain(SECRET_TEXT);
+    }
+    expect(ext.seen).toEqual([]);
+    expect(s.lines()).toEqual([]);
+  });
+});

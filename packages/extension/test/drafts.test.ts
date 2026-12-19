@@ -240,3 +240,104 @@ describe('acceptFailure', () => {
     expect(draftTextProblem('a'.repeat(4001))).toMatch(/4000/);
   });
 });
+
+describe('conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
+  const ana = { chat: 'Ana Exemplo', text: 'Oi, Ana! Aqui é da clínica inventada.', newChat: true as const };
+  const out = (code: string): AcceptReply => ({ ok: true, outcome: { ok: false, stage: 'open', error: { code, message: 'contagem 2' }, quote: 'none' } });
+
+  it('propose guarda newChat; o resumo (list_drafts) mostra newChat: true sem o texto; sem newChat, nada muda', async () => {
+    const { queue, saves } = setup();
+    expect(await queue.propose(ana)).toEqual({ ok: true, value: { id: 'id-1', chat: 'Ana Exemplo', queued: 1 } });
+    await queue.propose({ chat: 'Bruno Teste', text: 'bom dia' });
+    expect(saves.at(-1)!.drafts[0]).toMatchObject({ id: 'id-1', chat: 'Ana Exemplo', newChat: true, status: 'pending' });
+    const s = await queue.summaries();
+    expect(s.drafts[0]).toEqual({ id: 'id-1', chat: 'Ana Exemplo', status: 'pending', length: ana.text.length, quoting: false, newChat: true, createdAt: 1_000_000, updatedAt: 1_000_000 });
+    expect(s.drafts[1]).not.toHaveProperty('newChat');
+    expect(JSON.stringify(s)).not.toContain('clínica');
+  });
+
+  it('propose com newChat e index, quote, número, @ ou newChat false: BAD_REQUEST, nada na fila', async () => {
+    const { queue } = setup();
+    for (const bad of [
+      { ...ana, index: 1 }, { ...ana, quote: 'false_5511900000001@c.us_XYZ1231' }, { ...ana, chat: '+55 (11) 9999-0000' }, { ...ana, chat: '12345' },
+      { ...ana, chat: '@ana' }, { ...ana, newChat: false }, { ...ana, chat: 'Ana 123456' },
+    ]) {
+      const r = await queue.propose(bad);
+      expect(r, JSON.stringify(bad)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(r)).not.toContain('clínica');
+    }
+    expect((await queue.state()).drafts).toEqual([]);
+  });
+
+  it('um rascunho por conversa: uma proposta com newChat para o mesmo nome substitui a pendente sem newChat (e vice-versa)', async () => {
+    const { queue } = setup();
+    await queue.propose({ chat: 'Ana Exemplo', text: 'versão da lista' });
+    expect(await queue.propose(ana)).toEqual({ ok: true, value: { id: 'id-2', chat: 'Ana Exemplo', queued: 1, replaced: true } });
+    expect((await queue.state()).drafts).toMatchObject([{ id: 'id-2', newChat: true }]);
+    expect(await queue.propose({ chat: 'Ana Exemplo', text: 'de novo pela lista' })).toMatchObject({ ok: true, value: { replaced: true } });
+    expect((await queue.state()).drafts[0]).not.toHaveProperty('newChat');
+    // Uma homônima com index é outra conversa: não é substituída.
+    await queue.propose({ chat: 'Ana Exemplo', index: 1, text: 'homônima' });
+    expect(await queue.propose(ana)).toMatchObject({ ok: true, value: { replaced: true, queued: 2 } });
+  });
+
+  it('aceite: o payload leva newChat (sem index nem quote)', async () => {
+    const { queue } = setup();
+    await queue.propose(ana);
+    let sent: unknown;
+    const r = await queue.accept('id-1', async (p) => ((sent = p), { ok: true, outcome: OK_OUTCOME }));
+    if (r.ok) await r.value.done;
+    expect(sent).toEqual({ chat: 'Ana Exemplo', text: ana.text, newChat: true });
+  });
+
+  it('aceite que falha na pesquisa do contato: failed com a mensagem própria (nada aberto nem digitado, conferir o nome)', async () => {
+    const { queue } = setup();
+    await queue.propose(ana);
+    const r = await queue.accept('id-1', async () => out('CONTACT_NOT_FOUND'));
+    if (r.ok) await r.value.done;
+    const d = (await queue.state()).drafts[0]!;
+    expect(d).toMatchObject({ status: 'failed', newChat: true, error: { code: 'CONTACT_NOT_FOUND' } });
+    expect(d.error!.message).toContain('nada foi aberto');
+    expect(d.error!.message).toContain('Nada foi digitado');
+    expect((await queue.summaries()).drafts[0]).toMatchObject({ newChat: true, error: 'CONTACT_NOT_FOUND' });
+  });
+
+  it('acceptFailure: CONTACT_NOT_FOUND, CONTACT_AMBIGUOUS, CONTACT_SEARCH_FAILED e o CHAT_UNREAD de conversa nova', () => {
+    for (const code of ['CONTACT_NOT_FOUND', 'CONTACT_AMBIGUOUS']) {
+      const m = acceptFailure(out(code), false, true);
+      expect(m.code).toBe(code);
+      expect(m.message).toContain('nada foi aberto');
+      expect(m.message).toContain('Nada foi digitado');
+      expect(m.message).toContain('como o contato está salvo no celular');
+      expect(m.message).toContain('proposta nova com o nome exato');
+      expect(m.message).toContain('número não salvo não vale aqui');
+      // Nunca repete a mensagem da extensão (que só tem contagens, mas é o formato das outras).
+      expect(m.message).not.toContain('contagem 2');
+    }
+    expect(acceptFailure(out('CONTACT_AMBIGUOUS'), false, true).message).toContain('mais de um contato');
+    expect(acceptFailure(out('CONTACT_NOT_FOUND'), false, true).message).toContain('nenhum contato salvo');
+    const search = acceptFailure(out('CONTACT_SEARCH_FAILED'), false, true);
+    expect(search.message).toMatch(/nada foi aberto.*Nada foi digitado/);
+    expect(search.message).toContain('tente de novo');
+    // Os códigos valem mesmo sem saber que era conversa nova (outra versão da fila).
+    expect(acceptFailure(out('CONTACT_NOT_FOUND'), false).message).toContain('nenhum contato salvo');
+    expect(acceptFailure(out('CHAT_UNREAD'), false, true).message).toMatch(/Já existe uma conversa com esse contato, com mensagens não lidas; ela não foi aberta/);
+    expect(acceptFailure(out('CHAT_UNREAD'), false).message).toMatch(/^A conversa tem mensagens não lidas/);
+  });
+
+  it('take e restore preservam newChat; um newChat estragado no storage é descartado (nunca vira conversa da lista)', async () => {
+    const { queue } = setup();
+    await queue.propose(ana);
+    const t = await queue.take('id-1', ana.text);
+    expect(t).toMatchObject({ ok: true, value: { id: 'id-1', newChat: true } });
+    if (t.ok) expect(await queue.restore({ ...t.value, status: 'failed' })).toEqual({ ok: true, value: { restored: true } });
+    expect((await queue.state()).drafts).toMatchObject([{ id: 'id-1', newChat: true, status: 'pending' }]);
+    const base = { chat: 'Ana Exemplo', text: 'oi', status: 'pending', createdAt: 1, updatedAt: 1 };
+    const loaded = setup({ drafts: [
+      { ...base, id: 'a1', newChat: true }, { ...base, id: 'a2', newChat: 'sim' }, { ...base, id: 'a3', newChat: false },
+      { ...base, id: 'a4', newChat: true, chat: '+55 (11) 9999-0000' }, { ...base, id: 'a5', newChat: true, index: 1 }, { ...base, id: 'a6', chat: 'Bruno Teste' },
+    ] });
+    const s = await loaded.queue.state();
+    expect(s.drafts.map((d) => [d.id, d.newChat])).toEqual([['a1', true], ['a6', undefined]]);
+  });
+});

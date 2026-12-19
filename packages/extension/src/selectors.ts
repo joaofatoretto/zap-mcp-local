@@ -350,8 +350,9 @@ export const SEARCH_SELECTORS = {
  * linha é a conversa consigo mesmo, com o nome e o rótulo "(você)"). Estrutura vista (sonda de 2026-12-18):
  * [data-testid=drawer-left] … [data-testid=new-chat-drawer] … header > button[aria-label=Voltar]; …
  * [data-testid=contact-list-key] … [role=listitem][data-testid=list-item-0] > [role=button] > [data-testid=message-yourself-row]
- * > … [data-testid=cell-frame-title] … span[title] (nome) + span[data-testid=you-label]. Só o open_self_chat usa, para o teste
- * manual da digitação. Fora do SELECTOR_GROUPS porque a fixture da página não tem o painel aberto.
+ * > … [data-testid=cell-frame-title] … span[title] (nome) + span[data-testid=you-label]. Usado pelo open_self_chat (teste manual da
+ * digitação) e pelo open_contact (sessão 4.2: a pesquisa do painel e as linhas de resultado). Fora do SELECTOR_GROUPS porque a
+ * fixture da página não tem o painel aberto; os escopos estão no teste de seletores, com a fixture newchat-2026-12.
  */
 export const NEW_CHAT_SELECTORS = {
   /** No cabeçalho da lista (chatlist-header > header > new-chat-prefetch-wrapper > button), nunca em outro lugar da página. */
@@ -368,7 +369,40 @@ export const NEW_CHAT_SELECTORS = {
   entryName: entry('[data-testid="cell-frame-title"] span[title]', ['span[title]']),
   /** Relativo ao painel: botão de voltar (fecha sem abrir nada). */
   back: entry('button[aria-label="Voltar"]', ['button[aria-label="Back"]']),
+  /**
+   * Relativo ao painel: a pesquisa de contatos (sessão 4.2). Sonda mascarada de 2026-12-18: dentro do new-chat-drawer há um
+   * [data-testid=chat-list-search-container] com um input (aria-label, autocomplete, dir=ltr, placeholder "Pesquisar nome, número ou
+   * @nome de usuário", type=text, data-tab=3), sem role=textbox. A lista de conversas tem OUTRO chat-list-search-container
+   * (SEARCH_SELECTORS): por isso esta entrada só vale procurada dentro do painel, nunca no documento.
+   */
+  search: entry('[data-testid="chat-list-search-container"] input[type="text"]', [
+    '[data-testid="chat-list-search-container"] input', 'input[placeholder^="Pesquisar nome"]', 'input[placeholder^="Search name"]',
+  ]),
+  /** Relativo ao painel: a lista de contatos / resultados da pesquisa (sonda: o mesmo contêiner, sem e com texto na pesquisa?). */
+  contactList: entry('[data-testid="contact-list-key"]'),
+  /**
+   * Relativo à lista: os itens, em ordem pelo N de list-item-N (sonda sem pesquisa: list-item-0 é a linha "(você)", list-item-1 um
+   * cabeçalho "#"). Cada item é um cabeçalho de seção ou uma linha.
+   */
+  resultItem: entry('[data-testid^="list-item-"]', ['[role="listitem"]']),
+  /** Relativo ao item: o cabeçalho de seção (o texto é rótulo fixo da interface: "#", uma letra, "Contatos"...). */
+  sectionHeader: entry('[data-testid="section-header"]'),
+  /**
+   * Relativo ao item: o nome da linha (atributo title), como na linha "(você)". Sem a alternativa de um span[title] qualquer: o
+   * subtítulo da linha (recado do contato) também pode ter title. A forma exata de uma linha de contato não foi vista (a sonda
+   * colapsou os nós repetidos): a confirmar ao vivo.
+   */
+  resultTitle: entry('[data-testid="cell-frame-title"] span[title]', ['[data-testid="cell-frame-title"] span[dir="auto"]']),
+  /** Relativo ao item: onde a pessoa clica (o [role=button] filho do item, como na linha "(você)"). */
+  resultClickTarget: entry(':scope > [role="button"]', ['[role="button"]']),
 } as const;
+
+/**
+ * Cabeçalhos da seção de contatos na lista de resultados do painel "Nova conversa" (texto fixo da interface, pt-BR e en; a
+ * comparação é sem maiúsculas nem acentos). Além destes, um cabeçalho de uma letra só ou "#" (o índice alfabético) também é
+ * de contatos. A confirmar ao vivo: quais cabeçalhos a pesquisa mostra.
+ */
+export const CONTACT_SECTION_LABELS: ReadonlySet<string> = new Set(['Contatos', 'Contacts', 'Contatos no WhatsApp', 'Contacts on WhatsApp']);
 
 /**
  * Menu da conversa (sessão 1.4): o menu da linha da lista (aberto pela seta, context-btn, que aparece quando o ponteiro passa por

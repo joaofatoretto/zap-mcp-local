@@ -27,6 +27,11 @@ export interface DraftEntry {
   index?: number;
   text: string;
   quote?: string;
+  /**
+   * Sessão 4.2: conversa nova com um contato salvo; chat é o nome do contato como o usuário disse ao Claude. O aceite e o envio abrem
+   * a conversa pela pesquisa de "Nova conversa" (open_contact). Sem index nem quote.
+   */
+  newChat?: true;
   status: DraftStatus;
   /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
   error?: ProtocolError;
@@ -75,6 +80,8 @@ function parseEntry(raw: unknown): DraftEntry | null {
     chat: r.chat, text: r.text,
     ...(r.index !== undefined ? { index: r.index } : {}),
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
+    // Um newChat que não é true (estragado) faz o schema recusar a entrada: nunca vira um rascunho de conversa da lista.
+    ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
   });
   if (!id.success || !payload.success) return null;
   if (!(DRAFT_STATUSES as readonly unknown[]).includes(r.status)) return null;
@@ -107,19 +114,42 @@ export function parseDraftState(raw: { drafts?: unknown; lastAccept?: unknown })
 export function summarize(d: DraftEntry): DraftSummary {
   return {
     id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: d.text.length,
-    quoting: d.quote !== undefined, ...(d.error ? { error: d.error.code } : {}), createdAt: d.createdAt, updatedAt: d.updatedAt,
+    quoting: d.quote !== undefined, ...(d.newChat ? { newChat: true as const } : {}), ...(d.error ? { error: d.error.code } : {}),
+    createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
 }
 
 /** O que o aceite manda à bridge: só os campos do draftPayloadSchema. */
 export function payloadOf(d: DraftEntry): DraftPayload {
-  return { chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...(d.quote !== undefined ? { quote: d.quote } : {}) };
+  return {
+    chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...(d.quote !== undefined ? { quote: d.quote } : {}),
+    ...(d.newChat ? { newChat: true as const } : {}),
+  };
 }
+
+/**
+ * Mensagens (pt-BR) dos erros da pesquisa do contato de uma conversa nova (sessão 4.2), sem o fim ("nada foi digitado" no aceite,
+ * "nada foi enviado" no envio), que quem chama acrescenta. Nunca trazem nomes lidos da tela (o open_contact só devolve contagens).
+ */
+export const CONTACT_FAILURES: Readonly<Record<string, string>> = {
+  [ErrorCode.CONTACT_NOT_FOUND]:
+    'Conversa nova: a pesquisa de "Nova conversa" do WhatsApp não achou nenhum contato salvo com esse nome; nada foi aberto.',
+  [ErrorCode.CONTACT_AMBIGUOUS]:
+    'Conversa nova: a pesquisa de "Nova conversa" do WhatsApp achou mais de um contato (ou outra conversa) com esse nome, ou resultados demais para conferir; nada foi aberto.',
+  [ErrorCode.CONTACT_SEARCH_FAILED]:
+    'Conversa nova: a pesquisa de "Nova conversa" do WhatsApp não funcionou desta vez (o painel ou a pesquisa não apareceram, ou o tempo acabou); nada foi aberto. Deixe a aba do WhatsApp visível e tente de novo.',
+};
+/** O que fazer depois de CONTACT_NOT_FOUND ou CONTACT_AMBIGUOUS. */
+export const CONTACT_WHAT_TO_DO =
+  'Confira como o contato está salvo no celular e peça ao Claude uma proposta nova com o nome exato (número não salvo não vale aqui).';
 
 const CHECK_BOX = 'Confira a caixa de texto da conversa no WhatsApp antes de aceitar de novo.';
 
-/** Mensagem para o usuário (pt-BR) de um aceite que não deu certo. Nunca traz o texto do rascunho. */
-export function acceptFailure(reply: AcceptReply, quoting: boolean): ProtocolError {
+/**
+ * Mensagem para o usuário (pt-BR) de um aceite que não deu certo. Nunca traz o texto do rascunho. newChat: o rascunho é de uma
+ * conversa nova com um contato salvo (sessão 4.2).
+ */
+export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = false): ProtocolError {
   if (!reply.ok) {
     switch (reply.code) {
       case 'NOT_CONNECTED':
@@ -143,7 +173,16 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean): ProtocolErr
   } else {
     switch (error.code) {
       case ErrorCode.CHAT_UNREAD:
-        message = 'A conversa tem mensagens não lidas e não foi aberta. Abra e leia você mesmo no WhatsApp e aceite de novo.';
+        message = newChat
+          ? 'Já existe uma conversa com esse contato, com mensagens não lidas; ela não foi aberta e nada foi digitado. Abra e leia você mesmo no WhatsApp e aceite de novo.'
+          : 'A conversa tem mensagens não lidas e não foi aberta. Abra e leia você mesmo no WhatsApp e aceite de novo.';
+        break;
+      case ErrorCode.CONTACT_NOT_FOUND:
+      case ErrorCode.CONTACT_AMBIGUOUS:
+        message = CONTACT_FAILURES[error.code] + ' Nada foi digitado. ' + CONTACT_WHAT_TO_DO;
+        break;
+      case ErrorCode.CONTACT_SEARCH_FAILED:
+        message = CONTACT_FAILURES[error.code] + ' Nada foi digitado.';
         break;
       case ErrorCode.DRAFT_EXISTS:
         message = 'Já há texto seu na caixa dessa conversa; nada foi digitado. Envie ou apague o que está lá e aceite de novo.';
@@ -186,7 +225,11 @@ export function acceptedNotice(last: LastAccept): string {
 }
 
 export interface DraftQueue {
-  /** Põe um rascunho na fila (propose_draft). Um por conversa: substitui o pendente (ou que falhou) dessa conversa. */
+  /**
+   * Põe um rascunho na fila (propose_draft). Um por conversa (nome + index): substitui o pendente (ou que falhou) dessa conversa. Uma
+   * proposta de conversa nova (newChat, sessão 4.2) tem a mesma chave de um rascunho sem newChat e sem index para o mesmo nome: uma
+   * substitui a outra, como qualquer proposta nova da mesma conversa (o cartão mostra o modo).
+   */
   propose(params: unknown): Promise<QueueResult<ProposeDraftResult>>;
   /** A fila e o último aceite (com o texto: só para o painel). */
   state(): Promise<DraftState>;
@@ -271,7 +314,7 @@ export function createDraftQueue(opts: {
   const find = (s: DraftState, id: unknown): DraftEntry | undefined =>
     typeof id === 'string' ? s.drafts.find((d) => d.id === id) : undefined;
 
-  function finish(id: string, chat: string, quoting: boolean, reply: AcceptReply): Promise<void> {
+  function finish(id: string, chat: string, quoting: boolean, newChat: boolean, reply: AcceptReply): Promise<void> {
     return serial(async (s) => {
       if (activeId === id) activeId = undefined;
       const t = now();
@@ -279,7 +322,7 @@ export function createDraftQueue(opts: {
         s.drafts = s.drafts.filter((x) => x.id !== id);
         s.lastAccept = { chat, ok: true, verified: reply.outcome.typed.verified, at: t };
       } else {
-        const error = acceptFailure(reply, quoting);
+        const error = acceptFailure(reply, quoting, newChat);
         const d = find(s, id);
         if (d) {
           d.status = 'failed';
@@ -297,7 +340,7 @@ export function createDraftQueue(opts: {
       const parsed = draftPayloadSchema.safeParse(params ?? {});
       if (!parsed.success) {
         // O texto nunca vai para a mensagem de erro.
-        return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages).');
+        return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote).');
       }
       const p = parsed.data;
       const key = chatKey(p);
@@ -356,6 +399,7 @@ export function createDraftQueue(opts: {
       const payload = payloadOf(d);
       const { id: draftId, chat } = d;
       const quoting = d.quote !== undefined;
+      const newChat = d.newChat === true;
       // Roda fora da fila de operações: editar e descartar os outros continuam valendo enquanto digita.
       const done = (async () => {
         let reply: AcceptReply;
@@ -364,7 +408,7 @@ export function createDraftQueue(opts: {
         } catch {
           reply = { ok: false, code: 'DISCONNECTED' };
         }
-        await finish(draftId, chat, quoting, reply);
+        await finish(draftId, chat, quoting, newChat, reply);
       })();
       return { ok: true, value: { started: true as const, done } };
     }),
@@ -395,7 +439,8 @@ export function createDraftQueue(opts: {
       const t = now();
       s.drafts = [...s.drafts, {
         id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
-        ...(entry.quote !== undefined ? { quote: entry.quote } : {}), status: 'pending', createdAt: entry.createdAt, updatedAt: t,
+        ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...(entry.newChat ? { newChat: true as const } : {}),
+        status: 'pending', createdAt: entry.createdAt, updatedAt: t,
       }];
       await save(s);
       return { ok: true, value: { restored: true as const } };

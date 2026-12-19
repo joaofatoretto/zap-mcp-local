@@ -132,6 +132,19 @@
     .chat-index { color: var(--muted); font-size: 11.5px; flex: none; }
     .when { margin-left: auto; flex: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
     .reply-tag { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+    /* Conversa nova com um contato salvo (sessão 4.2) */
+    .new-chat-tag {
+      flex: none; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 700; letter-spacing: .02em;
+      background: var(--warn-soft); color: var(--warn-ink); border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
+    }
+    .new-chat-line {
+      margin: 5px 0 0; padding: 5px 8px; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere;
+      background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn);
+    }
+    .confirm-send-newchat {
+      margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere;
+      background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn);
+    }
     .text {
       margin-top: 7px; padding: 8px 9px;
       background: var(--text-bg); border-radius: 6px;

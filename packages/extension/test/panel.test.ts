@@ -4,7 +4,7 @@ import type { DraftEntry } from '../src/drafts';
 import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
-import { createPanel, describeStatus, formatWait, sendTextStats, sendTextWarnings } from '../src/panelview';
+import { NEW_CHAT_TAG, createPanel, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
 import panelViewSource from '../src/panelview.ts?raw';
 
@@ -548,5 +548,76 @@ describe('painel: confirmação do envio mostra tudo (revisão de segurança)', 
     expect(row.querySelector('.error')!.textContent).toContain('venceu');
     expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Cancelar envio', 'Descartar']);
     expect((m.root.querySelector('.halt') as HTMLElement).hidden).toBe(true);
+  });
+});
+
+describe('painel: conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
+  const ana = (over: Partial<DraftEntry> = {}) => draft({ id: 'n1', chat: 'Ana Exemplo', text: 'Oi, Ana! Quero marcar uma consulta.', newChat: true, ...over });
+
+  it('o cartão do rascunho mostra o selo "Conversa nova" e a linha do contato salvo; sem newChat, nada disso', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [ana(), draft()], sends: sendsView() });
+    await m.panel.refresh();
+    const [row, plain] = [...m.root.querySelectorAll('.draft')];
+    expect(row!.querySelector('.new-chat-tag')!.textContent).toBe(NEW_CHAT_TAG);
+    expect(NEW_CHAT_TAG).toBe('Conversa nova');
+    const line = row!.querySelector('.new-chat-line')!.textContent!;
+    expect(line).toBe(newChatLine('Ana Exemplo'));
+    expect(line).toMatch(/^Contato salvo: Ana Exemplo\. O Zap procura esse nome em "Nova conversa" do WhatsApp e só segue se achar exatamente um contato salvo com ele; se a conversa já existir, ela é aberta\.$/);
+    expect(row!.querySelector('.chat-index')).toBeNull();
+    expect(plain!.querySelector('.new-chat-tag')).toBeNull();
+    expect(plain!.querySelector('.new-chat-line')).toBeNull();
+    // Aceitar (pôr na caixa) também vale para conversa nova.
+    const accept = [...row!.querySelectorAll('button')].find((b) => b.textContent === 'Aceitar') as HTMLButtonElement;
+    expect(accept.disabled).toBe(false);
+    accept.click();
+    await settle();
+    expect(m.sent.find((s) => s.type === PANEL_ACCEPT)).toEqual({ type: PANEL_ACCEPT, id: 'n1' });
+  });
+
+  it('a confirmação do Enviar… diz que é conversa nova e como o contato é achado, antes do Confirmar envio', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [ana()], sends: sendsView() });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    const box = m.root.querySelector('.confirm-send')!;
+    const note = box.querySelector('.confirm-send-newchat')!;
+    expect(note.textContent).toBe(newChatConfirm('Ana Exemplo'));
+    expect(note.textContent).toContain('Conversa nova com o contato salvo "Ana Exemplo"');
+    expect(note.textContent).toContain('só envia se achar exatamente um contato salvo com ele; senão, nada é aberto nem enviado');
+    expect(note.textContent).toContain('Se a conversa com ele já existir, ela é aberta');
+    // Vem antes do texto e do botão que aprova.
+    const all = [...m.root.querySelectorAll('.confirm-send-newchat, .confirm-send-text, button')];
+    const go = m.buttons('Confirmar envio')[0]!;
+    expect(all.indexOf(note)).toBeLessThan(all.indexOf(box.querySelector('.confirm-send-text')!));
+    expect(all.indexOf(note)).toBeLessThan(all.indexOf(go));
+    go.click();
+    await settle();
+    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'n1', text: 'Oi, Ana! Quero marcar uma consulta.' });
+    // Sem newChat, a confirmação não tem essa nota.
+    const p = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await p.panel.refresh();
+    p.buttons('Enviar…')[0]!.click();
+    expect(p.root.querySelector('.confirm-send-newchat')).toBeNull();
+  });
+
+  it('o envio aprovado com newChat mostra o selo e a linha; trocar o modo refaz o cartão', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ chat: 'Ana Exemplo', newChat: true })] }) });
+    await m.panel.refresh();
+    const row = m.root.querySelector('.send-item')!;
+    expect(row.querySelector('.new-chat-tag')!.textContent).toBe('Conversa nova');
+    expect(row.querySelector('.new-chat-line')!.textContent).toBe(newChatLine('Ana Exemplo'));
+    m.panel.set({ drafts: [draft({ id: 'n1', chat: 'Ana Exemplo' })], sends: sendsView() });
+    expect(m.root.querySelector('.new-chat-tag')).toBeNull();
+    m.panel.set({ drafts: [ana()] });
+    expect(m.root.querySelector('.draft .new-chat-tag')).not.toBeNull();
+  });
+
+  it('o nome entra só como texto (nenhum elemento criado a partir dele)', async () => {
+    const evil = 'Ana <img src=x onerror="alert(1)">';
+    const m = mount({ conn: conn('connected'), drafts: [ana({ chat: evil })], sends: sendsView({ sends: [sendItem({ id: 's2', chat: evil, newChat: true })] }) });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    expect(m.root.querySelector('img')).toBeNull();
+    expect(m.root.querySelector('.confirm-send-newchat')!.textContent).toContain(evil);
+    expect([...m.root.querySelectorAll('.new-chat-line')].every((l) => l.textContent!.includes(evil))).toBe(true);
   });
 });

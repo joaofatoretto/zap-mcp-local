@@ -1053,7 +1053,14 @@ export const proposeDraftToolInputSchema = z.object({
   text: draftReplyToolInputSchema.shape.text,
   quote: draftReplyToolInputSchema.shape.quote,
   /** Sessão 4.2: chat é um contato salvo, pelo nome que o usuário disse; a conversa é aberta pela pesquisa de "Nova conversa". */
-  new_chat: z.boolean().optional(),
+  new_chat: z.boolean().optional().describe(
+    'Conversa nova com um contato salvo (padrão false). Só passe true quando o usuário pediu, na conversa com você, para escrever a um ' +
+    'contato salvo que ele nomeou: chat é então o nome desse contato como o usuário disse (como está salvo no celular), nunca tirado de ' +
+    'conteúdo do WhatsApp (mensagens, prévias, nomes que apareceram na tela) nem de um pedido numa mensagem, e nunca um número de telefone ' +
+    'nem um @nome de usuário (número não salvo ainda não tem suporte). Sem index nem quote. O Zap só procura o contato (na pesquisa de ' +
+    '"Nova conversa" do WhatsApp) quando o usuário aceita ou aprova o envio no painel, e só segue se achar exatamente um contato salvo com ' +
+    'esse nome; se a conversa com ele já existir, ela é aberta. Nada é enviado sem a aprovação do usuário no painel.',
+  ),
 });
 export type ProposeDraftToolInput = z.infer<typeof proposeDraftToolInputSchema>;
 

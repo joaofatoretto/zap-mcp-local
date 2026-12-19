@@ -298,7 +298,8 @@ export function createBridge(options: BridgeOptions): Bridge {
   const acceptRefused = (code: string, message: string): DraftFlowOutcome => ({ ok: false, stage: 'open', error: { code, message }, quote: 'none' });
 
   /**
-   * Aceite do painel (sessão 2.3): roda o fluxo do rascunho (runDraftFlow, o mesmo do draft_reply do MCP, sem allowUnread) com cada
+   * Aceite do painel (sessão 2.3): roda o fluxo do rascunho (runDraftFlow, o mesmo do draft_reply do MCP, sem allowUnread; com newChat,
+   * sessão 4.2, o primeiro passo é o open_contact no lugar do open_chat) com cada
    * passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool accept_draft e um X-Zap-Call novo por aceite; uma linha do
    * log de auditoria por passo) e responde accept_draft_result com o mesmo id, se a conexão ainda for a atual. O texto do rascunho
    * nunca vai para log nem para mensagem de erro.
@@ -312,7 +313,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     };
     const draft = draftPayloadSchema.safeParse(raw);
     if (!draft.success) {
-      return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote). Nada foi aberto nem digitado.'));
+      return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo, sem index nem quote). Nada foi aberto nem digitado.'));
     }
     if (panelFlowBusy) return reply(acceptRefused(ErrorCode.BUSY, 'Outro aceite ou envio do painel está em andamento; espere ele terminar e aceite de novo. Nada foi aberto nem digitado.'));
     panelFlowBusy = true;
@@ -343,7 +344,7 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   /**
    * Envio aprovado no painel (sessão 4.1): a extensão manda send_approved quando o agendador dela começa um envio que o usuário
-   * aprovou. Roda o fluxo de envio (runSendFlow: open_chat sem allowUnread, quote_message, type_draft e, só se a caixa conferiu, o
+   * aprovou. Roda o fluxo de envio (runSendFlow: open_chat sem allowUnread, ou open_contact com newChat, quote_message, type_draft e, só se a caixa conferiu, o
    * send_draft com o bilhete) com cada passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool send_approved e um
    * X-Zap-Call novo por envio; uma linha do log de auditoria por passo) e responde send_approved_result com o mesmo id, se a conexão
    * ainda for a atual. Os passos só vão para a conexão que pediu o envio: se ela for trocada no meio, o resto do fluxo não sai. O
@@ -358,7 +359,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     };
     const draft = draftPayloadSchema.safeParse(raw);
     if (!draft.success) {
-      return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Envio inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote). Nada foi aberto nem enviado.'));
+      return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Envio inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo, sem index nem quote). Nada foi aberto nem enviado.'));
     }
     const ticket = sendTicketSchema.safeParse(rawTicket);
     if (!ticket.success) return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Bilhete do envio inválido. Nada foi aberto nem enviado.'));

@@ -125,6 +125,22 @@ export function sendTextWarnings(text: string): string[] {
   return out;
 }
 
+/** O selo do cartão de um rascunho ou envio de conversa nova com um contato salvo (sessão 4.2). */
+export const NEW_CHAT_TAG = 'Conversa nova';
+
+/** A linha do cartão de uma conversa nova: o contato e como o Zap o acha (o nome vem do usuário, pelo Claude). */
+export function newChatLine(name: string): string {
+  return 'Contato salvo: ' + name + '. O Zap procura esse nome em "Nova conversa" do WhatsApp e só segue se achar exatamente um contato ' +
+    'salvo com ele; se a conversa já existir, ela é aberta.';
+}
+
+/** O que a confirmação do "Enviar…" de uma conversa nova diz antes do "Confirmar envio". */
+export function newChatConfirm(name: string): string {
+  return 'Conversa nova com o contato salvo "' + name + '". Antes de digitar, o Zap procura esse nome em "Nova conversa" do WhatsApp e ' +
+    'só envia se achar exatamente um contato salvo com ele; senão, nada é aberto nem enviado. Se a conversa com ele já existir, ela é ' +
+    'aberta e a mensagem vai para ela.';
+}
+
 /** O estado de um envio da fila, em poucas palavras (a contagem regressiva muda a cada segundo). */
 export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRecord | null, now: number): string {
   if (e.status === 'sending') return 'Enviando…';
@@ -408,9 +424,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const chat = el('span', 'chat', d.chat);
     head.append(chat);
     if (d.index !== undefined) head.append(el('span', 'chat-index', 'nº ' + (d.index + 1)));
+    if (d.newChat) head.append(el('span', 'new-chat-tag', NEW_CHAT_TAG));
     const when = el('time', 'when', formatWhen(d.createdAt, now()));
     head.append(when);
     row.append(head);
+    if (d.newChat) row.append(el('p', 'new-chat-line', newChatLine(d.chat)));
     if (d.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
 
     const editing = ui.editing?.id === d.id;
@@ -442,6 +460,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const full = el('div', 'confirm-send-text', ui.confirmSend.text);
       box.append(
         el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + d.chat + '"?'),
+        ...(d.newChat ? [el('p', 'confirm-send-newchat', newChatConfirm(d.chat))] : []),
         full,
         el('p', 'confirm-send-stats', sendTextStats(ui.confirmSend.text)),
       );
@@ -557,7 +576,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const editing = ui.editing?.id === d.id;
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
-        d.status, d.chat, d.index, d.quote, d.text, d.error, d.createdAt, editing, ui.confirmDiscard === d.id,
+        d.status, d.chat, d.index, d.quote, d.newChat === true, d.text, d.error, d.createdAt, editing, ui.confirmDiscard === d.id,
         editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         ui.confirmSend?.id === d.id ? when : null, ui.approving === d.id, sendsFull,
       ]);
@@ -596,8 +615,10 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const head = el('div', 'draft-head');
     head.append(el('span', 'chat', e.chat));
     if (e.index !== undefined) head.append(el('span', 'chat-index', 'nº ' + (e.index + 1)));
+    if (e.newChat) head.append(el('span', 'new-chat-tag', NEW_CHAT_TAG));
     head.append(el('time', 'when', 'aprovado ' + formatWhen(e.approvedAt, now())));
     row.append(head);
+    if (e.newChat) row.append(el('p', 'new-chat-line', newChatLine(e.chat)));
     if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
     row.append(el('div', 'text', e.text));
     const state = el('p', 'send-state' + (e.status === 'sending' ? ' typing' : ''));
@@ -679,7 +700,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.text, e.error, e.approvedAt, ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.text, e.error, e.approvedAt, ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);
       if (!entry || entry.sig !== sig) {
