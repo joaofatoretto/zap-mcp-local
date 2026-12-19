@@ -112,8 +112,8 @@ export function createMcpServer(client: BridgeClient): McpServer {
         'para ler uma conversa não lida, só com autorização explícita do usuário para ela, via read_messages com allow_unread. ' +
         'Para achar todas as não lidas, liga o filtro "Não lidas" da própria lista (clica como uma pessoa; filtrar não abre conversa nem marca ' +
         'nada como lido), rola a lista filtrada em ritmo humano e volta ao filtro de antes no fim (filtered; filterFallback quando ' +
-        'não deu e a lista inteira foi lida); com muitas não lidas, lê a lista filtrada em até 3 passagens seguidas, cada uma continuando de ' +
-        'onde a anterior parou (passes), e pode levar até ~1 min (cerca de 30 s para 140 não lidas). Orçamento de tokens por página: max_chats (padrão 30), preview_chars (padrão 160) e max_chars ' +
+        'não deu e a lista foi lida sem ele; otherFilter quando o filtro de antes não era o "Tudo" e a leitura não cobre a lista inteira); com muitas não lidas, lê a lista filtrada em até 3 passagens seguidas, cada uma continuando de ' +
+        'onde a anterior parou (passes), e pode levar até ~1,5 min (cerca de 30 s para 140 não lidas). Orçamento de tokens por página: max_chats (padrão 30), preview_chars (padrão 160) e max_chars ' +
         '(padrão 12000); o que passar sai primeiro pelas de ruído e pelas mais novas e vem contado em omitted. Páginas: quando omitted > 0, ' +
         'a resposta traz nextCursor; para "as próximas 30", chame de novo com cursor = nextCursor e max_chats 30: vêm as que ainda não foram ' +
         'mostradas, sem repetir nem pular, mesmo que a lista mude entre as chamadas (uma já mostrada só volta se chegou mensagem nova nela). ' +

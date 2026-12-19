@@ -7,7 +7,7 @@ import { HUMAN_PACE, SCAN_STEP_WORST_MS, answerListChats, between, cleanText, co
 import type { ChatListView, ChatRow, Pace } from './chatlist';
 import { exclusive } from './lock';
 import { CLICK_PACE, humanClick } from './openchat';
-import { CHAT_FILTER_SELECTORS, UNREAD_FILTER_LABELS, queryAllFirst, queryFirst } from './selectors';
+import { ALL_FILTER_LABELS, CHAT_FILTER_SELECTORS, UNREAD_FILTER_LABELS, queryAllFirst, queryFirst } from './selectors';
 
 /** Um botão de filtro como a pessoa o vê: o rótulo e se está ligado. */
 export interface FilterChip<E = unknown> {
@@ -142,14 +142,19 @@ export async function collectWithUnreadFilter<E>(
     opts.budgetMs ?? LIST_CHATS_FILTERED_BUDGET_MS,
     FILTERED_CALL_DEADLINE_MS - (pace.now() - callStart) - SCAN_STEP_WORST_MS - HUMAN_PACE.restorePauseMs[1] - FILTER_RESTORE_WORST_MS,
   ));
-  // Recuo para a lista inteira. Depois de um clique que não pegou (not_applied), com o orçamento que sobrou: as esperas do filtro já
-  // gastaram parte dos 30 s da bridge.
+  const chips = page.chips();
+  // O recuo lê a lista do filtro que estava ligado (é a ele que a volta leva): se não é o "Tudo", ou não dá para saber, a leitura não
+  // vale como a lista inteira (otherFilter). Sem a fileira de filtros, a lista é a inteira.
+  const pressed = chips.filter((c) => c.pressed);
+  const otherFilter = chips.length > 0 && !(pressed.length === 1 && ALL_FILTER_LABELS.has(pressed[0]!.label));
+  // Recuo para a lista do filtro de antes. Depois de um clique que não pegou (not_applied), com o orçamento que sobrou: as esperas do
+  // filtro já gastaram parte dos 30 s da bridge.
   const plain = (fallback: 'missing' | 'not_applied'): Promise<ListChatsResult> =>
     collectChats(view, pace, {
       unreadOnly: true, limit: opts.limit, ...(opts.debug ? { debug: true } : {}), isHidden: opts.isHidden,
       ...(fallback === 'not_applied' ? { budgetMs: scanBudget() } : {}),
-    }).then((r) => ({ ...r, filterFallback: fallback }));
-  const state = readFilterState(page.chips());
+    }).then((r) => ({ ...r, filterFallback: fallback, ...(otherFilter ? { otherFilter: true as const } : {}) }));
+  const state = readFilterState(chips);
   if (!state) return plain('missing');
   if (state.active === state.unread) {
     // O usuário já estava no "Não lidas": nada a clicar nem a desfazer.
@@ -183,8 +188,9 @@ export async function collectWithUnreadFilter<E>(
       if (!restoreFailed && startTotal !== null && !opts.isHidden()) {
         // Espera a lista de antes voltar a ser desenhada (o total volta a ser o de antes), para a próxima operação (outra passagem da
         // triagem, um open_chat) não ler a lista filtrada como se fosse a inteira; aí a rolagem volta para onde estava.
-        const t0 = pace.now();
-        while (view.total() !== startTotal && pace.now() - t0 < LIST_FILTER_WAIT_MS) await pace.sleep(FILTER_PACE.pollMs);
+        // A espera nunca passa do prazo da chamada (a segunda tentativa da volta pode ter comido a reserva dela).
+        const waitUntil = Math.min(pace.now() + LIST_FILTER_WAIT_MS, callStart + FILTERED_CALL_DEADLINE_MS - HUMAN_PACE.restorePauseMs[1]);
+        while (view.total() !== startTotal && pace.now() + FILTER_PACE.pollMs <= waitUntil) await pace.sleep(FILTER_PACE.pollMs);
         if (startTop > 0 && view.total() === startTotal) {
           await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
           view.setTop(startTop);
@@ -214,7 +220,8 @@ function filtered(r: ListChatsResult): ListChatsResult {
   const seen = new Set<string>();
   const chats: ChatListItem[] = [];
   for (const { index: _index, ...c } of r.chats) {
-    const key = [c.name, c.time, c.preview, c.unread ?? '', c.markedUnread ? 'm' : ''].join('\n');
+    // Os mesmos campos que separam homônimas na chave do cursor da triagem (triageChatKey): remetente, mídia, minha.
+    const key = [c.name, c.time, c.preview, c.unread ?? '', c.markedUnread ? 'm' : '', c.sender ?? '', c.media ? 'm' : '', c.fromMe ? 'f' : ''].join('\n');
     if (seen.has(key)) continue;
     seen.add(key);
     chats.push(c);

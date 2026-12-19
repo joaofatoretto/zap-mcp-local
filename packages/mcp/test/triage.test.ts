@@ -267,17 +267,47 @@ describe('paginação (cursor)', () => {
     expect(new Set([...shownNames(p1), ...shownNames(p2)]).size).toBe(6);
   });
 
-  it('chave: muda com mensagem nova (contagem ou prévia), não com a virada do dia nem com a posição', () => {
+  it('chave: muda com mensagem nova (prévia, remetente), não com a virada do dia, a posição nem a remarcação depois de ler', () => {
     const a = chat('Ana', '23:50', { index: 3, unread: 1, preview: 'oi' });
     const key = triageChatKey(a, NOW);
     const nextDay = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + 1, 0, 5);
     expect(triageChatKey({ ...a, time: 'ontem', index: 9 }, nextDay)).toBe(key);
     expect(triageChatKey({ ...a, index: 9 }, NOW)).toBe(key);
-    expect(triageChatKey({ ...a, unread: 2 }, NOW)).not.toBe(key);
     expect(triageChatKey({ ...a, preview: 'oi de novo' }, NOW)).not.toBe(key);
+    expect(triageChatKey({ ...a, preview: 'foto', media: true }, NOW)).not.toBe(key);
+    // Lida com autorização e remarcada: a contagem vira a bolinha sem contagem, e a conversa não volta nas próximas páginas.
     const { unread: _u, ...marked } = a;
-    expect(triageChatKey({ ...marked, markedUnread: true }, NOW)).not.toBe(key);
+    expect(triageChatKey({ ...marked, markedUnread: true }, NOW)).toBe(key);
     expect(key).toMatch(/^[0-9a-z]{6}$/);
+  });
+
+  it('max_chars pequeno e cursor grande: toda página avança (o nextCursor não conta no max_chars) até acabar', () => {
+    const chats = Array.from({ length: 120 }, (_, i) => chat('Conversa ' + i, 'ontem', { index: i, unread: 1, preview: 'prévia inventada ' + i }));
+    const small = { ...budget, maxChats: 30, maxChars: 1000 };
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (let p = 0; p < 200; p++) {
+      const r = buildTriage(list(chats), small, NOW, undefined, cursor);
+      expect(r.shown).toBeGreaterThan(0);
+      for (const n of shownNames(r)) {
+        expect(seen.has(n)).toBe(false);
+        seen.add(n);
+      }
+      if (!r.nextCursor) break;
+      cursor = r.nextCursor;
+    }
+    expect(seen.size).toBe(120);
+  });
+
+  it('recuo que leu a lista de outro filtro (otherFilter): complete false', () => {
+    const r = buildTriage(list([chat('a', 'ontem', { unread: 1 })], { stop: 'end', filterFallback: 'not_applied', otherFilter: true }), budget, NOW);
+    expect(r).toMatchObject({ complete: false, otherFilter: true, filterFallback: 'not_applied' });
+  });
+
+  it('mergeLists: homônimas com a mesma hora, prévia e contagem, de remetentes diferentes, não se juntam', () => {
+    const g = chat('Grupo Inventado', '08:15', { unread: 1, preview: 'bom dia', sender: 'Pessoa Um' });
+    const m = mergeLists(list([g], { filtered: true, stop: 'time', nextIndex: 1 }), list([g, { ...g, sender: 'Pessoa Dois' }], { filtered: true, stop: 'end' }));
+    expect(m.chats).toHaveLength(2);
   });
 
   it('chave: homônimas com a mesma contagem e prévia se separam pelo dia, pelo remetente ou pela mídia; a já mostrada não esconde a outra', () => {

@@ -217,15 +217,19 @@ export const TRIAGE_FILTERED_NOTE =
 /** O MCP pediu o filtro e a extensão não respondeu sobre ele (versão antiga da extensão). */
 export const TRIAGE_NO_FILTER_NOTE =
   'Nota: o filtro "Não lidas" não foi usado (a extensão instalada é de uma versão anterior): a triagem percorreu a lista inteira.';
+/** O recuo leu a lista do filtro que estava ligado, que não é o "Tudo": não é a lista inteira. */
+export const TRIAGE_OTHER_FILTER_NOTE =
+  'Nota: o filtro ligado na lista do WhatsApp não era o "Tudo" (ou não deu para saber qual era), e o recuo percorreu só a lista desse ' +
+  'filtro: pode haver conversas não lidas fora dela (complete: false). Para a triagem completa, o usuário pode voltar a lista para "Tudo".';
 /** O filtro foi pedido e não foi usado: por quê. */
 export const TRIAGE_FILTER_FALLBACK_NOTES: Record<ListChatsFilterFallback, string> = {
   missing:
     'Nota: não achei o filtro "Não lidas" na lista (ou não deu para saber qual filtro estava ligado), então nada foi clicado e a triagem ' +
-    'percorreu a lista inteira, como antes; complete diz se ela chegou ao fim.',
+    'percorreu a lista como estava, sem filtrar; complete diz se ela chegou ao fim.',
   not_applied:
     'Nota: cliquei no filtro "Não lidas", mas a lista não mudou no tempo de espera (com a aba do WhatsApp em segundo plano, o WhatsApp ' +
     'pode não redesenhar a lista); nada ficou pela metade (se o filtro chegou a ligar, foi desligado) e a triagem percorreu a lista ' +
-    'inteira; complete diz se ela chegou ao fim.',
+    'do filtro de antes, sem o "Não lidas"; complete diz se ela chegou ao fim.',
 };
 /** A volta ao filtro de antes não foi confirmada: o usuário precisa saber. */
 export const FILTER_RESTORE_FAILED_NOTE =
@@ -278,6 +282,7 @@ export async function triageUnreadHandler(client: BridgeClient, args: TriageUnre
       TRIAGE_NOTE,
       TRIAGE_HINTS_NOTE,
       triage.filtered ? TRIAGE_FILTERED_NOTE : triage.filterFallback ? TRIAGE_FILTER_FALLBACK_NOTES[triage.filterFallback] : TRIAGE_NO_FILTER_NOTE,
+      ...(triage.otherFilter ? [TRIAGE_OTHER_FILTER_NOTE] : []),
       ...(passes > 1 ? ['Nota: a lista filtrada foi lida em ' + passes + ' passagens (cada uma liga o filtro, continua de onde a anterior parou e volta ao filtro de antes).'] : []),
       ...(passNote ? [passNote] : []),
       ...(stopNote ? [stopNote] : []),

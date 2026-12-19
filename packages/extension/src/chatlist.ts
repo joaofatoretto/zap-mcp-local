@@ -326,6 +326,8 @@ export async function collectChats(view: ChatListView, pace: Pace, opts: Collect
     let fresh = 0;
     const rows = view.read();
     for (const row of rows) {
+      // Achou o limite: as linhas seguintes não foram juntadas, então não contam em scanned nem em nextIndex.
+      if (chats.length >= opts.limit) break;
       // Continuação: as linhas antes de startIndex já foram lidas na leitura anterior. Uma linha nova delas conta como desenhada
       // (fresh), senão a rolagem até startIndex pareceria uma lista parada (stalled).
       if (row.index !== null && row.index < start) {

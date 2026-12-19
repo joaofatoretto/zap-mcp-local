@@ -49,6 +49,8 @@ export interface TriageResult {
   filtered?: true;
   /** O filtro não foi usado e a triagem percorreu a lista inteira (veja ListChatsFilterFallback). */
   filterFallback?: ListChatsFilterFallback;
+  /** Com filterFallback: a lista lida foi a do filtro que estava ligado, que não é o "Tudo" (complete fica false). */
+  otherFilter?: true;
   /** O filtro foi ligado e a volta ao filtro de antes não foi confirmada. */
   filterRestoreFailed?: true;
   /** Quantas leituras da lista foram juntadas (só quando mais de uma: a lista filtrada não coube numa leitura). */
@@ -176,7 +178,9 @@ export function canContinue(list: ListChatsResult): boolean {
  * mesmo nome, hora, prévia e contagem, vista nas duas pela folga), o fim da leitura e o total são os de b.
  */
 export function mergeLists(a: ListChatsResult, b: ListChatsResult): ListChatsResult {
-  const key = (c: ChatListItem): string => [c.name, c.time, c.preview, c.unread ?? '', c.markedUnread ? 'm' : ''].join(SEP);
+  // Os mesmos campos que separam homônimas na chave do cursor (triageChatKey) e na lista filtrada (chatfilter.ts).
+  const key = (c: ChatListItem): string =>
+    [c.name, c.time, c.preview, c.unread ?? '', c.markedUnread ? 'm' : '', c.sender ?? '', c.media ? 'm' : '', c.fromMe ? 'f' : ''].join(SEP);
   const seen = new Set(a.chats.map(key));
   const chats = [...a.chats, ...b.chats.filter((c) => !seen.has(key(c)))];
   const { nextIndex: _n, ...rest } = b;
@@ -207,15 +211,17 @@ function listDay(label: string, now: Date): string {
 }
 
 /**
- * Chave de uma conversa no cursor: um resumo (FNV-1a de 32 bits, em 6 caracteres de base 36) do nome, da contagem de não lidas (ou
- * da marca sem contagem), da prévia inteira e do que a lista mostra da última mensagem (o dia dela, o remetente no grupo, se é mídia,
- * se é minha). Muda quando chega mensagem nova, mas não com a virada do dia (conta o dia, não o rótulo) nem com a posição na lista.
- * O dia, o remetente e a mídia separam homônimas com a mesma contagem e prévia (senão mostrar uma esconderia a outra nas páginas
- * seguintes); duas homônimas iguais em tudo isso ainda colidem (risco aceito: a lista não mostra mais nada estável que as separe;
- * silenciada e fixada mudam por ação do usuário e fariam uma já mostrada voltar). Não dá para voltar ao nome a partir dela.
+ * Chave de uma conversa no cursor: um resumo (FNV-1a de 32 bits, em 6 caracteres de base 36) do nome, da prévia inteira e do que a
+ * lista mostra da última mensagem (o dia dela, o remetente no grupo, se é mídia, se é minha). Muda quando chega mensagem nova (a
+ * prévia muda), mas não com a virada do dia (conta o dia, não o rótulo) nem com a posição na lista. A contagem de não lidas fica de
+ * fora: ler uma conversa com autorização e remarcá-la troca a contagem pela bolinha sem contagem, e ela voltaria sem mensagem nova;
+ * o custo é uma mensagem nova com a mesma prévia, no mesmo dia e do mesmo remetente não trazer a conversa de volta. O dia, o
+ * remetente e a mídia separam homônimas com a mesma prévia (senão mostrar uma esconderia a outra nas páginas seguintes); homônimas
+ * iguais em tudo isso ainda colidem (risco aceito: a lista não mostra mais nada estável que as separe; silenciada e fixada mudam por
+ * ação do usuário e fariam uma já mostrada voltar). Não dá para voltar ao nome a partir dela.
  */
 export function triageChatKey(c: ChatListItem, now: Date = new Date()): string {
-  const s = [c.name, String(c.unread ?? (c.markedUnread ? 'm' : '')), c.preview, listDay(c.time, now), c.sender ?? '', c.media ? 'm' : '', c.fromMe ? 'f' : ''].join(SEP);
+  const s = [c.name, c.preview, listDay(c.time, now), c.sender ?? '', c.media ? 'm' : '', c.fromMe ? 'f' : ''].join(SEP);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -313,10 +319,12 @@ export function buildTriage(
       scanned: list.scanned,
       total: list.total,
       stop: list.stop,
-      complete: list.stop === 'end' || (list.total !== null && list.scanned >= list.total),
+      // Um recuo que leu a lista de outro filtro (otherFilter) não viu a lista inteira.
+      complete: list.otherFilter !== true && (list.stop === 'end' || (list.total !== null && list.scanned >= list.total)),
       ...(list.tabHidden ? { tabHidden: true as const } : {}),
       ...(list.filtered ? { filtered: true as const } : {}),
       ...(list.filterFallback ? { filterFallback: list.filterFallback } : {}),
+      ...(list.otherFilter ? { otherFilter: true as const } : {}),
       ...(list.filterRestoreFailed ? { filterRestoreFailed: true as const } : {}),
       ...(passes > 1 ? { passes } : {}),
       orderedBy,
@@ -327,7 +335,13 @@ export function buildTriage(
   };
   let k = Math.min(queue.length, budget.maxChats);
   // Sai primeiro o fim da fila: as de ruído mais novas, depois as outras mais novas; a mais antiga que não é ruído fica por último.
+  // O nextCursor não conta no max_chars (ele cresce a cada página, até ~2400 caracteres, e comeria o lugar das conversas até a
+  // página voltar vazia com o mesmo cursor); e uma página com conversas na fila mostra pelo menos uma, para sempre avançar.
+  const size = (r: TriageResult): number => {
+    const { nextCursor: _c, ...rest } = r;
+    return measure(rest);
+  };
   let result = make(k);
-  while (k > 0 && measure(result) > budget.maxChars) result = make(--k);
+  while (k > 1 && size(result) > budget.maxChars) result = make(--k);
   return result;
 }

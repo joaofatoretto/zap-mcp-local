@@ -36,6 +36,8 @@ interface FakeOpts {
   delaySleeps?: number;
   /** A volta ao filtro de antes não pega (o clique em outro filtro que não o "Não lidas" não faz nada). */
   restoreDead?: boolean;
+  /** Só os primeiros tantos cliques de volta não pegam. */
+  restoreDeadClicks?: number;
   hidden?: boolean;
   top?: number;
   /** Faz a leitura da lista falhar depois de tantas leituras com o filtro ligado. */
@@ -54,6 +56,7 @@ function fakeWhatsApp(o: FakeOpts = {}) {
   let sleeps = 0;
   let top = o.top ?? 0;
   let filteredReads = 0;
+  let restoreClicks = 0;
   const clicks: string[] = [];
   const base = fakePace();
   const pace: Pace = {
@@ -101,7 +104,9 @@ function fakeWhatsApp(o: FakeOpts = {}) {
     total: () => visibleIds().length,
     click: async (label) => {
       clicks.push(label);
-      const dead = o.mode === 'dead' || (o.restoreDead === true && label !== 'Não lidas');
+      if (label !== 'Não lidas') restoreClicks++;
+      const dead = o.mode === 'dead' || (o.restoreDead === true && label !== 'Não lidas') ||
+        (label !== 'Não lidas' && restoreClicks <= (o.restoreDeadClicks ?? 0));
       if (dead) return;
       if (o.lateSleeps !== undefined && label === 'Não lidas') {
         late = sleeps + o.lateSleeps;
@@ -202,6 +207,34 @@ describe('collectWithUnreadFilter', () => {
     await run(w);
     expect(w.pressed()).toBe('Tudo');
     expect(w.rendered()).toBe('Tudo');
+  });
+
+  it('pior caso da volta: a primeira não pega, a segunda pega e a lista de antes demora a ser desenhada: ainda cabe no prazo', async () => {
+    for (const seed of [1, 2, 3, 4]) {
+      const w = fakeWhatsApp({ n: 900, unread: (i) => i % 3 !== 0, delaySleeps: 14 + seed, restoreDeadClicks: 1 });
+      const r = await run(w);
+      expect(r).toMatchObject({ filtered: true });
+      expect(r).not.toHaveProperty('filterRestoreFailed');
+      expect(w.pressed()).toBe('Tudo');
+      expect(w.elapsed()).toBeLessThanOrEqual(FILTERED_CALL_DEADLINE_MS);
+    }
+  });
+
+  it('recuo com outro filtro ligado antes (não o "Tudo"): a leitura é a desse filtro, marcada otherFilter', async () => {
+    const w = fakeWhatsApp({ mode: 'dead', n: 60, active: 'Lista Inventada' });
+    const r = await run(w);
+    expect(r).toMatchObject({ filterFallback: 'not_applied', otherFilter: true });
+    const none = fakeWhatsApp({ n: 60, labels: ['Tudo', 'Não lidas'], active: 'nenhum' });
+    expect(await run(none)).toMatchObject({ filterFallback: 'missing', otherFilter: true });
+    const tudo = fakeWhatsApp({ mode: 'dead', n: 60 });
+    expect(await run(tudo)).not.toHaveProperty('otherFilter');
+  });
+
+  it('com limit: scanned e nextIndex param na última linha juntada, sem passar por cima das seguintes', async () => {
+    const w = fakeWhatsApp({ n: 300, unread: () => true });
+    const r = await collectWithUnreadFilter(w.view, w.page, w.pace, { limit: 5, isHidden: () => false });
+    expect(r).toMatchObject({ stop: 'limit', scanned: 5, nextIndex: 5 });
+    expect(r.chats.map((c) => c.name)).toEqual(['Conversa 0', 'Conversa 1', 'Conversa 2', 'Conversa 3', 'Conversa 4']);
   });
 
   it('pior caso de tempo (filtro lento, lista grande, a volta não pega): cabe no prazo da chamada, abaixo dos 30 s da bridge', async () => {

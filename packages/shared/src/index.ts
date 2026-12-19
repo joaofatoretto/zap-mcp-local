@@ -486,7 +486,7 @@ export type ChatListItem = z.infer<typeof chatListItemSchema>;
 export const LIST_CHATS_STOPS = ['limit', 'end', 'time', 'stalled', 'hidden'] as const;
 export type ListChatsStop = (typeof LIST_CHATS_STOPS)[number];
 
-/** Por que o filtro "Não lidas" pedido não foi usado (a leitura caiu na lista inteira). */
+/** Por que o filtro "Não lidas" pedido não foi usado (a leitura caiu na lista sem ele; veja otherFilter). */
 export const LIST_CHATS_FILTER_FALLBACKS = ['missing', 'not_applied'] as const;
 export type ListChatsFilterFallback = (typeof LIST_CHATS_FILTER_FALLBACKS)[number];
 
@@ -505,11 +505,16 @@ export const listChatsResultSchema = z.object({
    */
   filtered: z.literal(true).optional(),
   /**
-   * Pediu o filtro e ele não foi usado (a leitura caiu na lista inteira): missing (não achei o filtro "Não lidas" ou não deu para
+   * Pediu o filtro e ele não foi usado (a leitura caiu na lista do filtro de antes, a inteira quando era o "Tudo"): missing (não achei o filtro "Não lidas" ou não deu para
    * saber qual filtro estava ligado), not_applied (cliquei e a lista não mudou no tempo de espera; com a aba em segundo plano o
    * WhatsApp pode não redesenhar a lista). Nada fica pela metade: se o filtro chegou a ligar, ele é desligado.
    */
   filterFallback: z.enum(LIST_CHATS_FILTER_FALLBACKS).optional(),
+  /**
+   * Só com filterFallback: a lista lida foi a do filtro que estava ligado e ele não é "Tudo" (ou não deu para saber qual era; ex.: uma
+   * lista do usuário escolhida em "Mais listas"). Pode haver não lidas fora dela: a leitura não vale como a lista inteira.
+   */
+  otherFilter: z.literal(true).optional(),
   /** Liguei o filtro e não consegui confirmar a volta ao filtro de antes: a lista pode ter ficado em "Não lidas". */
   filterRestoreFailed: z.literal(true).optional(),
   /** Quando a leitura parou antes do fim: a posição logo depois da última linha lida (para continuar com startIndex). */

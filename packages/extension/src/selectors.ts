@@ -220,6 +220,8 @@ export const UNREAD_DIVIDER_RE = /^\d+\s+(?:mensagem|mensagens)\s+não\s+lidas?$
 
 /** Rótulo do filtro "Não lidas" (o único filtro que o código liga). */
 export const UNREAD_FILTER_LABELS: ReadonlySet<string> = new Set(['Não lidas', 'Unread']);
+/** Rótulos do filtro "Tudo" (a lista inteira), em pt-BR e en. */
+export const ALL_FILTER_LABELS: ReadonlySet<string> = new Set(['Tudo', 'All']);
 
 /**
  * Conversa aberta (painel direito). Estrutura vista:
