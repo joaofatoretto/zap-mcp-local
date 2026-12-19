@@ -154,20 +154,26 @@ Na primeira subida, a bridge cria o token em `~/.config/zap/token` (modo 600).
 <details open>
 <summary><b>2. Instale a extensão no Chrome</b></summary>
 
+O Zap roda o WhatsApp Web num **Chrome só dele**: um perfil separado (`--user-data-dir` em `%LOCALAPPDATA%\Zap\Chrome`) só com o WhatsApp e a extensão do Zap, aberto com `--disable-backgrounding-occluded-windows` para uma janela coberta por outras continuar contando como visível. O seu Chrome de todo dia não muda.
+
 ```bash
 pnpm --filter @zap/extension deploy:win   # copia para %USERPROFILE%\zap-extension
+pnpm chrome                               # abre o WhatsApp Web no Chrome do Zap (janela nova)
+pnpm chrome -Shortcut                     # opcional: atalho "Zap (WhatsApp)" na área de trabalho
 ```
 
-1. Abra `chrome://extensions`, ligue o **Modo do desenvolvedor** e use **Carregar sem compactação** na pasta `zap-extension`.
-2. Nas **opções** da extensão, cole o token (`cat ~/.config/zap/token`).
-3. Abra (ou recarregue) a aba do [WhatsApp Web](https://web.whatsapp.com).
+O `pnpm chrome` roda o `scripts/zap-chrome.ps1` no Windows (dá para rodar esse script direto lá também). Ele não abre uma segunda aba quando o WhatsApp já responde à bridge: uma segunda aba toma a sessão; `--force` abre mesmo assim.
+
+1. No Chrome do Zap, digite `chrome://extensions` na barra de endereço (o Chrome não abre páginas `chrome://` pela linha de comando), ligue o **Modo do desenvolvedor** e use **Carregar sem compactação** na pasta `zap-extension`. Tire as outras extensões desse perfil (o Windows pode pôr algumas em todos os perfis) e deixe a extensão do Zap fora do seu Chrome de todo dia: a bridge aceita uma extensão por vez, e uma segunda fica tomando a conexão.
+2. Nas **opções** da extensão, cole o token (`cat ~/.config/zap/token`, ou `clip.exe < ~/.config/zap/token` para copiá-lo para a área de transferência do Windows) e clique em **Salvar**.
+3. Leia o QR do [WhatsApp Web](https://web.whatsapp.com) com o celular (só na primeira vez nesse perfil).
 4. Clique no ícone do Zap na barra do Chrome para abrir o **painel lateral**: o status da conexão, a fila de rascunhos propostos pelo Claude (`propose_draft`) e a fila de envios que você aprovou.
 
 > [!TIP]
 > Sempre que recarregar a extensão, recarregue **depois** a aba do WhatsApp; senão o content script não responde.
 
 > [!IMPORTANT]
-> Deixe o WhatsApp Web **sozinho numa janela própria do Chrome**, sem minimizar (arraste a aba para fora da barra de abas), e com uma aba só do WhatsApp: uma segunda toma a sessão. O Chrome freia as abas em segundo plano mesmo com o web.whatsapp.com em "Sempre manter estes sites ativos" da Economia de memória: uma aba que não é a ativa não recebe quadros de animação, então o WhatsApp Web para de atualizar a página e o Zap lê só o topo da lista de conversas (`stop: hidden`). Opcional: no Windows o Chrome também trata como escondida uma janela toda coberta por outras; para uma janela coberta contar como visível, ponha `chrome://flags/#calculate-native-win-occlusion` em **Disabled** e reinicie o Chrome.
+> Deixe o WhatsApp Web **sozinho na janela dele** no Chrome do Zap, **sem minimizar**, e com uma aba só do WhatsApp: uma segunda toma a sessão. Uma aba que não é a ativa, ou uma janela minimizada, não recebe quadros de animação, então o WhatsApp Web para de atualizar a página e o Zap lê só o topo da lista de conversas (`stop: hidden`). Coberta por outras janelas pode, no Chrome do Zap (`--disable-backgrounding-occluded-windows`). Nunca controle o Chrome do Zap com Playwright, Claude in Chrome ou outras ferramentas que usam o depurador: elas se ligam pelo protocolo do DevTools, que a página pode perceber; é por isso que o WhatsApp mora num perfil só dele.
 </details>
 
 <details open>
@@ -248,7 +254,7 @@ packages/
 ├── mcp/         servidor MCP stdio para o Claude Code
 └── extension/   Chrome MV3: service worker, content script, sonda e seletores
 docs/            arquitetura, mapa do DOM e o plano (épicos e sessões)
-scripts/         checagem de alcance a partir do Windows
+scripts/         abertura do Chrome do Zap (zap-chrome.ps1, pnpm chrome) e checagem de alcance a partir do Windows
 ```
 
 Os seletores do WhatsApp Web vivem **num único módulo** ([`selectors.ts`](packages/extension/src/selectors.ts)), com alternativas e testes contra fixtures. Quando o WhatsApp muda o layout, o passo a passo está em [`docs/dom-map.md`](docs/dom-map.md#quando-o-whatsapp-mudar-o-layout).

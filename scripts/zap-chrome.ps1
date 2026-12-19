@@ -3,13 +3,11 @@
 # WhatsApp Web segue redesenhando a lista (o Zap não para em "stop: hidden"). Minimizada ainda conta como escondida.
 # Uso (no Windows, ou do WSL por "pnpm chrome", que antes confere se o WhatsApp já responde à bridge):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1                 # WhatsApp Web numa janela nova
-#   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Extensions     # chrome://extensions desse perfil
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Shortcut       # cria o atalho "Zap (WhatsApp)" na área de trabalho
 #   ... -DryRun mostra o comando sem abrir nada.
 param(
   [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'Zap\Chrome'),
   [string]$ChromePath = '',
-  [switch]$Extensions,
   [switch]$Shortcut,
   [switch]$DryRun
 )
@@ -40,7 +38,9 @@ $flags = @(
   '--no-first-run',
   '--no-default-browser-check'
 )
-$url = if ($Extensions) { 'chrome://extensions' } else { 'https://web.whatsapp.com' }
+# Endereços chrome:// não abrem pela linha de comando (o Chrome abre uma Nova guia): para instalar a extensão,
+# digite chrome://extensions na barra de endereço da janela do Zap.
+$url = 'https://web.whatsapp.com'
 $argList = ($flags + @('--new-window', $url)) -join ' '
 
 if ($Shortcut) {

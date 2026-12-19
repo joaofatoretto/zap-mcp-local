@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Abre o Chrome do Zap (scripts/zap-chrome.ps1) a partir do WSL. Sem argumentos, abre o WhatsApp Web, mas só se nenhuma
-// aba do WhatsApp responder à bridge: uma segunda aba toma a sessão da primeira. Outros argumentos (-Extensions,
-// -Shortcut, -DryRun) vão direto para o script do Windows. --force abre mesmo com o WhatsApp já respondendo.
+// aba do WhatsApp responder à bridge: uma segunda aba toma a sessão da primeira. Outros argumentos (-Shortcut,
+// -DryRun) vão direto para o script do Windows. --force abre mesmo com o WhatsApp já respondendo.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';

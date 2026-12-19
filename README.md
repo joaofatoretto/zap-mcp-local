@@ -157,20 +157,26 @@ On first start the bridge creates the token at `~/.config/zap/token` (mode 600).
 <details open>
 <summary><b>2. Install the Chrome extension</b></summary>
 
+Zap runs WhatsApp Web in **its own Chrome**: a separate profile (`--user-data-dir` in `%LOCALAPPDATA%\Zap\Chrome`) with nothing but WhatsApp and the Zap extension, started with `--disable-backgrounding-occluded-windows` so a window covered by other windows still counts as visible. Your everyday Chrome is untouched.
+
 ```bash
 pnpm --filter @zap/extension deploy:win   # copies to %USERPROFILE%\zap-extension
+pnpm chrome                               # opens WhatsApp Web in Zap's Chrome (new window)
+pnpm chrome -Shortcut                     # optional: "Zap (WhatsApp)" shortcut on the desktop
 ```
 
-1. Open `chrome://extensions`, turn on **Developer mode** and use **Load unpacked** on the `zap-extension` folder.
-2. In the extension **options**, paste the token (`cat ~/.config/zap/token`).
-3. Open (or reload) the [WhatsApp Web](https://web.whatsapp.com) tab.
+`pnpm chrome` runs `scripts/zap-chrome.ps1` on Windows (you can also run that script there directly). It doesn't open a second tab when WhatsApp already answers the bridge: a second tab takes the session over; `--force` opens it anyway.
+
+1. In Zap's Chrome, type `chrome://extensions` in the address bar (Chrome won't open `chrome://` pages from the command line), turn on **Developer mode** and use **Load unpacked** on the `zap-extension` folder. Remove other extensions from this profile (Windows may add some to every profile) and keep the Zap extension out of your everyday Chrome: the bridge takes one extension at a time, and a second one keeps taking the connection over.
+2. In the extension **options**, paste the token (`cat ~/.config/zap/token`, or `clip.exe < ~/.config/zap/token` to copy it to the Windows clipboard) and click **Save**.
+3. Scan the [WhatsApp Web](https://web.whatsapp.com) QR code with your phone (only the first time in this profile).
 4. Click the Zap icon in the toolbar to open the **side panel**: connection status, the queue of drafts proposed by Claude (`propose_draft`) and the queue of sends you approved.
 
 > [!TIP]
 > Every time you reload the extension, reload the WhatsApp tab **afterwards**; otherwise the content script won't answer.
 
 > [!IMPORTANT]
-> Keep WhatsApp Web **alone in its own Chrome window**, not minimized (drag its tab out of the tab strip), and keep a single WhatsApp tab: a second one takes over the session. Chrome throttles background tabs even with web.whatsapp.com in Memory Saver's "Always keep these sites active" list: a tab that isn't the active one gets no animation frames, so WhatsApp Web stops updating the page and Zap reads only the top of the chat list (`stop: hidden`). Optional: Chrome on Windows also counts a window fully covered by other windows as hidden; to have a covered window count as visible, set `chrome://flags/#calculate-native-win-occlusion` to **Disabled** and relaunch Chrome.
+> Keep WhatsApp Web **alone in its window** of Zap's Chrome, **not minimized**, and keep a single WhatsApp tab: a second one takes over the session. A tab that isn't the active one, or a minimized window, gets no animation frames, so WhatsApp Web stops updating the page and Zap reads only the top of the chat list (`stop: hidden`). Covered by other windows is fine in Zap's Chrome (`--disable-backgrounding-occluded-windows`). Never drive Zap's Chrome with Playwright, Claude in Chrome or other debugger-based tools: they attach through the DevTools protocol, which pages can notice; that is why WhatsApp lives in its own profile.
 </details>
 
 <details open>
@@ -251,7 +257,7 @@ packages/
 ├── mcp/         stdio MCP server for Claude Code
 └── extension/   Chrome MV3: service worker, content script, probe and selectors
 docs/            architecture, DOM map and the plan (epics and sessions)
-scripts/         reachability check from Windows
+scripts/         Zap's Chrome launcher (zap-chrome.ps1, pnpm chrome) and reachability check from Windows
 ```
 
 WhatsApp Web selectors live in **a single module** ([`selectors.ts`](packages/extension/src/selectors.ts)), with fallbacks and tests against fixtures. When WhatsApp changes its layout, the step-by-step is in [`docs/dom-map.md`](docs/dom-map.md#quando-o-whatsapp-mudar-o-layout).
