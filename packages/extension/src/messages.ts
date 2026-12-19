@@ -374,7 +374,7 @@ export interface Parked {
 /** As telas paradas numa página, por conversa (título do cabeçalho), na memória do content script; no máximo 32. */
 const PARKED = new Map<string, Parked>();
 /** Quantos passos tem a descida de volta à origem depois de uma tela parada (cada um com a pausa de HUMAN_PACE). */
-const PARK_DESCENT_TRIES = 6;
+const PARK_DESCENT_TRIES = 10;
 /** A descida de volta só vale com a tela parada há no máximo isto (depois, mensagens novas sem aviso podem ter chegado). */
 export const PARK_FRESH_MS = 120_000;
 
@@ -637,8 +637,16 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
    * Sem nenhuma linha da origem montada: a estimativa do lugar (pela distância até o fim) menos uma tela, como margem para
    * mensagens novas que chegaram no fim (a estimativa fica abaixo do lugar exato tanto quanto elas ocupam). Nunca sobe por isso.
    */
-  const originMargin = (o: ParkOrigin): number =>
-    Math.max(view.getTop(), view.scrollHeight() - o.fromBottom - view.clientHeight());
+  const originMargin = (o: ParkOrigin): number => {
+    // Nenhuma linha da origem está no DOM, nem como invólucro: o WhatsApp guarda só uma janela de ~100 mensagens e, depois de uma
+    // paginação funda, descarregou as mais novas (ao vivo, 2026-12-19: a altura do conteúdo encolhia enquanto a tela subia). Então
+    // o fim do que está carregado é mais antigo que a origem (só mensagens que já estavam lá antes da paginação): vai até ele, e o
+    // WhatsApp carrega as seguintes, até a origem voltar ao DOM. Com a margem de uma tela ele nunca chegava ao fim carregado e não
+    // carregava nada (a descida parava uma tela acima, com notAtBottom).
+    const ids = new Set((o.rows ?? []).map((r) => r.id));
+    if (ids.size > 0 && !view.read().some((r) => ids.has(r.id))) return Math.max(view.getTop(), view.scrollHeight() - view.clientHeight());
+    return Math.max(view.getTop(), view.scrollHeight() - o.fromBottom - view.clientHeight());
+  };
   const atOrigin = (o: ParkOrigin): boolean => {
     const at = originTop(o);
     return at !== null && Math.abs(view.getTop() - at) <= 2;
