@@ -290,6 +290,8 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
     // A marca nunca fica (a conferência remarca até desistir) e o type_draft falha sem digitar (a limpeza roda).
     const { client, seen } = await fakeBridge((m) =>
       m === 'mark_unread' ? ok({ name: 'Ana Exemplo', markedUnread: true })
+        // A triagem com a lista filtrada maior que uma leitura: continua até o máximo de passagens.
+        : m === 'list_chats' ? ok({ chats: [], total: 300, scanned: 90, stop: 'time', filtered: true, nextIndex: 90 })
         : m === 'type_draft' ? { body: { ok: false, error: { code: 'COMPOSER_NOT_FOUND', message: 'x' } } }
           : base(m));
     const tools = (createMcpServer(client) as any)._registeredTools;
@@ -317,6 +319,7 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
         if (back.length === 4) expect(calls).toHaveLength(FLOW_STEPS_BY_TOOL.draft_reply!);
       }
       if (name === 'propose_draft') expect(calls.map((x) => x.method)).toEqual(['propose_draft']);
+      if (name === 'triage_unread') expect(calls.map((x) => x.method)).toEqual(['list_chats', 'list_chats', 'list_chats']);
     }
     // O aceite do painel: a bridge roda o mesmo runDraftFlow com X-Zap-Tool accept_draft e, com a conversa marcada, a mesma
     // remarcação; o pior caso também cabe (8 passos).

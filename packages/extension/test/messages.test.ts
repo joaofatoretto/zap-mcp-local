@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { MESSAGE_TEXT_MAX } from '@zap/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { finalizeMessages, readMessageRow, readMountedMessages, readUnreadBelow } from '../src/messages';
+import { collectMessages, domMessagesView, finalizeMessages, readMessageRow, readMountedMessages, readNoticeKeys, readUnreadBelow } from '../src/messages';
 import type { RawMessage } from '../src/messages';
 import { CONVERSATION_SELECTORS, queryAllFirst, queryFirst } from '../src/selectors';
 import { G, GROUP_APP_HTML } from './fixtures/conversation-2026-12';
@@ -195,5 +195,40 @@ describe('finalizeMessages (sequências)', () => {
 
   it('direção desconhecida: sem fromMe', () => {
     expect(finalizeMessages([raw({ id: 'a', dir: 'unknown' })])[0]!.fromMe).toBeUndefined();
+  });
+});
+
+describe('avisos do sistema (sessão 1.5)', () => {
+  // Estrutura suposta (não vista ainda numa sonda): linha com data-id, desenhada (data-virtualized="false"), sem balão, com texto.
+  const notice = (id: string | null, text: string): string =>
+    '<div role="row"><div tabindex="-1"' + (id ? ' data-id="' + id + '" data-testid="conv-msg-' + id + '"' : '') +
+    '><div data-virtualized="false"><div><span dir="auto">' + text + '</span></div></div></div></div>';
+  const virtual = (id: string): string =>
+    '<div role="row"><div tabindex="-1" data-id="' + id + '" data-testid="conv-msg-' + id + '"><div data-virtualized="true"><div></div></div></div></div>';
+  const chat = (rows: string): string =>
+    '<div id="main"><header data-testid="conversation-header"></header><div data-testid="conversation-panel-body"><div data-testid="conversation-panel-messages">' +
+    '<div tabindex="0" data-tab="8">' + rows + '</div></div></div></div>';
+
+  it('conta só as linhas desenhadas sem balão e com texto; virtualizadas e mensagens não contam', () => {
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    const before = readNoticeKeys(document);
+    // A fixture principal só tem mensagens (e duas virtualizadas): nenhum aviso.
+    expect(before).toEqual([]);
+    document.body.innerHTML = chat(notice('AAA111', 'Pessoa Inventada entrou usando o link') + notice(null, 'Mensagens protegidas') + virtual('BBB222') + notice('CCC333', '   ') + notice(null, '3 mensagens não lidas'));
+    const keys = readNoticeKeys(document);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe('id:AAA111');
+    expect(finalizeMessages(readMountedMessages(document))).toEqual([]);
+  });
+
+  it('read_messages: notices conta os avisos sem repetir entre leituras; sem avisos, o campo não vem', async () => {
+    document.body.innerHTML = chat(notice('AAA111', 'Aviso inventado um') + notice('AAA112', 'Aviso inventado dois') + notice(null, 'Aviso sem id'));
+    const view = domMessagesView(document)!;
+    const pace = { sleep: async () => {}, random: () => 0.5, now: (() => { let t = 0; return () => (t += 100); })() };
+    const r = await collectMessages(view, pace, { limit: 30, allowUnread: false });
+    expect(r).toMatchObject({ messages: [], notices: 3 });
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    const r2 = await collectMessages(domMessagesView(document)!, pace, { limit: 30, allowUnread: false });
+    expect(r2).not.toHaveProperty('notices');
   });
 });

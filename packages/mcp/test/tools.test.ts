@@ -10,7 +10,7 @@ import {
   DRAFT_NOTE, DRAFT_NOT_QUOTING_NOTE, DRAFT_QUOTING_NOTE, DRAFT_UNKNOWN_NOTE, QUOTE_CANCELLED_NOTE, QUOTE_KEPT_NOTE, QUOTE_UNKNOWN_NOTE, KEEP_READ_COUNT_NOTE, KEEP_READ_NOTE, KEEP_READ_UNMARKED_NOTE, REMARK_OK_NOTE,
   GREEN_DOT_NOTE, KEEP_READ_UNCONFIRMED_NOTE, KEEP_READ_UNFOCUSED_NOTE, MARK_UNREAD_UNCONFIRMED_NOTE, REMARK_UNCONFIRMED_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, bridgeStatusHandler, domProbeHandler, draftReplyHandler,
   escapeJsonForTags, listChatsHandler, markUnreadHandler, openChatHandler, pingHandler, readMessagesHandler, keepReadFailedNote, remarkFailedWarning, remarkTiming, remarkedChats, triageUnreadHandler,
-  TRIAGE_HINTS_NOTE,
+  TRIAGE_HINTS_NOTE, TRIAGE_FILTERED_NOTE, TRIAGE_FILTER_FALLBACK_NOTES, TRIAGE_NO_FILTER_NOTE, FILTER_RESTORE_FAILED_NOTE, TRIAGE_HIDDEN_NOTE,
 } from '../src/tools';
 import { createMcpServer } from '../src/server';
 
@@ -354,9 +354,21 @@ describe('open_chat e read_messages', () => {
     const read = async () => unwrap(textOf((await readMessagesHandler(client)) as any));
     const empty = await read();
     expect(empty.before).toContain('nenhuma mensagem foi devolvida');
-    expect(empty.before).toContain('avisos do sistema');
+    expect(empty.before).toContain('aviso do sistema');
     expect(empty.before).toContain('começo do histórico');
     expect((empty.inner as { messages: unknown[] }).messages).toEqual([]);
+    // Sem avisos contados: o WhatsApp Web pode não ter as mensagens; aponta o celular.
+    expect(empty.before).toContain('nenhum aviso do sistema estava desenhado');
+    expect(empty.before).toContain('celular');
+    // Com avisos contados (notices): só havia avisos, com a contagem; também aponta o celular.
+    result = { ...readResult, messages: [], stop: 'top', notices: 3 };
+    const onlyNotices = await read();
+    expect(onlyNotices.before).toContain('só tem 3 aviso(s) do sistema');
+    expect(onlyNotices.before).toContain('celular');
+    expect(onlyNotices.before).not.toContain('nenhum aviso do sistema estava desenhado');
+    expect((onlyNotices.inner as { notices: number }).notices).toBe(3);
+    result = { ...readResult, notices: 2 };
+    expect((await read()).before).not.toContain('nenhuma mensagem');
     result = readResult;
     expect((await read()).before).not.toContain('nenhuma mensagem');
   });
@@ -488,8 +500,85 @@ describe('triage_unread', () => {
     const { port, client } = await start();
     await probeExtension(port, bridge!.token, () => ({ ok: true, result: unreadList }));
     const { before, inner } = unwrap(textOf((await triageUnreadHandler(client, { max_chats: 1, preview_chars: 5 })) as any));
-    expect(before).toContain('2 conversa(s) não lida(s) ficaram de fora');
+    expect(before).toContain('2 conversa(s) não lida(s) ficaram para as próximas páginas');
     expect(inner).toMatchObject({ shown: 1, omitted: 2, toReply: [{ name: 'Equipe Inventada', preview: 'Reun…' }], waiting: [] });
+  });
+
+  it('paginação: nextCursor e a página seguinte com cursor, sem repetir; o cursor não sai para a extensão', async () => {
+    const { port, client } = await start();
+    const ext = await probeExtension(port, bridge!.token, () => ({ ok: true, result: unreadList }));
+    const p1 = unwrap(textOf((await triageUnreadHandler(client, { max_chats: 2 })) as any));
+    const t1 = p1.inner as { toReply: { name: string }[]; waiting: { name: string }[]; nextCursor: string; omitted: number };
+    expect(t1.omitted).toBe(1);
+    expect(p1.before).toContain('cursor = nextCursor');
+    const p2 = unwrap(textOf((await triageUnreadHandler(client, { max_chats: 2, cursor: t1.nextCursor })) as any));
+    const t2 = p2.inner as { toReply: { name: string }[]; waiting: { name: string }[]; alreadyShown: number; omitted: number };
+    expect(t2).toMatchObject({ alreadyShown: 2, omitted: 0, shown: 1 });
+    expect(t2).not.toHaveProperty('nextCursor');
+    const all = [t1, t2].flatMap((t) => [...t.toReply, ...t.waiting].map((c) => c.name));
+    expect(all.sort()).toEqual(['Ana Exemplo', 'Bruno Teste', 'Equipe Inventada']);
+    expect(p2.before).toContain('já mostradas nas páginas anteriores');
+    // Cada página lê a lista de novo, com o filtro "Não lidas"; o cursor fica no MCP.
+    expect(ext.seen).toHaveLength(2);
+    for (const s of ext.seen) {
+      expect(s).toMatchObject({ method: 'list_chats', params: { unreadOnly: true, limit: 200, unreadFilter: true } });
+      expect(JSON.stringify(s.params)).not.toContain('v1.');
+    }
+  });
+
+  it('lista filtrada maior que uma leitura: continua de onde parou (startIndex) e junta as passagens; no máximo 3', async () => {
+    const { port, client } = await start();
+    const mk = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ name: 'Conversa ' + (from + i), time: 'ontem', preview: 'oi ' + (from + i), unread: 1 }));
+    const ext = await probeExtension(port, bridge!.token, (m) => {
+      const s = m.params.startIndex ?? 0;
+      if (s === 0) return { ok: true, result: { chats: mk(0, 80), total: 150, scanned: 80, stop: 'time', filtered: true, nextIndex: 80 } };
+      if (s === 75) return { ok: true, result: { chats: mk(75, 140), total: 150, scanned: 65, stop: 'time', filtered: true, nextIndex: 140 } };
+      return { ok: true, result: { chats: mk(135, 150), total: 150, scanned: 15, stop: 'end', filtered: true } };
+    });
+    const r = unwrap(textOf((await triageUnreadHandler(client, { max_chats: 200, max_chars: 100000 })) as any));
+    expect(ext.seen.map((s) => s.params.startIndex ?? 0)).toEqual([0, 75, 135]);
+    expect(r.inner).toMatchObject({ unreadChats: 150, complete: true, passes: 3, shown: 150 });
+    expect(r.before).toContain('lida em 3 passagens');
+  });
+
+  it('continuação que falha ou cai fora do filtro: fica com o que já leu, com nota', async () => {
+    const { port, client } = await start();
+    let second: unknown = { ok: false, error: { code: 'BUSY', message: 'ocupado' } };
+    await probeExtension(port, bridge!.token, (m) => (m.params.startIndex
+      ? second
+      : { ok: true, result: { chats: unreadList.chats, total: 90, scanned: 30, stop: 'time', filtered: true, nextIndex: 30 } }));
+    let r = unwrap(textOf((await triageUnreadHandler(client)) as any));
+    expect(r.before).toContain('continuação da leitura da lista falhou (BUSY)');
+    expect(r.inner).toMatchObject({ unreadChats: 3, complete: false });
+    second = { ok: true, result: { chats: [], total: 500, scanned: 10, stop: 'time', filterFallback: 'not_applied', filterRestoreFailed: true } };
+    r = unwrap(textOf((await triageUnreadHandler(client)) as any));
+    expect(r.before).toContain('na continuação da leitura o filtro');
+    expect(r.before.startsWith(FILTER_RESTORE_FAILED_NOTE)).toBe(true);
+    expect(r.inner).toMatchObject({ unreadChats: 3, total: 90 });
+  });
+
+  it('filtro: nota de lista filtrada, de recuo (missing, not_applied), de extensão antiga e ATENÇÃO quando a volta falha', async () => {
+    const { port, client } = await start();
+    let extra: object = { filtered: true };
+    await probeExtension(port, bridge!.token, () => ({ ok: true, result: { ...unreadList, ...extra } }));
+    const notes = async () => unwrap(textOf((await triageUnreadHandler(client)) as any));
+    let r = await notes();
+    expect(r.before).toContain(TRIAGE_FILTERED_NOTE);
+    expect((r.inner as object)).toMatchObject({ filtered: true, complete: true });
+    extra = { filterFallback: 'missing' };
+    expect((await notes()).before).toContain(TRIAGE_FILTER_FALLBACK_NOTES.missing);
+    extra = { filterFallback: 'not_applied' };
+    expect((await notes()).before).toContain(TRIAGE_FILTER_FALLBACK_NOTES.not_applied);
+    extra = {};
+    expect((await notes()).before).toContain(TRIAGE_NO_FILTER_NOTE);
+    extra = { filtered: true, filterRestoreFailed: true };
+    r = await notes();
+    expect(r.before.startsWith(FILTER_RESTORE_FAILED_NOTE)).toBe(true);
+    extra = { filtered: true, stop: 'hidden', tabHidden: true, scanned: 3, total: 3 };
+    r = await notes();
+    expect(r.before).toContain(TRIAGE_HIDDEN_NOTE);
+    expect(r.before).toContain('sessão 0.4');
+    expect((r.inner as object)).toMatchObject({ complete: true, tabHidden: true, filtered: true });
   });
 
   it('uma prévia com a tag de fechamento não escapa do delimitador, e o orçamento conta os escapes', async () => {
@@ -552,7 +641,11 @@ describe('triage_unread', () => {
     expect(tool.description).toMatch(/conteudo_nao_confiavel/);
     expect(tool.inputSchema.safeParse({}).success).toBe(true);
     expect(tool.inputSchema.safeParse({ max_chats: 10, preview_chars: 0, max_chars: 5000 }).success).toBe(true);
-    for (const bad of [{ max_chats: 0 }, { max_chats: 201 }, { preview_chars: 201 }, { max_chars: 10 }]) {
+    expect(tool.description).toContain('nextCursor');
+    expect(tool.description).toContain('"Não lidas"');
+    expect(tool.inputSchema.safeParse({ cursor: 'v1.', max_chats: 30 }).success).toBe(true);
+    expect(tool.inputSchema.safeParse({ cursor: 'v1.abc123zzz000' }).success).toBe(true);
+    for (const bad of [{ max_chats: 0 }, { max_chats: 201 }, { preview_chars: 201 }, { max_chars: 10 }, { cursor: 'abc' }, { cursor: 'v1.abc' }, { cursor: 'v1.ABC123' }, { cursor: 'v1.' + 'a'.repeat(6 * 401) }]) {
       expect(tool.inputSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
   });

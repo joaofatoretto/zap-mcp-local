@@ -160,6 +160,13 @@ export const HUMAN_PACE = {
   stallRetries: 2,
   /** Pausa antes de voltar a rolagem para onde estava. */
   restorePauseMs: [250, 600],
+  /**
+   * Continuação (startIndex): rolagem rápida até a posição pedida, como quem arrasta a barra ou gira a roda depressa sem ler. Passos
+   * de quase uma tela, com só o intervalo curto entre eles; no máximo skimMaxSteps.
+   */
+  skimFraction: [0.8, 0.95],
+  skimGapMs: [90, 220],
+  skimMaxSteps: 200,
 } as const;
 
 const keyOf = (r: ChatRow): string => (r.index === null ? '' : String(r.index)) + '\u{0}' + r.item.name;
@@ -202,6 +209,10 @@ export interface ScanOptions {
   /** Já achou o que queria: para com 'limit'. */
   done(): boolean;
   isHidden?: () => boolean;
+  /** Continuação: antes de começar a ler, rola depressa até esta posição da lista (veja HUMAN_PACE.skim*). */
+  startIndex?: number;
+  /** Depois da rolagem rápida: se a posição pedida foi alcançada. */
+  onSkimmed?: (reached: boolean) => void;
 }
 
 export interface ScanOutcome {
@@ -233,6 +244,7 @@ export async function scanChatList(view: ChatListView, pace: Pace, o: ScanOption
       view.setTop(0);
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
     }
+    if ((o.startIndex ?? 0) > 0 && !o.isHidden?.()) o.onSkimmed?.(await skimTo(view, pace, o.startIndex!, t0, o.budgetMs));
     o.take();
     for (;;) {
       const total = view.total();
@@ -265,6 +277,25 @@ export async function scanChatList(view: ChatListView, pace: Pace, o: ScanOption
   return { stop, restore };
 }
 
+/**
+ * Rola depressa (passos de quase uma tela, só com o intervalo curto entre eles) até a linha `target` estar montada, ou até o fim da lista,
+ * sem ler nada: é a continuação de uma leitura anterior. Para no meio se o tempo passar da metade do orçamento.
+ */
+async function skimTo(view: ChatListView, pace: Pace, target: number, t0: number, budgetMs: number): Promise<boolean> {
+  const reached = (): boolean => view.read().some((r) => r.index !== null && r.index >= target);
+  for (let i = 0; i < HUMAN_PACE.skimMaxSteps && !reached(); i++) {
+    if (pace.now() - t0 >= budgetMs / 2) return false;
+    const before = view.getTop();
+    const [minF, maxF] = HUMAN_PACE.skimFraction;
+    view.setTop(before + Math.max(1, Math.round(view.clientHeight() * (minF + pace.random() * (maxF - minF)))));
+    await pace.sleep(between(pace, HUMAN_PACE.skimGapMs));
+    if (view.getTop() <= before) return reached();
+  }
+  // Chegou: uma pausa curta, como quem para de rolar para ler.
+  await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+  return reached();
+}
+
 export interface CollectOptions {
   unreadOnly: boolean;
   limit: number;
@@ -272,6 +303,8 @@ export interface CollectOptions {
   debug?: boolean;
   /** Para o trace: a aba está escondida? */
   isHidden?: () => boolean;
+  /** Continuação: só junta as conversas desta posição em diante (rola depressa até ela antes). */
+  startIndex?: number;
 }
 
 export type TraceEntry = NonNullable<ListChatsResult['trace']>[number];
@@ -285,11 +318,16 @@ export async function collectChats(view: ChatListView, pace: Pace, opts: Collect
   const seen = new Set<string>();
   const chats: ChatListItem[] = [];
   const trace: TraceEntry[] = [];
+  const start = opts.startIndex ?? 0;
+  let maxIndex = -1;
   /** Lê as linhas montadas; devolve quantas conversas novas apareceram. */
   const take = (): number => {
     let fresh = 0;
     const rows = view.read();
     for (const row of rows) {
+      // Continuação: as linhas antes de startIndex já foram lidas na leitura anterior.
+      if (row.index !== null && row.index < start) continue;
+      if (row.index !== null && row.index > maxIndex) maxIndex = row.index;
       const key = keyOf(row);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -312,9 +350,14 @@ export async function collectChats(view: ChatListView, pace: Pace, opts: Collect
     seen: () => seen.size,
     done: () => chats.length >= opts.limit,
     ...(opts.isHidden ? { isHidden: opts.isHidden } : {}),
+    ...(start > 0 ? { startIndex: start } : {}),
   });
   await scan.restore();
-  return { chats, total: view.total(), scanned: seen.size, stop: scan.stop, ...(opts.debug ? { trace } : {}) };
+  return {
+    chats, total: view.total(), scanned: seen.size, stop: scan.stop,
+    ...(scan.stop !== 'end' && maxIndex >= 0 ? { nextIndex: maxIndex + 1 } : {}),
+    ...(opts.debug ? { trace } : {}),
+  };
 }
 
 /** A lista de verdade, na página. null se ela não existir. */

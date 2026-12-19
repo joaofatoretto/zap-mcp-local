@@ -1,6 +1,6 @@
 import type { ChatListItem, ListChatsResult } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
-import { buildTriage, cutText, parseListTime, sortOldestFirst, triageBudget } from '../src/triage';
+import { buildTriage, canContinue, cutText, makeTriageCursor, mergeLists, parseListTime, parseTriageCursor, sortOldestFirst, triageBudget, triageChatKey } from '../src/triage';
 
 // Sexta-feira, 18/12/2026, 15:00 (hora local).
 const NOW = new Date(2026, 11, 18, 15, 0, 0);
@@ -203,5 +203,119 @@ describe('buildTriage', () => {
   it('padrões do orçamento', () => {
     expect(triageBudget()).toEqual({ maxChats: 30, previewChars: 160, maxChars: 12000 });
     expect(triageBudget({ max_chats: 5, preview_chars: 0, max_chars: 2000 })).toEqual({ maxChats: 5, previewChars: 0, maxChars: 2000 });
+  });
+});
+
+describe('paginação (cursor)', () => {
+  const budget = triageBudget();
+  const page = (chats: ChatListItem[], maxChats: number, cursor?: string) => buildTriage(list(chats), { ...budget, maxChats }, NOW, undefined, cursor);
+  const shownNames = (t: ReturnType<typeof buildTriage>): string[] => [...names(t.toReply), ...names(t.waiting), ...names(t.likelyNoise)];
+  // Lista inventada: 7 não lidas, da mais nova (topo) para a mais antiga; ordem da triagem: c6, c5, ..., c0.
+  const base = (): ChatListItem[] => [0, 1, 2, 3, 4, 5, 6].map((i) => chat('c' + i, 'ontem', { index: i }));
+
+  it('páginas seguidas: nada se repete, nada fica para trás, e a última não traz nextCursor', () => {
+    const p1 = page(base(), 3);
+    expect(shownNames(p1)).toEqual(['c6', 'c5', 'c4']);
+    expect(p1).toMatchObject({ shown: 3, omitted: 4, unreadChats: 7 });
+    expect(p1).not.toHaveProperty('alreadyShown');
+    expect(p1.nextCursor).toMatch(/^v1\.[0-9a-z]{18}$/);
+    const p2 = page(base(), 3, p1.nextCursor);
+    expect(shownNames(p2)).toEqual(['c3', 'c2', 'c1']);
+    expect(p2).toMatchObject({ shown: 3, alreadyShown: 3, omitted: 1, unreadChats: 7 });
+    const p3 = page(base(), 3, p2.nextCursor);
+    expect(shownNames(p3)).toEqual(['c0']);
+    expect(p3).toMatchObject({ shown: 1, alreadyShown: 6, omitted: 0 });
+    expect(p3).not.toHaveProperty('nextCursor');
+    // Com o cursor da última página cheia, nada sobra.
+    expect(page(base(), 3, makeTriageCursor([...parseTriageCursor(p2.nextCursor!), triageChatKey(base()[0]!)]))).toMatchObject({ shown: 0, omitted: 0, alreadyShown: 7 });
+  });
+
+  it('a lista muda entre as chamadas: as não mostradas continuam, a que ganhou mensagem nova volta, a que foi lida some sem buraco', () => {
+    const p1 = page(base(), 3);
+    expect(shownNames(p1)).toEqual(['c6', 'c5', 'c4']);
+    // Entre as chamadas: chega mensagem em c2 (ainda não mostrada; sobe para o topo, hora de hoje), chega mensagem em c5 (já mostrada:
+    // contagem e prévia mudam), c3 é lida no celular (sai da lista), e aparece uma conversa nova não lida (n1).
+    const changed: ChatListItem[] = [
+      chat('n1', '14:50', { index: 0 }),
+      chat('c2', '14:40', { index: 1, unread: 2, preview: 'outra mensagem' }),
+      chat('c5', '14:30', { index: 2, unread: 2, preview: 'mais uma' }),
+      chat('c0', 'ontem', { index: 3 }), chat('c1', 'ontem', { index: 4 }), chat('c4', 'ontem', { index: 5 }), chat('c6', 'ontem', { index: 6 }),
+    ].map((c, i) => ({ ...c, index: i }));
+    const p2 = page(changed, 10, p1.nextCursor);
+    // c6 e c4 já foram mostradas e não mudaram: não voltam. c1, c0 e c2 (que subiu) aparecem; c5 volta porque chegou mensagem; n1 é nova.
+    expect(new Set(shownNames(p2))).toEqual(new Set(['c0', 'c1', 'c2', 'c5', 'n1']));
+    expect(p2).toMatchObject({ alreadyShown: 2, omitted: 0, unreadChats: 7 });
+  });
+
+  it('as de ruído também paginam, depois das outras', () => {
+    const chats = [chat('promo', '10:00', { index: 0, preview: 'Cupom de 50% OFF' }), chat('pessoa', '09:00', { index: 1, preview: 'Tudo bem?' })];
+    const p1 = page(chats, 1);
+    expect(shownNames(p1)).toEqual(['pessoa']);
+    const p2 = page(chats, 1, p1.nextCursor);
+    expect(names(p2.likelyNoise)).toEqual(['promo']);
+    expect(p2).toMatchObject({ shown: 1, alreadyShown: 1, omitted: 0, likelyNoiseChats: 1 });
+  });
+
+  it('max_chars também pagina: o que não coube vem na página seguinte', () => {
+    const chats = [0, 1, 2, 3, 4, 5].map((i) => chat('conversa-' + i, 'ontem', { index: i, preview: 'x'.repeat(150) }));
+    const size = JSON.stringify(page(chats, 30)).length;
+    const p1 = buildTriage(list(chats), { ...budget, maxChars: Math.floor(size / 2) }, NOW);
+    expect(p1.omitted).toBeGreaterThan(0);
+    expect(JSON.stringify(p1).length).toBeLessThanOrEqual(Math.floor(size / 2));
+    const p2 = page(chats, 30, p1.nextCursor);
+    expect(p2.shown).toBe(p1.omitted);
+    expect(new Set([...shownNames(p1), ...shownNames(p2)]).size).toBe(6);
+  });
+
+  it('chave: muda com mensagem nova (contagem ou prévia), não com a hora mostrada nem com a posição', () => {
+    const a = chat('Ana', '23:50', { index: 3, unread: 1, preview: 'oi' });
+    expect(triageChatKey({ ...a, time: 'ontem', index: 9 })).toBe(triageChatKey(a));
+    expect(triageChatKey({ ...a, unread: 2 })).not.toBe(triageChatKey(a));
+    expect(triageChatKey({ ...a, preview: 'oi de novo' })).not.toBe(triageChatKey(a));
+    const { unread: _u, ...marked } = a;
+    expect(triageChatKey({ ...marked, markedUnread: true })).not.toBe(triageChatKey(a));
+    expect(triageChatKey(a)).toMatch(/^[0-9a-z]{6}$/);
+  });
+
+  it('cursor: sem repetidas e com no máximo 400 chaves (ficam as mais recentes)', () => {
+    expect(makeTriageCursor(['aaaaaa', 'bbbbbb', 'aaaaaa'])).toBe('v1.bbbbbbaaaaaa');
+    expect(parseTriageCursor('v1.bbbbbbaaaaaa')).toEqual(['bbbbbb', 'aaaaaa']);
+    expect(parseTriageCursor('v1.')).toEqual([]);
+    const keys = Array.from({ length: 450 }, (_, i) => i.toString(36).padStart(6, '0'));
+    const c = makeTriageCursor(keys);
+    expect(parseTriageCursor(c)).toEqual(keys.slice(50));
+  });
+
+  it('filtro: os campos do list_chats chegam à triagem', () => {
+    const l = list([chat('x', '10:00')], { filtered: true, total: 1, scanned: 1, stop: 'end' });
+    expect(buildTriage(l, budget, NOW)).toMatchObject({ filtered: true, complete: true });
+    const fb = buildTriage(list([chat('x', '10:00')], { filterFallback: 'not_applied', filterRestoreFailed: true }), budget, NOW);
+    expect(fb).toMatchObject({ filterFallback: 'not_applied', filterRestoreFailed: true });
+    expect(fb).not.toHaveProperty('filtered');
+  });
+});
+
+describe('leitura em várias passagens', () => {
+  it('canContinue: só com o filtro, parada no tempo, aba visível e nextIndex', () => {
+    const base = list([], { filtered: true, stop: 'time', nextIndex: 90 });
+    expect(canContinue(base)).toBe(true);
+    expect(canContinue({ ...base, filtered: undefined })).toBe(false);
+    expect(canContinue({ ...base, stop: 'end' })).toBe(false);
+    expect(canContinue({ ...base, tabHidden: true })).toBe(false);
+    const { nextIndex: _n, ...noNext } = base;
+    expect(canContinue(noNext)).toBe(false);
+  });
+
+  it('mergeLists: junta sem repetir a folga, e o fim e o total são os da continuação', () => {
+    const a = list([chat('a', 'ontem'), chat('b', 'ontem'), chat('c', 'ontem')], { filtered: true, stop: 'time', total: 6, scanned: 3, nextIndex: 3 });
+    const b = list([chat('c', 'ontem'), chat('d', 'ontem'), chat('e', 'ontem'), chat('f', 'ontem')], { filtered: true, stop: 'end', total: 6, scanned: 4, filterRestoreFailed: true });
+    const m = mergeLists(a, b);
+    expect(names(m.chats)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    expect(m).toMatchObject({ stop: 'end', total: 6, scanned: 6, filtered: true, filterRestoreFailed: true });
+    expect(m).not.toHaveProperty('nextIndex');
+    const t = buildTriage(m, triageBudget(), NOW, undefined, undefined, 2);
+    expect(t).toMatchObject({ complete: true, passes: 2, unreadChats: 6 });
+    const partial = mergeLists(a, { ...b, stop: 'time', nextIndex: 5 });
+    expect(partial).toMatchObject({ stop: 'time', scanned: 5, nextIndex: 5 });
   });
 });

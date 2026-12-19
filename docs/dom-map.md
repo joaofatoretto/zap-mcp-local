@@ -41,10 +41,32 @@ Os itens "dentro da linha" são relativos a cada `[role=row]`.
 | `previewStatusTick` | `[data-testid="last-msg-status"] > div:not([data-testid]) > span[aria-hidden="true"] > svg` | Tique de status da última mensagem, só quando ela é **minha** (recebida não tem): vira `fromMe: true` no `list_chats`. O ícone é o primeiro filho da prévia, um `div` sem `data-testid`; o `svg` não traz `data-icon`, `aria-label` nem `title` (nem dá para saber enviada/entregue/lida pelo DOM). O ícone de mídia (`chat-msg-symbol`) e os de evento (`subtype-*`) têm `data-testid`, por isso não casam. Alternativas: os rótulos antigos `data-icon^="msg-"` e `data-testid^="msg-"` | sonda de 2026-12-18 (`pane-side`, 23 linhas): 5 com o tique (uma em grupo, onde o remetente vem depois dele), nenhuma das 9 não lidas; teste manual no WhatsApp real: 3 de 3 linhas com tique tinham a última mensagem minha e 2 de 2 sem tique tinham a última de outra pessoa (conferido com `open_chat` + `read_messages` em conversas já lidas) | alta |
 | `previewMediaSymbol` | `[data-testid="chat-msg-symbol"]` | Ícone de tipo de mídia antes de um rótulo curto (ex.: "Foto", ou duração "0:12" no áudio). Não é o remetente | 8 linhas; o texto do span vizinho é curto ou tem forma de duração | média (o tipo não dá para distinguir pelo DOM) |
 | `unreadBadge` | `[data-testid="icon-unread-count"]` | Bolinha de não lidas; `aria-label` -> `parseUnreadCount` | 9 linhas: "N mensagem não lida" / "N mensagens não lidas" / "Não lidas" (sem contagem) | alta |
-| `muted` | `[data-testid="mute-notifications-refreshed"]` | Conversa silenciada | 2 linhas; `aria-label` com a forma de "Conversa silenciada" | alta |
+| `muted` | `[data-testid="mute-notifications-refreshed"]` | Conversa silenciada | 2 linhas; `aria-label` com a forma de "Conversa silenciada". Sessão 1.5 (2026-12-19, só leitura): sonda de `pane-side` com 22 linhas, 2 com o testid e as mesmas 2 com o rótulo "Conversa silenciada" em claro, nenhum outro ícone de silenciada sem casar; `list_chats` com a aba visível marcou `muted` em 6 de 121 conversas (3 delas não lidas), e as 3 apareceram na triagem com o motivo `silenciada` | alta |
 | `pinned` | `[role="gridcell"] [aria-label="Conversa fixada"]` | Conversa fixada | 2 linhas no topo; o rótulo exato "Conversa fixada" saiu em claro na sonda da sessão 0.3 (lista de rótulos fixos). A alternativa estrutural (último recurso) casou só essas 2; o anel de status (`chatlist-status-ring`) também tem `div[aria-label]` sem testid, mas fora da coluna 1 | alta |
 | `mention` | `[data-testid="icon-mentions"]` | Marcador @ | 1 linha | alta |
 | `rowClickTarget` | `[data-testid="cell-frame-container"]` | Onde o `open_chat` clica: o miolo da linha (alternativas: o `div[data-chatlist-index]` e o `gridcell`). Os eventos borbulham até o gridcell, como num clique de verdade | presente em todas as linhas das sondas da lista; teste manual de 2026-12-18: o clique sintético abriu a conversa em 6 de 6 tentativas (0,5–0,8 s, aba em segundo plano) | alta |
+
+### Filtros da lista (sessão 1.5, `CHAT_FILTER_SELECTORS`)
+
+Sonda de `app` de 2026-12-19 (estrutura mascarada; depois do deploy, os rótulos dos filtros padrão saem em claro por `KNOWN_UI_LABELS`):
+
+```
+#side > ... > div[role=group][data-testid=chat_list_filters_row][aria-label="Filtros de conversas"]
+  div[hidden]
+  div > div[role=none][data-testid=filter-button] > span > button[aria-pressed][data-tab=3][id] > div > div > div > span[title] (rótulo) [+ div > span (contagem, no "Não lidas")]
+  ... (um por filtro: Tudo, Não lidas, Favoritas, Grupos e as listas do usuário)
+  div[role=none] > span > button#additional-filters[aria-label="Mais listas"][aria-haspopup=menu][aria-pressed]   (sem span[title])
+  div[data-testid=chat_list_filter_menu_portal]
+  div[aria-hidden=true] > div[role=none][data-testid=filter-button] > ...   (cópias escondidas das listas, para medir a fileira)
+```
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `row` | `[data-testid="chat_list_filters_row"]` | A fileira de filtros (alternativas: `#side [role=group]` com o `aria-label` "Filtros de conversas" ou "Chat filters") | sonda de 2026-12-19 | alta |
+| `button` | `[data-testid="filter-button"] button[aria-pressed]` (relativo à fileira) | O botão de cada filtro; **ligado** = `aria-pressed="true"` (só um). O "Mais listas" fica de fora (não está num `filter-button`) e as cópias dentro de `[aria-hidden=true]` são descartadas no código (`hiddenCopy`) | 5 botões visíveis na sonda, o primeiro ("Tudo") com `aria-pressed` na forma de "true" e os outros de "false"; 2 cópias escondidas | alta |
+| `label` | `span[title]` (relativo ao botão) | O rótulo do filtro: "Tudo", "Não lidas" (`UNREAD_FILTER_LABELS`, o único que o código liga)... ou o nome de uma lista do usuário (zona pessoal: sai mascarado na sonda) | forma "aaa aaaaa" no segundo botão antes do deploy; "Não lidas" em claro depois | alta |
+
+Comportamento medido (2026-12-19, extensão da sessão 1.5): o clique sintético (`humanClick`) no "Não lidas" liga o filtro e a lista passa a mostrar só as não lidas (`aria-rowcount` 140 em vez de 530), com a aba visível e também com a janela coberta (aba em segundo plano: as ~22 linhas montadas viraram todas não lidas); o clique no "Tudo" volta a lista inteira. Nas 10 chamadas da triagem com a aba visível (5 delas com 2 ou 3 passagens, cada passagem ligando e desligando o filtro) e nas 2 com a janela coberta, a volta foi confirmada (nenhum `filterRestoreFailed`), e as 6 sondas feitas entre elas mostraram o "Tudo" ligado. O filtro não abre conversa nem marca nada como lido.
 
 Não mapeado de propósito: anel de status (`chatlist-status-ring`), comunidades (`subgroup-identity`, `subtype-add`), seleção da linha (`aria-selected`).
 
@@ -59,6 +81,7 @@ Não mapeado de propósito: anel de status (`chatlist-status-ring`), comunidades
 | `messageRow` | `[data-testid="conversation-panel-messages"] [role="row"]` | Uma linha por mensagem. **Virtualizada**: fora da tela fica só o invólucro (`data-virtualized="true"`), sem balão | 37 linhas, 27 com balão e 10 vazias | alta |
 | `messageItem` | `[data-testid^="conv-msg-"]` | Filho da linha com `data-id` (id estável, 20 ou 32 hex, **sem** prefixo true_/false_) | todas as linhas | alta |
 | `bubble` | `[data-testid="msg-container"]` | O balão; só existe em linha montada | 27 | alta |
+| `virtualized` | `[data-virtualized="true"]` | Dentro da linha: o invólucro de uma linha virtualizada (`[role=row] > div[data-id][conv-msg-…] > div[data-virtualized]`; "false" = desenhada). Uma linha **desenhada, sem balão e com texto** é um aviso do sistema: o `read_messages` só a conta (`notices`, sessão 1.5) | sonda de `main` de 2026-12-19: 6 linhas, todas com o invólucro (3 "true", 3 "false"); nenhum aviso do sistema na conversa sondada, então a forma do aviso é hipótese | média (o invólucro); baixa (o aviso) |
 | `text` | `[data-pre-plain-text] > div > [data-testid="selectable-text"]` | Texto da própria mensagem. O texto citado também é `selectable-text`, mas fica mais fundo; as alternativas descartam quem está em `quoted-message`. Em **foto com legenda** o texto é `span[data-testid="image-caption selectable-text"]`, mais fundo (1ª alternativa: `[data-pre-plain-text] [data-testid*="caption"]`). Os emojis são `img[data-testid="selectable-text"]`, por isso a última alternativa exige `span`. Leia com `plainText` | 27 de 27 balões (0.2); legenda e link no meio do texto (0.3) | alta |
 | `meta` / `time` | `[data-testid="msg-meta"]` / `[data-testid="msg-meta"] span[dir="auto"]` | Bloco de hora+status / a hora HH:MM. Numa mensagem **editada** o span tem dois filhos: "Editada" (texto, sem aria-label) e a hora; use `readMessageMeta` (`{time, edited}`) | 27; editada vista 4 vezes (sessão 0.3) | alta |
 | `prePlainText` | `[data-pre-plain-text]` | `"[HH:MM, DD/MM/AAAA] Autor: "` (`parsePrePlainText`). Traz o autor mesmo em grupos | 27; formato `[99:99, 99/99/9999] aaaa...:` | alta (formato); média para a data (a região muda) |
@@ -244,7 +267,7 @@ Sessão 0.3: a sonda de grupo mostrou em claro o `aria-label` "Abrir os dados da
 
 Sessão 0.2:
 
-`PERSONAL_ZONE_SELECTOR` ganhou `[data-testid="conversation-header"]` e `[data-testid="filter-button"]`. O segundo existia como lacuna: o `title` dos botões de filtro traz o **nome das listas personalizadas do usuário** e saía em claro na primeira sonda do app (esse arquivo de sonda fica fora do repositório e não deve ser copiado). Com a mudança, esses títulos saem mascarados, inclusive os dos filtros padrão ("Tudo", "Não lidas").
+`PERSONAL_ZONE_SELECTOR` ganhou `[data-testid="conversation-header"]` e `[data-testid="filter-button"]`. O segundo existia como lacuna: o `title` dos botões de filtro traz o **nome das listas personalizadas do usuário** e saía em claro na primeira sonda do app (esse arquivo de sonda fica fora do repositório e não deve ser copiado). Com a mudança, esses títulos saem mascarados, inclusive os dos filtros padrão ("Tudo", "Não lidas"). Sessão 1.5: os rótulos dos filtros padrão ("Tudo", "Não lidas", "Favoritas", "Grupos", "Filtros de conversas", "Mais listas" e os equivalentes em inglês) entraram em `KNOWN_UI_LABELS` e saem em claro; os nomes das listas do usuário continuam mascarados.
 
 ## Quando o WhatsApp mudar o layout
 

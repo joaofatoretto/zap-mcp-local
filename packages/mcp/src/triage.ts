@@ -1,6 +1,8 @@
 // Triagem das não lidas: só reorganiza o que o list_chats devolveu (nome, prévia, hora, contagem, menção). Nunca abre uma conversa.
-import { TRIAGE_DEFAULT_MAX_CHARS, TRIAGE_DEFAULT_MAX_CHATS, TRIAGE_DEFAULT_PREVIEW_CHARS } from '@zap/shared';
-import type { ChatListItem, ListChatsResult, ListChatsStop, TriageUnreadToolInput } from '@zap/shared';
+import {
+  FLOW_STEPS_BY_TOOL, TRIAGE_CURSOR_KEY_LENGTH, TRIAGE_CURSOR_MAX_KEYS, TRIAGE_DEFAULT_MAX_CHARS, TRIAGE_DEFAULT_MAX_CHATS, TRIAGE_DEFAULT_PREVIEW_CHARS,
+} from '@zap/shared';
+import type { ChatListItem, ListChatsFilterFallback, ListChatsResult, ListChatsStop, TriageUnreadToolInput } from '@zap/shared';
 import { noiseReasons, replyNeed } from './triagehints';
 import type { NoiseReason, ReplyNeed, ReplyWhy } from './triagehints';
 
@@ -25,8 +27,17 @@ export interface TriageResult {
   likelyNoiseChats: number;
   /** Quantas conversas vieram abaixo (toReply + waiting + likelyNoise). */
   shown: number;
-  /** Conversas não lidas que ficaram de fora pelo orçamento: as que parecem ruído saem antes, e as mais novas antes das mais antigas. */
+  /**
+   * Só com cursor: quantas das não lidas vistas agora já tinham sido mostradas nas páginas anteriores (ficam de fora desta).
+   */
+  alreadyShown?: number;
+  /**
+   * Conversas não lidas que ficaram para as próximas páginas (orçamento: as que parecem ruído saem antes, e as mais novas antes das
+   * mais antigas). As já mostradas (alreadyShown) não contam.
+   */
   omitted: number;
+  /** Só quando omitted > 0: o cursor para pedir as próximas (triage_unread com cursor). */
+  nextCursor?: string;
   /** Quantas conversas a rolagem da lista viu e o total da lista. */
   scanned: number;
   total: number | null;
@@ -34,6 +45,14 @@ export interface TriageResult {
   /** A lista inteira foi percorrida (as conversas arquivadas não entram): não há outra não lida que a triagem não tenha visto. */
   complete: boolean;
   tabHidden?: true;
+  /** A lista foi percorrida com o filtro "Não lidas" do WhatsApp (scanned e total são da lista filtrada). */
+  filtered?: true;
+  /** O filtro não foi usado e a triagem percorreu a lista inteira (veja ListChatsFilterFallback). */
+  filterFallback?: ListChatsFilterFallback;
+  /** O filtro foi ligado e a volta ao filtro de antes não foi confirmada. */
+  filterRestoreFailed?: true;
+  /** Quantas leituras da lista foram juntadas (só quando mais de uma: a lista filtrada não coube numa leitura). */
+  passes?: number;
   /** Como a ordem foi decidida: pela hora que a lista mostra, ou (hora ilegível) pela posição na lista, de baixo para cima. */
   orderedBy: 'time' | 'list';
   /** Não parecem ruído e a última mensagem é de outra pessoa (com reply e replyWhy). Da mais antiga para a mais nova. */
@@ -137,6 +156,80 @@ export function sortOldestFirst(chats: readonly ChatListItem[], now: Date): { so
   return { sorted: withPos.map((x) => x.chat), orderedBy: allKnown ? 'time' : 'list' };
 }
 
+// Leitura em várias passagens ------------------------------------------------------------
+
+/**
+ * Quantas leituras da lista filtrada a triagem faz no máximo (cada uma cabe nos 30 s da bridge). É o número de passos que a bridge
+ * reserva para a tool (FLOW_STEPS_BY_TOOL.triage_unread), para o limite de ritmo nunca cortar a triagem no meio nem usar a reserva de outra.
+ */
+export const TRIAGE_MAX_PASSES = FLOW_STEPS_BY_TOOL.triage_unread ?? 1;
+/** Folga da continuação: começa umas linhas antes de onde a leitura anterior parou (a lista pode ter mudado). */
+export const TRIAGE_PASS_OVERLAP = 5;
+
+/** A leitura parou no tempo, com o filtro, com a aba visível: dá para continuar de onde parou (startIndex). */
+export function canContinue(list: ListChatsResult): boolean {
+  return list.filtered === true && list.stop === 'time' && list.tabHidden !== true && list.nextIndex !== undefined && list.nextIndex > TRIAGE_PASS_OVERLAP;
+}
+
+/**
+ * Junta uma continuação (b, lida a partir de startIndex) à leitura anterior (a): as conversas sem repetir (a mesma conversa com o
+ * mesmo nome, hora, prévia e contagem, vista nas duas pela folga), o fim da leitura e o total são os de b.
+ */
+export function mergeLists(a: ListChatsResult, b: ListChatsResult): ListChatsResult {
+  const key = (c: ChatListItem): string => [c.name, c.time, c.preview, c.unread ?? '', c.markedUnread ? 'm' : ''].join(SEP);
+  const seen = new Set(a.chats.map(key));
+  const chats = [...a.chats, ...b.chats.filter((c) => !seen.has(key(c)))];
+  const { nextIndex: _n, ...rest } = b;
+  return {
+    ...rest,
+    chats,
+    scanned: b.stop === 'end' && b.total !== null ? b.total : (b.nextIndex ?? a.scanned + b.scanned),
+    ...(b.nextIndex !== undefined ? { nextIndex: b.nextIndex } : {}),
+    ...(a.filterRestoreFailed || b.filterRestoreFailed ? { filterRestoreFailed: true as const } : {}),
+  };
+}
+
+// Páginas (cursor) ---------------------------------------------------------------------
+
+const KEY_SPACE = 36 ** TRIAGE_CURSOR_KEY_LENGTH;
+const SEP = String.fromCharCode(0);
+
+/**
+ * Chave de uma conversa no cursor: um resumo (FNV-1a de 32 bits, em 6 caracteres de base 36) do nome, da contagem de não lidas (ou
+ * da marca sem contagem) e da prévia inteira. Muda quando chega mensagem nova (a contagem e a prévia mudam), mas não com a virada do
+ * dia (a hora mostrada fica de fora) nem com a posição na lista. Não dá para voltar ao nome a partir dela.
+ */
+export function triageChatKey(c: ChatListItem): string {
+  const s = c.name + SEP + String(c.unread ?? (c.markedUnread ? 'm' : '')) + SEP + c.preview;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return (h % KEY_SPACE).toString(36).padStart(TRIAGE_CURSOR_KEY_LENGTH, '0');
+}
+
+/** As chaves de um cursor ("v1." + chaves de 6 caracteres), na ordem em que foram mostradas. O formato já vem conferido pelo schema. */
+export function parseTriageCursor(cursor: string): string[] {
+  const body = cursor.startsWith('v1.') ? cursor.slice(3) : '';
+  const keys: string[] = [];
+  for (let i = 0; i + TRIAGE_CURSOR_KEY_LENGTH <= body.length; i += TRIAGE_CURSOR_KEY_LENGTH) keys.push(body.slice(i, i + TRIAGE_CURSOR_KEY_LENGTH));
+  return keys;
+}
+
+/** Monta o cursor: sem chaves repetidas e, passando de TRIAGE_CURSOR_MAX_KEYS, só as mais recentes. */
+export function makeTriageCursor(keys: readonly string[]): string {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (let i = keys.length - 1; i >= 0 && unique.length < TRIAGE_CURSOR_MAX_KEYS; i--) {
+    const k = keys[i]!;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    unique.push(k);
+  }
+  return 'v1.' + unique.reverse().join('');
+}
+
 // Orçamento --------------------------------------------------------------------------
 
 /** Corta no limite com "…", sem partir um par substituto (emoji). */
@@ -174,28 +267,43 @@ export function buildTriage(
   budget: TriageBudget,
   now: Date,
   measure: (value: unknown) => number = (v) => JSON.stringify(v).length,
+  cursor?: string,
+  passes = 1,
 ): TriageResult {
   const unread = list.chats.filter(isUnread);
   const { sorted, orderedBy } = sortOldestFirst(unread, now);
-  const withNoise = sorted.map((chat) => ({ chat, noise: noiseReasons(chat) }));
+  const shownBefore = cursor === undefined ? [] : parseTriageCursor(cursor);
+  const seen = new Set(shownBefore);
+  const withNoise = sorted.map((chat) => ({ chat, key: triageChatKey(chat), noise: noiseReasons(chat) }));
+  // Páginas: as que já foram mostradas (cursor) saem da fila; o resto segue a mesma ordem, então a página seguinte continua de
+  // onde a anterior parou, mesmo que a lista tenha mudado entre as chamadas (nada é contado por posição).
+  const fresh = withNoise.filter((x) => !seen.has(x.key));
+  const alreadyShown = withNoise.length - fresh.length;
   // Prioridade do orçamento: primeiro as que não parecem ruído, depois as de ruído; em cada parte, da mais antiga para a mais nova.
-  const noisy = withNoise.filter((x) => x.noise.length > 0);
-  const queue = [...withNoise.filter((x) => x.noise.length === 0), ...noisy];
-  const noiseCount = noisy.length;
+  const noisy = fresh.filter((x) => x.noise.length > 0);
+  const queue = [...fresh.filter((x) => x.noise.length === 0), ...noisy];
+  const noiseCount = withNoise.filter((x) => x.noise.length > 0).length;
   const make = (k: number): TriageResult => {
     const kept = queue.slice(0, k).map((x) => ({ ...x, out: toTriageChat(x.chat, budget.previewChars, x.noise) }));
     const clean = kept.filter((x) => x.noise.length === 0);
+    const omitted = queue.length - kept.length;
     return {
       unreadChats: unread.length,
       unreadMessages: unread.reduce((n, c) => n + (c.unread ?? 0), 0),
       likelyNoiseChats: noiseCount,
       shown: kept.length,
-      omitted: unread.length - kept.length,
+      ...(cursor === undefined ? {} : { alreadyShown }),
+      omitted,
+      ...(omitted > 0 ? { nextCursor: makeTriageCursor([...shownBefore, ...kept.map((x) => x.key)]) } : {}),
       scanned: list.scanned,
       total: list.total,
       stop: list.stop,
       complete: list.stop === 'end' || (list.total !== null && list.scanned >= list.total),
       ...(list.tabHidden ? { tabHidden: true as const } : {}),
+      ...(list.filtered ? { filtered: true as const } : {}),
+      ...(list.filterFallback ? { filterFallback: list.filterFallback } : {}),
+      ...(list.filterRestoreFailed ? { filterRestoreFailed: true as const } : {}),
+      ...(passes > 1 ? { passes } : {}),
       orderedBy,
       toReply: clean.filter((x) => x.chat.fromMe !== true).map((x) => x.out),
       waiting: clean.filter((x) => x.chat.fromMe === true).map((x) => x.out),

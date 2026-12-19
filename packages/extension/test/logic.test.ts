@@ -139,8 +139,14 @@ describe('handleRequest: list_chats', () => {
   it('encaminha ao content script com os padrões aplicados', async () => {
     let sent: unknown;
     const res = await handleRequest(listReq(), tabs({ sendMessage: async (_id, m) => ((sent = m), okResult) }));
-    expect(sent).toEqual({ type: CONTENT_LIST_CHATS, params: { unreadOnly: false, limit: 20, debug: false } });
+    expect(sent).toEqual({ type: CONTENT_LIST_CHATS, params: { unreadOnly: false, unreadFilter: false, startIndex: 0, limit: 20, debug: false } });
     expect(res).toEqual({ type: 'response', id: 'l1', ok: true, result: okResult });
+  });
+
+  it('unreadFilter (sessão 1.5) chega ao content script', async () => {
+    let sent: any;
+    await handleRequest(listReq({ unreadOnly: true, unreadFilter: true, limit: 200, startIndex: 95 }), tabs({ sendMessage: async (_id, m) => ((sent = m), okResult) }));
+    expect(sent.params).toEqual({ unreadOnly: true, unreadFilter: true, startIndex: 95, limit: 200, debug: false });
   });
 
   it('params inválidos: BAD_REQUEST sem tocar nas abas', async () => {

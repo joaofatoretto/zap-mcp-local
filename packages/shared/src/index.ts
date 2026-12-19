@@ -32,10 +32,11 @@ export const FLOW_RESERVE = 8;
  * Quantos RPCs contados cada tool do MCP faz no máximo numa chamada (testes do MCP amarram estes números aos fluxos):
  * read_messages: open_chat + read_messages + remarcação (1 + extraAttempts + 1 = 4); open_chat: open_chat + remarcação (4), ou
  * open_chat + mark_read; draft_reply (sessão 2.5): open_chat + quote_message + type_draft + cancel_quote + remarcação (4), ou
- * mark_read no lugar da remarcação com keep_read. Tool desconhecida: FLOW_RESERVE.
+ * mark_read no lugar da remarcação com keep_read; triage_unread: até 3 list_chats (a lista filtrada em várias passagens, sessão 1.5;
+ * TRIAGE_MAX_PASSES no MCP). Tool desconhecida: FLOW_RESERVE.
  */
 export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
-  read_messages: 6, open_chat: 5, draft_reply: 8, list_chats: 1, triage_unread: 1, mark_unread: 1,
+  read_messages: 6, open_chat: 5, draft_reply: 8, list_chats: 1, triage_unread: 3, mark_unread: 1,
   // Sessão 2.3: o aceite do painel faz o mesmo fluxo do draft_reply (a bridge o roda com X-Zap-Tool accept_draft), com a
   // remarcação da conversa já aberta marcada (sessão 2.5; sem keep_read); propose_draft só põe o rascunho na fila (não age no WhatsApp).
   accept_draft: 8, propose_draft: 1,
@@ -411,11 +412,33 @@ export const LIST_CHATS_DEFAULT_LIMIT = 20;
 export const LIST_CHATS_MAX_LIMIT = 200;
 /** Tempo máximo rolando a lista; fica bem abaixo do timeout de 30 s da bridge (pausas e a volta ao topo vêm depois). */
 export const LIST_CHATS_BUDGET_MS = 18_000;
+/**
+ * Com o filtro "Não lidas": tempo máximo rolando a lista filtrada. Menor que o da lista inteira porque ligar o filtro e voltar ao de
+ * antes têm as suas esperas (LIST_FILTER_WAIT_MS cada, mais uma segunda tentativa da volta), e tudo cabe nos 30 s da bridge.
+ */
+export const LIST_CHATS_FILTERED_BUDGET_MS = 12_000;
+/** Maior startIndex aceito no list_chats. */
+export const LIST_CHATS_MAX_START = 5_000;
+/** Espera máxima para o filtro clicado aparecer ligado (aria-pressed) e a lista se redesenhar. */
+export const LIST_FILTER_WAIT_MS = 3_000;
 /** Prévias maiores que isto são cortadas (com "…"): a lista serve para triar, não para ler a conversa. */
 export const LIST_CHATS_PREVIEW_MAX = 200;
 
 export const listChatsParamsSchema = z.object({
   unreadOnly: z.boolean().default(false),
+  /**
+   * Usa o filtro "Não lidas" da própria lista (sessão 1.5): clica no filtro como uma pessoa, percorre a lista filtrada e, no fim
+   * (também em erro), volta ao filtro que estava (em geral "Tudo"). Com a aba em segundo plano também tenta (a lista filtrada já
+   * montada são só não lidas); se o filtro não existir ou a lista não mudar, cai na lista inteira (filterFallback). Clicar num
+   * filtro não abre conversa nem marca nada como lido.
+   */
+  unreadFilter: z.boolean().default(false),
+  /**
+   * Continua uma leitura anterior (sessão 1.5): rola depressa até esta posição da lista (como quem arrasta a barra) e só junta as
+   * conversas dessa posição em diante. O triage_unread usa com o nextIndex da leitura anterior (menos uma folga), quando a lista
+   * filtrada não coube no tempo de uma leitura.
+   */
+  startIndex: z.number().int().min(0).max(LIST_CHATS_MAX_START).default(0),
   limit: z.number().int().min(1).max(LIST_CHATS_MAX_LIMIT).default(LIST_CHATS_DEFAULT_LIMIT),
   /** Devolve trace: só números (posição da rolagem e índices), para diagnosticar a rolagem quando o layout muda. */
   debug: z.boolean().default(false),
@@ -463,6 +486,10 @@ export type ChatListItem = z.infer<typeof chatListItemSchema>;
 export const LIST_CHATS_STOPS = ['limit', 'end', 'time', 'stalled', 'hidden'] as const;
 export type ListChatsStop = (typeof LIST_CHATS_STOPS)[number];
 
+/** Por que o filtro "Não lidas" pedido não foi usado (a leitura caiu na lista inteira). */
+export const LIST_CHATS_FILTER_FALLBACKS = ['missing', 'not_applied'] as const;
+export type ListChatsFilterFallback = (typeof LIST_CHATS_FILTER_FALLBACKS)[number];
+
 export const listChatsResultSchema = z.object({
   chats: z.array(chatListItemSchema),
   /** Total de conversas da lista (aria-rowcount do grid); null se não der para ler. */
@@ -472,6 +499,21 @@ export const listChatsResultSchema = z.object({
   stop: z.enum(LIST_CHATS_STOPS),
   /** A aba estava em segundo plano quando a leitura parou. */
   tabHidden: z.literal(true).optional(),
+  /**
+   * A leitura foi feita com o filtro "Não lidas" da lista (sessão 1.5): total e scanned são da lista filtrada, e index não vem (a
+   * posição na lista filtrada não serve para o open_chat, que procura na lista inteira).
+   */
+  filtered: z.literal(true).optional(),
+  /**
+   * Pediu o filtro e ele não foi usado (a leitura caiu na lista inteira): missing (não achei o filtro "Não lidas" ou não deu para
+   * saber qual filtro estava ligado), not_applied (cliquei e a lista não mudou no tempo de espera; com a aba em segundo plano o
+   * WhatsApp pode não redesenhar a lista). Nada fica pela metade: se o filtro chegou a ligar, ele é desligado.
+   */
+  filterFallback: z.enum(LIST_CHATS_FILTER_FALLBACKS).optional(),
+  /** Liguei o filtro e não consegui confirmar a volta ao filtro de antes: a lista pode ter ficado em "Não lidas". */
+  filterRestoreFailed: z.literal(true).optional(),
+  /** Quando a leitura parou antes do fim: a posição logo depois da última linha lida (para continuar com startIndex). */
+  nextIndex: z.number().int().nonnegative().optional(),
   /** Só com debug: um registro por leitura da lista. */
   trace: z.array(z.object({
     top: z.number(), clientHeight: z.number(), scrollHeight: z.number(),
@@ -490,6 +532,14 @@ export const TRIAGE_DEFAULT_PREVIEW_CHARS = 160;
 export const TRIAGE_DEFAULT_MAX_CHARS = 12_000;
 export const TRIAGE_MIN_MAX_CHARS = 1_000;
 export const TRIAGE_MAX_MAX_CHARS = 100_000;
+/**
+ * Cursor da triagem paginada (sessão 1.5): "v1." seguido de uma chave de 6 caracteres (base 36) por conversa já mostrada. A chave
+ * resume nome, contagem e prévia (veja triageChatKey no MCP): uma conversa já mostrada só volta se chegou mensagem nova nela.
+ */
+export const TRIAGE_CURSOR_KEY_LENGTH = 6;
+/** No máximo quantas conversas o cursor lembra (as mais antigas saem primeiro). */
+export const TRIAGE_CURSOR_MAX_KEYS = 400;
+export const TRIAGE_CURSOR_PATTERN = /^v1\.(?:[0-9a-z]{6})*$/;
 
 /** Entrada da tool triage_unread no MCP: o orçamento de tokens da resposta (nomes em snake_case, como o Claude os vê). */
 export const triageUnreadToolInputSchema = z.object({
@@ -499,6 +549,9 @@ export const triageUnreadToolInputSchema = z.object({
     .describe('Quantos caracteres da prévia (a última mensagem) manter por conversa (padrão ' + TRIAGE_DEFAULT_PREVIEW_CHARS + ', máximo ' + LIST_CHATS_PREVIEW_MAX + '; 0 tira as prévias).'),
   max_chars: z.number().int().min(TRIAGE_MIN_MAX_CHARS).max(TRIAGE_MAX_MAX_CHARS).optional()
     .describe('Orçamento total da resposta, em caracteres do JSON (padrão ' + TRIAGE_DEFAULT_MAX_CHARS + '): se estourar, as conversas mais novas saem primeiro (omitted).'),
+  cursor: z.string().max(3 + TRIAGE_CURSOR_MAX_KEYS * TRIAGE_CURSOR_KEY_LENGTH).regex(TRIAGE_CURSOR_PATTERN).optional()
+    .describe('Para pedir as próximas: passe o nextCursor da resposta anterior, sem mudar nada (com o max_chats que quiser, ex.: 30). ' +
+      'Vêm as não lidas que ainda não foram mostradas, na mesma ordem; uma já mostrada só volta se chegou mensagem nova nela.'),
 });
 export type TriageUnreadToolInput = z.infer<typeof triageUnreadToolInputSchema>;
 
@@ -688,6 +741,11 @@ export const readMessagesResultSchema = z.object({
    */
   notAtBottom: z.literal(true).optional(),
   tabHidden: z.literal(true).optional(),
+  /**
+   * Avisos do sistema vistos na parte lida (entradas e saídas, mudança de imagem ou nome, criptografia...), que não são devolvidos
+   * como mensagens (sessão 1.5). Só vem quando há algum. Serve para a nota de leitura vazia dizer se só havia avisos.
+   */
+  notices: z.number().int().positive().optional(),
   trace: z.array(z.object({
     top: z.number(), clientHeight: z.number(), scrollHeight: z.number(),
     mounted: z.number().int(), fresh: z.number().int(), hidden: z.boolean(),

@@ -3,14 +3,14 @@ import {
   runRemarkFlow,
 } from '@zap/shared';
 import type {
-  DomProbeParams, DraftFlowOutcome, DraftReplyToolInput, DraftRpc, ListChatsResult, ListChatsToolInput, MarkReadResult, MarkUnreadResult,
+  DomProbeParams, DraftFlowOutcome, DraftReplyToolInput, DraftRpc, ListChatsFilterFallback, ListChatsResult, ListChatsToolInput, MarkReadResult, MarkUnreadResult,
   MarkUnreadToolInput, OpenChatResult, OpenChatToolInput, RemarkTiming, ProposeDraftResult, ProposeDraftToolInput, ReadMessagesResult, ReadMessagesToolInput,
   TriageUnreadToolInput,
 } from '@zap/shared';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BridgeError } from './client';
 import type { BridgeClient } from './client';
-import { buildTriage, triageBudget } from './triage';
+import { TRIAGE_MAX_PASSES, TRIAGE_PASS_OVERLAP, buildTriage, canContinue, mergeLists, triageBudget } from './triage';
 
 const text = (value: unknown, isError = false, pretty = true): CallToolResult => ({
   content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, pretty ? 2 : undefined) }],
@@ -209,24 +209,83 @@ export const TRIAGE_HINTS_NOTE =
   'as que precisarem (em geral as incerto): ler uma conversa não lida zera a contagem de não lidas no WhatsApp, e a remarcação devolve só a ' +
   'bolinha verde, sem o número.';
 
+/** A triagem percorreu a lista com o filtro "Não lidas" do WhatsApp. */
+export const TRIAGE_FILTERED_NOTE =
+  'Nota: a lista foi percorrida com o filtro "Não lidas" do próprio WhatsApp (clicado como uma pessoa e devolvido ao filtro de antes no fim; ' +
+  'filtrar não abre conversa nem marca nada como lido). scanned e total são da lista filtrada, e as conversas vêm sem index (a posição ' +
+  'na lista filtrada não vale para o open_chat; com homônimas, rode list_chats para achar o index).';
+/** O MCP pediu o filtro e a extensão não respondeu sobre ele (versão antiga da extensão). */
+export const TRIAGE_NO_FILTER_NOTE =
+  'Nota: o filtro "Não lidas" não foi usado (a extensão instalada é de uma versão anterior): a triagem percorreu a lista inteira.';
+/** O filtro foi pedido e não foi usado: por quê. */
+export const TRIAGE_FILTER_FALLBACK_NOTES: Record<ListChatsFilterFallback, string> = {
+  missing:
+    'Nota: não achei o filtro "Não lidas" na lista (ou não deu para saber qual filtro estava ligado), então nada foi clicado e a triagem ' +
+    'percorreu a lista inteira, como antes; complete diz se ela chegou ao fim.',
+  not_applied:
+    'Nota: cliquei no filtro "Não lidas", mas a lista não mudou no tempo de espera (com a aba do WhatsApp em segundo plano, o WhatsApp ' +
+    'pode não redesenhar a lista); nada ficou pela metade (se o filtro chegou a ligar, foi desligado) e a triagem percorreu a lista ' +
+    'inteira; complete diz se ela chegou ao fim.',
+};
+/** A volta ao filtro de antes não foi confirmada: o usuário precisa saber. */
+export const FILTER_RESTORE_FAILED_NOTE =
+  'ATENÇÃO: liguei o filtro "Não lidas" da lista do WhatsApp para a triagem e não consegui confirmar a volta ao filtro de antes ' +
+  '(em geral "Tudo"): a lista pode ter ficado mostrando só as não lidas. Avise o usuário para clicar em "Tudo" no topo da lista.';
+/** A triagem com a aba em segundo plano: só o que já estava montado. */
+export const TRIAGE_HIDDEN_NOTE =
+  'Nota: a aba do WhatsApp Web está em segundo plano (janela minimizada ou coberta): o Chrome não redesenha a lista, então só as ' +
+  'conversas já montadas no topo (cerca de 20) foram lidas, sem rolar; com o filtro "Não lidas" ligado, elas já são todas não lidas. ' +
+  'complete diz se isso cobriu todas. Para a lista inteira, deixe a janela do WhatsApp visível; a solução para a janela coberta é o ' +
+  'Chrome separado do Zap (sessão 0.4, aberto com --disable-backgrounding-occluded-windows).';
+
 /**
  * Triagem das não lidas: roda o list_chats só com as não lidas (sem abrir nenhuma conversa), ordena da mais antiga para a mais nova,
  * separa as que esperam resposta do usuário das que esperam o outro e corta no orçamento (max_chats, preview_chars, max_chars).
  */
 export async function triageUnreadHandler(client: BridgeClient, args: TriageUnreadToolInput = {}): Promise<CallToolResult> {
   try {
-    const r = await client.rpc('list_chats', { unreadOnly: true, limit: LIST_CHATS_MAX_LIMIT });
+    const params = { unreadOnly: true, limit: LIST_CHATS_MAX_LIMIT, unreadFilter: true };
+    const r = await client.rpc('list_chats', params);
     if (!r.ok) return errorText(r.error);
-    const list = r.result as ListChatsResult;
-    const triage = buildTriage(list, triageBudget(args), new Date(), (v) => escapeJsonForTags(v).length);
-    const note = triage.tabHidden ? STOP_NOTES.hidden : triage.complete ? undefined : STOP_NOTES[triage.stop];
+    let list = r.result as ListChatsResult;
+    // A lista filtrada não coube no tempo de uma leitura: continua de onde parou (cada leitura liga o filtro e o devolve no fim).
+    let passes = 1;
+    let passNote: string | undefined;
+    while (passes < TRIAGE_MAX_PASSES && canContinue(list) && list.chats.length < 2 * LIST_CHATS_MAX_LIMIT) {
+      // canContinue garante nextIndex (> folga): a continuação nunca recomeça do topo.
+      const more = await client.rpc('list_chats', { ...params, startIndex: Math.max(0, list.nextIndex! - TRIAGE_PASS_OVERLAP) });
+      if (!more.ok) {
+        passNote = 'Nota: a continuação da leitura da lista falhou (' + more.error.code + '); a triagem ficou com o que já tinha lido.';
+        break;
+      }
+      const next = more.result as ListChatsResult;
+      if (!next.filtered) {
+        passNote = 'Nota: na continuação da leitura o filtro "Não lidas" não pôde ser usado; a triagem ficou com o que já tinha lido.';
+        if (next.filterRestoreFailed) list = { ...list, filterRestoreFailed: true };
+        break;
+      }
+      list = mergeLists(list, next);
+      passes++;
+    }
+    const triage = buildTriage(list, triageBudget(args), new Date(), (v) => escapeJsonForTags(v).length, args.cursor, passes);
+    const stopText = triage.complete ? undefined : STOP_NOTES[triage.stop];
+    const stopNote = triage.tabHidden ? TRIAGE_HIDDEN_NOTE : stopText ? 'Nota: ' + stopText : undefined;
     const notes = [
+      ...(triage.filterRestoreFailed ? [FILTER_RESTORE_FAILED_NOTE] : []),
       TRIAGE_NOTE,
       TRIAGE_HINTS_NOTE,
-      ...(note ? ['Nota: ' + note] : []),
+      triage.filtered ? TRIAGE_FILTERED_NOTE : triage.filterFallback ? TRIAGE_FILTER_FALLBACK_NOTES[triage.filterFallback] : TRIAGE_NO_FILTER_NOTE,
+      ...(passes > 1 ? ['Nota: a lista filtrada foi lida em ' + passes + ' passagens (cada uma liga o filtro, continua de onde a anterior parou e volta ao filtro de antes).'] : []),
+      ...(passNote ? [passNote] : []),
+      ...(stopNote ? [stopNote] : []),
+      ...(triage.alreadyShown !== undefined
+        ? ['Nota: página seguinte (cursor): ' + triage.alreadyShown + ' não lida(s) já mostradas nas páginas anteriores ficaram de fora; uma conversa ' +
+          'já mostrada só volta se chegou mensagem nova nela.']
+        : []),
       ...(triage.omitted > 0
-        ? ['Nota: ' + triage.omitted + ' conversa(s) não lida(s) ficaram de fora do orçamento (max_chats, max_chars): saem primeiro as que parecem ruído e, ' +
-          'em cada parte, as mais novas; aumente o orçamento se precisar delas.']
+        ? ['Nota: ' + triage.omitted + ' conversa(s) não lida(s) ficaram para as próximas páginas (max_chats, max_chars): saem primeiro as que parecem ruído e, ' +
+          'em cada parte, as mais novas. Para as próximas, chame triage_unread de novo com cursor = nextCursor (e o max_chats que quiser, ex.: 30); ' +
+          'a lista é lida de novo e nada se repete nem fica para trás, mesmo que ela mude entre as chamadas.']
         : []),
       ...(triage.complete || triage.tabHidden || STOP_NOTES[triage.stop]
         ? []
@@ -369,10 +428,12 @@ async function giveBackUnread(
 const READ_NOTES = {
   time: 'Nota: parou no tempo máximo antes de juntar todas as mensagens pedidas; para continuar, chame de novo com before = id da mais antiga devolvida.',
   top: 'Nota: chegou ao começo do histórico carregado no WhatsApp Web; mensagens mais antigas, se houver, só no celular.',
+  /** Leitura vazia sem nenhum aviso do sistema desenhado (sessão 1.5: com notices, veja emptyReadNote). */
   empty:
-    'Nota: nenhuma mensagem foi devolvida (messages vazio): a parte carregada do histórico só tem avisos do sistema (entradas e saídas, mudança de ' +
-    'imagem ou nome do grupo, criptografia, mensagens temporárias), que o read_messages não devolve, ou o WhatsApp Web ainda não tinha desenhado ' +
-    'as mensagens. Não conclua que a conversa está vazia: diga isso ao usuário; pode tentar de novo em alguns segundos, com a aba visível.',
+    'Nota: nenhuma mensagem foi devolvida (messages vazio) e nenhum aviso do sistema estava desenhado: o WhatsApp Web pode não ter as ' +
+    'mensagens desta conversa (acontece: há grupos cujas mensagens aparecem no celular e não no Web) ou ainda não as tinha desenhado. ' +
+    'Não conclua que a conversa está vazia: pode tentar de novo em alguns segundos, com a aba visível; se continuar vazia, diga ao ' +
+    'usuário para ver a conversa no celular.',
   stalled: 'Nota: o histórico parou de carregar ao rolar (aba do WhatsApp Web em segundo plano?); deixe a aba visível e tente de novo.',
   hidden: 'Nota: a aba do WhatsApp Web está em segundo plano: só as mensagens já montadas na tela foram lidas, sem rolar. Para ler mais, deixe a janela do Chrome visível com a aba do WhatsApp na frente.',
   openHidden: 'Nota: a aba do WhatsApp Web está em segundo plano: só as conversas já montadas no topo da lista podem ser abertas.',
@@ -380,6 +441,18 @@ const READ_NOTES = {
     'Nota: a conversa não estava rolada até o fim, então as mensagens mais novas (abaixo da tela) NÃO foram lidas: as devolvidas são de onde a tela estava para cima. ' +
     'Rolar até o fim poderia marcar mensagens não lidas como lidas; só repita com allow_unread: true se o usuário autorizou explicitamente ler esta conversa.',
 } as const;
+
+/**
+ * Nota de leitura vazia (sessão 1.5): com avisos do sistema contados (notices), diz que a parte carregada só tem avisos; sem eles,
+ * que o WhatsApp Web pode não ter as mensagens. Nas duas, aponta o celular.
+ */
+export function emptyReadNote(notices: number | undefined): string {
+  if (!notices) return READ_NOTES.empty;
+  return 'Nota: nenhuma mensagem foi devolvida (messages vazio): a parte carregada do histórico desta conversa no WhatsApp Web só tem ' +
+    notices + ' aviso(s) do sistema (entradas e saídas, mudança de imagem ou nome do grupo, criptografia, mensagens temporárias), que o ' +
+    'read_messages não devolve (notices). Se a lista ou o celular mostram mensagens nesta conversa, o WhatsApp Web pode não ter baixado o ' +
+    'histórico dela (acontece em alguns grupos): diga isso ao usuário e peça para ver a conversa no celular. Não conclua que ela está vazia.';
+}
 
 /**
  * Abre uma conversa pelo nome (e index, para homônimas), clicando como uma pessoa. Se ela estava não lida (wasUnread, ou unreadRow: já
@@ -452,7 +525,7 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
         ? [READ_NOTES.notAtBottom + (result.unreadBelow ? ' (O botão de rolar até o fim mostrava ' + result.unreadBelow + ' não lida(s).)' : '')]
         : []),
       ...(note ? [note] : []),
-      ...(result.messages.length === 0 ? [READ_NOTES.empty] : []),
+      ...(result.messages.length === 0 ? [emptyReadNote(result.notices)] : []),
     ];
     const body = {
       ...result,

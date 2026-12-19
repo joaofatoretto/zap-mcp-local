@@ -1,4 +1,4 @@
-import { answerListChats } from './chatlist';
+import { answerListChatsWithFilter } from './chatfilter';
 import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerOpenContact } from './contact';
 import { answerClearDraft, answerTypeDraft } from './draft';
@@ -15,7 +15,7 @@ import { answerSendDraft } from './send';
 
 /** Respostas que rolam e esperam: assíncronas (return true mantém o canal aberto). Nunca loga conteúdo. */
 const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>; failure: string }> = {
-  [CONTENT_LIST_CHATS]: { run: (p) => answerListChats(document, p), failure: 'Falha ao ler a lista de conversas.' },
+  [CONTENT_LIST_CHATS]: { run: (p) => answerListChatsWithFilter(document, p), failure: 'Falha ao ler a lista de conversas.' },
   [CONTENT_OPEN_CHAT]: { run: (p) => answerOpenChat(document, p), failure: 'Falha ao abrir a conversa.' },
   [CONTENT_READ_MESSAGES]: { run: (p) => answerReadMessages(document, p), failure: 'Falha ao ler as mensagens.' },
   [CONTENT_TYPE_DRAFT]: { run: (p) => answerTypeDraft(document, p), failure: 'Falha ao digitar o rascunho (nada foi enviado).' },

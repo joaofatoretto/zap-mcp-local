@@ -8,7 +8,8 @@ import { exclusive } from './lock';
 import { readHeaderTitle } from './openchat';
 import {
   CONVERSATION_SELECTORS, messageDirection, messageMediaKind, parseAudioDuration, parseDateDivider, parsePrePlainText,
-  parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument, readMessageMeta, readPoll, readVideoDuration,
+  UNREAD_DIVIDER_RE, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument, readMessageMeta, readPoll,
+  readVideoDuration,
 } from './selectors';
 import type { MessageDirection } from './selectors';
 
@@ -157,6 +158,23 @@ export function readMessageRow(row: Element): RawMessage | null {
   };
 }
 
+/**
+ * Avisos do sistema montados agora: linhas desenhadas (não virtualizadas), sem balão e com texto. Devolve uma chave por aviso (o
+ * data-id, ou o texto quando não há id) só para contar sem repetir entre os passos da rolagem; o texto nunca sai daqui.
+ */
+export function readNoticeKeys(root: ParentNode): string[] {
+  const c = CONVERSATION_SELECTORS;
+  const keys: string[] = [];
+  for (const row of queryAllFirst(root, c.messageRow)) {
+    if (queryFirst(row, c.bubble) || queryFirst(row, c.virtualized)) continue;
+    const text = cleanText(row.textContent ?? '');
+    if (text === '' || UNREAD_DIVIDER_RE.test(text)) continue;
+    const id = queryFirst(row, c.messageItem)?.getAttribute('data-id');
+    keys.push(id ? 'id:' + id : 'tx:' + text);
+  }
+  return keys;
+}
+
 /** Linhas de mensagem montadas (de cima para baixo, na ordem do DOM), marcando as que vêm logo depois de um separador de data. */
 export function readMountedMessages(root: ParentNode): RawMessage[] {
   const rows = queryAllFirst(root, CONVERSATION_SELECTORS.messageRow);
@@ -280,6 +298,8 @@ export interface MessagesView {
   /** O botão de buscar mensagens antigas (topo do histórico carregado) está na página. */
   olderHistoryButton(): boolean;
   isHidden(): boolean;
+  /** Chaves dos avisos do sistema montados agora (veja readNoticeKeys); opcional nos testes. */
+  notices?(): string[];
 }
 
 export interface CollectMessagesOptions {
@@ -322,9 +342,11 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   const order: string[] = [];
   const byId = new Map<string, RawMessage>();
   const trace: MessagesTraceEntry[] = [];
+  const notices = new Set<string>();
 
   /** Lê as linhas montadas e encaixa as novas na ordem; devolve quantas mensagens legíveis novas apareceram. */
   const take = (): number => {
+    for (const k of view.notices?.() ?? []) notices.add(k);
     const rows = view.read();
     let fresh = 0;
     const firstKnown = rows.find((r) => byId.has(r.id));
@@ -471,6 +493,7 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     ...(unreadBelow !== null ? { unreadBelow } : {}),
     ...(notAtBottom ? { notAtBottom: true as const } : {}),
     ...(hidden0 || view.isHidden() ? { tabHidden: true as const } : {}),
+    ...(notices.size > 0 ? { notices: notices.size } : {}),
     ...(opts.debug ? { trace } : {}),
   };
 }
@@ -503,6 +526,7 @@ export function domMessagesView(doc: Document): MessagesView | null {
     unreadBelow: () => readUnreadBelow(doc),
     olderHistoryButton: () => queryFirst(doc, CONVERSATION_SELECTORS.olderHistoryButton) !== null,
     isHidden: () => doc.visibilityState === 'hidden',
+    notices: () => readNoticeKeys(root),
   };
 }
 

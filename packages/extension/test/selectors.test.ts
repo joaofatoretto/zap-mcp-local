@@ -443,7 +443,7 @@ const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECT
     quotedText: 'msgRow', author: 'msgRow', tailIn: 'msgRow', tailOut: 'msgRow', outgoingStatus: 'msgRow',
     forwarded: 'msgRow', poll: 'msgRow', pollOption: 'msgRow', readMore: 'msgRow', album: 'msgRow', albumItem: 'msgRow', image: 'msgRow', video: 'msgRow', audio: 'msgRow', audioProgress: 'msgRow', document: 'msgRow',
     documentName: 'msgRow', documentType: 'msgRow', sticker: 'msgRow', linkPreview: 'msgRow', linkPreviewTitle: 'msgRow',
-    linkPreviewUrl: 'msgRow', link: 'msgRow', quotedMediaSymbol: 'msgRow',
+    linkPreviewUrl: 'msgRow', link: 'msgRow', quotedMediaSymbol: 'msgRow', virtualized: 'msgRow',
     dateDivider: 'doc', olderHistoryButton: 'doc', scrollDownUnread: 'doc',
   },
   composer: { footer: 'doc', box: 'doc', input: 'doc' },

@@ -84,10 +84,12 @@ export const CHAT_ROWS: readonly ChatRowSpec[] = [
 
 export const CHAT_LIST_ROW_COUNT = 529;
 
-const filterButton = (id: string, label: string): string => `
-      <div role="none" data-testid="filter-button">
-        <span><button id="${id}" data-tab="3" aria-pressed="false" tabindex="0" type="button"><div><div><div><span title="${label}"><span><span>${label}</span></span></span></div></div></div></button></span>
-      </div>`;
+// Sonda de 2026-12-19: cada filtro é div > div[role=none][filter-button] > span > button[aria-pressed]; o ligado tem aria-pressed="true".
+// O "Não lidas" traz a contagem ao lado do rótulo; as cópias escondidas (aria-hidden) medem o que cabe na fileira.
+const filterButton = (id: string, label: string, pressed = false, count = ''): string => `
+      <div><div role="none" data-testid="filter-button">
+        <span><button id="${id}" data-tab="3" aria-pressed="${pressed}" tabindex="0" type="button"><div><div><div><span title="${label}"><span><span>${label}</span></span></span></div>${count === '' ? '' : `<div><span>${count}</span></div>`}</div></div></button></span>
+      </div></div>`;
 
 export const SIDE_HTML = `
   <div id="side">
@@ -99,9 +101,12 @@ export const SIDE_HTML = `
         </div></div></div></div>
       </div>
       <div role="group" tabindex="-1" aria-label="Filtros de conversas" data-testid="chat_list_filters_row">
-        ${filterButton('all-filter', 'Tudo')}
-        ${filterButton('label_item_1', 'Não lidas')}
+        ${filterButton('all-filter', 'Tudo', true)}
+        ${filterButton('label_item_1', 'Não lidas', false, '12')}
         ${filterButton('label_item_9', 'Lista Inventada')}
+        <div role="none"><span><button id="additional-filters" aria-label="Mais listas" data-tab="3" aria-expanded="false" aria-haspopup="menu" aria-pressed="false" tabindex="0" type="button"><div><span aria-hidden="true">${SVG}</span></div></button></span></div>
+        <div data-testid="chat_list_filter_menu_portal"></div>
+        <div aria-hidden="true">${filterButton('label_item_8', 'Outra Lista Inventada')}</div>
       </div>
     </div>
     <div id="pane-side" data-scrolltracepolicy="wa.web.conversation.list">

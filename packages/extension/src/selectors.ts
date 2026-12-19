@@ -56,6 +56,8 @@ export const PERSONAL_ZONE_SELECTOR = [
  * texto (fixada, status da mensagem). Só dizem que o rótulo é igual a uma palavra pública da lista; não vale para texto.
  */
 export const KNOWN_UI_LABELS: ReadonlySet<string> = new Set([
+  // Filtros da lista (sessão 1.5): os padrões saem em claro na sonda; os nomes das listas do usuário continuam mascarados.
+  'Tudo', 'Não lidas', 'Favoritas', 'Grupos', 'All', 'Unread', 'Favorites', 'Favourites', 'Groups', 'Filtros de conversas', 'Mais listas',
   // Lista de conversas
   'Conversa fixada', 'Fixada', 'Pinned chat', 'Pinned', 'Conversa silenciada', 'Silenciada', 'Muted', 'Menção', 'Mention',
   // Status das enviadas (msg-meta)
@@ -193,6 +195,33 @@ export const CHAT_LIST_SELECTORS = {
 } as const;
 
 /**
+ * Filtros da lista de conversas (sessão 1.5). Sonda de 2026-12-19 (`app`): acima de #pane-side, dentro de #side, um
+ * `div[role=group][data-testid=chat_list_filters_row]` (aria-label "Filtros de conversas") com um `div[role=none][data-testid=filter-button]
+ * > span > button[aria-pressed]` por filtro ("Tudo", "Não lidas" com uma contagem ao lado, Favoritas, Grupos e as listas do usuário), o
+ * botão "Mais listas" (`#additional-filters`, aria-haspopup=menu, sem span[title]) e cópias escondidas dos filtros (dentro de
+ * `[aria-hidden=true]`, para medir o que cabe na fileira), que ficam de fora. O filtro ligado tem aria-pressed="true" (só um).
+ */
+export const CHAT_FILTER_SELECTORS = {
+  /** A fileira de filtros. */
+  row: entry('[data-testid="chat_list_filters_row"]', ['#side [role="group"][aria-label="Filtros de conversas"]', '#side [role="group"][aria-label="Chat filters"]']),
+  /** Relativo à fileira: o botão de cada filtro. */
+  button: entry('[data-testid="filter-button"] button[aria-pressed]'),
+  /** Relativo ao botão: o rótulo (span[title] com o nome do filtro; nos filtros do usuário, o nome da lista). */
+  label: entry('span[title]'),
+  /** Cópias escondidas dos filtros (o botão dentro disto não é o que a pessoa vê). */
+  hiddenCopy: '[aria-hidden="true"]',
+} as const;
+
+/**
+ * Texto do separador "N mensagens não lidas" que o WhatsApp põe numa conversa aberta com não lidas: não é aviso do sistema (o
+ * read_messages não o conta em notices). Hipótese: não foi visto numa sonda (pode ser uma linha sem balão).
+ */
+export const UNREAD_DIVIDER_RE = /^\d+\s+(?:mensagem|mensagens)\s+não\s+lidas?$|^\d+\s+unread\s+messages?$/i;
+
+/** Rótulo do filtro "Não lidas" (o único filtro que o código liga). */
+export const UNREAD_FILTER_LABELS: ReadonlySet<string> = new Set(['Não lidas', 'Unread']);
+
+/**
  * Conversa aberta (painel direito). Estrutura vista:
  * #main > ... > header[conversation-header] e [conversation-panel-body] > [conversation-panel-messages] > ... > [role=row]
  * > [data-testid=conv-msg-<id>][data-id] > ... > [msg-container]. Os seletores de messageItem em diante são relativos à linha.
@@ -216,6 +245,12 @@ export const CONVERSATION_SELECTORS = {
   messageItem: entry('[data-testid^="conv-msg-"]', ['[data-id]']),
   /** Dentro da linha: o balão. Só existe quando a linha está montada (não virtualizada). */
   bubble: entry('[data-testid="msg-container"]'),
+  /**
+   * Dentro da linha: o invólucro de uma linha virtualizada (fora da tela, sem conteúdo). Sonda de 2026-12-19 (`main`): a linha é
+   * `[role=row] > div[data-id][conv-msg-…] > div[data-virtualized]`, "true" vazia e "false" desenhada. Uma linha desenhada, sem balão e
+   * com texto é um aviso do sistema (entrou, saiu, mudou a imagem, criptografia...): o read_messages só os conta (notices).
+   */
+  virtualized: entry('[data-virtualized="true"]'),
   /**
    * Dentro da linha: texto da própria mensagem (não o da citação). Em foto ou álbum com legenda, o texto é a legenda
    * (span[data-testid="image-caption selectable-text"] ou "album-caption selectable-text", mais fundo; o álbum nem tem data-pre-plain-text). Os emojis são <img data-testid="selectable-text">:
