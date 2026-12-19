@@ -594,3 +594,36 @@ describe('fila de envios: conversa nova com um contato salvo (newChat, sessão 4
     expect((await s.sends.state()).sends.map((e) => [e.id, e.newChat])).toEqual([['s1', true], ['s5', undefined]]);
   });
 });
+
+describe('sessão 4.5: emoji no nome da conversa (o FE0F só no title da lista)', () => {
+  const LIST = 'Fulana Teste \u{2764}\u{fe0f}';
+  const HEAD = 'Fulana Teste \u{2764}';
+
+  it('authorize: o cabeçalho (sem o FE0F) e a conversa da fila (com ele), ou o contrário: autoriza e conta', async () => {
+    for (const [queued, typed] of [[LIST, HEAD], [HEAD, LIST]] as const) {
+      const s = setup();
+      const { ticket } = await started(s, queued);
+      expect(await s.sends.authorize({ chat: typed, ticket })).toEqual({ ok: true, value: { chat: typed, text: SECRET, quoting: false } });
+      expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+    }
+  });
+
+  it('authorize: outro emoji, nenhum emoji ou outra letra: SEND_NOT_AUTHORIZED, nada contado', async () => {
+    for (const typed of ['Fulana Teste \u{1f499}', 'Fulana Teste', 'Fulana Testes \u{2764}']) {
+      const s = setup();
+      const { ticket } = await started(s, LIST);
+      expect(await s.sends.authorize({ chat: typed, ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+      expect(s.countSaves).toEqual([]);
+    }
+  });
+
+  it('fila de rascunhos: uma proposta para o mesmo nome a menos do FE0F troca a anterior; com outro emoji, não', async () => {
+    const s = setup();
+    expect(await s.drafts.propose({ chat: LIST, text: SECRET })).toMatchObject({ ok: true, value: { queued: 1 } });
+    const again = await s.drafts.propose({ chat: HEAD, text: 'Outro texto inventado' });
+    expect(again).toMatchObject({ ok: true, value: { queued: 1, replaced: true } });
+    const other = await s.drafts.propose({ chat: 'Fulana Teste \u{1f499}', text: SECRET });
+    expect(other).toMatchObject({ ok: true, value: { queued: 2 } });
+    expect(other.ok && 'replaced' in other.value).toBe(false);
+  });
+});

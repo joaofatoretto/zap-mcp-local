@@ -10,7 +10,7 @@
 // Nunca clica no botão de enviar, nunca manda o formulário, nunca digita: um único keydown/keyup de Enter (pressEnter), sem Shift.
 // Não sabe ver anexo ou prévia de mídia pendente (não há seletor para isso): o editor de mídia do WhatsApp tem a própria caixa de
 // legenda, e o Enter daqui vai só para a caixa de texto da conversa. A confirmar num teste ao vivo.
-import { ErrorCode, SEND_DRAFT_DEADLINE_MS, sendDraftContentParamsSchema } from '@zap/shared';
+import { ErrorCode, SEND_DRAFT_DEADLINE_MS, sameChatName, sendDraftContentParamsSchema } from '@zap/shared';
 import type { ChatListItem, ProtocolError, SendDraftResult } from '@zap/shared';
 import { BASELINE_MAX_AGE_MS, lastMessageId, takeBaseline } from './baseline';
 import type { Baseline } from './baseline';
@@ -183,7 +183,8 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
   /** (a)–(d), síncronas, sem tocar em nada. */
   const check = (): Failure | null => {
     const title = page.headerTitle();
-    if (title === null || cleanText(title) !== target) return fail(ErrorCode.SEND_MISMATCH, MSG.noChat);
+    // Estrita: só o FE0E/FE0F não conta (sameChatName); maiúsculas, acentos e o resto valem.
+    if (title === null || !sameChatName(title, target)) return fail(ErrorCode.SEND_MISMATCH, MSG.noChat);
     if (!page.hasComposer()) return fail(ErrorCode.SEND_MISMATCH, MSG.noComposer);
     if (want === '' || comparableDraft(page.text()) !== want) return fail(ErrorCode.SEND_MISMATCH, MSG.text);
     const strip = page.pendingQuote();
@@ -210,7 +211,7 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
     // (f) Linha de base do começo da digitação: recente, desta conversa, e a última linha de mensagem ainda é a anotada (nenhuma
     // mensagem chegou desde então, nem as que o WhatsApp marca como lidas sozinho).
     const age = pace.now() - (base?.at ?? Number.NaN);
-    if (base === null || cleanText(base.chat) !== target || !(age >= 0 && age < BASELINE_MAX_AGE_MS)) {
+    if (base === null || !sameChatName(base.chat, target) || !(age >= 0 && age < BASELINE_MAX_AGE_MS)) {
       return fail(ErrorCode.SEND_MISMATCH, MSG.baseline);
     }
     if (lastMessageId(page.messages()) !== base.lastId) return fail(ErrorCode.SEND_MISMATCH, MSG.baseline);

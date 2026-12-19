@@ -4,7 +4,7 @@
 //   menu que este arquivo clica é o achado por MARK_UNREAD_LABELS; nunca clica na linha (abriria a conversa), nunca digita.
 // - menu_probe (sonda, não é tool do MCP): abre o menu de contexto de uma linha da lista ou o menu "Mais opções" do cabeçalho,
 //   devolve a estrutura do que apareceu (mascarada, como o dom_probe) e fecha com Escape. Nunca clica num item do menu.
-import { ErrorCode, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markUnreadParamsSchema, menuProbeParamsSchema } from '@zap/shared';
+import { ErrorCode, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markUnreadParamsSchema, menuProbeParamsSchema, sameChatName } from '@zap/shared';
 import type { DomNode, MarkUnreadResult, MenuProbeResult, ProtocolError } from '@zap/shared';
 import { HUMAN_PACE, between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
@@ -89,10 +89,10 @@ export async function menuProbe(doc: Document, params: { target: 'row' | 'header
   let rowEl: Element | null = null;
   if (params.target === 'row') {
     if (!params.name) return fail(ErrorCode.BAD_REQUEST, 'menu_probe com target row precisa de name.');
-    const want = cleanText(params.name);
+    const want = params.name;
     const hits = queryAllFirst(doc, CHAT_LIST_SELECTORS.row)
       .map((el) => ({ el, read: readChatRow(el) }))
-      .filter((r) => r.read !== null && r.read.item.name === want && (params.index === undefined || r.read.index === params.index));
+      .filter((r) => r.read !== null && sameChatName(r.read.item.name, want) && (params.index === undefined || r.read.index === params.index));
     if (hits.length === 0) return fail(ErrorCode.CHAT_NOT_FOUND, 'Linha não montada.');
     if (hits.length > 1) return fail(ErrorCode.CHAT_AMBIGUOUS, 'Mais de uma linha com esse nome.');
     if (isUnread(hits[0]!.read!.item)) return fail(ErrorCode.CHAT_UNREAD, 'A sonda do menu só roda em conversas lidas.');
@@ -444,7 +444,7 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
     const verifyMs = left(MENU_PACE.verifyWaitMs);
     const marked = await waitFor(() => {
       // Na pesquisa, só as linhas de conversa dos resultados (as mensagens achadas também têm o nome da conversa).
-      const hits = (found.viaSearch && page.search ? page.search.results() : page.rows()).filter((r) => r.item.name === name && (index === null || r.index === index));
+      const hits = (found.viaSearch && page.search ? page.search.results() : page.rows()).filter((r) => sameChatName(r.item.name, name) && (index === null || r.index === index));
       return hits.length === 1 && isUnread(hits[0]!.item) ? hits[0]! : null;
     }, verifyMs, pace);
     // O menu some sozinho depois do clique (com uma animação). Depois do clique no item NUNCA sai Escape: um menu sumindo (ou

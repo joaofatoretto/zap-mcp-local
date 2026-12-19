@@ -7,7 +7,7 @@
 // é um beforeinput "deleteContentBackward" com todo o conteúdo selecionado. Os comandos insertLineBreak e delete do execCommand
 // NÃO servem: o primeiro corrompe o estado do Lexical, o segundo não apaga nada. Conferido com o lexical 0.54 no Chromium;
 // ainda não no WhatsApp real.
-import { ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, typeDraftParamsSchema } from '@zap/shared';
+import { ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
@@ -192,7 +192,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   const hidden0 = page.isHidden();
   const sameChat = (): boolean => {
     const title = page.headerTitle();
-    return title !== null && cleanText(title) === target;
+    return title !== null && sameChatName(title, target);
   };
 
   /**
@@ -376,7 +376,7 @@ export async function clearDraft(page: ComposerPage, pace: Pace, opts: ClearDraf
   const want = comparableDraft(opts.text);
   const sameChat = (): boolean => {
     const title = page.headerTitle();
-    return title !== null && cleanText(title) === target;
+    return title !== null && sameChatName(title, target);
   };
   const mismatch = fail(ErrorCode.DRAFT_MISMATCH, 'O texto da caixa não é exatamente o rascunho informado: nada foi apagado.');
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa aberta não é a pedida: nada foi apagado.');

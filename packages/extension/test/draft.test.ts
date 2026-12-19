@@ -707,3 +707,31 @@ describe('código-fonte do draft.ts', () => {
     expect(new Set(inputTypes)).toEqual(new Set(['insertLineBreak', 'deleteContentBackward']));
   });
 });
+
+describe('sessão 4.5: type_draft e clear_draft com emoji no nome (o FE0F só no title da lista)', () => {
+  const HEAD = 'Ana Exemplo \u{2764}';
+  const LIST = 'Ana Exemplo \u{2764}\u{fe0f}';
+
+  it('o cabeçalho sem o FE0F e a conversa pedida com ele (ou o contrário): digita, sem CHAT_MISMATCH', async () => {
+    for (const [header, chat] of [[HEAD, LIST], [LIST, HEAD], [HEAD, HEAD]] as const) {
+      const f = fakeComposer({ header });
+      expect(await typeDraft(f.page, fakePace().pace, opts('Oi', { chat }))).toMatchObject({ verified: true });
+    }
+  });
+
+  it('outro emoji, nenhum emoji, maiúscula ou acento diferente: CHAT_MISMATCH sem nenhuma ação', async () => {
+    for (const header of ['Ana Exemplo \u{1f499}', 'Ana Exemplo', 'ana exemplo \u{2764}', 'Âna Exemplo \u{2764}']) {
+      const f = fakeComposer({ header });
+      expect(await typeDraft(f.page, fakePace().pace, opts('Oi', { chat: LIST }))).toMatchObject({ ok: false, error: { code: 'CHAT_MISMATCH' } });
+      expect(f.actions).toEqual([]);
+    }
+  });
+
+  it('clear_draft: o mesmo nome a menos do FE0F apaga; outro emoji não', async () => {
+    const f = fakeComposer({ header: HEAD, box: 'Oi' });
+    expect(await clearDraft(f.page, fakePace().pace, { chat: LIST, text: 'Oi' })).toMatchObject({ cleared: true });
+    const g = fakeComposer({ header: 'Ana Exemplo \u{1f499}', box: 'Oi' });
+    expect(await clearDraft(g.page, fakePace().pace, { chat: LIST, text: 'Oi' })).toMatchObject({ ok: false, error: { code: 'CHAT_MISMATCH' } });
+    expect(g.box).toBe('Oi');
+  });
+});

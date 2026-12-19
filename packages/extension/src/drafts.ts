@@ -1,4 +1,4 @@
-import { DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, draftIdSchema, draftPayloadSchema, draftTextSchema } from '@zap/shared';
+import { DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, chatNameKey, draftIdSchema, draftPayloadSchema, draftTextSchema } from '@zap/shared';
 import type { AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, ProposeDraftResult, ProtocolError } from '@zap/shared';
 import type { AcceptReply } from './connection';
 
@@ -78,8 +78,8 @@ const fail = (code: string, message: string): { ok: false; error: ProtocolError 
 const notFound = () => fail(ErrorCode.DRAFT_NOT_FOUND, 'Esse rascunho não está mais na fila (já foi aceito ou descartado).');
 const busyEntry = () => fail(ErrorCode.BUSY, 'Esse rascunho está sendo digitado agora; espere o aceite terminar.');
 
-/** Uma conversa da fila: o nome e o index (homônimas). */
-const chatKey = (d: { chat: string; index?: number | undefined }): string => JSON.stringify([d.chat, d.index ?? null]);
+/** Uma conversa da fila: o nome (chatNameKey: só o FE0E/FE0F não conta) e o index (homônimas). */
+const chatKey = (d: { chat: string; index?: number | undefined }): string => JSON.stringify([chatNameKey(d.chat), d.index ?? null]);
 
 /** Explica por que um texto de rascunho não vale (sem repetir o texto). null: vale. */
 export function draftTextProblem(text: string): string | null {

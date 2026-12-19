@@ -12,7 +12,7 @@ import { COMPOSER_SELECTORS, queryFirst, readComposerText } from '../src/selecto
 import { SEND_ENTER_RESERVE_MS, SEND_PACE, answerSendDraft, isSentBubble, pressEnter, sendDraft } from '../src/send';
 import type { SendPage } from '../src/send';
 import { insertQuoteStrip } from './fixtures/quote-2026-12';
-import { CHAT_ROWS, MESSAGES, WHATSAPP_APP_HTML, chatRow, messageRow } from './fixtures/whatsapp-2026-12';
+import { CHAT_ROWS, HEADER_EMOJI_ALT, LIST_EMOJI, MESSAGES, WHATSAPP_APP_HTML, chatRow, emojiHeaderTitle, messageRow } from './fixtures/whatsapp-2026-12';
 import { readMessageRow } from '../src/messages';
 
 // Vite junta os arquivos na hora do teste (import.meta.glob); o TypeScript só precisa da forma.
@@ -535,6 +535,26 @@ describe('domSendPage e pressEnter (fixture)', () => {
     noOtherEvents();
   });
 
+  it('sessão 4.5: cabeçalho sem title com o emoji como <img> sem o FE0F e a conversa pedida com o FE0F: um Enter, enviado', async () => {
+    document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML = emojiHeaderTitle(CHAT);
+    takeBaseline();
+    noteBaseline({ chat: CHAT + ' ' + HEADER_EMOJI_ALT, lastId: readLastMessageId(document), at: 0 });
+    const r = await answerSendDraft(document, { chat: CHAT + ' ' + LIST_EMOJI, text: TEXT, quoting: false }, fakePace().pace);
+    expect(r).toMatchObject({ sent: true, verified: true });
+    expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
+    noOtherEvents();
+  });
+
+  it('sessão 4.5: o cabeçalho com o emoji (img) e a conversa pedida sem ele, ou com outro emoji: SEND_MISMATCH, nenhum evento', async () => {
+    document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML = emojiHeaderTitle(CHAT);
+    for (const chat of [CHAT, CHAT + ' \u{1f499}']) {
+      takeBaseline();
+      noteBaseline({ chat, lastId: readLastMessageId(document), at: 0 });
+      expect(await answerSendDraft(document, { chat, text: TEXT, quoting: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    }
+    expect(events).toEqual([]);
+  });
+
   it('caixa sem o foco: clique de pessoa na caixa (nunca num botão) e depois o Enter', async () => {
     (document.querySelector('[data-testid="chat-list-search-container"] input') as HTMLInputElement).focus();
     const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace);
@@ -823,5 +843,36 @@ describe('código-fonte da extensão', () => {
     expect(start).toBeGreaterThan(0);
     expect(enter).toBeGreaterThan(start);
     expect(send.slice(start, enter)).not.toMatch(/\bawait\b/);
+  });
+});
+
+describe('sessão 4.5: sendDraft com emoji no nome (o FE0F só no title da lista)', () => {
+  const LIST = CHAT + ' ' + LIST_EMOJI;
+  const HEAD = CHAT + ' ' + HEADER_EMOJI_ALT;
+
+  it('o cabeçalho sem o FE0F e a conversa e a linha de base com ele (ou o contrário): envia', async () => {
+    for (const [header, chat, base] of [[HEAD, LIST, HEAD], [LIST, HEAD, LIST], [HEAD, HEAD, LIST]] as const) {
+      const f = fakeSendPage({ header });
+      expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ chat, baseline: { ...BASE, chat: base } }))).toMatchObject({ sent: true });
+      expect(f.enters).toBe(1);
+    }
+  });
+
+  it('outro emoji, nenhum emoji, maiúscula ou acento diferente no cabeçalho ou na linha de base: SEND_MISMATCH, sem Enter', async () => {
+    const cases: [string, string][] = [
+      [CHAT + ' \u{1f499}', HEAD], [CHAT, HEAD], ['ana exemplo ' + HEADER_EMOJI_ALT, HEAD], ['Âna Exemplo ' + HEADER_EMOJI_ALT, HEAD],
+      [HEAD, CHAT + ' \u{1f499}'], [HEAD, CHAT],
+    ];
+    for (const [header, base] of cases) {
+      const f = fakeSendPage({ header });
+      expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ chat: LIST, baseline: { ...BASE, chat: base } }))).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(f.enters).toBe(0);
+    }
+  });
+
+  it('a linha da lista com o FE0F e não lida conta como a da conversa aberta: SEND_MISMATCH', async () => {
+    const f = fakeSendPage({ header: HEAD, rows: [row(LIST, { markedUnread: true })] });
+    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ chat: HEAD, baseline: { ...BASE, chat: HEAD } }))).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(f.enters).toBe(0);
   });
 });

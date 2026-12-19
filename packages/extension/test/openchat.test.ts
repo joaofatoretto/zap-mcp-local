@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { answerListChats } from '../src/chatlist';
 import type { ChatListView, ChatRow, Pace } from '../src/chatlist';
 import { OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
-import { CLICK_PACE, OPEN_UNREAD_CLICKED, answerOpenChat, foldName, mayOpen, openChat, pickChat } from '../src/openchat';
+import { CLICK_PACE, OPEN_UNREAD_CLICKED, answerOpenChat, foldName, mayOpen, openChat, pickChat, readHeaderTitle } from '../src/openchat';
 import type { ChatRowHandle, OpenChatPage } from '../src/openchat';
-import { WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
+import { HEADER_EMOJI_ALT, LIST_EMOJI, WHATSAPP_APP_HTML, emojiHeaderTitle } from './fixtures/whatsapp-2026-12';
 
 const ROW = 72;
 
@@ -14,7 +14,11 @@ interface Spec { name: string; unread?: number; marked?: boolean }
 /** Lista falsa (virtualizada como a do chatlist-scroll.test) + cabeçalho + clique que "abre" a conversa. */
 function fakePage(
   specs: Spec[],
-  o: { height?: number; top?: number; header?: string | null; hidden?: boolean | (() => boolean); failOpen?: boolean; noClickTarget?: boolean } = {},
+  o: {
+    height?: number; top?: number; header?: string | null; hidden?: boolean | (() => boolean); failOpen?: boolean; noClickTarget?: boolean;
+    /** O título que o cabeçalho mostra depois do clique (padrão: o nome da linha). */
+    headerOnOpen?: (rowName: string) => string;
+  } = {},
 ) {
   const height = o.height ?? 500;
   let top = o.top ?? 0;
@@ -55,7 +59,7 @@ function fakePage(
     async click(row) {
       if (o.noClickTarget) return false;
       clicks.push(row.el);
-      if (!o.failOpen) header = specs[row.el]!.name;
+      if (!o.failOpen) header = o.headerOnOpen ? o.headerOnOpen(specs[row.el]!.name) : specs[row.el]!.name;
       return true;
     },
     async waitOpen(matches, timeoutMs, pace) {
@@ -396,6 +400,29 @@ describe('answerOpenChat (fixture)', () => {
     expect(events).toEqual([]);
   });
 
+  it('sessão 4.5: a linha com o FE0F no title e o cabeçalho que abre sem title, com o emoji como <img> sem o FE0F: opened', async () => {
+    load(false);
+    const title = document.querySelector('[data-chatlist-index="1"] [data-testid="cell-frame-title"] span[title]')!;
+    title.setAttribute('title', 'Bruno Teste ' + LIST_EMOJI);
+    const onClick = (e: Event): void => {
+      if (!(e.target as Element).closest('[data-chatlist-index="1"]')) return;
+      document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML = emojiHeaderTitle('Bruno Teste');
+    };
+    document.addEventListener('click', onClick);
+    try {
+      for (const name of ['Bruno Teste ' + LIST_EMOJI, 'Bruno Teste ' + HEADER_EMOJI_ALT]) {
+        document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML =
+          '<span data-testid="conversation-info-header-chat-title" dir="auto">Ana Exemplo</span>';
+        const sleeps: number[] = [];
+        expect(await answerOpenChat(document, { name }, fakePace(7, sleeps))).toEqual({ name: 'Bruno Teste ' + HEADER_EMOJI_ALT, opened: true });
+        // Abriu na hora: nenhuma das pausas de 150 ms da espera.
+        expect(sleeps.filter((ms) => ms === 150)).toEqual([]);
+      }
+    } finally {
+      document.removeEventListener('click', onClick);
+    }
+  });
+
   it('a conversa não troca depois do clique: CHAT_OPEN_FAILED no fim do prazo', async () => {
     load(false);
     expect(await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
@@ -513,5 +540,78 @@ describe('openChat com verifyRow (sessão 4.1, só o fluxo de envio): o atalho "
     const f = fakePage(names(20, { 3: { name: 'Alvo' } }), { header: 'Conversa 0' });
     expect(await openChat(f.page, fakePace(), verify('Alvo', { index: 3 }))).toEqual({ name: 'Alvo', opened: true });
     expect(f.clicks).toEqual([3]);
+  });
+});
+
+describe('sessão 4.5: nome com emoji (o title da lista traz o FE0F, o alt do emoji do cabeçalho não)', () => {
+  const LIST = 'Alvo ' + LIST_EMOJI;
+  const HEAD = 'Alvo ' + HEADER_EMOJI_ALT;
+  const BLUE = 'Alvo \u{1f499}';
+  const toHead = (name: string): string => name.replace(/\u{fe0f}/gu, '');
+
+  it('clica na linha e devolve o título do cabeçalho (sem o FE0F) sem esperar o prazo, pedindo com ou sem o FE0F', async () => {
+    for (const name of [LIST, HEAD]) {
+      const f = fakePage(names(20, { 3: { name: LIST } }), { header: 'Conversa 0', headerOnOpen: toHead });
+      const sleeps: number[] = [];
+      expect(await openChat(f.page, fakePace(7, sleeps), { name, allowUnread: false })).toEqual({ name: HEAD, opened: true });
+      expect(f.clicks).toEqual([3]);
+      // A espera achou o título na hora (nenhuma pausa do tamanho da espera).
+      expect(sleeps.filter((ms) => ms >= 1_000)).toEqual([]);
+    }
+  });
+
+  it('já aberta (cabeçalho sem o FE0F, pedido com): opened false, sem clicar; com verifyRow, a linha montada e a não montada conferem', async () => {
+    const f = fakePage(names(20, { 3: { name: LIST } }), { header: HEAD });
+    expect(await openChat(f.page, fakePace(), { name: LIST, allowUnread: false })).toEqual({ name: HEAD, opened: false });
+    expect(await openChat(f.page, fakePace(), { name: LIST, allowUnread: false, verifyRow: true })).toEqual({ name: HEAD, opened: false });
+    const far = fakePage(names(200, { 40: { name: LIST } }), { header: HEAD, top: 300 });
+    expect(await openChat(far.page, fakePace(), { name: HEAD, allowUnread: false, verifyRow: true })).toEqual({ name: HEAD, opened: false });
+    expect(far.getTop()).toBe(300);
+    const unread = fakePage(names(20, { 3: { name: LIST, unread: 2 } }), { header: HEAD });
+    expect(await openChat(unread.page, fakePace(), { name: LIST, allowUnread: false, verifyRow: true })).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    for (const g of [f, far, unread]) expect(g.clicks).toEqual([]);
+  });
+
+  it('nomes que só diferem pelo FE0F são homônimas: CHAT_AMBIGUOUS, sem clicar', async () => {
+    const twins = fakePage(names(20, { 3: { name: LIST }, 5: { name: HEAD } }), { header: 'Conversa 0' });
+    expect(await openChat(twins.page, fakePace(), { name: LIST, allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    const open = fakePage(names(20, { 3: { name: LIST }, 5: { name: HEAD } }), { header: HEAD });
+    expect(await openChat(open.page, fakePace(), { name: HEAD, allowUnread: false, verifyRow: true })).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    for (const f of [twins, open]) expect(f.clicks).toEqual([]);
+  });
+
+  it('outro emoji continua outro nome: a linha não casa, e um cabeçalho com outro emoji não conta como aberta', async () => {
+    const other = fakePage(names(20, { 3: { name: BLUE } }), { header: 'Conversa 0' });
+    expect(await openChat(other.page, fakePace(), { name: LIST, allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND' } });
+    expect(other.clicks).toEqual([]);
+    const wrongHeader = fakePage(names(20, { 3: { name: LIST } }), { header: 'Conversa 0', headerOnOpen: () => BLUE });
+    expect(await openChat(wrongHeader.page, fakePace(), { name: LIST, allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    const shortcut = fakePage(names(20, { 3: { name: LIST } }), { header: BLUE, headerOnOpen: toHead });
+    expect(await openChat(shortcut.page, fakePace(), { name: LIST, allowUnread: false })).toEqual({ name: HEAD, opened: true });
+    expect(shortcut.clicks).toEqual([3]);
+    // Maiúsculas continuam valendo na conferência da linha do verifyRow (só o FE0F deixou de importar).
+    const upper = fakePage(names(20, { 3: { name: 'ALVO ' + LIST_EMOJI } }), { header: HEAD });
+    expect(await openChat(upper.page, fakePace(), { name: LIST, allowUnread: false, verifyRow: true })).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    expect(upper.clicks).toEqual([]);
+  });
+});
+
+describe('readHeaderTitle (sessão 4.5)', () => {
+  const header = (inner: string): void => {
+    document.body.innerHTML = '<div id="main"><header data-testid="conversation-header">' + inner + '</header></div>';
+  };
+
+  it('sem title: o texto com os emojis (alt da img, sem o FE0F, como ao vivo); data-plain-text vence o alt', () => {
+    header(emojiHeaderTitle('Ana Exemplo'));
+    expect(readHeaderTitle(document)).toBe('Ana Exemplo ' + HEADER_EMOJI_ALT);
+    header('<span data-testid="conversation-info-header-chat-title" dir="auto">\u{202a}Ana <img alt="x" data-plain-text="' + LIST_EMOJI + '"> Exemplo\u{202c}</span>');
+    expect(readHeaderTitle(document)).toBe('Ana ' + LIST_EMOJI + ' Exemplo');
+  });
+
+  it('com title, o title; sem texto nem emoji, null', () => {
+    header('<span data-testid="conversation-info-header-chat-title" dir="auto" title="Bruno Teste ' + LIST_EMOJI + '">Bruno Teste <img alt="' + HEADER_EMOJI_ALT + '"></span>');
+    expect(readHeaderTitle(document)).toBe('Bruno Teste ' + LIST_EMOJI);
+    header('<span data-testid="conversation-info-header-chat-title" dir="auto"> <img alt=""> </span>');
+    expect(readHeaderTitle(document)).toBeNull();
   });
 });

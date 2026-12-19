@@ -6,7 +6,7 @@
 // SUPOSIÇÃO: a forma de uma linha de contato (role=button > cell-frame-title > span[title]) e os cabeçalhos da pesquisa com texto
 // ("Contatos", "Grupos"...) não foram vistos (a sonda colapsou os nós repetidos e foi tirada sem texto na pesquisa): seguem a
 // linha "(você)". Todos os nomes são inventados.
-import { SVG, chatRow } from './whatsapp-2026-12';
+import { SVG, chatRow, emojiHeaderTitle } from './whatsapp-2026-12';
 import type { ChatRowSpec } from './whatsapp-2026-12';
 
 /** Um item da lista de resultados: cabeçalho de seção, linha de contato ou a linha da própria pessoa. */
@@ -78,9 +78,15 @@ export function sideHtml(rows: readonly ChatRowSpec[]): string {
   </div>`;
 }
 
-/** Uma conversa aberta (cabeçalho com o título e a área de mensagens), para o waitForOpen. */
-export function conversationHtml(title: string): string {
-  return `<div id="main"><header data-testid="conversation-header"><div data-testid="conversation-info-header-chat-title" title="${title}"><span dir="auto">${title}</span></div></header><div data-testid="conversation-panel-body"><div data-testid="conversation-panel-messages"></div></div></div>`;
+/**
+ * Uma conversa aberta (cabeçalho com o título e a área de mensagens), para o waitForOpen. Com emojiAlt: o título como a sonda de
+ * 2026-12-19 viu um nome com emoji (sem title; o nome num nó de texto e o emoji como <img> com esse alt; emojiHeaderTitle).
+ */
+export function conversationHtml(title: string, o: { emojiAlt?: string } = {}): string {
+  const head = o.emojiAlt === undefined
+    ? `<div data-testid="conversation-info-header-chat-title" title="${title}"><span dir="auto">${title}</span></div>`
+    : emojiHeaderTitle(title, o.emojiAlt);
+  return `<div id="main"><header data-testid="conversation-header">${head}</header><div data-testid="conversation-panel-body"><div data-testid="conversation-panel-messages"></div></div></div>`;
 }
 
 /** A página: cabeçalho da lista com o botão "Nova conversa", a lista, o painel (se aberto) e a conversa (se houver). */

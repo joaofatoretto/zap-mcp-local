@@ -247,7 +247,11 @@ export const ALL_FILTER_LABELS: ReadonlySet<string> = new Set(['Tudo', 'All']);
 export const CONVERSATION_SELECTORS = {
   root: entry('#main', ['[data-testid="conversation-panel-wrapper"]']),
   header: entry('[data-testid="conversation-header"]', ['#main header']),
-  /** Nome do contato/grupo no cabeçalho. */
+  /**
+   * Nome do contato/grupo no cabeçalho. Ao vivo (2026-12-19) o span não tem title: o nome é um nó de texto e cada emoji um
+   * <img alt="❤"> dentro dele, com o alt sem o FE0F que o title da linha da lista traz. Leia só com readHeaderTitle (openchat.ts,
+   * plainText) e compare com chatNameKey/sameChatName (@zap/shared).
+   */
   headerTitle: entry(
     '[data-testid="conversation-info-header-chat-title"]',
     ['[data-testid="conversation-info-header-chat-title-name"]', '#main header span[dir="auto"]'],

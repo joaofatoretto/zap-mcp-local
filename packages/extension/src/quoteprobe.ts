@@ -7,7 +7,7 @@
 // pendente conferir com essa mensagem (matchQuote); senão diz por quê e não clica em nada. No balão, só o ponteiro e, quando pedido
 // (via contextmenu) ou sem a seta, o botão direito; nunca um clique com o botão esquerdo nele.
 // Nunca digita, nunca manda Enter, nunca clica em outro item. Usa a mesma página (domQuotePage) e os mesmos helpers do quote.ts.
-import { ErrorCode } from '@zap/shared';
+import { ErrorCode, sameChatName } from '@zap/shared';
 import type { DomNode, MenuProbeResult, ProtocolError } from '@zap/shared';
 import { cleanText } from './chatlist';
 import type { Pace } from './chatlist';
@@ -62,7 +62,7 @@ const tree = (el: Element, maxNodes = 1500): DomNode => probeDom(el, { maxDepth:
 
 export async function messageMenuProbe(doc: Document, params: MessageProbeParams, pace: Pace): Promise<MenuProbeResult | Failure> {
   const header0 = readHeaderTitle(doc);
-  if (!params.chat || header0 !== cleanText(params.chat)) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa aberta não é a pedida; nada foi tocado.');
+  if (!params.chat || header0 === null || !sameChatName(header0, params.chat)) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa aberta não é a pedida; nada foi tocado.');
   const footer = queryFirst(doc, COMPOSER_SELECTORS.footer);
   const input = queryFirst(doc, COMPOSER_SELECTORS.input);
   const page = domQuotePage(doc);

@@ -7,7 +7,7 @@
 // NÃO confirmado (confirmed: false), nunca um segundo clique. O menu é a fonte da verdade numa próxima chamada: se ele só oferece
 // "Marcar como não lida", a conversa já está lida (alreadyRead, sem clicar). O mesmo vale com a aba visível e a janela SEM FOCO
 // (document.hasFocus() false): o WhatsApp só aplica "Marcar como lida" quando a janela dele recebe o foco (windowUnfocused).
-import { ErrorCode, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markReadParamsSchema } from '@zap/shared';
+import { ErrorCode, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markReadParamsSchema, sameChatName } from '@zap/shared';
 import type { MarkReadResult, ProtocolError } from '@zap/shared';
 import { HUMAN_PACE, between, isUnread, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
@@ -159,7 +159,7 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
     const verifyMs = left(MENU_PACE.verifyWaitMs);
     const ok = await waitFor(() => {
       // Na pesquisa, só as linhas de conversa dos resultados (as mensagens achadas também têm o nome da conversa).
-      const hits = (found.viaSearch && page.search ? page.search.results() : page.rows()).filter((r) => r.item.name === name && (index === null || r.index === index));
+      const hits = (found.viaSearch && page.search ? page.search.results() : page.rows()).filter((r) => sameChatName(r.item.name, name) && (index === null || r.index === index));
       return hits.length === 1 && !isUnread(hits[0]!.item) ? hits[0]! : null;
     }, verifyMs, pace);
     await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);

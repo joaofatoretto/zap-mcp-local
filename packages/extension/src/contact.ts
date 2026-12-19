@@ -14,7 +14,7 @@ import type { Pace } from './chatlist';
 import { TYPING_PACE, graphemes } from './draft';
 import { exclusive } from './lock';
 import { CLICK_PACE, MIN_WAIT_AFTER_CLICK_MS, foldName, humanClick, readHeaderTitle, waitForOpen } from './openchat';
-import { CHAT_LIST_SELECTORS, CONTACT_SECTION_LABELS, CONVERSATION_SELECTORS, NEW_CHAT_SELECTORS, queryAllFirst, queryFirst } from './selectors';
+import { CHAT_LIST_SELECTORS, CONTACT_SECTION_LABELS, CONVERSATION_SELECTORS, NEW_CHAT_SELECTORS, plainText, queryAllFirst, queryFirst } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
@@ -362,12 +362,12 @@ function orderedItems(list: Element): { items: Element[]; complete: boolean } {
   return { items: sorted.map((x) => x.el), complete: contiguous && !scrolls };
 }
 
-/** Lê um item da lista: cabeçalho de seção ou linha (o nome pelo atributo title). */
+/** Lê um item da lista: cabeçalho de seção ou linha (o nome pelo atributo title; sem ele, o texto com os emojis, como no cabeçalho). */
 function readItem(item: Element): ContactItem<Element> {
   const header = queryFirst(item, NEW_CHAT_SELECTORS.sectionHeader);
   if (header) return { kind: 'header', text: cleanText(header.textContent ?? '') };
   const titleEl = queryFirst(item, NEW_CHAT_SELECTORS.resultTitle);
-  const title = titleEl ? cleanText(titleEl.getAttribute('title') || titleEl.textContent || '') : '';
+  const title = titleEl ? cleanText(titleEl.getAttribute('title') || plainText(titleEl)) : '';
   const self = queryFirst(item, NEW_CHAT_SELECTORS.selfRow) !== null || queryFirst(item, NEW_CHAT_SELECTORS.youLabel) !== null;
   return { kind: 'row', el: queryFirst(item, NEW_CHAT_SELECTORS.resultClickTarget) ?? item, title: title === '' ? null : title, self };
 }

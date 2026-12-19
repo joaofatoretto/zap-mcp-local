@@ -1,7 +1,7 @@
 // Abre uma conversa da lista como uma pessoa: acha a linha (entre as montadas; sem index, pela pesquisa da lista, sessão 1.6; com
 // index, rolando a lista em ritmo humano), confere se ela não tem não lidas, põe a linha na tela, para um instante e clica no meio
 // dela. Só digita na caixa de pesquisa (search.ts, que sempre a limpa no fim); nunca na caixa de texto, e nunca clica em outra coisa.
-import { ErrorCode, OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS, OPEN_CHAT_WAIT_MS, openChatParamsSchema } from '@zap/shared';
+import { ErrorCode, OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS, OPEN_CHAT_WAIT_MS, chatNameKey, openChatParamsSchema, sameChatName } from '@zap/shared';
 import type { OpenChatResult, ProtocolError } from '@zap/shared';
 import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import { SCAN_STEP_WORST_MS, between, cleanText, domChatListView, isUnread, readChatRow, readChatTotal, realPace, scanChatList } from './chatlist';
@@ -14,7 +14,7 @@ import {
 import type { ClearSearchResult, SearchEditor, SearchPage } from './search';
 import {
   CHAT_LIST_SELECTORS, CONVERSATION_SELECTORS, SEARCH_CHATS_SECTION_LABELS, SEARCH_MESSAGES_SECTION_LABELS, SEARCH_RESULT_SELECTORS, listItemPosition,
-  listRowIndex, queryAllFirst, queryFirst,
+  listRowIndex, plainText, queryAllFirst, queryFirst,
 } from './selectors';
 
 // O clique de pessoa mora no pointer.ts (a pesquisa também clica); continua exportado daqui para quem já o importa.
@@ -23,9 +23,12 @@ export { CLICK_PACE, humanClick } from './pointer';
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
 
-/** Sem maiúsculas, sem acentos e sem caracteres invisíveis: segunda chance de casar o nome. */
+/**
+ * Sem maiúsculas, sem acentos e sem caracteres invisíveis: segunda chance de casar o nome. Parte da chatNameKey (a comparação
+ * estrita, sem os seletores de variação FE0E/FE0F); igual ao foldChatName do shared (um teste compara os dois).
+ */
 export function foldName(s: string): string {
-  return cleanText(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return chatNameKey(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
 /** Uma linha montada da lista, com o que for preciso para clicar nela (no DOM, o elemento). */
@@ -294,8 +297,8 @@ async function findBySearch<E>(
   search: ChatSearchAccess<E>, pace: Pace, name: string, opts: { typeEndAt?: number | undefined },
 ): Promise<FoundChatRow<E> | Failure | 'unavailable'> {
   const t0 = pace.now();
-  const target = cleanText(name);
-  const folded = foldName(target);
+  const key = chatNameKey(name);
+  const folded = foldName(name);
   const query = searchQuery(name);
   if (query === '') return 'unavailable';
   const box = search.box;
@@ -326,7 +329,7 @@ async function findBySearch<E>(
       );
     }
     const rows = search.results();
-    const exact = rows.filter((r) => r.item.name === target);
+    const exact = rows.filter((r) => chatNameKey(r.item.name) === key);
     const candidates = exact.length > 0 ? exact : rows.filter((r) => foldName(r.item.name) === folded);
     const complete = search.complete();
     if (candidates.length === 0) {
@@ -380,10 +383,11 @@ async function findBySearch<E>(
 export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts: FindChatRowOptions): Promise<FoundChatRow<E> | Failure> {
   const start = pace.now();
   if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
-  const target = cleanText(opts.name);
-  const folded = foldName(target);
+  const key = chatNameKey(opts.name);
+  const folded = foldName(opts.name);
   const hidden = page.isHidden();
-  // Candidatas vistas até agora (por posição + nome), separando nome exato de nome "dobrado" (sem acento/maiúscula).
+  // Candidatas vistas até agora (por posição + nome), separando nome exato (chatNameKey: só o FE0E/FE0F não conta) de nome "dobrado"
+  // (sem acento/maiúscula).
   const exact = new Map<string, ChatRowHandle<E>>();
   const loose = new Map<string, ChatRowHandle<E>>();
   const seen = new Set<string>();
@@ -391,13 +395,13 @@ export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts:
   const take = (): number => {
     let fresh = 0;
     for (const row of page.rows()) {
-      const key = String(row.index ?? '') + '|' + row.item.name;
+      const id = String(row.index ?? '') + '|' + row.item.name;
       if (row.index !== null && row.index > maxIndex) maxIndex = row.index;
       // Sempre guarda a versão mais recente da linha (o elemento montado agora).
-      if (row.item.name === target) exact.set(key, row);
-      else if (foldName(row.item.name) === folded) loose.set(key, row);
-      if (!seen.has(key)) {
-        seen.add(key);
+      if (chatNameKey(row.item.name) === key) exact.set(id, row);
+      else if (foldName(row.item.name) === folded) loose.set(id, row);
+      if (!seen.has(id)) {
+        seen.add(id);
         fresh++;
       }
     }
@@ -504,10 +508,10 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   // Chrome estica os timers (1 s cada, ou mais), então não há pausas de olhar.
   const t0 = pace.now();
   let deadline = t0 + (opts.deadlineMs ?? OPEN_CHAT_DEADLINE_MS);
-  const target = cleanText(opts.name);
-  const folded = foldName(target);
+  const key = chatNameKey(opts.name);
+  const folded = foldName(opts.name);
   const hidden = page.isHidden();
-  const titleMatches = (title: string): boolean => cleanText(title) === target || foldName(title) === folded;
+  const titleMatches = (title: string): boolean => chatNameKey(title) === key || foldName(title) === folded;
   // Com texto na pesquisa, o grid mostra os resultados dela (linhas de mensagem sem bolinha, list-item-N que não é a posição na
   // lista): nem o atalho "já aberta" nem a busca leem linha nenhuma.
   if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
@@ -515,11 +519,11 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   // Atalho "já aberta" só com o nome exato e sem index: com homônimas, o cabeçalho não diz qual delas está aberta. Se as linhas
   // montadas mostram duas ou mais com esse nome, é ambíguo (nunca diz que "a" conversa já está aberta).
   const current = page.headerTitle();
-  if (current !== null && cleanText(current) === target && opts.index === undefined) {
+  if (current !== null && chatNameKey(current) === key && opts.index === undefined) {
     // Nada é clicado nem rolado: só olha as linhas montadas. Se as linhas montadas mostram duas ou mais com esse nome, é ambíguo
     // (nunca diz que "a" conversa já está aberta). Se exatamente uma tem o nome exato e mostra não lida (contagem ou bolinha),
     // avisa (unreadRow): quem lê ou digita nesta conversa devolve a marca no fim. A linha fora da tela: nada a dizer.
-    const same = page.rows().filter((r) => cleanText(r.item.name) === target);
+    const same = page.rows().filter((r) => chatNameKey(r.item.name) === key);
     if (same.length > 1) {
       const where = same.map((r) => (r.index === null ? '?' : String(r.index))).join(', ');
       return fail(ErrorCode.CHAT_AMBIGUOUS, same.length + ' conversas com esse nome (index ' + where + '); passe o index da certa.');
@@ -594,7 +598,7 @@ async function verifyOpenRow<E>(
   // Nunca clica: só olha a linha achada e desfaz a busca (a limpeza da pesquisa e a volta da rolagem), dê certo ou não.
   const item = found.row.item;
   let result: OpenChatResult | Failure;
-  if (cleanText(item.name) !== ctx.title) result = fail(ErrorCode.CHAT_AMBIGUOUS, VERIFY_ROW_AMBIGUOUS);
+  if (!sameChatName(item.name, ctx.title)) result = fail(ErrorCode.CHAT_AMBIGUOUS, VERIFY_ROW_AMBIGUOUS);
   else if (!mayOpen(item, allow)) result = fail(ErrorCode.CHAT_UNREAD, VERIFY_ROW_UNREAD);
   else result = ok(item);
   await found.restore();
@@ -647,7 +651,7 @@ async function clickFound<E>(
   // A espera nunca passa do prazo do open_chat inteiro (menos a reserva da limpeza da pesquisa, se ela foi usada).
   const waitMs = Math.max(0, Math.min(opts.waitMs ?? OPEN_CHAT_WAIT_MS, deadline - pace.now()));
   const rowName = row.item.name;
-  const opened = await page.waitOpen((t) => ctx.titleMatches(t) || cleanText(t) === rowName, waitMs, pace);
+  const opened = await page.waitOpen((t) => ctx.titleMatches(t) || sameChatName(t, rowName), waitMs, pace);
   if (opened === null) {
     // Ela pode terminar de abrir depois do prazo: se estava não lida, quem chama não sabe se a marca saiu (não há opened para remarcar).
     return fail(
@@ -686,12 +690,17 @@ function mountedRows(doc: Document): ChatRowHandle<Element>[] {
     .map((r) => ({ ...r.read, el: r.el }));
 }
 
-/** Título do cabeçalho da conversa aberta, ou null. */
+/**
+ * Título do cabeçalho da conversa aberta, ou null: o ÚNICO leitor dele (open_chat, type_draft, send_draft, quote_message,
+ * open_contact, read_messages...). O atributo title, se houver; senão o texto com os emojis (plainText: o alt ou o data-plain-text
+ * das img). Ao vivo (2026-12-19) o span do título não tem title e o emoji vem como <img alt="❤"> dentro dele: o textContent o
+ * perderia. O alt não traz o FE0F que o title da linha da lista traz: compare com chatNameKey/sameChatName.
+ */
 export function readHeaderTitle(doc: ParentNode): string | null {
   const root = queryFirst(doc, CONVERSATION_SELECTORS.root);
   const el = root ? queryFirst(root, CONVERSATION_SELECTORS.headerTitle) : null;
   if (!el) return null;
-  const t = cleanText(el.getAttribute('title') || el.textContent || '');
+  const t = cleanText(el.getAttribute('title') || plainText(el));
   return t === '' ? null : t;
 }
 

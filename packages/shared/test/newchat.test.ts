@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CONTACT_NAME_MAX, CONTACT_NAME_MAX_DIGITS, CONTACT_RESULTS_MAX, ErrorCode, FLOW_STEPS_BY_TOOL, KNOWN_METHODS, Method, OPEN_CONTACT_DEADLINE_MS,
-  REQUEST_TIMEOUT_MS, UNCOUNTED_METHODS, contactNameSchema, draftPayloadSchema, draftSummarySchema, foldChatName, isCountedAction, openContactParamsSchema,
+  REQUEST_TIMEOUT_MS, UNCOUNTED_METHODS, chatNameKey, contactNameSchema, draftPayloadSchema, draftSummarySchema, foldChatName, isCountedAction, openContactParamsSchema,
   openContactResultSchema, proposeDraftParamsSchema, proposeDraftToolInputSchema, sendSummarySchema, CHECK_NEW_CHAT_DEADLINE_MS,
   checkNewChatParamsSchema, checkNewChatResultSchema,
 } from '../src/index';
@@ -176,6 +176,20 @@ describe('contactNameSchema sobre a forma NFKC e sem invisíveis (revisão de se
     expect(ok('Ana ❤\u{fe0f}')).toBe(true);
     expect(ok('\u{3000}Ana')).toBe(false);
     expect(ok('Ana\u{3000}')).toBe(false);
+  });
+});
+
+describe('chatNameKey e sameChatName (sessão 4.5)', () => {
+  it('tiram só os seletores de variação U+FE0E e U+FE0F (além do que o cleanText tira)', () => {
+    expect(chatNameKey('Ana Exemplo \u{2764}\u{fe0f}')).toBe('Ana Exemplo \u{2764}');
+    expect(chatNameKey(' Ana\u{a0} Exemplo \u{2764}\u{fe0e}\u{202c}')).toBe('Ana Exemplo \u{2764}');
+    expect(chatNameKey('Ana \u{fe0f} Exemplo')).toBe('Ana Exemplo');
+    expect(chatNameKey('ÁNA')).toBe('ÁNA');
+  });
+
+  it('foldChatName também iguala nomes que só diferem pelo FE0F, e não outros emojis', () => {
+    expect(foldChatName('Ana Exemplo \u{2764}\u{fe0f}')).toBe(foldChatName('ana exemplo \u{2764}'));
+    expect(foldChatName('Ana Exemplo \u{2764}\u{fe0f}')).not.toBe(foldChatName('Ana Exemplo \u{1f499}'));
   });
 });
 

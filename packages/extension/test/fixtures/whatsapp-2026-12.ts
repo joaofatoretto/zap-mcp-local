@@ -219,6 +219,18 @@ export const OLDER_HISTORY_BUTTON = '<div><button><div><div>Texto inventado do b
 export const SCROLL_DOWN_BUTTON = (label: string, count: string): string =>
   `<div role="button" tabindex="0" aria-label="Rolar para baixo"><span data-testid="icon-unread-count" aria-label="${label}"><span>${count}</span></span><span aria-hidden="true">${SVG}</span></div>`;
 
+/** O emoji do cabeçalho na sonda de 2026-12-19: só U+2764, sem o seletor de variação U+FE0F que o title da linha da lista traz. */
+export const HEADER_EMOJI_ALT = '\u{2764}';
+/** O mesmo emoji como o title da linha da lista o traz (U+2764 U+FE0F). */
+export const LIST_EMOJI = '\u{2764}\u{fe0f}';
+
+/**
+ * Título do cabeçalho de uma conversa cujo nome termina com um emoji, como a sonda mascarada de 2026-12-19 o viu: o span do título
+ * SEM o atributo title, o nome num nó de texto e o emoji como <img> dentro do span, com o alt sem o FE0F (sem data-plain-text).
+ */
+export const emojiHeaderTitle = (name: string, alt: string = HEADER_EMOJI_ALT): string =>
+  `<span data-testid="conversation-info-header-chat-title" dir="auto">${name} <img crossorigin="anonymous" class="emoji" alt="${alt}" draggable="false" tabindex="-1"></span>`;
+
 export const CONVERSATION_HTML = `
   <div id="main" data-testid="conversation-panel-wrapper" data-chat-theme-incoming-bubble="x" data-chat-theme-outgoing-bubble="x">
     <div data-testid="conversation-panel-file-drop-surface">

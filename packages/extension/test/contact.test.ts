@@ -13,6 +13,7 @@ import {
   NO_QUERY_RESULTS, SELF_NAME, conversationHtml, drawerHtml, newChatPageHtml,
 } from './fixtures/newchat-2026-12';
 import type { ResultSpec } from './fixtures/newchat-2026-12';
+import { HEADER_EMOJI_ALT, LIST_EMOJI } from './fixtures/whatsapp-2026-12';
 import type { ChatRowSpec } from './fixtures/whatsapp-2026-12';
 
 // Nomes inventados.
@@ -695,6 +696,8 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
     before?: string;
     /** O clique na linha é engolido: nada acontece (o painel continua aberto). */
     swallowRowClick?: boolean;
+    /** O cabeçalho aberto pelo clique traz o título sem title, com o emoji como <img> com este alt (conversationHtml). */
+    headerEmojiAlt?: string;
   } = {}) {
     for (const c of cleanup) c();
     cleanup = [];
@@ -726,7 +729,7 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
         const title = row.querySelector('[data-testid="cell-frame-title"] span[title]')!.getAttribute('title')!;
         slot('drawer').innerHTML = '';
         const opened = o.openTitle ? o.openTitle(title) : title;
-        if (opened !== null) slot('main').innerHTML = conversationHtml(opened);
+        if (opened !== null) slot('main').innerHTML = conversationHtml(opened, o.headerEmojiAlt === undefined ? {} : { emojiAlt: o.headerEmojiAlt });
       }
     };
     recorded = [];
@@ -843,6 +846,53 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
     }
     expect(recorded).toEqual([]);
     expect(execCalls).toEqual([]);
+  });
+
+  it('sessão 4.5: contato com o FE0F no title e o cabeçalho sem title, com o emoji como <img> sem o FE0F: abre e anota a marca', async () => {
+    const saved = BRUNO + ' ' + LIST_EMOJI;
+    for (const name of [saved, BRUNO + ' ' + HEADER_EMOJI_ALT]) {
+      mount({ results: () => [{ header: 'Contatos' }, { contact: saved }], openTitle: () => BRUNO, headerEmojiAlt: HEADER_EMOJI_ALT });
+      const pace = fakePace();
+      expect(await answerOpenContact(document, { name }, pace)).toEqual({ name: BRUNO + ' ' + HEADER_EMOJI_ALT, opened: true });
+      expect(takeOpenMark()).toMatchObject({ chat: BRUNO + ' ' + HEADER_EMOJI_ALT });
+      expect(clicked()).toEqual(['botão', 'pesquisa', 'list-item-1']);
+      noEnter();
+    }
+  });
+
+  it('sessão 4.5: o cabeçalho abre com outro emoji (ou sem o emoji): CHAT_OPEN_FAILED, sem marca', async () => {
+    for (const alt of ['\u{1f499}', '']) {
+      mount({ results: () => [{ header: 'Contatos' }, { contact: BRUNO + ' ' + LIST_EMOJI }], openTitle: () => BRUNO, headerEmojiAlt: alt });
+      expect(await answerOpenContact(document, { name: BRUNO + ' ' + LIST_EMOJI }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+      expect(takeOpenMark()).toBeNull();
+    }
+  });
+});
+
+describe('sessão 4.5: openContact com emoji no nome (página falsa)', () => {
+  const LIST = BRUNO + ' ' + LIST_EMOJI;
+  const HEAD = BRUNO + ' ' + HEADER_EMOJI_ALT;
+  const results = [{ header: 'Contatos' }, { contact: LIST }] as const;
+
+  it('a linha com o FE0F e o cabeçalho sem ele: abre e devolve o título do cabeçalho', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results, header: HEAD }, pace);
+    expect(await openContact(f.page, pace, { name: LIST })).toEqual({ name: HEAD, opened: true });
+  });
+
+  it('o cabeçalho com outro emoji: CHAT_OPEN_FAILED', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results, header: BRUNO + ' \u{1f499}' }, pace);
+    expect(await openContact(f.page, pace, { name: LIST })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+  });
+
+  it('a conversa aberta antes tem o mesmo nome a menos do FE0F: exige o cabeçalho novo (clique engolido: CHAT_OPEN_FAILED)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results, before: HEAD, rowClick: 'noop' }, pace);
+    expect(await openContact(f.page, pace, { name: LIST })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    const p2 = fakePace();
+    const g = fakePage({ results, before: HEAD, header: HEAD }, p2);
+    expect(await openContact(g.page, p2, { name: LIST })).toEqual({ name: HEAD, opened: true });
   });
 });
 

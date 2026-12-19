@@ -10,7 +10,7 @@
 // botão de reação nem em outro item. Escape só dentro de um menu que nós abrimos e que ainda está na
 // página, e nunca depois do clique em "Responder" (poderia cancelar a citação ou fechar a conversa).
 import {
-  ErrorCode, QUOTE_MESSAGE_DEADLINE_MS, cancelQuoteParamsSchema, quoteMessageParamsSchema,
+  ErrorCode, QUOTE_MESSAGE_DEADLINE_MS, cancelQuoteParamsSchema, quoteMessageParamsSchema, sameChatName,
 } from '@zap/shared';
 import type { CancelQuoteResult, ProtocolError, QuoteMessageResult, Quoting } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
@@ -299,7 +299,7 @@ export async function quoteMessage<E, M>(page: QuotePage<E, M>, pace: Pace, opts
   };
   const sameChat = (): boolean => {
     const title = page.headerTitle();
-    return title !== null && cleanText(title) === target;
+    return title !== null && sameChatName(title, target);
   };
   let hoveredRow: MessageHandle<E> | null = null;
   const finish = <T>(value: T): T => {
@@ -472,7 +472,7 @@ export async function cancelQuote<E, M>(page: QuotePage<E, M>, pace: Pace, opts:
   const target = cleanText(opts.chat);
   const sameChat = (): boolean => {
     const title = page.headerTitle();
-    return title !== null && cleanText(title) === target;
+    return title !== null && sameChatName(title, target);
   };
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa aberta não é a pedida: nada foi clicado.');
   const strip = page.pendingQuote();

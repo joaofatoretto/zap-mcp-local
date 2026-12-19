@@ -634,13 +634,31 @@ export const contactNameSchema = z.string().min(1).max(CONTACT_NAME_MAX)
   .refine((s) => (s.normalize('NFKC').match(/\p{Nd}/gu) ?? []).length <= CONTACT_NAME_MAX_DIGITS, 'parece um número de telefone')
   .refine((s) => !/^[\s+\-().\p{Nd}]+$/u.test(s.normalize('NFKC')), 'parece um número de telefone');
 
+/** Seletores de variação de emoji: U+FE0E (forma de texto) e U+FE0F (forma de emoji). */
+const EMOJI_VARIATION_RE = /[\u{fe0e}\u{fe0f}]/gu;
+
 /**
- * Nome de conversa dobrado para comparar (sessão 4.2): a mesma semântica do foldName da extensão (openchat.ts, sobre o cleanText de
- * chatlist.ts): NFC, sem caracteres invisíveis de formatação (\p{Cf}), espaços (NBSP inclusive) juntados num só e sem as pontas,
- * sem acentos (marcas da forma NFD) e em minúsculas. Um teste da extensão compara as duas.
+ * Chave para comparar nomes de conversa (sessão 4.5): o cleanText da extensão (NFC, sem caracteres invisíveis de formatação
+ * \p{Cf}, espaços juntados num só e sem as pontas) sem os seletores de variação U+FE0E e U+FE0F. Só isso: maiúsculas, acentos,
+ * espaços e qualquer outro caractere continuam valendo. Ao vivo, o title da linha da lista traz o emoji com o FE0F (U+2764 U+FE0F)
+ * e o alt do emoji do cabeçalho não (U+2764): o mesmo nome. Nomes que só diferem nisso são o mesmo nome (homônimas: CHAT_AMBIGUOUS).
+ */
+export function chatNameKey(s: string): string {
+  return s.replace(EMOJI_VARIATION_RE, '').normalize('NFC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
+}
+
+/** Dois nomes de conversa são o mesmo (chatNameKey igual): a comparação estrita, que só ignora o FE0E/FE0F. */
+export function sameChatName(a: string, b: string): boolean {
+  return chatNameKey(a) === chatNameKey(b);
+}
+
+/**
+ * Nome de conversa dobrado para comparar (sessão 4.2): a mesma semântica do foldName da extensão (openchat.ts): a chatNameKey sem
+ * acentos (marcas da forma NFD; o FE0E/FE0F, que também são marcas, já saíram nela) e em minúsculas. Um teste da extensão compara as
+ * duas.
  */
 export function foldChatName(s: string): string {
-  return s.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return chatNameKey(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
 export const openContactParamsSchema = z.object({

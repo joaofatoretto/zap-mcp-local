@@ -7,7 +7,8 @@
 // aberta e o id da última linha de mensagem; o type_draft só anota a linha de base se a marca for recente, da mesma conversa e a
 // última linha ainda for a anotada. Uma mensagem que chegou entre a abertura e o começo da digitação (marcada como lida sozinha,
 // com a aba em foco e a conversa aberta no fim) deixa o type_draft sem linha de base, e o send_draft recusa.
-import { between, cleanText } from './chatlist';
+import { sameChatName } from '@zap/shared';
+import { between } from './chatlist';
 import type { Pace } from './chatlist';
 import { readMountedMessages } from './messages';
 import type { RawMessage } from './messages';
@@ -125,14 +126,14 @@ export async function markOpenedSettled(
 
 /**
  * A linha de base pode ser anotada no começo da digitação? Só com uma marca de abertura recente (de 0 a menos de
- * BASELINE_MAX_AGE_MS; do futuro, relógio estranho, não vale), da mesma conversa (cleanText igual) e com a mesma última linha de
+ * BASELINE_MAX_AGE_MS; do futuro, relógio estranho, não vale), da mesma conversa (sameChatName) e com a mesma última linha de
  * mensagem de agora. Qualquer outro caso: não (o send_draft recusa sem linha de base).
  */
 export function openMarkAllows(mark: OpenMark | null, now: { chat: string; lastId: string | null; at: number }): boolean {
   if (mark === null) return false;
   const age = now.at - mark.at;
   if (!(age >= 0 && age < BASELINE_MAX_AGE_MS)) return false;
-  return cleanText(mark.chat) === cleanText(now.chat) && mark.lastId === now.lastId;
+  return sameChatName(mark.chat, now.chat) && mark.lastId === now.lastId;
 }
 
 /** id da última linha de mensagem (montada ou não) da lista lida com readMountedMessages, ou null. */

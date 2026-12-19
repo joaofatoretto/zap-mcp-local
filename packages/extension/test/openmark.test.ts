@@ -11,7 +11,7 @@ import type { Pace } from '../src/chatlist';
 import { answerTypeDraft } from '../src/draft';
 import { answerOpenChat } from '../src/openchat';
 import { COMPOSER_SELECTORS, queryFirst, readComposerText } from '../src/selectors';
-import { CHAT_ROWS, WHATSAPP_APP_HTML, chatRow, messageRow } from './fixtures/whatsapp-2026-12';
+import { CHAT_ROWS, HEADER_EMOJI_ALT, LIST_EMOJI, WHATSAPP_APP_HTML, chatRow, emojiHeaderTitle, messageRow } from './fixtures/whatsapp-2026-12';
 
 const CHAT = 'Ana Exemplo';
 /** O open_chat do fluxo de envio (o único que anota a marca). */
@@ -40,6 +40,14 @@ describe('openMarkAllows', () => {
     expect(openMarkAllows(MARK, now({ lastId: 'M3' }))).toBe(false);
     expect(openMarkAllows(MARK, now({ lastId: null }))).toBe(false);
     expect(openMarkAllows({ ...MARK, lastId: null }, now())).toBe(false);
+  });
+
+  it('sessão 4.5: só o FE0E/FE0F não conta (sameChatName); outro emoji ou nenhum: não', () => {
+    const mark = { ...MARK, chat: CHAT + ' ' + HEADER_EMOJI_ALT };
+    expect(openMarkAllows(mark, now({ chat: CHAT + ' ' + LIST_EMOJI }))).toBe(true);
+    expect(openMarkAllows(mark, now({ chat: CHAT + ' \u{2764}\u{fe0e}' }))).toBe(true);
+    expect(openMarkAllows(mark, now({ chat: CHAT + ' \u{1f499}' }))).toBe(false);
+    expect(openMarkAllows(mark, now({ chat: CHAT }))).toBe(false);
   });
 
   it('a marca é de uso único (takeOpenMark a apaga) e clearOpenMark a esquece', () => {
@@ -89,6 +97,21 @@ describe('open_chat, type_draft e a linha de base (fixture)', () => {
     box().innerHTML = MANAGED_EMPTY;
     takeBaseline();
     clearOpenMark();
+  });
+
+  it('sessão 4.5: nome com emoji (FE0F no title da linha, <img> sem ele no cabeçalho): open_chat, type_draft e a linha de base casam', async () => {
+    document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML = emojiHeaderTitle(CHAT);
+    const title = document.querySelector('[data-chatlist-index="0"] [data-testid="cell-frame-title"] span[title]')!;
+    title.setAttribute('title', CHAT + ' ' + LIST_EMOJI);
+    title.innerHTML = CHAT + ' <img alt="' + LIST_EMOJI + '">';
+    const { pace } = fakePace();
+    const head = CHAT + ' ' + HEADER_EMOJI_ALT;
+    // O nome pedido é o da lista (com o FE0F); o devolvido é o do cabeçalho, que o fluxo passa adiante.
+    const opened = await answerOpenChat(document, { name: CHAT + ' ' + LIST_EMOJI, verifyRow: true }, pace);
+    expect(opened).toEqual({ name: head, opened: false });
+    const lastId = readLastMessageId(document);
+    expect(await answerTypeDraft(document, { chat: head, text: 'Oi, tudo bem?' }, pace)).toMatchObject({ chat: head, verified: true });
+    expect(takeBaseline()).toMatchObject({ chat: head, lastId });
   });
 
   it('open_chat (já aberta) e logo o type_draft: a linha de base é anotada com a última mensagem; a marca é consumida', async () => {
