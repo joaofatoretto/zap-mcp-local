@@ -332,13 +332,16 @@ export function domOpenChatPage(doc: Document): OpenChatPage<Element> | null {
 }
 
 /**
- * Espera o cabeçalho trazer o título certo e a área de mensagens existir. Um MutationObserver resolve assim que a página
- * muda (os timers de aba escondida ficam lentos, o observer não); o pace confere de tempos em tempos e marca o prazo.
+ * Espera o cabeçalho trazer o título certo e a área de mensagens existir (e extra(), se veio, ser verdade: o open_contact exige o
+ * painel fechado e o cabeçalho redesenhado). Um MutationObserver resolve assim que a página muda (os timers de aba escondida ficam
+ * lentos, o observer não); o pace confere de tempos em tempos e marca o prazo.
  */
-export function waitForOpen(doc: Document, matches: (t: string) => boolean, timeoutMs: number, pace: Pace): Promise<string | null> {
+export function waitForOpen(
+  doc: Document, matches: (t: string) => boolean, timeoutMs: number, pace: Pace, extra?: () => boolean,
+): Promise<string | null> {
   const ready = (): string | null => {
     const title = readHeaderTitle(doc);
-    return title !== null && matches(title) && queryFirst(doc, CONVERSATION_SELECTORS.messages) ? title : null;
+    return title !== null && matches(title) && queryFirst(doc, CONVERSATION_SELECTORS.messages) && (extra?.() ?? true) ? title : null;
   };
   return new Promise((resolve) => {
     let finished = false;

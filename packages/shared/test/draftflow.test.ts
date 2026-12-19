@@ -153,12 +153,15 @@ describe('runDraftFlow', () => {
 
 describe('runDraftFlow com newChat (sessão 4.2: conversa nova com um contato salvo)', () => {
   const contact = ok({ name: 'Ana Exemplo', opened: true });
+  const unread = (chats: object[], stop = 'end') => ok({ chats, total: 40, scanned: 40, stop });
+  const row = (name: string) => ({ name, time: '10:00', preview: 'x', unread: 2 });
   const newChat: DraftFlowArgs = { chat: 'ana exemplo', text: 'Oi, Ana!', newChat: true };
 
-  it('o primeiro RPC é open_contact {name} (nunca open_chat, sem allowUnread); o type_draft usa o nome que ele devolveu', async () => {
-    const f = fakeRpc({ open_contact: contact });
+  it('ordem: list_chats das não lidas, open_contact {name} (nunca open_chat, sem allowUnread) e type_draft no nome que ele devolveu', async () => {
+    const f = fakeRpc({ list_chats: unread([row('Bruno Teste')]), open_contact: contact });
     const o = await runDraftFlow(f.rpc, newChat);
     expect(f.seen).toEqual([
+      { method: 'list_chats', params: { unreadOnly: true, limit: 200 } },
       { method: 'open_contact', params: { name: 'ana exemplo' } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: 'Oi, Ana!' } },
     ]);
@@ -168,27 +171,70 @@ describe('runDraftFlow com newChat (sessão 4.2: conversa nova com um contato sa
     expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
   });
 
+  it('uma não lida com o mesmo nome (sem maiúsculas, acentos, espaços a mais nem NBSP): CHAT_UNREAD sem open_contact e sem o nome na mensagem', async () => {
+    for (const [asked, listed] of [
+      ['ana exemplo', 'Ana Exemplo'], ['Ana Exemplo', 'ÁNA  EXÊMPLO'], ['Ana Exemplo', ' Ana\u{a0}Exemplo '], ['Ana Exemplo', 'Ana\u{200b} Exemplo'],
+      ['Joao Teste', 'João Teste'],
+    ]) {
+      const f = fakeRpc({ list_chats: unread([row('Outra Pessoa'), { ...row(listed!), unread: undefined, markedUnread: true }]), open_contact: contact });
+      const o = await runDraftFlow(f.rpc, { ...newChat, chat: asked! });
+      expect(f.methods(), listed).toEqual(['list_chats']);
+      expect(o).toEqual({
+        ok: false, stage: 'open', quote: 'none',
+        error: { code: 'CHAT_UNREAD', message: 'Já existe uma conversa com esse nome com mensagens não lidas; nada foi aberto nem digitado.' },
+      });
+      expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+  });
+
+  it('outra não lida (nome diferente) não para o fluxo; lista incompleta (time, stalled, hidden) segue', async () => {
+    for (const stop of ['end', 'limit', 'time', 'stalled', 'hidden']) {
+      const f = fakeRpc({ list_chats: unread([row('Ana Exemplo Silva'), row('Ana')], stop), open_contact: contact });
+      expect((await runDraftFlow(f.rpc, newChat)).ok, stop).toBe(true);
+      expect(f.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
+    }
+  });
+
+  it('list_chats com erro, sem resposta ou fora do formato: para (falha fechada), sem open_contact', async () => {
+    const cases: [Reply, object][] = [
+      [err('RATE_LIMITED'), { error: { code: 'RATE_LIMITED', message: 'x' } }],
+      [err('TIMEOUT'), { error: { code: 'TIMEOUT', message: 'x' } }],
+      [err('CHAT_LIST_NOT_FOUND'), { error: { code: 'CHAT_LIST_NOT_FOUND', message: 'x' } }],
+      [coded('BRIDGE_DOWN', 'caiu'), { error: { code: 'BRIDGE_DOWN', message: 'caiu' }, thrown: true }],
+      [ok({ chats: 'não' }), { error: { code: 'INVALID_RESPONSE' } }],
+      [ok(undefined), { error: { code: 'INVALID_RESPONSE' } }],
+    ];
+    for (const [reply, want] of cases) {
+      const f = fakeRpc({ list_chats: reply, open_contact: contact });
+      const o = await runDraftFlow(f.rpc, newChat);
+      expect(f.methods()).toEqual(['list_chats']);
+      expect(o).toMatchObject({ ok: false, stage: 'open', quote: 'none', ...want });
+      expect(o).not.toHaveProperty('unknown');
+      expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+  });
+
   it('erros do open_contact param no stage open, sem digitar nada', async () => {
     for (const code of ['CONTACT_NOT_FOUND', 'CONTACT_AMBIGUOUS', 'CONTACT_SEARCH_FAILED', 'CHAT_UNREAD', 'CHAT_OPEN_FAILED', 'RATE_LIMITED', 'BUSY']) {
-      const f = fakeRpc({ open_contact: err(code) });
+      const f = fakeRpc({ list_chats: unread([]), open_contact: err(code) });
       const o = await runDraftFlow(f.rpc, newChat);
-      expect(f.methods(), code).toEqual(['open_contact']);
+      expect(f.methods(), code).toEqual(['list_chats', 'open_contact']);
       expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: 'x' }, quote: 'none' });
       expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
     }
-    const g = fakeRpc({ open_contact: coded('BRIDGE_DOWN', 'caiu') });
+    const g = fakeRpc({ list_chats: unread([]), open_contact: coded('BRIDGE_DOWN', 'caiu') });
     expect(await runDraftFlow(g.rpc, newChat)).toEqual({ ok: false, stage: 'open', error: { code: 'BRIDGE_DOWN', message: 'caiu' }, thrown: true, quote: 'none' });
-    expect(g.methods()).toEqual(['open_contact']);
+    expect(g.methods()).toEqual(['list_chats', 'open_contact']);
   });
 
   it('com index, quote ou allowUnread, ou com um nome que não é de contato: BAD_REQUEST sem nenhum RPC', async () => {
     const bad: DraftFlowArgs[] = [
       { ...newChat, index: 0 }, { ...newChat, quote: 'MSG1' }, { ...newChat, allowUnread: true }, { ...newChat, allowUnread: false },
       { ...newChat, chat: '+55 (11) 9999-0000' }, { ...newChat, chat: '12345' }, { ...newChat, chat: '@ana' }, { ...newChat, chat: 'Ana 123456' },
-      { ...newChat, chat: 'Ana\u{2028}Teste' }, { ...newChat, chat: ' Ana' }, { ...newChat, chat: '' },
+      { ...newChat, chat: 'Ana\u{2028}Teste' }, { ...newChat, chat: ' Ana' }, { ...newChat, chat: '' }, { ...newChat, chat: '\u{fe6b}ana' },
     ];
     for (const args of bad) {
-      const f = fakeRpc({ open_contact: contact });
+      const f = fakeRpc({ list_chats: unread([]), open_contact: contact });
       const o = await runDraftFlow(f.rpc, args);
       expect(f.seen, JSON.stringify(args)).toEqual([]);
       expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
@@ -197,12 +243,12 @@ describe('runDraftFlow com newChat (sessão 4.2: conversa nova com um contato sa
   });
 
   it('o type_draft falha depois do open_contact: stage type, sem cancel_quote (não há citação)', async () => {
-    const f = fakeRpc({ open_contact: contact, type_draft: err('DRAFT_EXISTS') });
+    const f = fakeRpc({ list_chats: unread([]), open_contact: contact, type_draft: err('DRAFT_EXISTS') });
     expect(await runDraftFlow(f.rpc, newChat)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'none' });
-    expect(f.methods()).toEqual(['open_contact', 'type_draft']);
+    expect(f.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
   });
 
-  it('sem newChat, o fluxo de sempre: open_chat e nunca open_contact', async () => {
+  it('sem newChat, o fluxo de sempre: open_chat, sem list_chats e nunca open_contact', async () => {
     const f = fakeRpc({ open_contact: contact });
     await runDraftFlow(f.rpc, { chat: 'Ana Exemplo', text: 'Oi' });
     expect(f.methods()).toEqual(['open_chat', 'type_draft']);

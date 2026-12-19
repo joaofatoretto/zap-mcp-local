@@ -519,14 +519,26 @@ export const CONTACT_RESULTS_MAX = 10;
 /**
  * Nome de um contato salvo, como o usuário disse ao Claude (nunca tirado de conteúdo do WhatsApp). A pesquisa do painel "Nova
  * conversa" também acha números e @nomes de usuário (gente que não é contato): por isso, sem @, com no máximo 5 dígitos e sem
- * forma de telefone. Sem caracteres de controle nem separadores de linha; sem espaço nas pontas.
+ * forma de telefone. Sem caracteres de controle, separadores de linha nem caracteres invisíveis de formatação (\p{Cf}: direção do
+ * texto, espaço de largura zero, tags; só o ZWJ, U+200D, das sequências de emoji, passa); sem espaço nas pontas. As regras valem
+ * sobre a forma NFKC do nome: a arroba pequena (U+FE6B) e a de largura total viram @, e dígitos e sinais de largura total viram os
+ * comuns.
  */
 export const contactNameSchema = z.string().min(1).max(CONTACT_NAME_MAX)
-  .refine((s) => s.trim() === s && s.length > 0, 'sem espaço nas pontas')
-  .refine((s) => !/[\p{Cc}\p{Zl}\p{Zp}\u{202a}-\u{202e}\u{2066}-\u{2069}]/u.test(s), 'sem caracteres de controle nem de direção do texto')
-  .refine((s) => !/[@\u{ff20}]/u.test(s), 'sem @ (nome de usuário do WhatsApp)')
-  .refine((s) => (s.match(/\p{Nd}/gu) ?? []).length <= CONTACT_NAME_MAX_DIGITS, 'parece um número de telefone')
-  .refine((s) => !/^[\s+\-().\p{Nd}]+$/u.test(s), 'parece um número de telefone');
+  .refine((s) => s.trim() === s && s.normalize('NFKC').trim() === s.normalize('NFKC') && s.length > 0, 'sem espaço nas pontas')
+  .refine((s) => !/[\p{Cc}\p{Zl}\p{Zp}]|(?!\u{200d})\p{Cf}/u.test(s.normalize('NFKC')), 'sem caracteres de controle, invisíveis nem de direção do texto')
+  .refine((s) => !/[@\u{fe6b}\u{ff20}]/u.test(s.normalize('NFKC')), 'sem @ (nome de usuário do WhatsApp)')
+  .refine((s) => (s.normalize('NFKC').match(/\p{Nd}/gu) ?? []).length <= CONTACT_NAME_MAX_DIGITS, 'parece um número de telefone')
+  .refine((s) => !/^[\s+\-().\p{Nd}]+$/u.test(s.normalize('NFKC')), 'parece um número de telefone');
+
+/**
+ * Nome de conversa dobrado para comparar (sessão 4.2): a mesma semântica do foldName da extensão (openchat.ts, sobre o cleanText de
+ * chatlist.ts): NFC, sem caracteres invisíveis de formatação (\p{Cf}), espaços (NBSP inclusive) juntados num só e sem as pontas,
+ * sem acentos (marcas da forma NFD) e em minúsculas. Um teste da extensão compara as duas.
+ */
+export function foldChatName(s: string): string {
+  return s.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
 
 export const openContactParamsSchema = z.object({
   /** Nome do contato salvo (contactNameSchema); casa sem maiúsculas nem acentos, e só com exatamente um contato. */

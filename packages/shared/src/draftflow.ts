@@ -1,7 +1,7 @@
 // Fluxo do rascunho (sessões 2.1, 2.4 e 2.3): abrir a conversa, citar a mensagem (com quote), digitar e, se a digitação falhar sem
 // ter digitado nada, cancelar a citação que nós criamos. Um só fluxo para o draft_reply do MCP e para o aceite do painel (que a
 // bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Sem dependências de Node.
-import { contactNameSchema, draftTextSchema, messageIdSchema } from './index';
+import { LIST_CHATS_MAX_LIMIT, contactNameSchema, draftTextSchema, foldChatName, listChatsResultSchema, messageIdSchema } from './index';
 import type {
   DraftFlowOutcome, ErrorCodeValue, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse, TypeDraftResult,
 } from './index';
@@ -19,7 +19,8 @@ export interface DraftFlowArgs {
   allowUnread?: boolean | undefined;
   /**
    * Sessão 4.2: chat é um contato salvo (pelo nome que o usuário deu); a conversa é aberta com open_contact (pesquisa do painel
-   * "Nova conversa") em vez do open_chat. Sem index, quote nem allowUnread.
+   * "Nova conversa") em vez do open_chat, depois de um list_chats das não lidas (uma com esse nome: CHAT_UNREAD, nada aberto). Sem
+   * index, quote nem allowUnread.
    */
   newChat?: true | undefined;
 }
@@ -81,6 +82,29 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   const thrown = (s: { thrown?: true }) => (s.thrown ? { thrown: true as const } : {});
   const allow = args.allowUnread === undefined ? {} : { allowUnread: args.allowUnread };
 
+  if (args.newChat === true) {
+    // Conversa nova (sessão 4.2): o open_contact só vê as não lidas de uma conversa que já existe se a linha dela estiver montada na
+    // lista (cerca de uma tela). Antes dele, a lista das não lidas (o list_chats do triage_unread: percorre a lista sem abrir nada);
+    // uma com o mesmo nome (sem maiúsculas nem acentos) para o fluxo com CHAT_UNREAD. Falha fechada: sem a lista, nada é aberto. Uma
+    // lista incompleta (stop time, stalled ou hidden: com a aba escondida, só as do topo) segue: o open_contact ainda confere as linhas
+    // montadas. Conversas arquivadas não estão na lista.
+    const l = await step('list_chats', { unreadOnly: true, limit: LIST_CHATS_MAX_LIMIT });
+    if (!l.ok) return fail('open', l.error, thrown(l));
+    const list = listChatsResultSchema.safeParse(l.result);
+    if (!list.success) {
+      return fail('open', {
+        code: 'INVALID_RESPONSE',
+        message: 'A lista das conversas não lidas veio fora do formato: não dá para saber se a conversa já existe com não lidas. Nada foi aberto nem digitado.',
+      });
+    }
+    const want = foldChatName(args.chat);
+    if (list.data.chats.some((c) => foldChatName(c.name) === want)) {
+      return fail('open', {
+        code: 'CHAT_UNREAD',
+        message: 'Já existe uma conversa com esse nome com mensagens não lidas; nada foi aberto nem digitado.',
+      });
+    }
+  }
   const o = args.newChat === true
     ? await step('open_contact', { name: args.chat })
     : await step('open_chat', {

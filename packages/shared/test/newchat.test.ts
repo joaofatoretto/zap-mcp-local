@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CONTACT_NAME_MAX, CONTACT_NAME_MAX_DIGITS, CONTACT_RESULTS_MAX, ErrorCode, FLOW_STEPS_BY_TOOL, KNOWN_METHODS, Method, OPEN_CONTACT_DEADLINE_MS,
-  REQUEST_TIMEOUT_MS, UNCOUNTED_METHODS, contactNameSchema, draftPayloadSchema, draftSummarySchema, isCountedAction, openContactParamsSchema,
+  REQUEST_TIMEOUT_MS, UNCOUNTED_METHODS, contactNameSchema, draftPayloadSchema, draftSummarySchema, foldChatName, isCountedAction, openContactParamsSchema,
   openContactResultSchema, proposeDraftParamsSchema, proposeDraftToolInputSchema, sendSummarySchema,
 } from '../src/index';
 
@@ -127,5 +127,36 @@ describe('draftPayloadSchema com newChat', () => {
     for (const s of ['contato salvo', 'nunca tirado de conteúdo do WhatsApp', 'nunca um número', 'exatamente um', 'Sem index nem quote', 'aprovação do usuário']) {
       expect(desc).toContain(s);
     }
+  });
+});
+
+describe('contactNameSchema sobre a forma NFKC e sem invisíveis (revisão de segurança)', () => {
+  it('recusa a arroba pequena (U+FE6B) e a de largura total, e dígitos e sinais de largura total com forma de telefone', () => {
+    for (const name of ['\u{fe6b}ana', 'Ana\u{fe6b}Teste', '\u{ff20}ana', '\u{ff0b}\u{ff15}\u{ff15} \u{ff11}\u{ff11}', 'Ana \u{ff11}\u{ff12}\u{ff13}\u{ff14}\u{ff15}\u{ff16}', '\u{ff11}\u{ff12}\u{ff13}']) {
+      expect(ok(name), JSON.stringify(name)).toBe(false);
+    }
+  });
+
+  it('recusa caracteres invisíveis de formatação (\\p{Cf}): espaço de largura zero, word joiner, hífen suave, BOM, tags', () => {
+    for (const name of ['Ana\u{200b}Teste', 'Ana\u{2060}Teste', 'Ana\u{ad}Teste', '\u{feff}Ana', 'Ana\u{e0041}', 'Ana\u{200c}Teste', 'Ana\u{200e}', 'Ana\u{61c}']) {
+      expect(ok(name), JSON.stringify(name)).toBe(false);
+    }
+  });
+
+  it('aceita o ZWJ das sequências de emoji e o seletor de variação; espaço ideográfico nas pontas continua recusado', () => {
+    expect(ok('Família 👨\u{200d}👩\u{200d}👧')).toBe(true);
+    expect(ok('Ana ❤\u{fe0f}')).toBe(true);
+    expect(ok('\u{3000}Ana')).toBe(false);
+    expect(ok('Ana\u{3000}')).toBe(false);
+  });
+});
+
+describe('foldChatName', () => {
+  it('sem maiúsculas, acentos, invisíveis de formatação e com os espaços (NBSP inclusive) juntados', () => {
+    expect(foldChatName('ÁNA  Exêmplo')).toBe('ana exemplo');
+    expect(foldChatName(' Ana\u{a0}Exemplo\t')).toBe('ana exemplo');
+    expect(foldChatName('\u{202a}João\u{200b} Ção\u{202c}')).toBe('joao cao');
+    expect(foldChatName('Ana Exemplo')).toBe(foldChatName('ana exemplo'));
+    expect(foldChatName('Ana Exemplo')).not.toBe(foldChatName('Ana Exemplos'));
   });
 });

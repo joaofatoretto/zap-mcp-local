@@ -561,7 +561,7 @@ describe('fila de envios: conversa nova com um contato salvo (newChat, sessão 4
       expect(m.message).not.toContain('contagem 3');
     }
     expect(sendFailure(out('CONTACT_SEARCH_FAILED'), false, true).message).toMatch(/nada foi aberto.*Nada foi digitado nem enviado\.$/);
-    expect(sendFailure(out('CHAT_UNREAD'), false, true).message).toMatch(/Já existe uma conversa com esse contato, com mensagens não lidas; ela não foi aberta e nada foi enviado/);
+    expect(sendFailure(out('CHAT_UNREAD'), false, true).message).toMatch(/Já existe uma conversa com esse nome, com mensagens não lidas; ela não foi aberta e nada foi enviado/);
     expect(sendFailure(out('CHAT_UNREAD'), false).message).toBe('A conversa tem mensagens não lidas; nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.');
   });
 

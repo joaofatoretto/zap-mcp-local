@@ -225,25 +225,34 @@ describe('propose_draft pelo /rpc', () => {
 });
 
 describe('aceite de uma conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
-  const contact = { open_contact: { ok: true, result: { name: 'Ana Exemplo', opened: true } } };
+  // As não lidas da lista (o list_chats antes do open_contact): uma de outra pessoa, que não para o fluxo e nunca vai para a auditoria.
+  const OTHER = 'Grupo Inventado Nao Lido';
+  const unreadList = (name = OTHER) => ({ ok: true, result: { chats: [{ name, time: '10:00', preview: 'previa-secreta', unread: 2 }], total: 30, scanned: 30, stop: 'end' } });
+  const contact = { list_chats: unreadList(), open_contact: { ok: true, result: { name: 'Ana Exemplo', opened: true } } };
+  const LIST = { method: 'list_chats', params: { unreadOnly: true, limit: 200 } };
 
-  it('o fluxo: open_contact {name} (nunca open_chat, sem allowUnread) e type_draft; contado e auditado com tool accept_draft e chat = o nome', async () => {
+  it('o fluxo: list_chats das não lidas, open_contact {name} (nunca open_chat, sem allowUnread) e type_draft; contado e auditado com tool accept_draft', async () => {
     const s = await setup();
     const ext = await panelExtension(s.port, s.bridge.token, byMethod(contact));
     const res = await ext.accept('n1', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
     expect(res.outcome).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, typed });
     expect(ext.seen).toEqual([
+      LIST,
       { method: 'open_contact', params: { name: 'Ana Exemplo' } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: SECRET_TEXT } },
     ]);
     const lines = s.lines();
-    expect(lines.map((l) => l.method)).toEqual(['open_contact', 'type_draft']);
-    expect(lines.every((l) => l.tool === 'accept_draft' && l.result === 'ok' && l.chat === 'Ana Exemplo')).toBe(true);
-    // Contado no limite de ritmo: o open_contact é o começo do fluxo, o type_draft a continuação, com o mesmo call.
-    expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation']);
+    expect(lines.map((l) => l.method)).toEqual(['list_chats', 'open_contact', 'type_draft']);
+    expect(lines.every((l) => l.tool === 'accept_draft' && l.result === 'ok')).toBe(true);
+    // A linha do list_chats não tem nome nenhum (só a contagem); as outras têm o nome pedido.
+    expect(lines[0].chat).toBeUndefined();
+    expect(lines[0].outcome).toEqual({ count: 1, stop: 'end' });
+    expect(lines.slice(1).every((l) => l.chat === 'Ana Exemplo')).toBe(true);
+    // Contado no limite de ritmo: o list_chats é o começo do fluxo, os outros a continuação, com o mesmo call (3 dos 4 passos).
+    expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation']);
     expect(lines[0].call).toMatch(UUID);
-    expect(lines[1].call).toBe(lines[0].call);
-    expect(s.raw()).not.toContain(SECRET_TEXT);
+    expect(new Set(lines.map((l) => l.call)).size).toBe(1);
+    for (const secret of [SECRET_TEXT, OTHER, 'previa-secreta']) expect(s.raw()).not.toContain(secret);
     expect(s.logs).toContain('aceite do painel: ok');
     expect(s.logs.join('\n')).not.toContain('Ana Exemplo');
   });
@@ -251,14 +260,32 @@ describe('aceite de uma conversa nova com um contato salvo (newChat, sessão 4.2
   it('erro da pesquisa do contato: para no open_contact, nada digitado', async () => {
     const s = await setup();
     for (const code of ['CONTACT_NOT_FOUND', 'CONTACT_AMBIGUOUS', 'CONTACT_SEARCH_FAILED', 'CHAT_UNREAD']) {
-      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ open_contact: { ok: false, error: { code, message: '2 resultados' } } }));
+      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, open_contact: { ok: false, error: { code, message: '2 resultados' } } }));
       const res = await ext.accept('e-' + code, { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
-      expect(ext.methods(), code).toEqual(['open_contact']);
+      expect(ext.methods(), code).toEqual(['list_chats', 'open_contact']);
       expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code, message: '2 resultados' }, quote: 'none' });
       expect(s.logs).toContain('aceite do painel: ' + code);
       ext.ws.close();
       await ext.closed;
     }
+  });
+
+  it('uma não lida com o mesmo nome (dobrado) na lista: CHAT_UNREAD sem open_contact; o list_chats com erro para o fluxo', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, list_chats: unreadList('ÁNA  exemplo') }));
+    const res = await ext.accept('u1', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
+    expect(ext.methods()).toEqual(['list_chats']);
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD' }, quote: 'none' });
+    expect(res.outcome.error.message).not.toMatch(/ana/i);
+    expect(s.logs).toContain('aceite do painel: CHAT_UNREAD');
+    expect(s.lines()).toHaveLength(1);
+    expect(s.raw()).not.toContain('exemplo');
+    ext.ws.close();
+    await ext.closed;
+    const ext2 = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, list_chats: { ok: false, error: { code: 'CHAT_LIST_NOT_FOUND', message: 'sem lista' } } }));
+    const res2 = await ext2.accept('u2', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
+    expect(ext2.methods()).toEqual(['list_chats']);
+    expect(res2.outcome).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_LIST_NOT_FOUND', message: 'sem lista' }, quote: 'none' });
   });
 
   it('newChat inválido (com quote, com index, com número, com @, com allowUnread, newChat false): BAD_REQUEST sem nenhum passo', async () => {

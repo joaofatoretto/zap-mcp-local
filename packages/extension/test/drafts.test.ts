@@ -321,7 +321,7 @@ describe('conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
     expect(search.message).toContain('tente de novo');
     // Os códigos valem mesmo sem saber que era conversa nova (outra versão da fila).
     expect(acceptFailure(out('CONTACT_NOT_FOUND'), false).message).toContain('nenhum contato salvo');
-    expect(acceptFailure(out('CHAT_UNREAD'), false, true).message).toMatch(/Já existe uma conversa com esse contato, com mensagens não lidas; ela não foi aberta/);
+    expect(acceptFailure(out('CHAT_UNREAD'), false, true).message).toMatch(/Já existe uma conversa com esse nome, com mensagens não lidas; ela não foi aberta/);
     expect(acceptFailure(out('CHAT_UNREAD'), false).message).toMatch(/^A conversa tem mensagens não lidas/);
   });
 

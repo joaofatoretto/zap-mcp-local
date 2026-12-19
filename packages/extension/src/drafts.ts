@@ -174,7 +174,7 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
     switch (error.code) {
       case ErrorCode.CHAT_UNREAD:
         message = newChat
-          ? 'Já existe uma conversa com esse contato, com mensagens não lidas; ela não foi aberta e nada foi digitado. Abra e leia você mesmo no WhatsApp e aceite de novo.'
+          ? 'Já existe uma conversa com esse nome, com mensagens não lidas; ela não foi aberta e nada foi digitado. Abra e leia você mesmo no WhatsApp e aceite de novo.'
           : 'A conversa tem mensagens não lidas e não foi aberta. Abra e leia você mesmo no WhatsApp e aceite de novo.';
         break;
       case ErrorCode.CONTACT_NOT_FOUND:

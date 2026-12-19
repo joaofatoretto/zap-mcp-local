@@ -12,8 +12,8 @@ import { between, cleanText, isUnread, readChatRow, realPace } from './chatlist'
 import type { Pace } from './chatlist';
 import { TYPING_PACE, dispatchCharKey, graphemes, isPrintableKey } from './draft';
 import { exclusive } from './lock';
-import { CLICK_PACE, MIN_WAIT_AFTER_CLICK_MS, foldName, humanClick, waitForOpen } from './openchat';
-import { CHAT_LIST_SELECTORS, CONTACT_SECTION_LABELS, NEW_CHAT_SELECTORS, queryAllFirst, queryFirst } from './selectors';
+import { CLICK_PACE, MIN_WAIT_AFTER_CLICK_MS, foldName, humanClick, readHeaderTitle, waitForOpen } from './openchat';
+import { CHAT_LIST_SELECTORS, CONTACT_SECTION_LABELS, CONVERSATION_SELECTORS, NEW_CHAT_SELECTORS, queryAllFirst, queryFirst } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
@@ -43,6 +43,21 @@ export type ContactItem<E> =
     self: boolean;
   };
 
+/**
+ * A lista de resultados como está montada. complete: dá para conferir todos os resultados (a lista não rola e os itens são
+ * list-item-0..N-1, sem buracos). A lista é virtualizada: com ela rolando, um homônimo fora da parte montada passaria.
+ */
+export interface ContactResults<E> {
+  items: ContactItem<E>[];
+  complete: boolean;
+}
+
+/** A conversa aberta: o nó do cabeçalho (para saber se o WhatsApp redesenhou a conversa) e o título dele. */
+export interface OpenConversation<E> {
+  node: E;
+  title: string | null;
+}
+
 /** O que o open_contact precisa da página. Fácil de imitar nos testes. */
 export interface ContactPage<E = unknown> {
   isHidden(): boolean;
@@ -58,15 +73,22 @@ export interface ContactPage<E = unknown> {
   key(type: 'keydown' | 'keyup', ch: string): void;
   /** O texto da pesquisa do painel, ou null sem painel. */
   searchValue(): string | null;
-  /** Os itens da lista de resultados, na ordem da tela; [] sem lista; null sem o painel. */
-  results(): ContactItem<E>[] | null;
+  /** Os itens da lista de resultados, na ordem da tela, e se a lista está inteira; itens [] sem lista; null sem o painel. */
+  results(): ContactResults<E> | null;
+  /** O painel "Nova conversa" está montado (clicar num contato o fecha). */
+  panelOpen(): boolean;
+  /** O cabeçalho da conversa aberta agora, ou null sem conversa aberta. */
+  conversation(): OpenConversation<E> | null;
   /** Botão de voltar do painel, ou null (painel fechado). */
   backButton(): E | null;
   /** A lista de conversas mostra essa conversa (linha montada) com não lidas? null se ela não está montada. */
   listedUnread(name: string): boolean | null;
   click(el: E, pace: Pace): Promise<void>;
-  /** Espera o cabeçalho ter um título que case e a área de mensagens existir; devolve o título, ou null no fim do prazo. */
-  waitOpen(matches: (title: string) => boolean, timeoutMs: number, pace: Pace): Promise<string | null>;
+  /**
+   * Espera o cabeçalho ter um título que case, a área de mensagens existir e extra() ser verdade (o painel fechou e, se preciso, o
+   * cabeçalho é outro); devolve o título, ou null no fim do prazo.
+   */
+  waitOpen(matches: (title: string) => boolean, extra: () => boolean, timeoutMs: number, pace: Pace): Promise<string | null>;
 }
 
 export interface OpenContactOptions {
@@ -96,12 +118,14 @@ export interface ContactMatch<E> {
   candidates: { el: E; title: string }[];
   /** Linhas com o nome fora da seção de contatos (sem cabeçalho antes, sob outro cabeçalho) ou a "(você)". */
   others: number;
+  /** Linhas (fora a "(você)") cujo nome não deu para ler: podem ser o contato. */
+  unreadable: number;
 }
 
 /** Classifica os resultados: a seção de cada linha é a do último cabeçalho antes dela. */
 export function matchContacts<E>(items: readonly ContactItem<E>[], name: string): ContactMatch<E> {
   const key = foldName(name);
-  const out: ContactMatch<E> = { rows: 0, candidates: [], others: 0 };
+  const out: ContactMatch<E> = { rows: 0, candidates: [], others: 0, unreadable: 0 };
   let inContacts = false;
   for (const item of items) {
     if (item.kind === 'header') {
@@ -109,7 +133,11 @@ export function matchContacts<E>(items: readonly ContactItem<E>[], name: string)
       continue;
     }
     if (!item.self) out.rows++;
-    if (item.title === null || foldName(item.title) !== key) continue;
+    if (item.title === null) {
+      if (!item.self) out.unreadable++;
+      continue;
+    }
+    if (foldName(item.title) !== key) continue;
     if (!item.self && inContacts) out.candidates.push({ el: item.el, title: item.title });
     else out.others++;
   }
@@ -117,8 +145,8 @@ export function matchContacts<E>(items: readonly ContactItem<E>[], name: string)
 }
 
 /** Forma comparável de uma lista de resultados (para saber se ela parou de mudar). Fica só na memória. */
-function resultsKey<E>(items: readonly ContactItem<E>[]): string {
-  return JSON.stringify(items.map((i) => (i.kind === 'header' ? ['h', i.text] : ['r', i.title, i.self])));
+function resultsKey<E>(r: ContactResults<E>): string {
+  return JSON.stringify([r.complete, r.items.map((i) => (i.kind === 'header' ? ['h', i.text] : ['r', i.title, i.self]))]);
 }
 
 /** Um caractere que um teclado comum produz com uma tecla (ganha keydown/keyup); emoji e afins só são inseridos. */
@@ -146,6 +174,10 @@ const MSG = {
     n + ' contatos com esse nome; fechei o painel sem abrir nada. Peça ao usuário o nome completo do contato como está salvo.',
   notFound: (rows: number): string =>
     'Nenhum contato salvo com esse nome entre os ' + rows + ' resultado(s) da pesquisa; fechei o painel sem abrir nada.',
+  incomplete: 'A lista de resultados da pesquisa rola ou não está inteira na tela: resultados demais para conferir; fechei o painel sem ' +
+    'abrir nada. Peça ao usuário o nome completo do contato como está salvo.',
+  unreadable: (n: number): string =>
+    n + ' linha(s) de resultado sem nome legível (podem ser esse contato); fechei o painel sem abrir nada.',
   phone: 'O resultado com esse nome é um número sem nome salvo, não um contato; fechei o painel sem abrir nada.',
   unread: 'A conversa com esse contato tem mensagens não lidas: não foi aberta (fechei o painel).',
   changed: 'Os resultados da pesquisa mudaram antes do clique; fechei o painel sem abrir nada.',
@@ -211,7 +243,7 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   await pace.sleep(CONTACT_RESULTS_WAIT.minWaitMs);
   const settleUntil = Math.min(pace.now() + CONTACT_RESULTS_WAIT.maxWaitMs, deadline - MIN_WAIT_AFTER_CLICK_MS);
   let previous = page.results();
-  let settled: ContactItem<E>[] | null = null;
+  let settled: ContactResults<E> | null = null;
   while (previous !== null) {
     if (pace.now() >= settleUntil) break;
     await pace.sleep(CONTACT_RESULTS_WAIT.gapMs);
@@ -230,8 +262,10 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   if (settled === null) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.unstable);
 
   // (5) Confere o contato: só uma linha com esse nome, na seção de contatos, e nenhuma outra com ele.
-  const match = matchContacts(settled, name);
+  const match = matchContacts(settled.items, name);
   if (match.rows > CONTACT_RESULTS_MAX) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.tooMany(match.rows));
+  if (!settled.complete) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.incomplete);
+  if (match.unreadable > 0) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.unreadable(match.unreadable));
   if (match.others > 0) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.others(match.others));
   if (match.candidates.length > 1) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.homonyms(match.candidates.length));
   const candidate = match.candidates[0];
@@ -245,11 +279,11 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
 
   // (7) Relê logo antes do clique: a mesma linha, sozinha, com a mesma pesquisa.
   const fresh = page.results();
-  const again = fresh === null ? null : matchContacts(fresh, name);
+  const again = fresh === null || !fresh.complete ? null : matchContacts(fresh.items, name);
   const target = again?.candidates[0];
   if (
-    again === null || target === undefined || again.candidates.length !== 1 || again.others > 0 || again.rows > CONTACT_RESULTS_MAX ||
-    target.title !== candidate.title || page.searchValue() !== name
+    again === null || target === undefined || again.candidates.length !== 1 || again.others > 0 || again.unreadable > 0 ||
+    again.rows > CONTACT_RESULTS_MAX || target.title !== candidate.title || page.searchValue() !== name
   ) {
     return closeAndFail(ErrorCode.CHAT_OPEN_FAILED, MSG.changed);
   }
@@ -257,14 +291,33 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   if (page.listedUnread(target.title) === true) return closeAndFail(ErrorCode.CHAT_UNREAD, MSG.unread);
   // Aba escondida, timers lentos: sem tempo para a conversa carregar antes do timeout da bridge, não clica.
   if (deadline - pace.now() < MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.late);
+  // A conversa aberta antes do clique: se ela já tem esse nome (um grupo, a própria pessoa, alguém fora dos contatos), o título
+  // sozinho não prova que o clique abriu o contato; aí o cabeçalho tem que ser outro nó (o WhatsApp redesenhou a conversa).
+  const key = foldName(target.title);
+  const before = page.conversation();
+  const sameTitleBefore = before !== null && before.title !== null && foldName(before.title) === key;
   await page.click(target.el, pace);
 
-  // (8) Espera a conversa abrir com o nome da linha.
-  const key = foldName(target.title);
+  // (8) Espera a conversa abrir com o nome da linha: o painel fechou (clicar num contato o fecha; aberto, o clique não pegou) e,
+  // se o título de antes já casava, o cabeçalho é outro.
+  const switched = (): boolean => {
+    if (!sameTitleBefore) return true;
+    const now = page.conversation();
+    return now !== null && now.node !== before.node;
+  };
   const waitMs = Math.max(0, Math.min(opts.openWaitMs ?? CONTACT_OPEN_WAIT_MS, deadline - pace.now()));
-  const opened = await page.waitOpen((t) => foldName(t) === key, waitMs, pace);
+  const opened = await page.waitOpen((t) => foldName(t) === key, () => !page.panelOpen() && switched(), waitMs, pace);
   if (opened === null) {
+    const stillOpen = page.panelOpen();
     await closePanel();
+    if (stillOpen) {
+      return fail(ErrorCode.CHAT_OPEN_FAILED, 'Cliquei no contato, mas o painel "Nova conversa" não fechou em ' + (waitMs / 1000).toFixed(1) +
+        ' s: o clique não pegou (fechei o painel; nada foi digitado).');
+    }
+    if (sameTitleBefore && !switched()) {
+      return fail(ErrorCode.CHAT_OPEN_FAILED, 'A conversa aberta antes do clique já tinha esse nome e o cabeçalho não mudou: não deu para ' +
+        'confirmar que o clique abriu o contato (nada foi digitado; confira a tela antes de repetir).');
+    }
     return fail(
       ErrorCode.CHAT_OPEN_FAILED,
       'Cliquei no contato, mas a conversa não carregou em ' + (waitMs / 1000).toFixed(1) + ' s (ela pode ter aberto: confira a tela antes de repetir).',
@@ -279,12 +332,37 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
 
 const LIST_ITEM_RE = /^list-item-(\d+)$/;
 
-/** Os itens da lista de resultados na ordem da tela: pelo N de list-item-N quando todos têm; senão, a ordem do DOM. */
-function orderedItems(list: Element): Element[] {
+/** Folga (px) entre scrollHeight e clientHeight que ainda não conta como rolagem (arredondamentos, bordas). */
+const SCROLL_SLACK_PX = 4;
+
+/**
+ * O elemento rola de verdade (overflow-y auto, scroll ou overlay): um contêiner com overflow hidden ou visible que só "transborda"
+ * (uma página escondida do painel, uma animação) não esconde resultados de quem olha. Sem como ler o estilo, conta como rolagem
+ * (o lado seguro).
+ */
+function canScroll(el: Element, view: (Window & typeof globalThis) | null): boolean {
+  const oy = view?.getComputedStyle(el).overflowY;
+  return oy === undefined || oy === '' || oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+}
+
+/**
+ * Os itens da lista de resultados na ordem da tela (pelo N de list-item-N quando todos têm; senão, a ordem do DOM) e se a lista
+ * está inteira: todos com N, os N são 0..k-1 sem buracos, e nada entre os itens e o painel (a lista, os contêineres dentro dela e o
+ * próprio painel) rola. Qual desses elementos rola de verdade não se sabe (a sonda não mostrou): por isso todos contam.
+ */
+function orderedItems(list: Element, drawer: Element): { items: Element[]; complete: boolean } {
   const items = queryAllFirst(list, NEW_CHAT_SELECTORS.resultItem);
   const order = items.map((el) => LIST_ITEM_RE.exec(el.getAttribute('data-testid') ?? '')?.[1]);
-  if (order.some((n) => n === undefined)) return items;
-  return items.map((el, i) => ({ el, n: Number.parseInt(order[i]!, 10) })).sort((a, b) => a.n - b.n).map((x) => x.el);
+  if (order.some((n) => n === undefined)) return { items, complete: false };
+  const sorted = items.map((el, i) => ({ el, n: Number.parseInt(order[i]!, 10) })).sort((a, b) => a.n - b.n);
+  const contiguous = sorted.every((x, i) => x.n === i);
+  let scrolls = false;
+  const start = items[0]?.parentElement ?? list;
+  const view = list.ownerDocument.defaultView;
+  for (let el: Element | null = start; el !== null; el = el === drawer ? null : el.parentElement) {
+    if (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + SCROLL_SLACK_PX && canScroll(el, view)) scrolls = true;
+  }
+  return { items: sorted.map((x) => x.el), complete: contiguous && !scrolls };
 }
 
 /** Lê um item da lista: cabeçalho de seção ou linha (o nome pelo atributo title). */
@@ -342,7 +420,15 @@ export function domContactPage(doc: Document): ContactPage<Element> {
       const d = drawer();
       if (!d) return null;
       const list = queryFirst(d, NEW_CHAT_SELECTORS.contactList);
-      return list ? orderedItems(list).map(readItem) : [];
+      if (!list) return { items: [], complete: true };
+      const { items, complete } = orderedItems(list, d);
+      return { items: items.map(readItem), complete };
+    },
+    panelOpen: () => drawer() !== null,
+    conversation() {
+      const root = queryFirst(doc, CONVERSATION_SELECTORS.root);
+      const node = root ? queryFirst(root, CONVERSATION_SELECTORS.header) : null;
+      return node ? { node, title: readHeaderTitle(doc) } : null;
     },
     backButton() {
       const d = drawer();
@@ -355,7 +441,7 @@ export function domContactPage(doc: Document): ContactPage<Element> {
       return hit.length === 0 ? null : hit.some((r) => isUnread(r.item));
     },
     click: (el, pace) => humanClick(el, pace),
-    waitOpen: (matches, timeoutMs, pace) => waitForOpen(doc, matches, timeoutMs, pace),
+    waitOpen: (matches, extra, timeoutMs, pace) => waitForOpen(doc, matches, timeoutMs, pace, extra),
   };
 }
 

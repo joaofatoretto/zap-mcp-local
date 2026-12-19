@@ -197,12 +197,14 @@ describe('runSendFlow', () => {
 
 describe('runSendFlow com newChat (sessão 4.2: conversa nova com um contato salvo)', () => {
   const contact = ok({ name: 'Ana Exemplo', opened: true });
+  const unread = (chats: object[]) => ok({ chats, total: 40, scanned: 40, stop: 'end' });
   const newChat: SendFlowArgs = { chat: 'ana exemplo', text: 'Oi, Ana!', ticket: TICKET, newChat: true };
 
-  it('open_contact {name}, type_draft e send_draft com o bilhete; nunca open_chat nem allowUnread', async () => {
-    const f = fakeRpc({ open_contact: contact });
+  it('list_chats das não lidas, open_contact {name}, type_draft e send_draft com o bilhete; nunca open_chat nem allowUnread', async () => {
+    const f = fakeRpc({ list_chats: unread([{ name: 'Bruno Teste', time: '10:00', preview: 'x', unread: 1 }]), open_contact: contact });
     const o = await runSendFlow(f.rpc, newChat);
     expect(f.seen).toEqual([
+      { method: 'list_chats', params: { unreadOnly: true, limit: 200 } },
       { method: 'open_contact', params: { name: 'ana exemplo' } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: 'Oi, Ana!' } },
       { method: 'send_draft', params: { chat: 'Ana Exemplo', ticket: TICKET } },
@@ -211,24 +213,41 @@ describe('runSendFlow com newChat (sessão 4.2: conversa nova com um contato sal
     checked(o, f);
   });
 
+  it('uma não lida com o mesmo nome dobrado: CHAT_UNREAD, sem open_contact nem send_draft', async () => {
+    const f = fakeRpc({ list_chats: unread([{ name: 'ÁNA Exemplo', time: '10:00', preview: 'x', unread: 3 }]), open_contact: contact });
+    const o = await runSendFlow(f.rpc, newChat);
+    expect(f.methods()).toEqual(['list_chats']);
+    expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD' }, quote: 'none' });
+    expect(o).not.toHaveProperty('typedLeft');
+    checked(o, f);
+  });
+
+  it('list_chats com erro: para, nada aberto nem enviado', async () => {
+    const f = fakeRpc({ list_chats: err('TIMEOUT'), open_contact: contact });
+    const o = await runSendFlow(f.rpc, newChat);
+    expect(f.methods()).toEqual(['list_chats']);
+    expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'TIMEOUT', message: 'x' }, quote: 'none' });
+    checked(o, f);
+  });
+
   it('erros do open_contact param no stage open: nada digitado, nenhum send_draft', async () => {
     for (const code of ['CONTACT_NOT_FOUND', 'CONTACT_AMBIGUOUS', 'CONTACT_SEARCH_FAILED', 'CHAT_UNREAD', 'RATE_LIMITED']) {
-      const f = fakeRpc({ open_contact: err(code) });
+      const f = fakeRpc({ list_chats: unread([]), open_contact: err(code) });
       const o = await runSendFlow(f.rpc, newChat);
-      expect(f.methods(), code).toEqual(['open_contact']);
+      expect(f.methods(), code).toEqual(['list_chats', 'open_contact']);
       expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: 'x' }, quote: 'none' });
       checked(o, f);
     }
   });
 
   it('o send_draft só sai depois de um type_draft verified', async () => {
-    const f = fakeRpc({ open_contact: contact, type_draft: ok({ ...typed, verified: false }) });
+    const f = fakeRpc({ list_chats: unread([]), open_contact: contact, type_draft: ok({ ...typed, verified: false }) });
     const o = await runSendFlow(f.rpc, newChat);
-    expect(f.methods()).toEqual(['open_contact', 'type_draft']);
+    expect(f.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
     expect(o).toMatchObject({ ok: false, stage: 'type', error: { code: 'SEND_MISMATCH' }, typedLeft: true });
-    const g = fakeRpc({ open_contact: contact, type_draft: err('DRAFT_EXISTS') });
+    const g = fakeRpc({ list_chats: unread([]), open_contact: contact, type_draft: err('DRAFT_EXISTS') });
     expect(await runSendFlow(g.rpc, newChat)).toMatchObject({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS' } });
-    expect(g.methods()).toEqual(['open_contact', 'type_draft']);
+    expect(g.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
   });
 
   it('com index, quote ou nome inválido: BAD_REQUEST sem nenhum RPC', async () => {
@@ -236,7 +255,7 @@ describe('runSendFlow com newChat (sessão 4.2: conversa nova com um contato sal
       { ...newChat, index: 1 }, { ...newChat, quote: 'MSG1' }, { ...newChat, chat: '+55 (11) 9999-0000' }, { ...newChat, chat: '@ana' },
       { ...newChat, chat: '12345' },
     ]) {
-      const f = fakeRpc({ open_contact: contact });
+      const f = fakeRpc({ list_chats: unread([]), open_contact: contact });
       const o = await runSendFlow(f.rpc, args);
       expect(f.seen, JSON.stringify(args)).toEqual([]);
       expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });

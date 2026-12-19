@@ -49,6 +49,15 @@ interface FakeOptions {
   /** Título do cabeçalho depois do clique na linha (padrão: o título da linha). */
   header?: string;
   hidden?: boolean;
+  /** A lista de resultados não está inteira (rola ou tem buracos); número: a partir da leitura N. */
+  incomplete?: boolean | number;
+  /** Conversa já aberta antes de tudo, com este título (nó do cabeçalho 'h0'). */
+  before?: string;
+  /**
+   * O que o clique na linha faz: 'open' (padrão: fecha o painel e abre a conversa num cabeçalho novo), 'noop' (nada: o painel
+   * continua aberto), 'keepPanel' (abre a conversa, mas o painel continua aberto).
+   */
+  rowClick?: 'open' | 'noop' | 'keepPanel';
 }
 
 /** Página falsa: o botão abre o painel, o texto digitado vai para a pesquisa, a linha abre a conversa. */
@@ -60,13 +69,17 @@ function fakePage(o: FakeOptions, pace: Pace) {
   let inserts = 0;
   let reads = 0;
   let unreadCalls = 0;
-  let header: string | null = null;
+  let header: string | null = o.before ?? null;
+  let headerNode = 'h0';
+  let nodes = 0;
   void pace;
   const toItems = (specs: readonly ResultSpec[]): ContactItem<string>[] =>
     specs.map((s, i) =>
       'header' in s ? { kind: 'header', text: s.header }
         : 'self' in s ? { kind: 'row', el: 'self', title: s.self, self: true }
-        : { kind: 'row', el: 'row:' + i + ':' + s.contact, title: s.contact, self: false });
+        : { kind: 'row', el: 'row:' + i + ':' + s.contact, title: s.contact === '' ? null : s.contact, self: false });
+  const complete = (): boolean =>
+    o.incomplete === undefined || o.incomplete === false ? true : o.incomplete === true ? false : reads < o.incomplete;
   const page: ContactPage<string> = {
     isHidden: () => o.hidden ?? false,
     newChatButton: () => (o.button === false ? null : { el: 'button', disabled: o.button === 'disabled' }),
@@ -91,10 +104,12 @@ function fakePage(o: FakeOptions, pace: Pace) {
       reads++;
       if (o.resultsAt) {
         const at = o.resultsAt(reads);
-        return at === null ? null : toItems(at);
+        return at === null ? null : { items: toItems(at), complete: complete() };
       }
-      return toItems(query === '' ? NO_QUERY_RESULTS : o.results ?? [{ header: 'Contatos' }, { contact: BRUNO }]);
+      return { items: toItems(query === '' ? NO_QUERY_RESULTS : o.results ?? [{ header: 'Contatos' }, { contact: BRUNO }]), complete: complete() };
     },
+    panelOpen: () => panel,
+    conversation: () => (header === null ? null : { node: headerNode, title: header }),
     backButton: () => (panel ? 'back' : null),
     listedUnread: () => {
       unreadCalls++;
@@ -104,13 +119,16 @@ function fakePage(o: FakeOptions, pace: Pace) {
       events.push({ kind: 'click', el });
       if (el === 'button') panel = true;
       else if (el === 'back') panel = false;
-      else {
-        panel = false;
-        if (!o.failOpen) header = o.header ?? el.split(':').slice(2).join(':');
+      else if (o.rowClick !== 'noop') {
+        if (o.rowClick !== 'keepPanel') panel = false;
+        if (!o.failOpen) {
+          header = o.header ?? el.split(':').slice(2).join(':');
+          headerNode = 'h' + ++nodes;
+        }
       }
     },
-    async waitOpen(matches, timeoutMs, p) {
-      if (header !== null && matches(header)) return header;
+    async waitOpen(matches, extra, timeoutMs, p) {
+      if (header !== null && matches(header) && extra()) return header;
       await p.sleep(timeoutMs);
       return null;
     },
@@ -152,11 +170,14 @@ describe('isContactSection e matchContacts', () => {
       { kind: 'row', el: 'g', title: 'Brúno Teste', self: false },
       { kind: 'row', el: 's', title: BRUNO, self: true },
       { kind: 'row', el: 'n', title: null, self: false },
+      { kind: 'row', el: 's2', title: null, self: true },
     ];
     const m = matchContacts(items, BRUNO);
     expect(m.rows).toBe(5);
     expect(m.candidates.map((c) => c.el)).toEqual(['a']);
     expect(m.others).toBe(3);
+    // A linha sem nome legível conta (pode ser o contato); a "(você)" sem nome, não.
+    expect(m.unreadable).toBe(1);
   });
 });
 
@@ -281,7 +302,9 @@ describe('openContact (página falsa)', () => {
     const pace = fakePace();
     const f = fakePage({}, pace);
     const results = f.page.results.bind(f.page);
-    f.page.results = () => (results() === null ? null : [{ kind: 'header', text: 'Contatos' }, { kind: 'row', el: 'row:1:x', title: '1234567', self: false }]);
+    f.page.results = () => (results() === null ? null : {
+      items: [{ kind: 'header', text: 'Contatos' }, { kind: 'row', el: 'row:1:x', title: '1234567', self: false }], complete: true,
+    });
     const r = await openContact(f.page, pace, { name: '1234567' });
     expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_NOT_FOUND' } });
     expect(f.clicks()).toEqual(['button', 'back']);
@@ -428,9 +451,69 @@ describe('openContact (página falsa)', () => {
     expect(pace.now()).toBe(CONTACT_RESULTS_WAIT.minWaitMs + CONTACT_RESULTS_WAIT.gapMs);
   });
 
-  it('nunca usa o cabeçalho da conversa aberta como atalho: sempre o painel', () => {
-    expect(contactSource).not.toContain('readHeaderTitle');
-    expect(contactSource).not.toContain('headerTitle');
+  it('nunca usa o cabeçalho como atalho: com a conversa de mesmo nome já aberta, faz o caminho todo e só vale com o cabeçalho novo', async () => {
+    const pace = fakePace();
+    const f = fakePage({ before: BRUNO }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toEqual({ name: BRUNO, opened: true });
+    expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO]);
+    expect(f.events.filter((e) => e.kind === 'insert')).toHaveLength(BRUNO.length);
+    // Sem acento/caixa também é o "mesmo nome": o cabeçalho tem que mudar.
+    const pace2 = fakePace();
+    const f2 = fakePage({ before: 'BRÚNO teste', failOpen: true }, pace2);
+    expect(await openContact(f2.page, pace2, { name: BRUNO })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+  });
+
+  it('conversa de mesmo nome já aberta e clique sem efeito (o painel não fecha): CHAT_OPEN_FAILED, fecha o painel', async () => {
+    const pace = fakePace();
+    const f = fakePage({ before: BRUNO, rowClick: 'noop' }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('não fechou') } });
+    expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO, 'back']);
+    for (const n of FIXTURE_NAMES) expect((r as { error: { message: string } }).error.message).not.toContain(n);
+  });
+
+  it('conversa de mesmo nome já aberta, o painel fecha mas o cabeçalho não muda: CHAT_OPEN_FAILED (não deu para confirmar)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ before: BRUNO, failOpen: true }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('já tinha esse nome') } });
+    expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO]);
+  });
+
+  it('outra conversa aberta antes: o título novo basta (com o painel fechado)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ before: 'Ana Exemplo' }, pace);
+    expect(await openContact(f.page, pace, { name: BRUNO })).toEqual({ name: BRUNO, opened: true });
+  });
+
+  it('a conversa certa aparece mas o painel continua aberto: CHAT_OPEN_FAILED, fecha o painel', async () => {
+    const pace = fakePace();
+    const f = fakePage({ rowClick: 'keepPanel' }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('não fechou') } });
+    expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO, 'back']);
+  });
+
+  it('lista de resultados que rola ou com buracos: CONTACT_AMBIGUOUS sem clicar; se só a releitura vier assim, CHAT_OPEN_FAILED', async () => {
+    const pace = fakePace();
+    const f = fakePage({ incomplete: true }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS', message: expect.stringContaining('nome completo') } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
+    const pace2 = fakePace();
+    const f2 = fakePage({ incomplete: 3 }, pace2);
+    expect(await openContact(f2.page, pace2, { name: BRUNO })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(f2.clicks()).toEqual(['button', 'back']);
+  });
+
+  it('uma linha de resultado sem nome legível: CONTACT_AMBIGUOUS sem clicar (pode ser o contato)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ results: [{ header: 'Contatos' }, { contact: BRUNO }, { contact: '' }] }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_AMBIGUOUS', message: expect.stringContaining('sem nome legível') } });
+    expect(f.clicks()).toEqual(['button', 'back']);
+    expectSafeFailure(r, f.clicks(), f.events);
   });
 });
 
@@ -450,7 +533,9 @@ describe('domContactPage (fixture)', () => {
     expect(page.newChatButton()?.disabled).toBe(false);
     expect(page.hasSearch()).toBe(true);
     expect(page.searchValue()).toBe('');
-    const items = page.results()!;
+    const results = page.results()!;
+    expect(results.complete).toBe(true);
+    const items = results.items;
     expect(items.map((i) => (i.kind === 'header' ? 'h:' + i.text : (i.self ? 's:' : 'r:') + i.title))).toEqual([
       's:' + SELF_NAME, 'h:#', 'r:Ana Exemplo', 'r:Bruno Teste', 'r:Carla Modelo',
     ]);
@@ -469,7 +554,7 @@ describe('domContactPage (fixture)', () => {
     expect(page.results()).toBeNull();
     expect(page.backButton()).toBeNull();
     document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ list: false }) });
-    expect(domContactPage(document).results()).toEqual([]);
+    expect(domContactPage(document).results()).toEqual({ items: [], complete: true });
     document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ search: false }) });
     expect(domContactPage(document).hasSearch()).toBe(false);
     document.body.innerHTML = newChatPageHtml({ button: 'disabled' });
@@ -498,6 +583,65 @@ describe('domContactPage (fixture)', () => {
     mainSearch.focus();
     expect(page.insertText('r')).toBe(false);
     expect(calls).toEqual(['insertText']);
+  });
+
+  it('lista inteira só sem rolagem e com list-item-0..N-1 sem buracos', () => {
+    const setSize = (el: Element, scroll: number, client: number, overflow = 'auto'): void => {
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, value: scroll });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: client });
+      (el as HTMLElement).style.overflowY = overflow;
+    };
+    const load = (): { page: ReturnType<typeof domContactPage>; list: Element; drawer: Element } => {
+      document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml() });
+      return {
+        page: domContactPage(document),
+        list: document.querySelector('[data-testid="contact-list-key"]')!,
+        drawer: document.querySelector('[data-testid="new-chat-drawer"]')!,
+      };
+    };
+    let d = load();
+    setSize(d.list, 300, 300);
+    setSize(d.drawer, 604, 600);
+    expect(d.page.results()?.complete).toBe(true);
+    // A lista (ou um contêiner entre ela e o painel, ou o próprio painel) rola: não dá para ver tudo.
+    for (const pick of [(x: typeof d) => x.list, (x: typeof d) => x.list.firstElementChild!, (x: typeof d) => x.drawer]) {
+      d = load();
+      setSize(pick(d), 900, 300);
+      expect(d.page.results()?.complete).toBe(false);
+    }
+    // Um contêiner que transborda sem rolar (overflow hidden ou visible) não esconde resultados.
+    for (const overflow of ['hidden', 'visible']) {
+      d = load();
+      setSize(d.list, 900, 300, overflow);
+      expect(d.page.results()?.complete).toBe(true);
+    }
+    // Um elemento acima do painel que rola não conta.
+    d = load();
+    setSize(document.querySelector('[data-testid="drawer-left"]')!, 900, 300);
+    expect(d.page.results()?.complete).toBe(true);
+    // Buraco nos N, começo fora do 0, item sem N.
+    d = load();
+    d.list.querySelector('[data-testid="list-item-2"]')!.setAttribute('data-testid', 'list-item-9');
+    expect(d.page.results()?.complete).toBe(false);
+    d = load();
+    d.list.querySelector('[data-testid="list-item-0"]')!.remove();
+    expect(d.page.results()?.complete).toBe(false);
+    d = load();
+    d.list.querySelector('[data-testid="list-item-1"]')!.removeAttribute('data-testid');
+    expect(d.page.results()?.complete).toBe(false);
+  });
+
+  it('linha sem título legível vira title null; o painel aberto e o cabeçalho da conversa aberta (nó e título)', () => {
+    document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ results: [{ header: 'Contatos' }, { contact: '' }] }), conversation: conversationHtml(BRUNO) });
+    const page = domContactPage(document);
+    expect(page.results()?.items[1]).toMatchObject({ kind: 'row', title: null, self: false });
+    expect(page.panelOpen()).toBe(true);
+    const conv = page.conversation()!;
+    expect(conv.title).toBe(BRUNO);
+    expect(conv.node).toBe(document.querySelector('[data-testid="conversation-header"]'));
+    document.body.innerHTML = newChatPageHtml();
+    expect(domContactPage(document).panelOpen()).toBe(false);
+    expect(domContactPage(document).conversation()).toBeNull();
   });
 
   it('listedUnread: só a linha montada da lista com o mesmo nome (sem maiúsculas nem acentos)', () => {
@@ -535,10 +679,14 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
     results?: (q: string) => readonly ResultSpec[];
     openTitle?: (row: string) => string | null;
     rows?: readonly ChatRowSpec[];
+    /** Conversa já aberta antes de tudo, com este título. */
+    before?: string;
+    /** O clique na linha é engolido: nada acontece (o painel continua aberto). */
+    swallowRowClick?: boolean;
   } = {}) {
     for (const c of cleanup) c();
     cleanup = [];
-    document.body.innerHTML = newChatPageHtml(o.rows ? { rows: o.rows } : {});
+    document.body.innerHTML = newChatPageHtml({ ...(o.rows ? { rows: o.rows } : {}), ...(o.before ? { conversation: conversationHtml(o.before) } : {}) });
     const slot = (name: string): Element => document.querySelector('[data-zap-slot="' + name + '"]')!;
     const defaults = (q: string): readonly ResultSpec[] => [{ header: 'Contatos' }, { contact: q === BRUNO ? BRUNO : 'Ana Exemplo' }];
     /** Troca só a lista de resultados (a pesquisa continua o mesmo input, com o foco). */
@@ -561,7 +709,7 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
       const where = describeTarget(e.target);
       if (where === 'botão') slot('drawer').innerHTML = drawerHtml();
       else if (where === 'voltar') slot('drawer').innerHTML = '';
-      else if (where.startsWith('list-item-')) {
+      else if (where.startsWith('list-item-') && !o.swallowRowClick) {
         const row = (e.target as Element).closest('[data-testid^="list-item-"]')!;
         const title = row.querySelector('[data-testid="cell-frame-title"] span[title]')!.getAttribute('title')!;
         slot('drawer').innerHTML = '';
@@ -626,6 +774,28 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
     expect(await answerOpenContact(document, { name: BRUNO }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
     expect(clicked()).toEqual(['botão', 'pesquisa', 'voltar']);
     noEnter();
+  });
+
+  it('conversa de mesmo nome já aberta e o clique na linha engolido: CHAT_OPEN_FAILED (nunca sucesso pelo título velho)', async () => {
+    mount({ before: BRUNO, swallowRowClick: true });
+    const r = await answerOpenContact(document, { name: BRUNO }, fakePace());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'list-item-1', 'voltar']);
+    noEnter();
+  });
+
+  it('conversa de mesmo nome já aberta, o painel fecha e a conversa não é redesenhada: CHAT_OPEN_FAILED', async () => {
+    mount({ before: BRUNO, openTitle: () => null });
+    const r = await answerOpenContact(document, { name: BRUNO }, fakePace());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('já tinha esse nome') } });
+  });
+
+  it('conversa de mesmo nome já aberta e o clique abre o contato (cabeçalho novo): sucesso', async () => {
+    mount({ before: BRUNO });
+    const old = document.querySelector('[data-testid="conversation-header"]');
+    expect(await answerOpenContact(document, { name: BRUNO }, fakePace())).toEqual({ name: BRUNO, opened: true });
+    expect(document.querySelector('[data-testid="conversation-header"]')).not.toBe(old);
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'list-item-1']);
   });
 
   it('a conversa não abre: CHAT_OPEN_FAILED depois do clique', async () => {
