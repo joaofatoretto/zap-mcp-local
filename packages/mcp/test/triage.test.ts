@@ -227,7 +227,7 @@ describe('paginação (cursor)', () => {
     expect(p3).toMatchObject({ shown: 1, alreadyShown: 6, omitted: 0 });
     expect(p3).not.toHaveProperty('nextCursor');
     // Com o cursor da última página cheia, nada sobra.
-    expect(page(base(), 3, makeTriageCursor([...parseTriageCursor(p2.nextCursor!), triageChatKey(base()[0]!)]))).toMatchObject({ shown: 0, omitted: 0, alreadyShown: 7 });
+    expect(page(base(), 3, makeTriageCursor([...parseTriageCursor(p2.nextCursor!), triageChatKey(base()[0]!, NOW)]))).toMatchObject({ shown: 0, omitted: 0, alreadyShown: 7 });
   });
 
   it('a lista muda entre as chamadas: as não mostradas continuam, a que ganhou mensagem nova volta, a que foi lida some sem buraco', () => {
@@ -267,14 +267,31 @@ describe('paginação (cursor)', () => {
     expect(new Set([...shownNames(p1), ...shownNames(p2)]).size).toBe(6);
   });
 
-  it('chave: muda com mensagem nova (contagem ou prévia), não com a hora mostrada nem com a posição', () => {
+  it('chave: muda com mensagem nova (contagem ou prévia), não com a virada do dia nem com a posição', () => {
     const a = chat('Ana', '23:50', { index: 3, unread: 1, preview: 'oi' });
-    expect(triageChatKey({ ...a, time: 'ontem', index: 9 })).toBe(triageChatKey(a));
-    expect(triageChatKey({ ...a, unread: 2 })).not.toBe(triageChatKey(a));
-    expect(triageChatKey({ ...a, preview: 'oi de novo' })).not.toBe(triageChatKey(a));
+    const key = triageChatKey(a, NOW);
+    const nextDay = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() + 1, 0, 5);
+    expect(triageChatKey({ ...a, time: 'ontem', index: 9 }, nextDay)).toBe(key);
+    expect(triageChatKey({ ...a, index: 9 }, NOW)).toBe(key);
+    expect(triageChatKey({ ...a, unread: 2 }, NOW)).not.toBe(key);
+    expect(triageChatKey({ ...a, preview: 'oi de novo' }, NOW)).not.toBe(key);
     const { unread: _u, ...marked } = a;
-    expect(triageChatKey({ ...marked, markedUnread: true })).not.toBe(triageChatKey(a));
-    expect(triageChatKey(a)).toMatch(/^[0-9a-z]{6}$/);
+    expect(triageChatKey({ ...marked, markedUnread: true }, NOW)).not.toBe(key);
+    expect(key).toMatch(/^[0-9a-z]{6}$/);
+  });
+
+  it('chave: homônimas com a mesma contagem e prévia se separam pelo dia, pelo remetente ou pela mídia; a já mostrada não esconde a outra', () => {
+    const a = chat('Grupo Inventado', '10:00', { index: 1, unread: 1, preview: 'bom dia' });
+    const key = triageChatKey(a, NOW);
+    expect(triageChatKey({ ...a, time: 'ontem' }, NOW)).not.toBe(key);
+    expect(triageChatKey({ ...a, sender: 'Pessoa Inventada' }, NOW)).not.toBe(key);
+    expect(triageChatKey({ ...a, media: true }, NOW)).not.toBe(key);
+    // Na paginação: as duas homônimas aparecem, uma em cada página, sem que mostrar a primeira esconda a segunda.
+    const twins = [a, { ...a, index: 2, time: 'ontem' }];
+    const p1 = page(twins, 1);
+    expect(p1).toMatchObject({ shown: 1, omitted: 1 });
+    const p2 = page(twins, 1, p1.nextCursor);
+    expect(p2).toMatchObject({ shown: 1, omitted: 0, alreadyShown: 1 });
   });
 
   it('cursor: sem repetidas e com no máximo 400 chaves (ficam as mais recentes)', () => {

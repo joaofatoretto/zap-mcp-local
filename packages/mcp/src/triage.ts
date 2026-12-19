@@ -195,12 +195,27 @@ const KEY_SPACE = 36 ** TRIAGE_CURSOR_KEY_LENGTH;
 const SEP = String.fromCharCode(0);
 
 /**
- * Chave de uma conversa no cursor: um resumo (FNV-1a de 32 bits, em 6 caracteres de base 36) do nome, da contagem de não lidas (ou
- * da marca sem contagem) e da prévia inteira. Muda quando chega mensagem nova (a contagem e a prévia mudam), mas não com a virada do
- * dia (a hora mostrada fica de fora) nem com a posição na lista. Não dá para voltar ao nome a partir dela.
+ * O dia da última mensagem, como data (ano-mês-dia), a partir do rótulo da lista: "10:42" hoje e "ontem" amanhã dão o mesmo dia,
+ * então a virada do dia não muda a chave. Rótulo ilegível: o próprio rótulo (no pior caso, a conversa volta numa página depois da
+ * virada do dia: repetir é melhor que pular).
  */
-export function triageChatKey(c: ChatListItem): string {
-  const s = c.name + SEP + String(c.unread ?? (c.markedUnread ? 'm' : '')) + SEP + c.preview;
+function listDay(label: string, now: Date): string {
+  const age = parseListTime(label, now);
+  if (!age) return 'r:' + label;
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - age.days);
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
+/**
+ * Chave de uma conversa no cursor: um resumo (FNV-1a de 32 bits, em 6 caracteres de base 36) do nome, da contagem de não lidas (ou
+ * da marca sem contagem), da prévia inteira e do que a lista mostra da última mensagem (o dia dela, o remetente no grupo, se é mídia,
+ * se é minha). Muda quando chega mensagem nova, mas não com a virada do dia (conta o dia, não o rótulo) nem com a posição na lista.
+ * O dia, o remetente e a mídia separam homônimas com a mesma contagem e prévia (senão mostrar uma esconderia a outra nas páginas
+ * seguintes); duas homônimas iguais em tudo isso ainda colidem (risco aceito: a lista não mostra mais nada estável que as separe;
+ * silenciada e fixada mudam por ação do usuário e fariam uma já mostrada voltar). Não dá para voltar ao nome a partir dela.
+ */
+export function triageChatKey(c: ChatListItem, now: Date = new Date()): string {
+  const s = [c.name, String(c.unread ?? (c.markedUnread ? 'm' : '')), c.preview, listDay(c.time, now), c.sender ?? '', c.media ? 'm' : '', c.fromMe ? 'f' : ''].join(SEP);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -274,7 +289,7 @@ export function buildTriage(
   const { sorted, orderedBy } = sortOldestFirst(unread, now);
   const shownBefore = cursor === undefined ? [] : parseTriageCursor(cursor);
   const seen = new Set(shownBefore);
-  const withNoise = sorted.map((chat) => ({ chat, key: triageChatKey(chat), noise: noiseReasons(chat) }));
+  const withNoise = sorted.map((chat) => ({ chat, key: triageChatKey(chat, now), noise: noiseReasons(chat) }));
   // Páginas: as que já foram mostradas (cursor) saem da fila; o resto segue a mesma ordem, então a página seguinte continua de
   // onde a anterior parou, mesmo que a lista tenha mudado entre as chamadas (nada é contado por posição).
   const fresh = withNoise.filter((x) => !seen.has(x.key));
