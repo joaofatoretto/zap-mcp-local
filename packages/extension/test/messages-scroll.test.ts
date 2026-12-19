@@ -669,22 +669,95 @@ describe('collectMessages', () => {
 
   it('a tela pula para cima depois de carregar antigas (lacuna de invólucros abaixo da tela): a página desce, preenche a lacuna e segue', async () => {
     for (const seed of [1, 7, 13]) {
-      const chat = fakeChat({ n: 1000, loaded: 100, window: 100, batch: 90, loadJump: 3000, offsetsMountedOnly: false });
+      for (const offsets of [0, 2400]) {
+        const chat = fakeChat({ n: 1000, loaded: 100, window: 100, batch: 90, loadJump: 3000, offsets });
+        // O mais novo desenhado a cada leitura: a descida da lacuna nunca põe na tela linhas mais novas que a before (+ a tela de
+        // começo, que já mostrava a before e algumas abaixo dela).
+        let maxDrawn = -1;
+        let startMax: number | null = null;
+        const view: MessagesView = {
+          ...chat.view,
+          read() {
+            const rows = chat.view.read();
+            let m = -1;
+            for (const r of rows) if (r.mounted) m = Math.max(m, Number(r.id.slice(1)));
+            if (startMax === null) startMax = m;
+            maxDrawn = Math.max(maxDrawn, m);
+            return rows;
+          },
+        };
+        let parked: Parked | null = null;
+        const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+        const clock = fakePace(seed);
+        const first = ok(await collectMessages(view, clock.pace, { limit: 25, allowUnread: false, parking }));
+        let before = first.messages[0]!.id;
+        for (let p = 0; p < 8; p++) {
+          const t = clock.elapsed();
+          const from = Number(before.slice(1));
+          maxDrawn = -1;
+          startMax = null;
+          const res = await collectMessages(view, clock.pace, { limit: 25, before, allowUnread: false, parking });
+          const label = 'seed ' + seed + ' offsets ' + offsets + ' página ' + (p + 1);
+          // Nunca desenha nada mais novo do que a tela de começo já mostrava (nem com as posições deslocadas).
+          expect(maxDrawn, label).toBeLessThanOrEqual(startMax!);
+          if (offsets !== 0) {
+            // Posições deslocadas: o preenchimento não confia nelas; a página pode vir curta, nunca errada.
+            if ('ok' in res) break;
+            expect(res.messages.map((m) => m.id), label).toEqual(ids(from - res.messages.length, from));
+            if (res.messages.length === 0) break;
+            before = res.messages[0]!.id;
+            continue;
+          }
+          const r = ok(res);
+          expect(r.messages.map((m) => m.id), label).toEqual(ids(from - 25, from));
+          expect(r.stop, label).toBe('limit');
+          expect(clock.elapsed() - t, label).toBeLessThan(18_000);
+          before = r.messages[0]!.id;
+        }
+      }
+    }
+  });
+
+  it('lacuna sem posição dos invólucros (só as linhas perto da tela dão posição, ou o DOM sem invólucros): degrada sem página errada', async () => {
+    for (const variant of [{ offsetsMountedOnly: true }, { wrappers: false }]) {
+      const chat = fakeChat({ n: 1000, loaded: 100, window: 100, batch: 90, loadJump: 3000, ...variant });
       let parked: Parked | null = null;
       const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
-      const clock = fakePace(seed);
+      const clock = fakePace(5);
       const first = ok(await collectMessages(chat.view, clock.pace, { limit: 25, allowUnread: false, parking }));
       let before = first.messages[0]!.id;
-      for (let p = 0; p < 8; p++) {
+      for (let p = 0; p < 6; p++) {
         const t = clock.elapsed();
-        const r = ok(await collectMessages(chat.view, clock.pace, { limit: 25, before, allowUnread: false, parking, debug: true }));
+        const r = await collectMessages(chat.view, clock.pace, { limit: 25, before, allowUnread: false, parking });
+        expect(clock.elapsed() - t).toBeLessThan(26_000);
+        if ('ok' in r) break; // MESSAGE_NOT_FOUND: a before saiu do DOM; nunca uma página errada
         const from = Number(before.slice(1));
-        expect(r.messages.map((m) => m.id), 'seed ' + seed + ' página ' + (p + 1)).toEqual(ids(from - 25, from));
-        expect(r.stop).toBe('limit');
-        expect(clock.elapsed() - t, 'seed ' + seed + ' página ' + (p + 1)).toBeLessThan(18_000);
-        // Nunca abaixo da before ao preencher a lacuna (só no histórico antigo).
+        // Contígua e logo antes da before, mesmo curta.
+        expect(r.messages.map((m) => m.id)).toEqual(ids(from - r.messages.length, from));
+        if (r.messages.length === 0) break;
         before = r.messages[0]!.id;
       }
+    }
+  });
+
+  it('invólucro da lacuna que não é desenhado depois da descida (posições que não batem): desiste nesta leitura e volta', async () => {
+    const chat = fakeChat({ n: 1000, loaded: 100, window: 100, batch: 90, loadJump: 3000 });
+    let parked: Parked | null = null;
+    const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+    const clock = fakePace(3);
+    const first = ok(await collectMessages(chat.view, clock.pace, { limit: 25, allowUnread: false, parking }));
+    // Daqui em diante, os invólucros dão posições muito acima da real (a descida não chega neles).
+    const view: MessagesView = { ...chat.view, offsetOf(id) { const r = chat.view.read().find((x) => x.id === id); const off = chat.view.offsetOf(id); return off === null ? null : r && !r.mounted ? Math.max(0, off - 2000) : off; } };
+    let before = first.messages[0]!.id;
+    for (let p = 0; p < 4; p++) {
+      const t = clock.elapsed();
+      const r = await collectMessages(view, clock.pace, { limit: 25, before, allowUnread: false, parking });
+      expect(clock.elapsed() - t).toBeLessThan(26_000);
+      if ('ok' in r) break;
+      const from = Number(before.slice(1));
+      expect(r.messages.map((m) => m.id)).toEqual(ids(from - r.messages.length, from));
+      if (r.messages.length === 0) break;
+      before = r.messages[0]!.id;
     }
   });
 

@@ -371,6 +371,9 @@ export interface Parked {
   at: number;
 }
 
+/** Pior caso de um passo do fillGapBelow (o passo de pessoa com as pausas dele, mais uma pausa), para só começar o que cabe no orçamento. */
+const GAP_STEP_WORST_MS = 5_500;
+
 /** As telas paradas numa página, por conversa (título do cabeçalho), na memória do content script; no máximo 32. */
 const PARKED = new Map<string, Parked>();
 /** Quantos passos tem a descida de volta à origem depois de uma tela parada (cada um com a pausa de HUMAN_PACE). */
@@ -435,7 +438,9 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   // ficam dentro do orçamento de 18 s ou passam dele em no máximo 1,9 s; depois, o orçamento é conferido no começo de cada volta;
   // a última volta começa antes dos 18 s e leva no máximo SCAN_STEP_WORST_MS (5,5 s: passo, pausa longa e esperas de lista
   // parada) ou as esperas do topo (2,1 s); depois a volta da rolagem (até 0,6 s; se a leitura começou no fim, até 1,4 s: a pausa,
-  // a espera de 0,4 s que confere o lugar e, se precisou, mais uma). Total ~25 s, abaixo dos 30 s da bridge.
+  // a espera de 0,4 s que confere o lugar e, se precisou, mais uma). O preenchimento de uma lacuna abaixo da tela (fillGapBelow) só
+  // começa cada movimento se ele cabe no orçamento (GAP_STEP_WORST_MS, 5,5 s, de folga), então termina antes dos 18 s. Total ~25 s,
+  // abaixo dos 30 s da bridge.
   // Aba escondida: não rola nem pausa, só a espera das linhas (limitada pelo relógio).
   const budgetMs = opts.budgetMs ?? READ_MESSAGES_BUDGET_MS;
   const t0 = pace.now();
@@ -684,38 +689,65 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     if (opts.before === undefined || gapFillOff) return false;
     const before = opts.before;
     const h = view.clientHeight();
+    // Prazo: cada movimento só começa se ele e a pausa cabem no orçamento (o passo de pessoa, no pior caso, GAP_STEP_WORST_MS).
+    const fits = (ms: number): boolean => pace.now() - t0 + ms < budgetMs;
+    /**
+     * O ponto mais baixo onde o topo da tela pode ir: o pé da tela nunca passa do topo da before nem de nenhuma linha mais nova que
+     * ela que esteja no DOM (a primeira delas com posição). Sem nenhuma delas no DOM (a janela do WhatsApp já descarregou tudo da
+     * before para baixo), tudo o que está carregado é mais antigo que a before: o limite é o fim do carregado. Medido com as mesmas
+     * posições do invólucro, um erro nelas desloca os dois juntos.
+     */
+    const floorTop = (): number => {
+      const b = order.indexOf(before);
+      for (let k = b; k >= 0 && k < order.length; k++) {
+        const off = view.offsetOf(order[k]!);
+        if (off !== null) return Math.max(0, off - h);
+      }
+      return Math.max(0, view.scrollHeight() - h);
+    };
     const cutOff = (): number | null => {
       const nx = pageInfo(before);
       if (!nx || nx.cut !== 'wrapper' || !nx.cutId || nx.page.length >= opts.limit) return null;
-      const off = view.offsetOf(nx.cutId);
-      const bOff = view.offsetOf(before);
-      // Só acima da before (sempre é, pela ordem; a conferência protege de posições erradas).
-      return off !== null && (bOff === null || off < bOff) ? off : null;
+      return view.offsetOf(nx.cutId);
     };
     const top0 = view.getTop();
     const first = cutOff();
-    if (first === null || first < top0 + h) return false;
+    if (first === null || first < top0 + h || !fits(GAP_STEP_WORST_MS * 2)) return false;
+    // As posições batem com a tela? Uma linha desenhada agora tem que estar perto dela (desenhadas: a tela e uma margem). Senão
+    // (posições deslocadas), descer por elas poderia passar da before: não preenche nesta leitura.
+    const drawnNow = lastRead.filter((r) => r.mounted);
+    const probe = drawnNow[Math.floor(drawnNow.length / 2)];
+    const probeOff = probe ? view.offsetOf(probe.id) : null;
+    if (probeOff === null || probeOff < top0 - 2 * h || probeOff > top0 + 3 * h) {
+      gapFillOff = true;
+      return false;
+    }
+    const target = (off: number): number => Math.max(0, Math.min(Math.round(off - h * 0.85), floorTop()));
+    // Já no limite (a lacuna não cabe na tela sem passar da before): nada a fazer.
+    if (target(first) <= top0 + 2) return false;
     const back = anchorOf(lastRead);
     const backTop = (): number => anchorTop(back) ?? top0;
     await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
     const pageBefore0 = pageInfo(before)?.page.length ?? 0;
-    view.setTop(Math.max(0, Math.round(first - h * 0.85)));
+    view.setTop(target(first));
     moved = true;
     await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
     take();
     // As posições não batem (o invólucro não foi desenhado e a página não cresceu): não tenta de novo nesta leitura.
     if ((pageInfo(before)?.page.length ?? 0) <= pageBefore0) gapFillOff = true;
-    for (let i = 0; !gapFillOff && i < HISTORY_PACE.gapFillSteps && pace.now() - t0 < budgetMs && !view.isHidden(); i++) {
+    for (let i = 0; !gapFillOff && i < HISTORY_PACE.gapFillSteps && fits(GAP_STEP_WORST_MS * 2) && !view.isHidden(); i++) {
       const off = cutOff();
       // Fechou, ou a lacuna que sobra já está na região de onde a subida estava (ela segue dali).
       if (off === null || off <= backTop() + h) break;
-      // Ainda abaixo da tela: põe o invólucro perto do pé da tela de novo; senão, sobe um passo de pessoa.
-      if (off >= view.getTop() + h) view.setTop(Math.max(0, Math.round(off - h * 0.85)));
+      // Ainda abaixo da tela: põe o invólucro perto do pé da tela de novo (sem passar do limite); senão, sobe um passo de pessoa.
+      const t = target(off);
+      if (off >= view.getTop() + h && t > view.getTop() + 2) view.setTop(t);
       else await humanStep(view, pace, -1);
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
       take();
     }
-    if (!enough() && Math.abs(view.getTop() - backTop()) > 2) {
+    // Volta para onde a subida estava, se ainda falta página e cabe no prazo (senão o fim da leitura cuida da tela).
+    if (!enough() && fits(GAP_STEP_WORST_MS) && Math.abs(view.getTop() - backTop()) > 2) {
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
       view.setTop(backTop());
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
