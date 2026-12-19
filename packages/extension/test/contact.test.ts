@@ -58,6 +58,8 @@ interface FakeOptions {
    * continua aberto), 'keepPanel' (abre a conversa, mas o painel continua aberto).
    */
   rowClick?: 'open' | 'noop' | 'keepPanel';
+  /** O seletor do nó do cabeçalho não acha nada (o título ainda é lido): conversation() devolve node null. */
+  noHeaderNode?: boolean;
 }
 
 /** Página falsa: o botão abre o painel, o texto digitado vai para a pesquisa, a linha abre a conversa. */
@@ -109,7 +111,7 @@ function fakePage(o: FakeOptions, pace: Pace) {
       return { items: toItems(query === '' ? NO_QUERY_RESULTS : o.results ?? [{ header: 'Contatos' }, { contact: BRUNO }]), complete: complete() };
     },
     panelOpen: () => panel,
-    conversation: () => (header === null ? null : { node: headerNode, title: header }),
+    conversation: () => (header === null ? null : { node: o.noHeaderNode ? null : headerNode, title: header }),
     backButton: () => (panel ? 'back' : null),
     listedUnread: () => {
       unreadCalls++;
@@ -480,6 +482,17 @@ describe('openContact (página falsa)', () => {
     expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO]);
   });
 
+  it('conversa de mesmo nome já aberta e o nó do cabeçalho não é achado: CHAT_OPEN_FAILED mesmo com o clique abrindo (não dá para provar a troca)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ before: BRUNO, noHeaderNode: true }, pace);
+    const r = await openContact(f.page, pace, { name: BRUNO });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('já tinha esse nome') } });
+    // Sem conversa de mesmo nome antes, o título novo basta mesmo sem o nó.
+    const pace2 = fakePace();
+    const g = fakePage({ before: 'Ana Exemplo', noHeaderNode: true }, pace2);
+    expect(await openContact(g.page, pace2, { name: BRUNO })).toEqual({ name: BRUNO, opened: true });
+  });
+
   it('outra conversa aberta antes: o título novo basta (com o painel fechado)', async () => {
     const pace = fakePace();
     const f = fakePage({ before: 'Ana Exemplo' }, pace);
@@ -615,6 +628,10 @@ describe('domContactPage (fixture)', () => {
       setSize(d.list, 900, 300, overflow);
       expect(d.page.results()?.complete).toBe(true);
     }
+    // Um contêiner entre a coluna (drawer-left) e o painel que rola também esconde resultados.
+    d = load();
+    setSize(d.drawer.parentElement!, 900, 300);
+    expect(d.page.results()?.complete).toBe(false);
     // Um elemento acima do painel que rola não conta.
     d = load();
     setSize(document.querySelector('[data-testid="drawer-left"]')!, 900, 300);

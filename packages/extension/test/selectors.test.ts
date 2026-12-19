@@ -790,7 +790,7 @@ describe('menu da mensagem e citação pendente (MESSAGE_MENU_SELECTORS)', () =>
 // resultados ou num item dela. A tabela é tipada: uma entrada nova em NEW_CHAT_SELECTORS sem escopo aqui não compila.
 type NewChatScope = 'doc' | 'drawer' | 'list' | 'selfItem' | 'contactItem' | 'headerItem';
 const NEW_CHAT_SCOPES: Record<keyof typeof NEW_CHAT_SELECTORS, NewChatScope> = {
-  button: 'doc', drawer: 'doc', selfRow: 'drawer', youLabel: 'selfItem', entryName: 'selfItem', back: 'drawer',
+  button: 'doc', drawer: 'doc', host: 'doc', selfRow: 'drawer', youLabel: 'selfItem', entryName: 'selfItem', back: 'drawer',
   search: 'drawer', contactList: 'drawer', resultItem: 'list', sectionHeader: 'headerItem', resultTitle: 'contactItem', resultClickTarget: 'contactItem',
 };
 

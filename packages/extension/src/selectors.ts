@@ -361,6 +361,11 @@ export const NEW_CHAT_SELECTORS = {
   ]),
   /** Contêiner do painel aberto. */
   drawer: entry('[data-testid="new-chat-drawer"]'),
+  /**
+   * O contêiner da coluna da esquerda onde o painel é montado (sonda: drawer-left &gt; … &gt; new-chat-drawer). O open_contact procura
+   * rolagem da lista de resultados até ele (exclusive): qual elemento rola de verdade não foi visto.
+   */
+  host: entry('[data-testid="drawer-left"]'),
   /** Relativo ao painel: a linha da conversa consigo mesmo (é nela que a pessoa clica). */
   selfRow: entry('[data-testid="message-yourself-row"]'),
   /** Relativo à linha: o rótulo "(você)" que confirma que é a própria pessoa. */

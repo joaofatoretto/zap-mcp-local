@@ -52,9 +52,12 @@ export interface ContactResults<E> {
   complete: boolean;
 }
 
-/** A conversa aberta: o nó do cabeçalho (para saber se o WhatsApp redesenhou a conversa) e o título dele. */
+/**
+ * A conversa aberta: o nó do cabeçalho (para saber se o WhatsApp redesenhou a conversa; null se o seletor do nó não o achou mas o
+ * título foi lido) e o título dele.
+ */
 export interface OpenConversation<E> {
-  node: E;
+  node: E | null;
   title: string | null;
 }
 
@@ -302,8 +305,9 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   // se o título de antes já casava, o cabeçalho é outro.
   const switched = (): boolean => {
     if (!sameTitleBefore) return true;
+    // Sem o nó do cabeçalho (antes ou agora) não dá para provar a troca: falha (o lado seguro).
     const now = page.conversation();
-    return now !== null && now.node !== before.node;
+    return now !== null && now.node !== null && before.node !== null && now.node !== before.node;
   };
   const waitMs = Math.max(0, Math.min(opts.openWaitMs ?? CONTACT_OPEN_WAIT_MS, deadline - pace.now()));
   const opened = await page.waitOpen((t) => foldName(t) === key, () => !page.panelOpen() && switched(), waitMs, pace);
@@ -350,7 +354,7 @@ function canScroll(el: Element, view: (Window & typeof globalThis) | null): bool
  * está inteira: todos com N, os N são 0..k-1 sem buracos, e nada entre os itens e o painel (a lista, os contêineres dentro dela e o
  * próprio painel) rola. Qual desses elementos rola de verdade não se sabe (a sonda não mostrou): por isso todos contam.
  */
-function orderedItems(list: Element, drawer: Element): { items: Element[]; complete: boolean } {
+function orderedItems(list: Element): { items: Element[]; complete: boolean } {
   const items = queryAllFirst(list, NEW_CHAT_SELECTORS.resultItem);
   const order = items.map((el) => LIST_ITEM_RE.exec(el.getAttribute('data-testid') ?? '')?.[1]);
   if (order.some((n) => n === undefined)) return { items, complete: false };
@@ -359,7 +363,10 @@ function orderedItems(list: Element, drawer: Element): { items: Element[]; compl
   let scrolls = false;
   const start = items[0]?.parentElement ?? list;
   const view = list.ownerDocument.defaultView;
-  for (let el: Element | null = start; el !== null; el = el === drawer ? null : el.parentElement) {
+  // Sobe dos itens até o contêiner da coluna (drawer-left, exclusive; sem ele, até a raiz): qualquer elemento no caminho que role
+  // esconde resultados. Acima da coluna, a rolagem não é da lista.
+  const isHost = (el: Element): boolean => [NEW_CHAT_SELECTORS.host.primary, ...(NEW_CHAT_SELECTORS.host.fallbacks ?? [])].some((s) => el.matches(s));
+  for (let el: Element | null = start; el !== null && !isHost(el); el = el.parentElement) {
     if (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + SCROLL_SLACK_PX && canScroll(el, view)) scrolls = true;
   }
   return { items: sorted.map((x) => x.el), complete: contiguous && !scrolls };
@@ -421,14 +428,16 @@ export function domContactPage(doc: Document): ContactPage<Element> {
       if (!d) return null;
       const list = queryFirst(d, NEW_CHAT_SELECTORS.contactList);
       if (!list) return { items: [], complete: true };
-      const { items, complete } = orderedItems(list, d);
+      const { items, complete } = orderedItems(list);
       return { items: items.map(readItem), complete };
     },
     panelOpen: () => drawer() !== null,
     conversation() {
       const root = queryFirst(doc, CONVERSATION_SELECTORS.root);
       const node = root ? queryFirst(root, CONVERSATION_SELECTORS.header) : null;
-      return node ? { node, title: readHeaderTitle(doc) } : null;
+      const title = readHeaderTitle(doc);
+      // Sem o nó mas com um título lido, devolve o título com node null: o open_contact não consegue provar a troca de conversa.
+      return node === null && title === null ? null : { node, title };
     },
     backButton() {
       const d = drawer();
