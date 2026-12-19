@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createDraftQueue } from '../src/drafts';
-import { PANEL_ACCEPT, PANEL_DISCARD, PANEL_EDIT, PANEL_GET, handlePanelMessage, isPanelSender } from '../src/panelapi';
+import {
+  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS,
+  handlePanelMessage, isPanelSender,
+} from '../src/panelapi';
+import { createSendQueue } from '../src/sends';
+import backgroundSource from '../src/background.ts?raw';
 import type { PanelDeps } from '../src/panelapi';
 
 describe('isPanelSender', () => {
@@ -20,12 +25,15 @@ describe('isPanelSender', () => {
 });
 
 describe('handlePanelMessage', () => {
-  function deps(): PanelDeps & { accepted: unknown[] } {
+  function deps(): PanelDeps & { accepted: unknown[]; kicks: () => number } {
     let n = 0;
+    let kicks = 0;
     const queue = createDraftQueue({ store: { load: async () => ({}), save: () => {} }, now: () => 5, newId: () => 'd' + ++n });
+    const sends = createSendQueue({ store: { load: async () => ({}), save: () => {} }, countStore: { load: async () => undefined, save: () => {} }, drafts: queue, now: () => 5, random: () => 0 });
     const accepted: unknown[] = [];
     return {
-      queue, accepted,
+      queue, accepted, sends, kicks: () => kicks,
+      onSendsChanged: () => void kicks++,
       getConn: () => ({ state: 'connected', attempt: 0, since: 1 }),
       accept: async (id) => (accepted.push(id), { ok: true }),
     };
@@ -43,8 +51,43 @@ describe('handlePanelMessage', () => {
     expect(await handlePanelMessage({ type: PANEL_DISCARD, id: 'd1' }, d)).toEqual({ ok: true });
     expect(await handlePanelMessage({ type: PANEL_DISCARD, id: 'd1' }, d)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
   });
+  it('envios: aprovar (texto idêntico), cancelar, descartar e retomar; cada mudança acorda o agendador', async () => {
+    const d = deps();
+    await d.queue.propose({ chat: 'Fulana Teste', text: 'oi' });
+    expect(await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'oi?' }, d)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1' }, d)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(d.kicks()).toBe(0);
+    expect(await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'oi' }, d)).toEqual({ ok: true });
+    expect(d.kicks()).toBe(1);
+    const snap = await handlePanelMessage({ type: PANEL_GET }, d);
+    expect(snap).toMatchObject({ ok: true, snapshot: { drafts: [], sends: { sends: [{ id: 'd1', text: 'oi', status: 'approved' }], today: { count: 0, cap: 20 } } } });
+    expect(await handlePanelMessage({ type: PANEL_CANCEL_SEND, id: 'd1' }, d)).toEqual({ ok: true });
+    expect((await d.queue.state()).drafts.map((x) => x.id)).toEqual(['d1']);
+    await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'oi' }, d);
+    expect(await handlePanelMessage({ type: PANEL_DISCARD_SEND, id: 'd1' }, d)).toEqual({ ok: true });
+    expect(await handlePanelMessage({ type: PANEL_DISCARD_SEND, id: 'd1' }, d)).toMatchObject({ ok: false, error: { code: 'SEND_NOT_FOUND' } });
+    expect(await handlePanelMessage({ type: PANEL_RESUME_SENDS }, d)).toEqual({ ok: true });
+    expect(d.kicks()).toBe(5);
+  });
+
   it('mensagem desconhecida: undefined', async () => {
     expect(await handlePanelMessage({ type: 'zap:ping' }, deps())).toBeUndefined();
     expect(await handlePanelMessage(null, deps())).toBeUndefined();
+  });
+});
+
+describe('service worker: só o painel aprova, cancela, descarta ou retoma envios', () => {
+  it('handlePanelMessage só é chamado dentro do if (isPanelSender(...))', () => {
+    const calls = backgroundSource.split('handlePanelMessage(').length - 1;
+    expect(calls).toBe(1);
+    const gate = backgroundSource.indexOf('if (isPanelSender(sender, chrome.runtime.id)) {');
+    const call = backgroundSource.indexOf('handlePanelMessage(');
+    expect(gate).toBeGreaterThan(0);
+    expect(call).toBeGreaterThan(gate);
+    expect(backgroundSource.slice(gate, call)).not.toContain('}');
+  });
+  it('nenhum método da bridge aprova envios: handleRequest não conhece approve/resume/cancel', () => {
+    expect(backgroundSource).not.toMatch(/approve:\s*\(/);
+    expect(backgroundSource).toContain("sends: { authorize: (params) => sends.authorize(params), list: () => sends.summaries() }");
   });
 });

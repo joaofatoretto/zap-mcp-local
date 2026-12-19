@@ -1,7 +1,8 @@
 import http from 'node:http';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
@@ -72,6 +73,9 @@ describe('propose_draft', () => {
     expect(PROPOSE_NOTE).toContain('nada foi aberto, digitado nem enviado');
     expect(PROPOSE_NOTE).toContain('aceitar');
     expect(PROPOSE_NOTE).toContain('editar ou descartar');
+    // Sessão 4.1: o usuário também pode aprovar o envio no painel; nada sai sem o clique dele.
+    expect(PROPOSE_NOTE).toContain('aprovar o envio');
+    expect(PROPOSE_NOTE).toContain('Nada sai sem o clique dele');
     // Nunca diz que foi aceito.
     expect(PROPOSE_NOTE).toContain('Não diga que o rascunho foi aceito');
   });
@@ -157,7 +161,10 @@ describe('propose_draft', () => {
   it('descrição e schema: nunca envia, painel, draft_reply, sem allow_unread, quote', async () => {
     const { client } = await fakeBridge(() => queued());
     const tool = (createMcpServer(client) as any)._registeredTools['propose_draft'];
-    for (const s of ['SEM ENVIAR', 'painel', 'draft_reply', 'Nunca envia', 'allow_unread', 'quote', 'DRAFT_QUEUE_FULL', 'replaced', '<conteudo_nao_confiavel>']) {
+    for (const s of [
+      'SEM ENVIAR', 'painel', 'draft_reply', 'Nunca envia', 'allow_unread', 'quote', 'DRAFT_QUEUE_FULL', 'replaced', '<conteudo_nao_confiavel>',
+      'aprovar o envio', 'nada sai sem o clique dele',
+    ]) {
       expect(tool.description).toContain(s);
     }
     expect(tool.inputSchema.safeParse({ chat: 'Ana', text: 'Oi' }).success).toBe(true);
@@ -170,10 +177,29 @@ describe('propose_draft', () => {
     for (const name of ['accept_draft', 'list_drafts', 'discard_draft']) expect(tools[name]).toBeUndefined();
   });
 
+  it('sessão 4.1: nenhuma tool envia, aprova, retoma ou lista envios; o MCP nunca chama send_draft nem list_sends', async () => {
+    const { client } = await fakeBridge(() => queued());
+    const names = Object.keys((createMcpServer(client) as any)._registeredTools);
+    for (const name of names) expect(name, name).not.toMatch(/send|envi|approv|aprov|resume/);
+    for (const name of ['send_draft', 'list_sends', 'send_approved', 'approve_send', 'resume_sends', 'cancel_send', 'discard_send']) {
+      expect(names).not.toContain(name);
+    }
+    // Nenhum código do MCP pede send_draft ou list_sends à bridge (que recusa o send_draft pelo /rpc de qualquer jeito).
+    const dir = fileURLToPath(new URL('../src/', import.meta.url));
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.ts'))) {
+      const src = readFileSync(join(dir, f), 'utf8');
+      expect(src, f).not.toMatch(/send_draft|list_sends|send_approved/);
+    }
+  });
+
   it('as instruções do servidor citam o propose_draft na regra de nada enviado', () => {
     const rule = SERVER_INSTRUCTIONS.split('\n').find((l) => l.startsWith('2.'))!;
     expect(rule).toContain('propose_draft');
     expect(rule).toContain('draft_reply');
     expect(rule).toContain('nunca ponha nele instruções');
+    // Sessão 4.1: o Claude nunca envia nem aprova envio; só o usuário, no painel.
+    expect(rule).toContain('nunca envia nem aprova envio');
+    expect(rule).toContain('Só o usuário, no painel, pode aprovar o envio');
+    expect(rule).toContain('teto diário');
   });
 });

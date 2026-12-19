@@ -1,7 +1,8 @@
 import {
-  CLOSE_AUTH_FAILED, CLOSE_REPLACED, KEEPALIVE_INTERVAL_MS, PROTOCOL_VERSION, WS_PATH, draftFlowOutcomeSchema, parseBridgeMessage,
+  CLOSE_AUTH_FAILED, CLOSE_REPLACED, KEEPALIVE_INTERVAL_MS, PROTOCOL_VERSION, SEND_TIMEOUT_MS, WS_PATH, draftFlowOutcomeSchema,
+  parseBridgeMessage, sendFlowOutcomeSchema,
 } from '@zap/shared';
-import type { DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage } from '@zap/shared';
+import type { DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage, SendFlowOutcome } from '@zap/shared';
 import { backoffDelay } from './logic';
 
 export type ConnectionState =
@@ -24,6 +25,14 @@ export const ACCEPT_TIMEOUT_MS = 150_000;
  */
 export type AcceptReply =
   | { ok: true; outcome: DraftFlowOutcome }
+  | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE' };
+
+/**
+ * Como terminou um send_approved mandado à bridge (sessão 4.1), com os mesmos códigos locais do AcceptReply. Só NOT_CONNECTED
+ * garante que nada foi mandado; nos outros, não dá para saber se a mensagem saiu.
+ */
+export type SendReply =
+  | { ok: true; outcome: SendFlowOutcome }
   | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE' };
 
 /** Depois de ser substituída por outra instância, não reconecta sozinha por este tempo. */
@@ -65,6 +74,8 @@ export class Connection {
   private replacedAt: number | undefined;
   /** accept_draft mandados esperando o accept_draft_result, pelo id da mensagem. */
   private readonly pendingAccepts = new Map<string, { settle(reply: AcceptReply): void; timer: unknown }>();
+  /** send_approved mandados esperando o send_approved_result, pelo id da mensagem. */
+  private readonly pendingSends = new Map<string, { settle(reply: SendReply): void; timer: unknown }>();
   private _status: ConnectionStatus = { state: 'idle', attempt: 0 };
 
   constructor(private readonly deps: ConnectionDeps) {}
@@ -95,30 +106,50 @@ export class Connection {
    * id. Sem conexão, falha na hora (nada foi mandado); se a conexão cair no meio ou o prazo passar, falha sem saber como terminou.
    */
   sendAcceptDraft(draft: DraftPayload, timeoutMs: number = ACCEPT_TIMEOUT_MS): Promise<AcceptReply> {
+    return this.startFlow(this.pendingAccepts, timeoutMs, (id) => ({ type: 'accept_draft', id, draft }));
+  }
+
+  /**
+   * Manda um envio aprovado no painel à bridge ({type:'send_approved'}, sessão 4.1) com o bilhete de uso único e espera o
+   * send_approved_result com o mesmo id. Como o sendAcceptDraft: sem conexão falha na hora (nada foi mandado); queda ou prazo, sem
+   * saber como terminou. O bilhete e o texto só vão pelo socket, nunca para log.
+   */
+  sendApproved(ticket: string, draft: DraftPayload, timeoutMs: number = SEND_TIMEOUT_MS): Promise<SendReply> {
+    return this.startFlow(this.pendingSends, timeoutMs, (id) => ({ type: 'send_approved', id, ticket, draft }));
+  }
+
+  /** Um fluxo do painel pela conexão atual: um id novo, o prazo e a espera da resposta com o mesmo id. */
+  private startFlow<R extends { ok: boolean }>(
+    pending: Map<string, { settle(reply: R | { ok: false; code: 'NOT_CONNECTED' | 'TIMEOUT' }): void; timer: unknown }>,
+    timeoutMs: number,
+    message: (id: string) => unknown,
+  ): Promise<R | { ok: false; code: 'NOT_CONNECTED' | 'TIMEOUT' }> {
+    type Reply = R | { ok: false; code: 'NOT_CONNECTED' | 'TIMEOUT' };
     const socket = this.socket;
     if (this.status.state !== 'connected' || !socket) return Promise.resolve({ ok: false, code: 'NOT_CONNECTED' });
     const id = this.deps.newId?.() ?? crypto.randomUUID();
-    return new Promise<AcceptReply>((resolve) => {
-      const settle = (reply: AcceptReply): void => {
-        const p = this.pendingAccepts.get(id);
+    return new Promise<Reply>((resolve) => {
+      const settle = (reply: Reply): void => {
+        const p = pending.get(id);
         if (!p) return;
-        this.pendingAccepts.delete(id);
+        pending.delete(id);
         this.deps.clearTimeout(p.timer);
         resolve(reply);
       };
       const timer = this.deps.setTimeout(() => settle({ ok: false, code: 'TIMEOUT' }), timeoutMs);
-      this.pendingAccepts.set(id, { settle, timer });
+      pending.set(id, { settle, timer });
       try {
-        socket.send(JSON.stringify({ type: 'accept_draft', id, draft }));
+        socket.send(JSON.stringify(message(id)));
       } catch {
         settle({ ok: false, code: 'NOT_CONNECTED' });
       }
     });
   }
 
-  /** A conexão caiu ou foi trocada: os aceites em andamento nunca terão resposta. */
+  /** A conexão caiu ou foi trocada: os aceites e envios em andamento nunca terão resposta. */
   private failPendingAccepts(): void {
     for (const p of [...this.pendingAccepts.values()]) p.settle({ ok: false, code: 'DISCONNECTED' });
+    for (const p of [...this.pendingSends.values()]) p.settle({ ok: false, code: 'DISCONNECTED' });
   }
 
   /** (Re)inicia agora, descartando conexão, espera e quarentena anteriores. */
@@ -202,6 +233,12 @@ export class Connection {
         const pending = this.pendingAccepts.get(msg.id);
         if (!pending) return;
         const outcome = draftFlowOutcomeSchema.safeParse(msg.outcome);
+        pending.settle(outcome.success ? { ok: true, outcome: outcome.data } : { ok: false, code: 'INVALID_RESPONSE' });
+      } else if (msg.type === 'send_approved_result') {
+        // Só a resposta de um envio nosso em andamento, conferida aqui.
+        const pending = this.pendingSends.get(msg.id);
+        if (!pending) return;
+        const outcome = sendFlowOutcomeSchema.safeParse(msg.outcome);
         pending.settle(outcome.success ? { ok: true, outcome: outcome.data } : { ok: false, code: 'INVALID_RESPONSE' });
       } else if (this.status.state === 'connected') {
         void this.deps.handleRequest(msg).then((res) => {

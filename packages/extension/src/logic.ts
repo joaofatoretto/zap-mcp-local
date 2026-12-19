@@ -5,9 +5,12 @@ import {
   clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema,
   menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
   quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
-  listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema,
+  listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
 } from '@zap/shared';
-import type { DomProbeResult, ListDraftsResult, PingResult, ProposeDraftResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
+import type {
+  DomProbeResult, ListDraftsResult, ListSendsResult, PingResult, ProposeDraftResult, ProtocolError, RequestMessage, ResponseMessage,
+  SendDraftContentParams,
+} from '@zap/shared';
 import { probeDom } from './probe';
 import type { ActionLimiter } from './ratelimit';
 import { PROBE_ROOT_SELECTORS, SELECTORS } from './selectors';
@@ -38,6 +41,8 @@ export const CONTENT_MARK_READ = 'zap:markRead';
 export const CONTENT_QUOTE_MESSAGE = 'zap:quoteMessage';
 /** Mensagem interna service worker -> content script: cancela a citação pendente acima da caixa de texto. */
 export const CONTENT_CANCEL_QUOTE = 'zap:cancelQuote';
+/** Envio aprovado (sessão 4.1): o service worker só manda depois de autorizar o bilhete do send_draft; params: sendDraftContentParamsSchema. */
+export const CONTENT_SEND_DRAFT = 'zap:sendDraft';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -85,6 +90,19 @@ export interface ExtensionControl {
   scheduleReload(): void;
   /** Fila de rascunhos do painel (sessão 2.3): atendida aqui no service worker, sem aba do WhatsApp. */
   drafts?: DraftMethods;
+  /** Fila de envios aprovados (sessão 4.1): autoriza o send_draft e atende o list_sends. Sem ela, nenhum send_draft passa. */
+  sends?: SendMethods;
+}
+
+/** O que o handleRequest usa da fila de envios (sends.ts; injetável para os testes). */
+export interface SendMethods {
+  /**
+   * O send_draft da bridge: só passa com o bilhete do envio aprovado em andamento (e dentro do teto diário). Devolve o que vai ao
+   * content script, com o texto da fila da extensão (nunca dos parâmetros do RPC).
+   */
+  authorize(params: unknown): Promise<Outcome<SendDraftContentParams>>;
+  /** list_sends: só leitura, sem texto nem bilhete. */
+  list(): Promise<ListSendsResult>;
 }
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ProtocolError };
@@ -119,6 +137,14 @@ async function handleDraftRequest(req: RequestMessage, drafts: DraftMethods): Pr
   }
 }
 
+const NOT_AUTHORIZED_MESSAGE = 'Envio sem autorização do painel: nada foi enviado.';
+
+/** O chrome.tabs.sendMessage rejeitou porque ninguém na aba recebeu a mensagem (nada chegou ao content script). */
+export function isNoReceiverError(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : typeof e === 'string' ? e : '';
+  return m.includes('Receiving end does not exist') || m.includes('Could not establish connection');
+}
+
 /**
  * Atende um pedido da bridge. limiter: a trava de segurança do limite de ritmo (ratelimit.ts); conta só os métodos de
  * isCountedAction que vão mesmo para o content script (parâmetros inválidos, método desconhecido e falta de aba não contam) e
@@ -129,12 +155,23 @@ export async function handleRequest(
 ): Promise<ResponseMessage> {
   let message: { type: string; params?: unknown };
   let resultSchema: ResultParser;
+  /** Só o send_draft: autoriza (e dá os parâmetros do content script) depois da aba e da trava. */
+  let sendAuthorize: (() => Promise<Outcome<SendDraftContentParams>>) | undefined;
   if (req.method === Method.reload_extension && control) {
     // Usado pelo deploy (deploy:win): a extensão relê os arquivos do disco sem ninguém abrir chrome://extensions.
     control.scheduleReload();
     return { type: 'response', id: req.id, ok: true, result: { reloading: true } };
   }
   if (DRAFT_METHODS.has(req.method) && control?.drafts) return handleDraftRequest(req, control.drafts);
+  if (req.method === Method.list_sends && control?.sends) {
+    // Só leitura, atendido aqui (sem aba, fora da trava: UNCOUNTED_METHODS).
+    if (!listSendsParamsSchema.safeParse(req.params ?? {}).success) return err(req.id, ErrorCode.BAD_REQUEST, 'list_sends não recebe parâmetros.');
+    try {
+      return { type: 'response', id: req.id, ok: true, result: await control.sends.list() };
+    } catch {
+      return err(req.id, ErrorCode.INTERNAL, 'Falha na fila de envios.');
+    }
+  }
   if (req.method === Method.ping) {
     message = { type: CONTENT_PING };
     resultSchema = pingResultSchema;
@@ -201,6 +238,17 @@ export async function handleRequest(
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para cancel_quote (chat com 1–200 caracteres; id opcional).');
     message = { type: CONTENT_CANCEL_QUOTE, params: params.data };
     resultSchema = cancelQuoteResultSchema;
+  } else if (req.method === Method.send_draft) {
+    // Envio aprovado (sessão 4.1): só com o bilhete do envio que este service worker começou para um item aprovado no painel. O
+    // authorize roda depois de achar a aba e passar pela trava (um envio que nem chega a uma aba não gasta o teto nem o bilhete); o
+    // que vai à aba vem da fila da extensão. Os parâmetros do RPC só dizem a conversa e o bilhete (que nunca volta em erro).
+    if (!control?.sends || !sendDraftParamsSchema.safeParse(req.params ?? {}).success) {
+      return err(req.id, ErrorCode.SEND_NOT_AUTHORIZED, NOT_AUTHORIZED_MESSAGE);
+    }
+    const sends = control.sends;
+    sendAuthorize = () => sends.authorize(req.params ?? {});
+    message = { type: CONTENT_SEND_DRAFT };
+    resultSchema = sendDraftResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }
@@ -221,6 +269,16 @@ export async function handleRequest(
     const taken = await limiter.take(req.method);
     if (!taken.ok) return err(req.id, ErrorCode.RATE_LIMITED, taken.message);
   }
+  if (sendAuthorize) {
+    let authorized: Outcome<SendDraftContentParams>;
+    try {
+      authorized = await sendAuthorize();
+    } catch {
+      authorized = { ok: false, error: { code: ErrorCode.SEND_NOT_AUTHORIZED, message: NOT_AUTHORIZED_MESSAGE } };
+    }
+    if (!authorized.ok) return err(req.id, authorized.error.code, authorized.error.message);
+    message = { type: CONTENT_SEND_DRAFT, params: authorized.value };
+  }
   let raw: unknown;
   let answered = false;
   for (const tabId of tabIds) {
@@ -228,8 +286,13 @@ export async function handleRequest(
       raw = await tabs.sendMessage(tabId, message);
       answered = true;
       break;
-    } catch {
-      // Aba sem content script (aberta antes de a extensão carregar): tenta a próxima.
+    } catch (e) {
+      // Aba sem content script (aberta antes de a extensão carregar): tenta a próxima. O send_draft vai para UMA aba só: passa para
+      // a próxima só se ninguém recebeu a mensagem; qualquer outra falha (a aba fechou ou recarregou no meio) pode ter vindo depois
+      // do Enter.
+      if (sendAuthorize && !isNoReceiverError(e)) {
+        return err(req.id, ErrorCode.CONTENT_SCRIPT_UNAVAILABLE, 'A aba do WhatsApp parou de responder no meio do envio: não dá para saber se a mensagem saiu; confira a conversa.');
+      }
     }
   }
   if (!answered) {

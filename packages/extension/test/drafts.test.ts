@@ -165,6 +165,50 @@ describe('fila de rascunhos: aceite', () => {
   });
 });
 
+describe('fila de rascunhos: take e restore (envio aprovado, sessão 4.1)', () => {
+  it('take: só pending/failed e só com o texto idêntico; tira da fila e devolve a entrada', async () => {
+    const { queue } = setup();
+    await queue.propose({ chat: 'Fulana Teste', text: 'Oi segredo' });
+    const changed = await queue.take('id-1', 'Oi segredo!');
+    expect(changed).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } });
+    expect(JSON.stringify(changed)).not.toContain('segredo');
+    expect(await queue.take('id-1', 5)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await queue.take('nao-existe', 'x')).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    const r = await queue.take('id-1', 'Oi segredo');
+    expect(r).toMatchObject({ ok: true, value: { id: 'id-1', chat: 'Fulana Teste', text: 'Oi segredo', status: 'pending' } });
+    expect((await queue.state()).drafts).toEqual([]);
+  });
+
+  it('take de um rascunho sendo aceito: BUSY', async () => {
+    const { queue } = setup();
+    await queue.propose(fulana);
+    await queue.accept('id-1', () => new Promise(() => {}));
+    expect(queue.busy()).toBe(true);
+    expect(await queue.take('id-1', fulana.text)).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+  });
+
+  it('restore: volta como pending com o mesmo id; conversa com rascunho ou fila cheia: erro', async () => {
+    const { queue } = setup();
+    const entry = { id: 'x1', chat: 'Fulana Teste', text: 'oi', quote: 'false_5511900000001@c.us_XYZ1231', status: 'failed' as const, createdAt: 5, updatedAt: 6 };
+    expect(await queue.restore(entry)).toEqual({ ok: true, value: { restored: true } });
+    expect((await queue.state()).drafts).toEqual([{ id: 'x1', chat: 'Fulana Teste', text: 'oi', quote: entry.quote, status: 'pending', createdAt: 5, updatedAt: 1_000_000 }]);
+    expect(await queue.restore({ ...entry, id: 'x2' })).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    const full = setup();
+    for (let i = 0; i < DRAFT_QUEUE_MAX; i++) await full.queue.propose({ chat: 'Conversa ' + i, text: 'oi' });
+    expect(await full.queue.restore({ ...entry, chat: 'Outra' })).toMatchObject({ ok: false, error: { code: 'DRAFT_QUEUE_FULL' } });
+  });
+
+  it('aceite com um envio saindo: BUSY (aceite e envio nunca correm juntos)', async () => {
+    let sending = true;
+    const queue = createDraftQueue({ store: { load: async () => ({}), save: () => {} }, newId: () => 'id-1', sendBusy: () => sending });
+    await queue.propose(fulana);
+    expect(await queue.accept('id-1', async () => ({ ok: true, outcome: OK_OUTCOME }))).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    expect((await queue.state()).drafts[0]!.status).toBe('pending');
+    sending = false;
+    expect((await queue.accept('id-1', async () => ({ ok: true, outcome: OK_OUTCOME }))).ok).toBe(true);
+  });
+});
+
 describe('acceptFailure', () => {
   const out = (code: string, extra: Record<string, unknown> = {}): AcceptReply => ({
     ok: true, outcome: { ok: false, stage: 'open', error: { code, message: 'mensagem da bridge' }, quote: 'none', ...extra } as never,

@@ -26,6 +26,10 @@
       --text-bg: #f3f2ed;
       --focus: #2f6fd6;
       --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --send: #2c5fb8;
+      --send-ink: #ffffff;
+      --send-soft: #e6eefb;
+      --send-strong: #224b93;
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -47,6 +51,10 @@
         --warn-ink: #ecd29a;
         --text-bg: #171b19;
         --focus: #7aa7f0;
+        --send: #79a6f2;
+        --send-ink: #0c1626;
+        --send-soft: #1c2a40;
+        --send-strong: #9fbff6;
       }
     }
     * { box-sizing: border-box; }
@@ -106,7 +114,7 @@
       background: var(--line); color: var(--ink); font-size: 11px; letter-spacing: 0; vertical-align: 1px;
     }
     .list-hint { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
-    .block-line { margin: 6px 0 0; color: var(--warn-ink); font-size: 12px; }
+    .block-line, .sends-wait { margin: 6px 0 0; color: var(--warn-ink); font-size: 12px; }
     .lost-line {
       margin: 0 0 10px; padding: 7px 10px; border-radius: 6px;
       background: var(--warn-soft); color: var(--warn-ink); font-size: 12px;
@@ -165,6 +173,45 @@
     .editor-problem { color: var(--bad-ink); flex: 1; }
     .counter { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto; }
     .counter.over { color: var(--bad); font-weight: 650; }
+
+    /* Envios aprovados (sessão 4.1) */
+    .btn.send { background: var(--send); border-color: var(--send); color: var(--send-ink); }
+    .btn.send:hover:not(:disabled) { filter: brightness(1.07); }
+    .confirm-send {
+      flex-basis: 100%; padding: 8px 10px; border-radius: 6px;
+      background: var(--send-soft); border-left: 3px solid var(--send);
+    }
+    .confirm-send-title { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+    .confirm-send-detail { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+    .confirm-send-text {
+      margin-top: 6px; padding: 8px 9px; border-radius: 6px;
+      background: var(--surface); border: 1px solid var(--line);
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .confirm-send-stats { margin: 4px 0 0; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .confirm-send-warn {
+      margin: 6px 0 0; padding: 6px 8px; border-radius: 6px;
+      background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn); font-weight: 600; font-size: 12.5px;
+    }
+    .halt {
+      margin-bottom: 12px; padding: 9px 11px 10px;
+      background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent);
+      border-left: 3px solid var(--bad); border-radius: 6px; color: var(--bad-ink);
+    }
+    .halt-title { margin: 0; font-weight: 700; }
+    .halt-text { margin: 3px 0 0; overflow-wrap: anywhere; }
+    .halt-error { margin: 6px 0 0; font-weight: 600; }
+    .halt .actions { margin-top: 8px; }
+    .cap-banner {
+      margin-bottom: 12px; padding: 8px 11px; border-radius: 6px;
+      background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn);
+    }
+    .sends { margin-bottom: 18px; }
+    .today-line { margin: 2px 0 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .send-item { border-left: 3px solid var(--send); }
+    .send-item.is-failed { border-left-color: var(--bad); }
+    .send-state { margin: 7px 0 0; font-size: 12px; font-weight: 600; color: var(--send-strong); font-variant-numeric: tabular-nums; }
+    .send-item.is-failed .send-state { color: var(--bad-ink); }
 
     .empty {
       margin: 28px 8px; padding: 22px 14px; text-align: center; color: var(--muted);

@@ -38,6 +38,9 @@ export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
   // Sessão 2.3: o aceite do painel faz o mesmo fluxo do draft_reply (a bridge o roda com X-Zap-Tool accept_draft); propose_draft
   // só põe o rascunho na fila (não age no WhatsApp).
   accept_draft: 4, propose_draft: 1,
+  // Sessão 4.1: o envio aprovado no painel (a bridge o roda com X-Zap-Tool send_approved): o fluxo do rascunho (open_chat,
+  // quote_message, type_draft, cancel_quote) e o send_draft.
+  send_approved: 5,
 };
 /** Passos que uma chamada da tool pode precisar (FLOW_RESERVE se a tool não vier ou não for conhecida). */
 export function flowSteps(tool?: string): number {
@@ -153,6 +156,24 @@ export const ErrorCode = {
   DRAFT_QUEUE_FULL: 'DRAFT_QUEUE_FULL',
   /** Fila de rascunhos do painel: nenhum rascunho com esse id (já aceito ou descartado). */
   DRAFT_NOT_FOUND: 'DRAFT_NOT_FOUND',
+  /**
+   * send_draft (sessão 4.1): não há envio aprovado no painel em andamento com esse bilhete (bilhete errado, já usado ou de outra
+   * conversa), ou o pedido não veio do fluxo de envio da bridge. Nada foi enviado.
+   */
+  SEND_NOT_AUTHORIZED: 'SEND_NOT_AUTHORIZED',
+  /** O teto diário de envios (SEND_DAILY_CAP) foi atingido: nada foi enviado; os aprovados esperam o dia seguinte. */
+  SEND_DAILY_CAP: 'SEND_DAILY_CAP',
+  /**
+   * Antes do Enter, a conversa aberta, a caixa (texto exato aprovado) ou a citação não conferem, ou há mensagens não lidas na
+   * conversa: o Enter NÃO foi apertado (nada foi enviado). O texto pode ter ficado na caixa.
+   */
+  SEND_MISMATCH: 'SEND_MISMATCH',
+  /** O Enter foi apertado, mas a caixa não esvaziou a tempo: não dá para saber se a mensagem saiu. O usuário precisa conferir. */
+  SEND_NOT_CONFIRMED: 'SEND_NOT_CONFIRMED',
+  /** Fila de envios do painel cheia (SEND_QUEUE_MAX): nada foi aprovado. */
+  SEND_QUEUE_FULL: 'SEND_QUEUE_FULL',
+  /** Fila de envios: nenhum envio com esse id (já saiu, foi cancelado ou descartado). */
+  SEND_NOT_FOUND: 'SEND_NOT_FOUND',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -162,6 +183,10 @@ export const Method = {
   menu_probe: 'menu_probe', mark_unread: 'mark_unread', mark_read: 'mark_read', quote_message: 'quote_message', cancel_quote: 'cancel_quote',
   // Fila de rascunhos do painel (sessão 2.3; atendidos pelo service worker, nunca vão ao content script).
   propose_draft: 'propose_draft', list_drafts: 'list_drafts', accept_draft: 'accept_draft', discard_draft: 'discard_draft',
+  // Envio aprovado (sessão 4.1). send_draft: o último passo do fluxo de envio que a bridge roda; o service worker só o atende com o
+  // bilhete do envio aprovado no painel em andamento, e a bridge recusa o send_draft que chega pelo /rpc. list_sends: só leitura
+  // (sem texto), atendido pelo service worker.
+  send_draft: 'send_draft', list_sends: 'list_sends',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -177,6 +202,7 @@ export type MethodName = (typeof Method)[keyof typeof Method];
 export const UNCOUNTED_METHODS: ReadonlySet<string> = new Set<string>([
   Method.ping, Method.dom_probe, Method.reload_extension,
   Method.propose_draft, Method.list_drafts, Method.accept_draft, Method.discard_draft,
+  Method.list_sends,
 ]);
 /** Todos os nomes de métodos conhecidos (logs e auditoria só escrevem nomes daqui). */
 export const KNOWN_METHODS: ReadonlySet<string> = new Set<string>(Object.values(Method));
@@ -239,6 +265,27 @@ export const acceptDraftResultMessageSchema = z.object({
   outcome: z.unknown(),
 });
 
+/** Bilhete de um envio aprovado (sessão 4.1): um UUID criado pelo service worker na hora de começar o envio, de uso único. */
+export const sendTicketSchema = z.string().min(16).max(64).regex(/^[A-Za-z0-9-]+$/);
+/**
+ * Envio aprovado no painel (sessão 4.1), extensão -> bridge: a bridge roda o fluxo de envio (runSendFlow: o fluxo do rascunho e o
+ * send_draft com o bilhete) passando cada passo pelo limite de ritmo e pelo log de auditoria, como um /rpc com X-Zap-Tool
+ * send_approved, e responde com send_approved_result (o mesmo id). draft é conferido com draftPayloadSchema; o texto e o bilhete
+ * nunca vão para log nem para mensagem de erro.
+ */
+export const sendApprovedMessageSchema = z.object({
+  type: z.literal('send_approved'),
+  id: z.string().min(1).max(64),
+  ticket: sendTicketSchema,
+  draft: z.unknown(),
+});
+/** Resposta da bridge ao send_approved: outcome segue sendFlowOutcomeSchema (a extensão confere). */
+export const sendApprovedResultMessageSchema = z.object({
+  type: z.literal('send_approved_result'),
+  id: z.string().min(1).max(64),
+  outcome: z.unknown(),
+});
+
 /** Mensagens que a extensão envia para a bridge. */
 export const extensionMessageSchema = z.union([
   authMessageSchema,
@@ -246,9 +293,12 @@ export const extensionMessageSchema = z.union([
   responseErrMessageSchema,
   keepaliveMessageSchema,
   acceptDraftMessageSchema,
+  sendApprovedMessageSchema,
 ]);
 /** Mensagens que a bridge envia para a extensão. */
-export const bridgeMessageSchema = z.union([authOkMessageSchema, requestMessageSchema, acceptDraftResultMessageSchema]);
+export const bridgeMessageSchema = z.union([
+  authOkMessageSchema, requestMessageSchema, acceptDraftResultMessageSchema, sendApprovedResultMessageSchema,
+]);
 
 export type AuthMessage = z.infer<typeof authMessageSchema>;
 export type AuthOkMessage = z.infer<typeof authOkMessageSchema>;
@@ -259,6 +309,8 @@ export type ExtensionMessage = z.infer<typeof extensionMessageSchema>;
 export type BridgeMessage = z.infer<typeof bridgeMessageSchema>;
 export type AcceptDraftMessage = z.infer<typeof acceptDraftMessageSchema>;
 export type AcceptDraftResultMessage = z.infer<typeof acceptDraftResultMessageSchema>;
+export type SendApprovedMessage = z.infer<typeof sendApprovedMessageSchema>;
+export type SendApprovedResultMessage = z.infer<typeof sendApprovedResultMessageSchema>;
 
 // Método ping -----------------------------------------------------------------
 export const pingResultSchema = z.object({
@@ -1007,6 +1059,111 @@ export const draftFlowOutcomeSchema = z.union([
 export type DraftFlowOutcome = z.infer<typeof draftFlowOutcomeSchema>;
 /** O fluxo em si (runDraftFlow) mora em draftflow.ts. */
 export * from './draftflow';
+
+// Envio aprovado no painel (sessão 4.1) ----------------------------------------------
+/** Teto diário rígido de envios (contado no service worker, persistido em chrome.storage.local; muda só no código). */
+export const SEND_DAILY_CAP = 20;
+/** Quantos envios aprovados a fila guarda no máximo. */
+export const SEND_QUEUE_MAX = 20;
+/** Espera aleatória entre a aprovação e o envio (dá tempo de cancelar). */
+export const SEND_FIRST_DELAY_MIN_MS = 5_000;
+export const SEND_FIRST_DELAY_MAX_MS = 15_000;
+/** Intervalo aleatório entre o fim de um envio e o começo do próximo. */
+export const SEND_GAP_MIN_MS = 30_000;
+export const SEND_GAP_MAX_MS = 90_000;
+/** Prazo do send_draft no content script (conferências, pausa, Enter e confirmação), abaixo do timeout de 30 s da bridge. */
+export const SEND_DRAFT_DEADLINE_MS = 20_000;
+/** Quanto o service worker espera o send_approved_result (os passos somados, com folga). */
+export const SEND_TIMEOUT_MS = 180_000;
+/** Uma aprovação vale por isto (e só no dia local em que foi dada): passou sem a mensagem sair, o envio vence e não sai mais. */
+export const SEND_APPROVAL_TTL_MS = 60 * 60_000;
+
+/** send_draft (bridge -> extensão; só do fluxo de envio da bridge): a conversa em que o texto foi digitado e o bilhete. */
+export const sendDraftParamsSchema = z.object({
+  /** Título do cabeçalho em que o type_draft digitou (typed.chat). */
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  ticket: sendTicketSchema,
+}).strict();
+export type SendDraftParams = z.infer<typeof sendDraftParamsSchema>;
+/**
+ * O que o service worker manda ao content script depois de autorizar o bilhete: a conversa, o texto aprovado (da fila da
+ * extensão, nunca dos parâmetros do RPC) e se a caixa deve ter uma citação.
+ */
+export const sendDraftContentParamsSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  text: draftTextSchema,
+  quoting: z.boolean(),
+}).strict();
+export type SendDraftContentParams = z.infer<typeof sendDraftContentParamsSchema>;
+export const sendDraftResultSchema = z.object({
+  /** Título do cabeçalho da conversa em que o Enter foi apertado. */
+  chat: z.string(),
+  /** O Enter foi apertado e a caixa esvaziou. */
+  sent: z.literal(true),
+  /** Uma mensagem nova enviada por mim apareceu no fim da conversa com o texto aprovado. false: o usuário confere. */
+  verified: z.boolean(),
+  durationMs: z.number().int().nonnegative(),
+  tabHidden: z.literal(true).optional(),
+});
+export type SendDraftResult = z.infer<typeof sendDraftResultSchema>;
+
+/**
+ * Como terminou o fluxo de envio (runSendFlow). ok: o send_draft apertou Enter e a caixa esvaziou. Falha: stage é o passo que
+ * falhou (send: o send_draft; nos outros, nada foi enviado); unknown: não deu para saber como o passo terminou (no send, a
+ * mensagem PODE ter saído); quote como no draftFlowOutcomeSchema; typedLeft: o texto pode ter ficado na caixa.
+ */
+export const sendFlowOutcomeSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    opened: openChatResultSchema,
+    sent: sendDraftResultSchema,
+  }),
+  z.object({
+    ok: z.literal(false),
+    stage: z.enum(['open', 'quote', 'type', 'send']),
+    error: errorSchema,
+    unknown: z.literal(true).optional(),
+    thrown: z.literal(true).optional(),
+    quote: z.enum(['none', 'cancelled', 'left', 'maybe_left', 'kept']),
+    quoteCleanupError: errorSchema.optional(),
+    typedLeft: z.literal(true).optional(),
+  }),
+]);
+export type SendFlowOutcome = z.infer<typeof sendFlowOutcomeSchema>;
+
+/** Estado de um envio da fila: aprovado esperando a vez, sendo enviado agora, ou falhou (a fila parou). */
+export const SEND_STATUSES = ['approved', 'sending', 'failed'] as const;
+export type SendStatus = (typeof SEND_STATUSES)[number];
+/** Um envio da fila, sem o texto (list_sends): o texto é dado privado e só o painel o mostra. */
+export const sendSummarySchema = z.object({
+  id: draftIdSchema,
+  chat: z.string(),
+  index: z.number().int().nonnegative().optional(),
+  status: z.enum(SEND_STATUSES),
+  length: z.number().int().nonnegative(),
+  quoting: z.boolean(),
+  /** Não sai antes disto (aprovação + espera aleatória). */
+  notBefore: z.number(),
+  error: z.string().optional(),
+  approvedAt: z.number(),
+  updatedAt: z.number(),
+});
+export type SendSummary = z.infer<typeof sendSummarySchema>;
+export const listSendsParamsSchema = z.object({}).strict();
+export const listSendsResultSchema = z.object({
+  sends: z.array(sendSummarySchema),
+  /** A fila parou no primeiro erro: nada sai até o usuário retomar no painel. */
+  halted: z.object({ code: z.string(), at: z.number() }).optional(),
+  /** Envios contados hoje (data local AAAA-MM-DD) e o teto. */
+  today: z.object({ day: z.string(), count: z.number().int().nonnegative(), cap: z.number().int().positive() }),
+  /** O próximo envio não começa antes disto (intervalo depois do último). */
+  nextSendAt: z.number().optional(),
+  /** O último envio que terminou (sem texto). */
+  lastSend: z.object({ chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number() }).optional(),
+});
+export type ListSendsResult = z.infer<typeof listSendsResultSchema>;
+/** O fluxo de envio em si (runSendFlow) mora em sendflow.ts. */
+export * from './sendflow';
 
 // HTTP /rpc ---------------------------------------------------------------------
 export const rpcRequestSchema = z.object({

@@ -1,0 +1,489 @@
+import { SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX, listSendsResultSchema } from '@zap/shared';
+import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
+import { describe, expect, it } from 'vitest';
+import type { SendReply } from '../src/connection';
+import { createDraftQueue } from '../src/drafts';
+import type { DraftState } from '../src/drafts';
+import { SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, createSendQueue, localDay, nextLocalMidnight, sendFailure, sentNotice } from '../src/sends';
+import type { SendState, TickContext } from '../src/sends';
+
+// Dados inventados.
+const T0 = new Date(2026, 2, 12, 15, 30).getTime();
+const SECRET = 'Oi segredo, tudo bem?';
+
+function setup(opts: { sends?: unknown; count?: unknown; failCountSave?: boolean; failSendSave?: () => boolean } = {}) {
+  let t = T0;
+  let r = 0;
+  let n = 0;
+  let tk = 0;
+  const draftSaves: DraftState[] = [];
+  const sendSaves: SendState[] = [];
+  let count: unknown = opts.count;
+  const countSaves: unknown[] = [];
+  const drafts = createDraftQueue({
+    store: { load: async () => ({}), save: (s) => void draftSaves.push(JSON.parse(JSON.stringify(s))) },
+    now: () => t,
+    newId: () => 'd' + ++n,
+    sendBusy: () => sends.busy(),
+  });
+  const sends = createSendQueue({
+    store: {
+      load: async () => opts.sends ?? {},
+      save: (s) => {
+        if (opts.failSendSave?.()) throw new Error('disco');
+        sendSaves.push(JSON.parse(JSON.stringify(s)));
+      },
+    },
+    countStore: {
+      load: async () => count,
+      save: (c) => {
+        if (opts.failCountSave) throw new Error('disco');
+        count = { ...c };
+        countSaves.push({ ...c });
+      },
+    },
+    drafts,
+    now: () => t,
+    random: () => r,
+    newTicket: () => 'ticket-' + String(++tk).padStart(12, '0'),
+  });
+  const calls: { ticket: string; draft: DraftPayload }[] = [];
+  let pending: ((reply: SendReply) => void) | undefined;
+  const ctx = (over: Partial<TickContext> = {}): TickContext => ({
+    connected: true,
+    acceptBusy: () => false,
+    send: (ticket, draft) => {
+      calls.push({ ticket, draft });
+      return new Promise((res) => (pending = res));
+    },
+    ...over,
+  });
+  return {
+    drafts, sends, ctx, calls, draftSaves, sendSaves, countSaves,
+    reply: (x: SendReply) => pending!(x),
+    advance: (ms: number) => (t += ms),
+    setNow: (v: number) => (t = v),
+    now: () => t,
+    setRandom: (v: number) => (r = v),
+    count: () => count,
+    setCount: (c: unknown) => (count = c),
+  };
+}
+
+const okOutcome = (verified = true): SendFlowOutcome => ({
+  ok: true,
+  opened: { name: 'Fulana Teste', opened: true },
+  sent: { chat: 'Fulana Teste', sent: true, verified, durationMs: 1500 },
+});
+
+/** Proposta, aprovação e o instante em que já pode sair. */
+async function approved(s: ReturnType<typeof setup>, chat = 'Fulana Teste', text = SECRET) {
+  const p = await s.drafts.propose({ chat, text });
+  if (!p.ok) throw new Error('propose');
+  const a = await s.sends.approve(p.value.id, text);
+  if (!a.ok) throw new Error('approve: ' + a.error.code);
+  return { id: p.value.id, notBefore: a.value.notBefore };
+}
+
+/** Começa o envio (passa da espera) e devolve o bilhete e o done. */
+async function started(s: ReturnType<typeof setup>, chat = 'Fulana Teste') {
+  const { id } = await approved(s, chat);
+  s.advance(SEND_FIRST_DELAY_MAX_MS);
+  const r = await s.sends.tick(s.ctx());
+  if (!r.started) throw new Error('não começou');
+  return { id, done: r.started.done, ticket: s.calls.at(-1)!.ticket };
+}
+
+describe('fila de envios: aprovação', () => {
+  it('só com o texto idêntico ao da fila: o rascunho sai dos rascunhos e entra como approved, com o mesmo id', async () => {
+    const s = setup();
+    await s.drafts.propose({ chat: 'Fulana Teste', text: SECRET });
+    const wrong = await s.sends.approve('d1', SECRET + ' ');
+    expect(wrong).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } });
+    expect(JSON.stringify(wrong)).not.toContain('segredo');
+    expect(await s.sends.approve('d1', undefined)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect((await s.drafts.state()).drafts).toHaveLength(1);
+    const ok = await s.sends.approve('d1', SECRET);
+    expect(ok).toEqual({ ok: true, value: { approved: true, notBefore: T0 + SEND_FIRST_DELAY_MIN_MS } });
+    expect((await s.drafts.state()).drafts).toEqual([]);
+    const st = await s.sends.state();
+    expect(st.sends).toMatchObject([{ id: 'd1', chat: 'Fulana Teste', text: SECRET, status: 'approved', approvedAt: T0, notBefore: T0 + SEND_FIRST_DELAY_MIN_MS }]);
+    expect(st.today).toEqual({ day: localDay(T0), count: 0, cap: SEND_DAILY_CAP });
+    expect(await s.sends.approve('d1', SECRET)).toMatchObject({ ok: false });
+    expect(await s.sends.approve('nao-existe', SECRET)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    expect(await s.sends.approve('../x', SECRET)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+  });
+
+  it('uma proposta nova do Claude no meio não troca o texto aprovado', async () => {
+    const s = setup();
+    await approved(s);
+    const p = await s.drafts.propose({ chat: 'Fulana Teste', text: 'outro texto' });
+    expect(p).toMatchObject({ ok: true, value: { id: 'd2' } });
+    const st = await s.sends.state();
+    expect(st.sends.map((e) => [e.id, e.text])).toEqual([['d1', SECRET]]);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    await s.sends.tick(s.ctx());
+    expect(s.calls[0]!.draft).toEqual({ chat: 'Fulana Teste', text: SECRET });
+  });
+
+  it('rascunho sendo aceito (digitado): BUSY; fila de envios cheia: SEND_QUEUE_FULL e o rascunho fica', async () => {
+    const s = setup();
+    await s.drafts.propose({ chat: 'Fulana Teste', text: 'oi' });
+    await s.drafts.accept('d1', () => new Promise(() => {}));
+    expect(await s.sends.approve('d1', 'oi')).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    const f = setup();
+    for (let i = 0; i < SEND_QUEUE_MAX; i++) await approved(f, 'Conversa ' + i, 'oi');
+    await f.drafts.propose({ chat: 'Mais uma', text: 'oi' });
+    const id = (await f.drafts.state()).drafts[0]!.id;
+    expect(await f.sends.approve(id, 'oi')).toMatchObject({ ok: false, error: { code: 'SEND_QUEUE_FULL' } });
+    expect((await f.drafts.state()).drafts.map((d) => d.id)).toEqual([id]);
+  });
+
+  it('espera aleatória entre a aprovação e o envio (random injetado)', async () => {
+    const s = setup();
+    s.setRandom(0.999999);
+    const { notBefore } = await approved(s);
+    expect(notBefore).toBe(T0 + SEND_FIRST_DELAY_MAX_MS);
+    s.setRandom(0.5);
+    const b = await approved(s, 'Beltrano Silva');
+    expect(b.notBefore).toBeGreaterThan(T0 + SEND_FIRST_DELAY_MIN_MS);
+    expect(b.notBefore).toBeLessThan(T0 + SEND_FIRST_DELAY_MAX_MS);
+  });
+});
+
+describe('fila de envios: agendador', () => {
+  it('sem conexão ou antes da hora não começa; na hora manda o bilhete e o texto da fila', async () => {
+    const s = setup();
+    const { notBefore } = await approved(s);
+    expect(await s.sends.tick(s.ctx({ connected: false }))).toEqual({});
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: notBefore });
+    s.setNow(notBefore);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe('d1');
+    expect(s.calls).toEqual([{ ticket: 'ticket-000000000001', draft: { chat: 'Fulana Teste', text: SECRET } }]);
+    expect((await s.sends.state()).sends[0]!.status).toBe('sending');
+    // O bilhete nunca é guardado.
+    expect(JSON.stringify(s.sendSaves)).not.toContain('ticket-');
+    expect(s.sends.busy()).toBe(true);
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    expect(s.calls).toHaveLength(1);
+  });
+
+  it('o mais antigo primeiro; depois de um envio, intervalo aleatório antes do próximo', async () => {
+    const s = setup();
+    await approved(s, 'Fulana Teste');
+    s.advance(1000);
+    await approved(s, 'Beltrano Silva');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe('d1');
+    s.setRandom(0);
+    s.reply({ ok: true, outcome: okOutcome() });
+    await r.started!.done;
+    const st = await s.sends.state();
+    expect(st.sends.map((e) => e.id)).toEqual(['d2']);
+    expect(st.nextSendAt).toBe(s.now() + SEND_GAP_MIN_MS);
+    expect(st.lastSend).toEqual({ chat: 'Fulana Teste', ok: true, verified: true, at: s.now() });
+    expect(st.halted).toBeUndefined();
+    expect(sentNotice(st.lastSend!)).toBe('Mensagem enviada para "Fulana Teste".');
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: s.now() + SEND_GAP_MIN_MS });
+    s.advance(SEND_GAP_MIN_MS);
+    expect((await s.sends.tick(s.ctx())).started?.id).toBe('d2');
+    expect(SEND_GAP_MAX_MS).toBeGreaterThan(SEND_GAP_MIN_MS);
+  });
+
+  it('aceite e envio são exclusivos: com um aceite em andamento não começa; com um envio, o aceite é BUSY', async () => {
+    const s = setup();
+    await approved(s);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect(await s.sends.tick(s.ctx({ acceptBusy: () => true }))).toEqual({});
+    expect(s.calls).toHaveLength(0);
+    await s.sends.tick(s.ctx());
+    await s.drafts.propose({ chat: 'Beltrano Silva', text: 'bom dia' });
+    expect(await s.drafts.accept('d2', async () => ({ ok: false, code: 'NOT_CONNECTED' }))).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    // E o contrário: aceite em andamento, o drafts.busy() fica true (background passa isso ao agendador).
+    const a = setup();
+    await a.drafts.propose({ chat: 'Beltrano Silva', text: 'bom dia' });
+    await a.drafts.accept('d1', () => new Promise(() => {}));
+    expect(a.drafts.busy()).toBe(true);
+  });
+
+  it('send que lança vira DISCONNECTED (não dá para saber) e a fila para', async () => {
+    const s = setup();
+    await approved(s);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx({ send: async () => { throw new Error('caiu'); } }));
+    await r.started!.done;
+    const st = await s.sends.state();
+    expect(st.sends[0]).toMatchObject({ status: 'failed', error: { code: 'EXTENSION_DISCONNECTED' } });
+    expect(st.halted).toMatchObject({ code: 'EXTENSION_DISCONNECTED' });
+    expect(st.halted!.message).toContain('Não dá para saber se a mensagem saiu');
+  });
+});
+
+describe('fila de envios: authorize (o send_draft)', () => {
+  it('sem envio em andamento, bilhete errado, já usado, de outra conversa ou parâmetros a mais: SEND_NOT_AUTHORIZED', async () => {
+    const s = setup();
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket: 'ticket-000000000001' })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    const { ticket } = await started(s);
+    // Bilhete errado queima o certo (falha fechada).
+    const wrong = await s.sends.authorize({ chat: 'Fulana Teste', ticket: 'ticket-999999999999' });
+    expect(wrong).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(JSON.stringify(wrong)).not.toContain('ticket-');
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(s.countSaves).toEqual([]);
+
+    const b = setup();
+    const t2 = (await started(b)).ticket;
+    expect(await b.sends.authorize({ chat: 'Beltrano Silva', ticket: t2 })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    const c = setup();
+    const t3 = (await started(c)).ticket;
+    expect(await c.sends.authorize({ chat: 'Fulana Teste', ticket: t3, text: 'outro texto' })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(await c.sends.authorize({ chat: 'Fulana Teste', ticket: t3 })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(b.countSaves).toEqual([]);
+    expect(c.countSaves).toEqual([]);
+  });
+
+  it('certo: devolve o texto da fila (não do RPC), conta antes de responder e o bilhete vale uma vez só', async () => {
+    const s = setup();
+    const { ticket } = await started(s);
+    // O nome do cabeçalho pode diferir em acento/caixa (foldName).
+    const r = await s.sends.authorize({ chat: 'fulana teste', ticket });
+    expect(r).toEqual({ ok: true, value: { chat: 'fulana teste', text: SECRET, quoting: false } });
+    expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+  });
+
+  it('contagem que não dá para guardar: recusa (nada vai à aba)', async () => {
+    const s = setup({ failCountSave: true });
+    const { ticket } = await started(s);
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+  });
+
+  it('o bilhete termina com o envio: chegando depois do fim, é recusado', async () => {
+    const s = setup();
+    const { ticket, done } = await started(s);
+    s.reply({ ok: false, code: 'TIMEOUT' });
+    await done;
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+  });
+});
+
+describe('fila de envios: teto diário', () => {
+  it('no teto: não começa nem agenda acordar (os aprovados de hoje vencem na virada do dia)', async () => {
+    const s = setup({ count: { day: localDay(T0), count: SEND_DAILY_CAP } });
+    await approved(s);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    expect(s.calls).toHaveLength(0);
+    expect((await s.sends.state()).today).toEqual({ day: localDay(T0), count: SEND_DAILY_CAP, cap: SEND_DAILY_CAP });
+  });
+
+  it('authorize no teto (a contagem chegou ao teto depois de o envio começar): SEND_DAILY_CAP, sem contar', async () => {
+    const s = setup({ count: { day: localDay(T0), count: SEND_DAILY_CAP - 1 } });
+    const { ticket } = await started(s);
+    s.setCount({ day: localDay(T0), count: SEND_DAILY_CAP });
+    const r = await s.sends.authorize({ chat: 'Fulana Teste', ticket });
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_DAILY_CAP' } });
+    expect(s.countSaves).toEqual([]);
+    // Um abaixo do teto: passa e chega ao teto.
+    const b = setup({ count: { day: localDay(T0), count: SEND_DAILY_CAP - 1 } });
+    const tb = (await started(b)).ticket;
+    expect((await b.sends.authorize({ chat: 'Fulana Teste', ticket: tb })).ok).toBe(true);
+    expect(b.count()).toEqual({ day: localDay(T0), count: SEND_DAILY_CAP });
+  });
+
+  it('virada do dia zera a contagem', async () => {
+    const yesterday = localDay(T0 - 24 * 3600_000);
+    const s = setup({ count: { day: yesterday, count: SEND_DAILY_CAP } });
+    expect((await s.sends.state()).today.count).toBe(0);
+    const { ticket } = await started(s);
+    expect((await s.sends.authorize({ chat: 'Fulana Teste', ticket })).ok).toBe(true);
+    expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+  });
+
+  it('contagem estragada conta como teto atingido hoje (falha fechada) e é regravada', async () => {
+    const s = setup({ count: { day: 'ontem', count: 'muitos' } });
+    expect((await s.sends.state()).today.count).toBe(SEND_DAILY_CAP);
+    expect(s.count()).toEqual({ day: localDay(T0), count: SEND_DAILY_CAP });
+  });
+});
+
+describe('fila de envios: parada no primeiro erro', () => {
+  it('falha: item failed, fila parada; os aprovados esperam; retomar volta a enviar', async () => {
+    const s = setup();
+    const first = await started(s);
+    await approved(s, 'Beltrano Silva');
+    s.reply({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: 'x' }, quote: 'none' } });
+    await first.done;
+    let st = await s.sends.state();
+    expect(st.sends.map((e) => [e.id, e.status])).toEqual([['d1', 'failed'], ['d2', 'approved']]);
+    expect(st.sends[0]!.error!.message).toMatch(/não lidas; nada foi enviado/);
+    expect(st.halted).toMatchObject({ code: 'CHAT_UNREAD' });
+    expect(st.lastSend).toMatchObject({ chat: 'Fulana Teste', ok: false, code: 'CHAT_UNREAD' });
+    s.advance(SEND_GAP_MAX_MS + SEND_FIRST_DELAY_MAX_MS);
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    expect(s.calls).toHaveLength(1);
+    s.setRandom(0);
+    expect(await s.sends.resume()).toEqual({ ok: true, value: { resumed: true } });
+    st = await s.sends.state();
+    expect(st.halted).toBeUndefined();
+    // O primeiro depois de retomar espera a espera inicial (dá tempo de cancelar).
+    expect(st.nextSendAt).toBe(s.now() + SEND_FIRST_DELAY_MIN_MS);
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: s.now() + SEND_FIRST_DELAY_MIN_MS });
+    s.advance(SEND_FIRST_DELAY_MIN_MS);
+    // O que falhou nunca sai sozinho de novo: só o aprovado.
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe('d2');
+  });
+
+  it('a mensagem saiu sem confirmação (verified false): sai da fila, mas a fila para', async () => {
+    const s = setup();
+    const { done } = await started(s);
+    s.reply({ ok: true, outcome: okOutcome(false) });
+    await done;
+    const st = await s.sends.state();
+    expect(st.sends).toEqual([]);
+    expect(st.halted).toMatchObject({ code: SEND_UNVERIFIED });
+    expect(st.lastSend).toMatchObject({ ok: true, verified: false });
+    expect(sentNotice(st.lastSend!)).toContain('confira a conversa');
+  });
+
+  it('um sending velho de um service worker que morreu vira failed (SEND_LOST) e para; um recente segura o agendador', async () => {
+    const base = { chat: 'Fulana Teste', text: SECRET, createdAt: 1, approvedAt: 1, notBefore: 1 };
+    const s = setup({
+      sends: { sends: [
+        { ...base, id: 'a1', status: 'sending', updatedAt: T0 - STALE_SEND_MS - 1 },
+        { ...base, id: 'a2', chat: 'Beltrano Silva', status: 'approved', updatedAt: 1 },
+        { lixo: true },
+      ] },
+    });
+    const st = await s.sends.state();
+    expect(st.sends.map((e) => [e.id, e.status])).toEqual([['a1', 'failed'], ['a2', 'approved']]);
+    expect(st.sends[0]!.error!.code).toBe(SEND_LOST);
+    expect(st.halted).toMatchObject({ code: SEND_LOST });
+
+    const fresh = setup({ sends: { sends: [{ ...base, id: 'a1', status: 'sending', updatedAt: T0 - 1000 }, { ...base, id: 'a2', status: 'approved', updatedAt: 1 }] } });
+    expect(await fresh.sends.tick(fresh.ctx())).toEqual({ wakeAt: T0 - 1000 + STALE_SEND_MS + 1 });
+    fresh.advance(STALE_SEND_MS);
+    expect(await fresh.sends.tick(fresh.ctx())).toEqual({});
+    expect((await fresh.sends.state()).halted).toMatchObject({ code: SEND_LOST });
+    expect(fresh.calls).toHaveLength(0);
+  });
+});
+
+describe('fila de envios: cancelar, descartar e list_sends', () => {
+  it('cancelar volta aos rascunhos como pending com o mesmo id; conflito de conversa: erro e o envio fica', async () => {
+    const s = setup();
+    await approved(s);
+    expect(await s.sends.cancel('d1')).toEqual({ ok: true, value: { cancelled: true } });
+    expect((await s.drafts.state()).drafts).toMatchObject([{ id: 'd1', chat: 'Fulana Teste', text: SECRET, status: 'pending' }]);
+    expect((await s.sends.state()).sends).toEqual([]);
+    expect(await s.sends.cancel('d1')).toMatchObject({ ok: false, error: { code: 'SEND_NOT_FOUND' } });
+    // Aprova de novo e o Claude propõe outro para a mesma conversa: cancelar não pode juntar dois rascunhos da conversa.
+    await s.sends.approve('d1', SECRET);
+    await s.drafts.propose({ chat: 'Fulana Teste', text: 'outro' });
+    expect(await s.sends.cancel('d1')).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    expect((await s.sends.state()).sends.map((e) => e.id)).toEqual(['d1']);
+  });
+
+  it('descartar (approved ou failed); sending não se cancela nem descarta', async () => {
+    const s = setup();
+    await started(s);
+    expect(await s.sends.cancel('d1')).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    expect(await s.sends.discard('d1')).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    s.reply({ ok: false, code: 'NOT_CONNECTED' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect((await s.sends.state()).sends[0]!.status).toBe('failed');
+    expect(await s.sends.discard('d1')).toEqual({ ok: true, value: { discarded: true } });
+    expect(await s.sends.discard('d1')).toMatchObject({ ok: false, error: { code: 'SEND_NOT_FOUND' } });
+  });
+
+  it('list_sends: no formato, sem o texto e sem o bilhete', async () => {
+    const s = setup();
+    const { ticket } = await started(s);
+    await approved(s, 'Beltrano Silva');
+    const list = await s.sends.summaries();
+    expect(listSendsResultSchema.safeParse(list).success).toBe(true);
+    expect(list.sends.map((e) => [e.id, e.status, e.length])).toEqual([['d1', 'sending', SECRET.length], ['d2', 'approved', SECRET.length]]);
+    expect(JSON.stringify(list)).not.toContain('segredo');
+    expect(JSON.stringify(list)).not.toContain(ticket);
+  });
+});
+
+describe('sendFailure', () => {
+  const out = (code: string, extra: Record<string, unknown> = {}): SendReply => ({
+    ok: true, outcome: { ok: false, stage: 'open', error: { code, message: 'mensagem da bridge' }, quote: 'none', ...extra } as never,
+  });
+  it('mensagens por código, sem nunca dizer que nada saiu quando não dá para saber', () => {
+    expect(sendFailure(out('CHAT_UNREAD'), false).message).toBe('A conversa tem mensagens não lidas; nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.');
+    expect(sendFailure(out('DRAFT_EXISTS'), false).message).toMatch(/Já há texto seu na caixa/);
+    expect(sendFailure(out('QUOTE_PENDING'), false).message).toMatch(/citação/);
+    expect(sendFailure(out('RATE_LIMITED'), false).message).toMatch(/^Limite de ritmo: mensagem da bridge/);
+    expect(sendFailure(out('CHAT_NOT_FOUND'), false).message).toMatch(/não está na lista/);
+    expect(sendFailure(out('CHAT_AMBIGUOUS'), false).message).toMatch(/mais de uma conversa/);
+    expect(sendFailure(out('SEND_MISMATCH', { stage: 'send', typedLeft: true }), false).message)
+      .toMatch(/Enter não foi apertado.*O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo/);
+    expect(sendFailure(out('SEND_DAILY_CAP', { stage: 'send', typedLeft: true }), false).message).toMatch(/teto de 20 envios/);
+    expect(sendFailure(out('SEND_NOT_AUTHORIZED', { stage: 'send' }), false).message).toMatch(/nada foi enviado/);
+    for (const code of ['SEND_NOT_CONFIRMED', 'TIMEOUT', 'EXTENSION_DISCONNECTED']) {
+      const m = sendFailure(out(code, { stage: 'send', unknown: true, typedLeft: true }), false).message;
+      expect(m).toBe('Não dá para saber se a mensagem saiu; confira a conversa antes de retomar.');
+    }
+    expect(sendFailure(out('TIMEOUT', { stage: 'quote', unknown: true, quote: 'maybe_left' }), true).message).toMatch(/Ficou uma citação/);
+    expect(sendFailure(out('MESSAGE_NOT_FOUND', { stage: 'quote' }), true).message).toMatch(/mensagem citada/);
+    expect(sendFailure({ ok: false, code: 'NOT_CONNECTED' }, false).message).toMatch(/nada foi enviado/);
+    for (const code of ['DISCONNECTED', 'TIMEOUT', 'INVALID_RESPONSE'] as const) {
+      expect(sendFailure({ ok: false, code }, false).message).toContain('Não dá para saber se a mensagem saiu');
+    }
+  });
+});
+
+describe('fila de envios: aprovação vence e tick falha fechado (revisão de segurança)', () => {
+  it('approved há mais de SEND_APPROVAL_TTL_MS vira failed (SEND_EXPIRED) sem parar a fila e sem sair', async () => {
+    const s = setup();
+    await approved(s);
+    s.advance(10 * 60_000);
+    await approved(s, 'Beltrano Silva');
+    s.setNow(T0 + SEND_APPROVAL_TTL_MS + 1);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe('d2');
+    expect(s.calls.map((c) => c.draft.chat)).toEqual(['Beltrano Silva']);
+    const st = await s.sends.state();
+    expect(st.sends.map((e) => [e.id, e.status, e.error?.code])).toEqual([['d1', 'failed', SEND_EXPIRED], ['d2', 'sending', undefined]]);
+    expect(st.sends[0]!.error!.message).toBe('A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.');
+    expect(st.halted).toBeUndefined();
+    expect(st.lastSend).toBeUndefined();
+    // Vencido volta aos rascunhos como qualquer falha.
+    expect(await s.sends.cancel('d1')).toEqual({ ok: true, value: { cancelled: true } });
+  });
+
+  it('aprovado num dia local anterior vence (mesmo com menos de 1 h), inclusive com a fila parada', async () => {
+    const late = new Date(2026, 2, 12, 23, 50).getTime();
+    const base = { chat: 'Fulana Teste', text: SECRET, createdAt: late, approvedAt: late, notBefore: late + 5000, updatedAt: late, status: 'approved' };
+    const s = setup({ sends: { sends: [{ ...base, id: 'a1' }], halted: { code: 'X', message: 'parou', at: late } } });
+    s.setNow(new Date(2026, 2, 13, 0, 5).getTime());
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    const st = await s.sends.state();
+    expect(st.sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
+    expect(st.halted).toMatchObject({ code: 'X' });
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('se guardar o sending falhar, desfaz e não começa', async () => {
+    let failing = false;
+    const s = setup({ failSendSave: () => failing });
+    await approved(s);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    failing = true;
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    expect(s.calls).toHaveLength(0);
+    expect(s.sends.busy()).toBe(false);
+    failing = false;
+    expect((await s.sends.state()).sends[0]!.status).toBe('approved');
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe('d1');
+    expect(s.calls).toHaveLength(1);
+  });
+});

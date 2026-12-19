@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { DraftEntry } from '../src/drafts';
-import { PANEL_ACCEPT, PANEL_DISCARD, PANEL_EDIT, PANEL_GET } from '../src/panelapi';
+import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
+import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
-import { createPanel, describeStatus } from '../src/panelview';
+import { createPanel, describeStatus, formatWait, sendTextStats, sendTextWarnings } from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
 import panelViewSource from '../src/panelview.ts?raw';
 
@@ -89,7 +90,7 @@ describe('painel: lista', () => {
     expect(rows[1]!.querySelector('.chat-index')!.textContent).toBe('nº 2');
     expect(rows[2]!.querySelector('.error')!.textContent).toContain('não lidas');
     expect(m.buttons('Aceitar').every((b) => !b.disabled)).toBe(true);
-    expect(m.root.querySelector('.list-hint')!.textContent).toBe('Proposto pelo Claude: revise antes de aceitar');
+    expect(m.root.querySelector('.list-hint')!.textContent).toBe('Proposto pelo Claude: revise antes de aceitar ou enviar');
   });
 
   it('sem conexão, Aceitar fica desabilitado com o porquê', async () => {
@@ -285,5 +286,267 @@ describe('painel: edição sobrevive a mudanças na fila', () => {
     expect(m.root.querySelector('.error')!.textContent).toBe('Confira a caixa.');
     await m.panel.tick();
     expect(m.sent.length).toBe(before + 1);
+  });
+});
+
+const sendItem = (over: Partial<SendEntry> = {}): SendEntry => ({
+  id: 's1', chat: 'Fulana Teste', text: 'Mensagem aprovada.', status: 'approved', createdAt: NOW - 300_000, approvedAt: NOW - 2_000,
+  notBefore: NOW + 8_000, updatedAt: NOW - 2_000, ...over,
+});
+const sendsView = (over: Partial<SendsView> = {}): SendsView => ({ sends: [], today: { day: '2026-03-12', count: 0, cap: 20 }, ...over });
+
+describe('painel: Enviar… com confirmação (sessão 4.1)', () => {
+  it('dois cliques: Enviar… abre a confirmação com a conversa; só Confirmar envio manda o id e o texto mostrado', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+    const box = m.root.querySelector('.confirm-send')!;
+    expect(box.querySelector('.confirm-send-title')!.textContent).toBe('Enviar esta mensagem para "Fulana Teste"?');
+    expect(box.querySelector('.confirm-send-detail')!.textContent).toMatch(/sai sozinha daqui a alguns segundos, com intervalo.*cancelar/);
+    // O texto inteiro aparece dentro da confirmação (sem corte), com a contagem; sem avisos para um texto comum.
+    expect(box.querySelector('.confirm-send-text')!.textContent).toBe('Oi, tudo bem?\nAté quinta.');
+    expect(box.querySelector('.confirm-send-stats')!.textContent).toBe('25 caracteres, 2 linhas');
+    expect(box.querySelectorAll('.confirm-send-warn')).toHaveLength(0);
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'Oi, tudo bem?\nAté quinta.' });
+  });
+
+  it('Voltar fecha sem mandar; a confirmação fecha se o texto mudar (o usuário confere de novo)', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    m.buttons('Voltar')[0]!.click();
+    expect(m.root.querySelector('.confirm-send')).toBeNull();
+    m.buttons('Enviar…')[0]!.click();
+    m.panel.set({ drafts: [draft({ text: 'texto trocado' })] });
+    expect(m.root.querySelector('.confirm-send')).toBeNull();
+    expect(m.buttons('Confirmar envio')).toHaveLength(0);
+    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+  });
+
+  it('a confirmação diz quando a fila não vai mandar logo (parada, teto, sem conexão)', async () => {
+    const cases: [PanelSnapshot, RegExp][] = [
+      [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ halted: { code: 'X', message: 'Falhou.', at: NOW } }) }, /parados.*retomar/],
+      [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ today: { day: 'd', count: 20, cap: 20 } }) }, /teto de hoje.*vence na virada do dia/],
+      [{ conn: conn('disconnected'), drafts: [draft()], sends: sendsView() }, /Sem conexão.*espera a conexão/],
+    ];
+    for (const [snap, re] of cases) {
+      const m = mount(snap);
+      await m.panel.refresh();
+      m.buttons('Enviar…')[0]!.click();
+      expect(m.root.querySelector('.confirm-send-detail')!.textContent).toMatch(re);
+    }
+  });
+
+  it('aprovação recusada mostra o erro na linha; fila de envios cheia desliga o Enviar…', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    await settle();
+    expect(m.root.querySelector('.error')!.textContent).toBe('O rascunho mudou; confira e aprove de novo.');
+    const full = Array.from({ length: 20 }, (_, i) => sendItem({ id: 's' + i }));
+    const f = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: full }) });
+    await f.panel.refresh();
+    expect(f.buttons('Enviar…')[0]!.disabled).toBe(true);
+  });
+
+  it('rascunho sendo digitado não tem Enviar…', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft({ status: 'accepting' })], sends: sendsView() });
+    await m.panel.refresh();
+    expect(m.buttons('Enviar…')).toHaveLength(0);
+  });
+});
+
+describe('painel: envios aprovados', () => {
+  it('lista com estado, contagem regressiva, linha de hoje, Cancelar envio e Descartar', async () => {
+    let now = NOW;
+    document.body.replaceChildren();
+    const root = document.createElement('div');
+    document.body.append(root);
+    const sent: { type: string; id?: string }[] = [];
+    const snap: PanelSnapshot = {
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({
+        sends: [
+          sendItem({ id: 's1', chat: 'Fulana Teste' }),
+          sendItem({ id: 's2', chat: 'Beltrano Silva', approvedAt: NOW - 1000, quote: 'false_x@c.us_AAA' }),
+        ],
+        today: { day: '2026-03-12', count: 3, cap: 20 },
+      }),
+    };
+    const panel = createPanel(document, root, {
+      send: async (msg) => (sent.push(msg as { type: string }), (msg as { type: string }).type === PANEL_GET ? { ok: true, snapshot: snap } : { ok: true }),
+      openOptions: () => {},
+      now: () => now,
+    });
+    await panel.refresh();
+    const rows = root.querySelectorAll('.send-item');
+    expect(rows).toHaveLength(2);
+    expect(root.querySelector('.sends .list-title')!.textContent).toBe('Envios aprovados 2');
+    expect(root.querySelector('.today-line')!.textContent).toBe('Hoje: 3 de 20 envios');
+    expect(rows[0]!.querySelector('.text')!.textContent).toBe('Mensagem aprovada.');
+    expect(rows[0]!.querySelector('.send-state')!.textContent).toBe('Sai em ~8 s');
+    expect(rows[1]!.querySelector('.send-state')!.textContent).toBe('Aguardando a vez');
+    expect(rows[1]!.querySelector('.reply-tag')).not.toBeNull();
+    now += 3_000;
+    const node = rows[0];
+    panel.clock();
+    expect(root.querySelectorAll('.send-item')[0]).toBe(node);
+    expect(rows[0]!.querySelector('.send-state')!.textContent).toBe('Sai em ~5 s');
+    now += 10_000;
+    panel.clock();
+    expect(rows[0]!.querySelector('.send-state')!.textContent).toBe('Saindo…');
+    (rows[0]!.querySelector('button') as HTMLButtonElement).click();
+    await settle();
+    expect(sent.find((s) => s.type === PANEL_CANCEL_SEND)).toEqual({ type: PANEL_CANCEL_SEND, id: 's1' });
+    const discard = [...rows[1]!.querySelectorAll('button')].find((b) => b.textContent === 'Descartar') as HTMLButtonElement;
+    discard.click();
+    expect(root.querySelector('.send-item .confirm')!.textContent).toMatch(/Descartar este envio\?/);
+    expect(sent.some((s) => s.type === PANEL_DISCARD_SEND)).toBe(false);
+    const confirm = [...root.querySelectorAll('.send-item button')].find((b) => b.textContent === 'Descartar' && b.className.includes('danger')) as HTMLButtonElement;
+    confirm.click();
+    await settle();
+    expect(sent.find((s) => s.type === PANEL_DISCARD_SEND)).toEqual({ type: PANEL_DISCARD_SEND, id: 's2' });
+    expect(formatWait(120_000)).toBe('~2 min');
+  });
+
+  it('enviando: sem botões; falhou: a mensagem; sem conexão: os aprovados esperam', async () => {
+    const m = mount({
+      conn: conn('disconnected'), drafts: [],
+      sends: sendsView({ sends: [
+        sendItem({ id: 's1', status: 'sending' }),
+        sendItem({ id: 's2', status: 'failed', error: { code: 'CHAT_UNREAD', message: 'A conversa tem mensagens não lidas; nada foi enviado.' } }),
+        sendItem({ id: 's3' }),
+      ] }),
+    });
+    await m.panel.refresh();
+    const rows = m.root.querySelectorAll('.send-item');
+    expect(rows[0]!.querySelector('.send-state')!.textContent).toBe('Enviando…');
+    expect(rows[0]!.querySelectorAll('button')).toHaveLength(0);
+    expect(rows[1]!.querySelector('.send-state')!.textContent).toBe('Falhou');
+    expect(rows[1]!.querySelector('.error')!.textContent).toContain('não lidas');
+    expect(rows[2]!.querySelector('.send-state')!.textContent).toBe('Esperando a conexão com a bridge');
+    expect(m.root.querySelector('.sends-wait')!.textContent).toBe('Sem conexão com a bridge: os aprovados esperam a conexão para sair.');
+  });
+
+  it('parada: faixa com o motivo e Retomar envios', async () => {
+    const m = mount({
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({ halted: { code: 'TIMEOUT', message: 'Não dá para saber se a mensagem saiu; confira a conversa antes de retomar.', at: NOW }, sends: [sendItem()] }),
+    });
+    await m.panel.refresh();
+    const halt = m.root.querySelector('.halt') as HTMLElement;
+    expect(halt.hidden).toBe(false);
+    expect(halt.textContent).toContain('Envios parados');
+    expect(halt.textContent).toContain('Nada mais sai até você retomar.');
+    expect(m.root.querySelector('.send-item .send-state')!.textContent).toBe('Parado: espera você retomar');
+    m.setSnap({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem()] }) });
+    m.buttons('Retomar envios')[0]!.click();
+    await settle();
+    await settle();
+    expect(m.sent.some((s) => s.type === PANEL_RESUME_SENDS)).toBe(true);
+    expect(halt.hidden).toBe(true);
+  });
+
+  it('teto atingido: faixa e estado', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem()], today: { day: 'd', count: 20, cap: 20 } }) });
+    await m.panel.refresh();
+    const cap = m.root.querySelector('.cap-banner') as HTMLElement;
+    expect(cap.hidden).toBe(false);
+    expect(cap.textContent).toBe('Teto diário atingido: 20 de 20 envios hoje. Nada mais sai hoje; os aprovados vencem na virada do dia (aprove de novo amanhã, se ainda quiser).');
+    expect(m.root.querySelector('.send-state')!.textContent).toBe('Teto de hoje atingido: não sai hoje (vence na virada do dia)');
+  });
+
+  it('aviso depois de um envio; sem nada, a seção some', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ lastSend: { chat: 'Fulana Teste', ok: true, verified: true, at: NOW }, today: { day: 'd', count: 1, cap: 20 } }) });
+    await m.panel.refresh();
+    const notices = [...m.root.querySelectorAll('.notice')] as HTMLElement[];
+    const shown = notices.filter((n) => !n.hidden);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.textContent).toContain('Mensagem enviada para "Fulana Teste".');
+    const e = mount({ conn: conn('connected'), drafts: [], sends: sendsView() });
+    await e.panel.refresh();
+    expect((e.root.querySelector('.sends') as HTMLElement).hidden).toBe(true);
+    expect((e.root.querySelector('.halt') as HTMLElement).hidden).toBe(true);
+    expect((e.root.querySelector('.cap-banner') as HTMLElement).hidden).toBe(true);
+  });
+
+  it('tick: com um envio em andamento pede a fila ao service worker', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ status: 'sending' })] }) });
+    await m.panel.refresh();
+    const before = m.sent.length;
+    await m.panel.tick();
+    expect(m.sent.length).toBe(before + 1);
+  });
+
+  it('conteúdo dos envios nunca vira HTML', async () => {
+    const evil = '<img src=x onerror=alert(1)>';
+    const m = mount({
+      conn: conn('connected'), drafts: [draft({ chat: evil })],
+      sends: sendsView({
+        sends: [sendItem({ chat: evil, text: evil + '<script>alert(2)</script>', status: 'failed', error: { code: 'X', message: evil } })],
+        halted: { code: 'X', message: evil, at: NOW },
+        lastSend: { chat: evil, ok: true, at: NOW },
+      }),
+    });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    expect(m.root.querySelectorAll('img, script')).toHaveLength(0);
+    expect(m.root.querySelector('.send-item .chat')!.textContent).toBe(evil);
+    expect(m.root.querySelector('.halt-text')!.textContent).toContain(evil);
+    expect(m.root.querySelector('.confirm-send-title')!.textContent).toContain(evil);
+  });
+});
+
+describe('painel: confirmação do envio mostra tudo (revisão de segurança)', () => {
+  it('avisos: link, 3+ linhas em branco seguidas, linhas em branco no começo ou no fim', () => {
+    expect(sendTextWarnings('Oi, tudo bem?\n\nAté quinta.')).toEqual([]);
+    for (const t of ['veja https://exemplo.test/x', 'veja http://a.b', 'veja www.exemplo.test', 'veja exemplo.com.br/promo', 'site.io/']) {
+      expect(sendTextWarnings(t).join(' '), t).toMatch(/link/);
+    }
+    expect(sendTextWarnings('fim de frase. Outra frase')).toEqual([]);
+    // Domínio solto com sufixo comum (o WhatsApp também o vira link) e linhas "em branco" feitas de caracteres invisíveis.
+    expect(sendTextWarnings('veja exemplo.com hoje').join(' ')).toMatch(/link/);
+    expect(sendTextWarnings('obrigado.Até amanhã')).toEqual([]);
+    const blank = String.fromCodePoint(0x2800);
+    const zw = String.fromCodePoint(0x200b);
+    expect(sendTextWarnings('oi\n' + blank + '\n' + zw + '\n' + blank + zw + '\nescondido').join(' ')).toMatch(/3 linhas em branco seguidas/);
+    expect(sendTextWarnings('oi\n\n\n\nescondido').join(' ')).toMatch(/3 linhas em branco seguidas/);
+    expect(sendTextWarnings('oi\n \n\n\n\nescondido').join(' ')).toMatch(/4 linhas em branco seguidas/);
+    expect(sendTextWarnings('\noi').join(' ')).toMatch(/começa ou termina com linhas em branco/);
+    expect(sendTextWarnings('oi\n  ').join(' ')).toMatch(/começa ou termina/);
+    expect(sendTextStats('a')).toBe('1 caractere, 1 linha');
+    expect(sendTextStats('ab\r\ncd')).toBe('5 caracteres, 2 linhas');
+  });
+
+  it('texto longo aparece inteiro, com os avisos em destaque, e Confirmar envio manda o texto exato', async () => {
+    const text = 'Oi!\n\n\n\n' + 'linha '.repeat(200) + '\nveja https://exemplo.test/promo\n';
+    const m = mount({ conn: conn('connected'), drafts: [draft({ text })], sends: sendsView() });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    const box = m.root.querySelector('.confirm-send')!;
+    expect(box.querySelector('.confirm-send-text')!.textContent).toBe(text);
+    // Fora da confirmação não há outra cópia (cortada) do texto na linha.
+    expect(m.root.querySelector('.draft .text')).toBeNull();
+    const warns = [...box.querySelectorAll('.confirm-send-warn')].map((w) => w.textContent);
+    expect(warns).toHaveLength(3);
+    expect(warns.every((w) => w!.startsWith('Atenção: '))).toBe(true);
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'd1', text });
+  });
+
+  it('envio vencido aparece como Venceu, com Cancelar envio e Descartar', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ status: 'failed', error: { code: 'SEND_EXPIRED', message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' } })] }) });
+    await m.panel.refresh();
+    const row = m.root.querySelector('.send-item')!;
+    expect(row.querySelector('.send-state')!.textContent).toBe('Venceu');
+    expect(row.querySelector('.error')!.textContent).toContain('venceu');
+    expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Cancelar envio', 'Descartar']);
+    expect((m.root.querySelector('.halt') as HTMLElement).hidden).toBe(true);
   });
 });

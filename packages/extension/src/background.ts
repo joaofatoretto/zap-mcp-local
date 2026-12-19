@@ -5,6 +5,7 @@ import { DRAFTS_KEY, LAST_ACCEPT_KEY, createDraftQueue } from './drafts';
 import { GET_STATUS, RECONNECT_ALARM, ensureContentScripts, handleRequest, isTrustedHello } from './logic';
 import type { DraftMethods, TabsApi } from './logic';
 import { CONN_STATUS_KEY, handlePanelMessage, isPanelSender } from './panelapi';
+import { SEND_COUNT_KEY, SEND_QUEUE_KEY, createSendQueue } from './sends';
 import type { ConnStatusRecord, PanelDeps } from './panelapi';
 import { createExtensionLimiter } from './ratelimit';
 
@@ -25,15 +26,22 @@ const limiter = createExtensionLimiter({
   },
 });
 
+/** O timer do agendador de envios (kickSends, abaixo). */
+let sendTimer: ReturnType<typeof setTimeout> | undefined;
+
 /** O status publicado para o painel (storage.session, chave connStatus), com desde quando está nesse estado. */
 let connRecord: ConnStatusRecord | null = null;
 function publishStatus(s: ConnectionStatus): void {
   connRecord = { ...s, since: connRecord?.state === s.state ? connRecord.since : Date.now() };
   void chrome.storage.session.set({ [CONN_STATUS_KEY]: connRecord }).catch(() => {});
+  // Conectou (ou caiu): o agendador de envios olha de novo.
+  void kickSends();
 }
 
 /** Fila de rascunhos do painel (sessão 2.3), no storage.session: só memória, some quando o Chrome fecha. */
 const queue = createDraftQueue({
+  // Aceite e envio nunca correm juntos (a bridge também recusa um segundo fluxo do painel).
+  sendBusy: () => sends.busy(),
   store: {
     load: () => chrome.storage.session.get([DRAFTS_KEY, LAST_ACCEPT_KEY]),
     async save(s) {
@@ -44,6 +52,22 @@ const queue = createDraftQueue({
       }
     },
   },
+});
+
+/**
+ * Fila de envios aprovados (sessão 4.1): a fila no storage.session (só memória: some quando o Chrome fecha) e a contagem do dia no
+ * storage.local (só a data e um número), para o teto valer mesmo se o worker ou o Chrome reiniciarem.
+ */
+const sends = createSendQueue({
+  store: {
+    load: async () => (await chrome.storage.session.get(SEND_QUEUE_KEY))[SEND_QUEUE_KEY],
+    save: (s) => chrome.storage.session.set({ [SEND_QUEUE_KEY]: s }),
+  },
+  countStore: {
+    load: async () => (await chrome.storage.local.get(SEND_COUNT_KEY))[SEND_COUNT_KEY],
+    save: (c) => chrome.storage.local.set({ [SEND_COUNT_KEY]: c }),
+  },
+  drafts: queue,
 });
 
 const conn = new Connection({
@@ -57,7 +81,11 @@ const conn = new Connection({
   },
   createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
   handleRequest: (req) =>
-    handleRequest(req, tabsApi, { scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS), drafts: draftMethods }, limiter),
+    handleRequest(req, tabsApi, {
+      scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
+      drafts: draftMethods,
+      sends: { authorize: (params) => sends.authorize(params), list: () => sends.summaries() },
+    }, limiter),
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as number),
@@ -75,13 +103,44 @@ const conn = new Connection({
 });
 publishStatus(conn.getStatus());
 
+/**
+ * O agendador de envios: a fila decide se um envio começa agora (sends.tick). Roda num setTimeout até o próximo instante útil, a cada
+ * alarme (RECONNECT_ALARM, a cada 30 s: acorda o worker), a cada mudança de status da conexão, a cada ação do painel e quando um
+ * aceite ou envio termina.
+ */
+async function kickSends(): Promise<void> {
+  let r;
+  try {
+    r = await sends.tick({
+      connected: conn.getStatus().state === 'connected',
+      acceptBusy: () => queue.busy(),
+      send: (ticket, draft) => conn.sendApproved(ticket, draft),
+    });
+  } catch {
+    return;
+  }
+  if (r.started) void r.started.done.then(kickSends, () => {});
+  if (r.wakeAt !== undefined) {
+    if (sendTimer !== undefined) clearTimeout(sendTimer);
+    // Limita a espera: o alarme também acorda, e um timer longo morre com o worker.
+    const wait = Math.min(Math.max(0, r.wakeAt - Date.now()) + 250, 60_000);
+    sendTimer = setTimeout(() => {
+      sendTimer = undefined;
+      void kickSends();
+    }, wait);
+  }
+}
+
 /** O aceite (botão do painel ou accept_draft da bridge): sem conexão, recusa sem mexer na fila; o resultado chega depois. */
 async function startAccept(id: unknown): Promise<{ ok: true; value: { started: true } } | { ok: false; error: { code: string; message: string } }> {
   if (conn.getStatus().state !== 'connected') {
     return { ok: false, error: { code: ErrorCode.EXTENSION_NOT_CONNECTED, message: 'A extensão não está conectada à bridge; aceite quando ela conectar.' } };
   }
   const r = await queue.accept(id, (draft) => conn.sendAcceptDraft(draft));
-  return r.ok ? { ok: true, value: { started: true } } : r;
+  if (!r.ok) return r;
+  // Terminado o aceite, um envio que esperava pode começar.
+  void r.value.done.then(kickSends, () => {});
+  return { ok: true, value: { started: true } };
 }
 
 const draftMethods: DraftMethods = {
@@ -101,6 +160,8 @@ const panelDeps: PanelDeps = {
     const r = await startAccept(id);
     return r.ok ? { ok: true } : r;
   },
+  sends,
+  onSendsChanged: () => void kickSends(),
 };
 
 /** O alarme acorda o service worker (setTimeout não) e reconecta se preciso. */
@@ -111,7 +172,10 @@ function ensureAlarm(): void {
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === RECONNECT_ALARM) void conn.ensureConnected();
+  if (alarm.name === RECONNECT_ALARM) {
+    void conn.ensureConnected();
+    void kickSends();
+  }
 });
 chrome.runtime.onStartup.addListener(() => {
   ensureAlarm();
@@ -126,8 +190,10 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-chrome.storage.onChanged.addListener((_changes, area) => {
-  if (area === 'local') conn.restart();
+chrome.storage.onChanged.addListener((changes, area) => {
+  // Só o token e a porta (as opções) reiniciam a conexão: a contagem de envios (sendCount) também mora no storage.local e muda no
+  // meio de um envio.
+  if (area === 'local' && ('token' in changes || 'port' in changes)) conn.restart();
 });
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
@@ -156,3 +222,5 @@ if (typeof chrome.sidePanel !== 'undefined') {
 
 ensureAlarm();
 void conn.ensureConnected();
+// Ao acordar: um envio que sobrou de um worker que morreu vira failed (sweep ao carregar) e o agendador olha a fila.
+void kickSends();

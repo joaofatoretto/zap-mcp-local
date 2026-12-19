@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_CANCEL_QUOTE, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
-import type { DraftMethods, TabsApi } from '../src/logic';
+import { CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import type { DraftMethods, SendMethods, TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
 const tabs = (over: Partial<TabsApi>): TabsApi => ({
@@ -431,5 +431,140 @@ describe('handleRequest: fila de rascunhos do painel', () => {
     const res = await handleRequest(r('list_drafts'), noTabs, broken);
     expect(res).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
     expect(JSON.stringify(res)).not.toContain('segredo');
+  });
+});
+
+describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
+  const ticket = 'ticket-000000000001';
+  const r = (method: string, params?: unknown) => ({ type: 'request' as const, id: 's1', method, ...(params === undefined ? {} : { params }) });
+  const sentOk = { chat: 'Fulana Teste', sent: true, verified: true, durationMs: 1500 };
+  function sendsFake(allow: boolean) {
+    const authorized: unknown[] = [];
+    const sends: SendMethods = {
+      authorize: async (p) => {
+        authorized.push(p);
+        return allow
+          ? { ok: true, value: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true } }
+          : { ok: false, error: { code: 'SEND_NOT_AUTHORIZED', message: 'Envio sem autorização do painel: nada foi enviado.' } };
+      },
+      list: async () => ({ sends: [], today: { day: '2026-03-12', count: 2, cap: 20 } }),
+    };
+    return { sends, authorized };
+  }
+  const noTabs = tabs({
+    query: async () => { throw new Error('não deveria procurar abas'); },
+    sendMessage: async () => { throw new Error('não deveria falar com o content script'); },
+  });
+
+  it('sem a fila de envios: SEND_NOT_AUTHORIZED, nada vai à aba', async () => {
+    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), noTabs)).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), noTabs, { scheduleReload: () => {} }))
+      .toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+  });
+
+  it('isNoReceiverError', () => {
+    expect(isNoReceiverError(new Error('Could not establish connection. Receiving end does not exist.'))).toBe(true);
+    expect(isNoReceiverError(new Error('The message port closed before a response was received.'))).toBe(false);
+    expect(isNoReceiverError(undefined)).toBe(false);
+  });
+
+  it('parâmetros fora do formato: SEND_NOT_AUTHORIZED na hora, sem aba, sem trava e sem chamar o authorize', async () => {
+    const { sends, authorized } = sendsFake(true);
+    const limiter = { take: async () => { throw new Error('não deveria contar'); } };
+    for (const p of [{ chat: 'Fulana Teste', ticket, text: 'texto do rpc' }, { chat: 'Fulana Teste' }, { chat: 'Fulana Teste', ticket: 'curto' }]) {
+      const res = await handleRequest(r('send_draft', p), noTabs, { scheduleReload: () => {}, sends }, limiter);
+      expect(res).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+      expect(JSON.stringify(res)).not.toContain('texto do rpc');
+    }
+    expect(authorized).toEqual([]);
+  });
+
+  it('authorize roda depois da aba e da trava: sem aba ou com a trava recusando, o bilhete e o teto não são gastos', async () => {
+    const { sends, authorized } = sendsFake(true);
+    const control = { scheduleReload: () => {}, sends };
+    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ query: async () => [] }), control))
+      .toMatchObject({ ok: false, error: { code: 'NO_WHATSAPP_TAB' } });
+    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }),
+      control, { take: async () => ({ ok: false, message: 'devagar' }) })).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+    expect(authorized).toEqual([]);
+  });
+
+  it('não autorizado: o erro passa, nada vai à aba, sem repetir o bilhete', async () => {
+    const { sends, authorized } = sendsFake(false);
+    const order: string[] = [];
+    const limiter = { take: async () => (order.push('trava'), { ok: true as const }) };
+    const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }),
+      tabs({ query: async () => (order.push('aba'), [{ id: 7 }]), sendMessage: async () => { throw new Error('não deveria'); } }),
+      { scheduleReload: () => {}, sends: { ...sends, authorize: async (p) => (order.push('authorize'), sends.authorize(p)) } }, limiter);
+    expect(res).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(JSON.stringify(res)).not.toContain(ticket);
+    expect(order).toEqual(['aba', 'trava', 'authorize']);
+    expect(authorized).toEqual([{ chat: 'Fulana Teste', ticket }]);
+  });
+
+  it('autorizado: manda à aba o texto da fila (não o do RPC), passa pela trava e confere o resultado', async () => {
+    const { sends } = sendsFake(true);
+    let sent: unknown;
+    const taken: (string | undefined)[] = [];
+    const limiter = { take: async (m?: string) => (taken.push(m), { ok: true as const }) };
+    const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), { ...sentOk, extra: 1 }) }), { scheduleReload: () => {}, sends }, limiter);
+    expect(sent).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true } });
+    expect(taken).toEqual(['send_draft']);
+    expect(res).toEqual({ type: 'response', id: 's1', ok: true, result: sentOk });
+    for (const bad of [{ ...sentOk, sent: false }, { chat: 'Fulana Teste' }, { ...sentOk, tabHidden: false }]) {
+      expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => bad }), { scheduleReload: () => {}, sends }))
+        .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    }
+    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'SEND_MISMATCH', message: 'x' } }) }), { scheduleReload: () => {}, sends }))
+      .toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+  });
+
+  it('uma aba só: passa para a próxima só quando ninguém recebeu; outra falha no meio é CONTENT_SCRIPT_UNAVAILABLE na hora', async () => {
+    const { sends } = sendsFake(true);
+    const control = { scheduleReload: () => {}, sends };
+    const two = async () => [{ id: 1, active: true }, { id: 2 }];
+    let tried: number[] = [];
+    const noReceiver = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({
+      query: two,
+      sendMessage: async (id) => {
+        tried.push(id);
+        if (id === 1) throw new Error('Could not establish connection. Receiving end does not exist.');
+        return sentOk;
+      },
+    }), control);
+    expect(tried).toEqual([1, 2]);
+    expect(noReceiver).toMatchObject({ ok: true, result: sentOk });
+    tried = [];
+    const closed = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({
+      query: two,
+      sendMessage: async (id) => {
+        tried.push(id);
+        throw new Error('The message port closed before a response was received.');
+      },
+    }), control);
+    expect(tried).toEqual([1]);
+    expect(closed).toMatchObject({ ok: false, error: { code: 'CONTENT_SCRIPT_UNAVAILABLE', message: expect.stringContaining('não dá para saber se a mensagem saiu') } });
+    // Os outros métodos continuam tentando a próxima aba.
+    tried = [];
+    await handleRequest(req('ping'), tabs({ query: two, sendMessage: async (id) => { tried.push(id); if (id === 1) throw new Error('port closed'); return { pong: true, whatsappReady: true, ts: 1 }; } }));
+    expect(tried).toEqual([1, 2]);
+  });
+
+  it('authorize que lança: SEND_NOT_AUTHORIZED; list_sends que lança: INTERNAL', async () => {
+    const sends: SendMethods = { authorize: async () => { throw new Error('segredo'); }, list: async () => { throw new Error('segredo'); } };
+    const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }), { scheduleReload: () => {}, sends });
+    expect(res).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    const list = await handleRequest(r('list_sends'), noTabs, { scheduleReload: () => {}, sends });
+    expect(list).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+    expect(JSON.stringify([res, list])).not.toContain('segredo');
+  });
+
+  it('list_sends: sem aba e sem contar; parâmetros: BAD_REQUEST; sem a fila: UNKNOWN_METHOD', async () => {
+    const { sends } = sendsFake(true);
+    const limiter = { take: async () => { throw new Error('não conta'); } };
+    expect(await handleRequest(r('list_sends'), noTabs, { scheduleReload: () => {}, sends }, limiter))
+      .toEqual({ type: 'response', id: 's1', ok: true, result: { sends: [], today: { day: '2026-03-12', count: 2, cap: 20 } } });
+    expect(await handleRequest(r('list_sends', { x: 1 }), noTabs, { scheduleReload: () => {}, sends }, limiter)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await handleRequest(r('list_sends'), noTabs)).toMatchObject({ ok: false, error: { code: 'UNKNOWN_METHOD' } });
   });
 });

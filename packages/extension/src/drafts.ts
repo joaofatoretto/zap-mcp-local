@@ -199,9 +199,22 @@ export interface DraftQueue {
    * send manda o rascunho à bridge (Connection.sendAcceptDraft).
    */
   accept(id: unknown, send: (draft: DraftPayload) => Promise<AcceptReply>): Promise<QueueResult<{ started: true; done: Promise<void> }>>;
+  /** Há um aceite deste service worker em andamento (o agendador de envios não começa enquanto isso). */
+  busy(): boolean;
+  /**
+   * Tira um rascunho da fila para a fila de envios (sessão 4.1): só pending ou failed, e só se o texto for idêntico ao que o painel
+   * mostrou (expectedText). Devolve a entrada tirada.
+   */
+  take(id: unknown, expectedText: unknown): Promise<QueueResult<DraftEntry>>;
+  /** Devolve à fila, como pending e com o mesmo id, um envio cancelado. Já há rascunho dessa conversa ou a fila está cheia: erro. */
+  restore(entry: DraftEntry): Promise<QueueResult<{ restored: true }>>;
 }
 
-export function createDraftQueue(opts: { store: DraftStore; now?: () => number; newId?: () => string }): DraftQueue {
+export function createDraftQueue(opts: {
+  store: DraftStore; now?: () => number; newId?: () => string;
+  /** Um envio aprovado está saindo agora (sends.ts): o aceite espera (aceite e envio nunca correm juntos). */
+  sendBusy?: () => boolean;
+}): DraftQueue {
   const now = opts.now ?? Date.now;
   const newId = opts.newId ?? (() => crypto.randomUUID());
   let state: DraftState | undefined;
@@ -333,6 +346,8 @@ export function createDraftQueue(opts: { store: DraftStore; now?: () => number; 
       if (activeId !== undefined || s.drafts.some((x) => x.status === 'accepting')) {
         return fail(ErrorCode.BUSY, 'Outro rascunho está sendo digitado agora; espere ele terminar.');
       }
+      // Daqui até marcar activeId não há await: o agendador de envios confere busy() e marca o envio também sem await.
+      if (opts.sendBusy?.()) return fail(ErrorCode.BUSY, 'Uma mensagem aprovada está sendo enviada agora; aceite depois que ela sair.');
       d.status = 'accepting';
       delete d.error;
       d.updatedAt = now();
@@ -352,6 +367,38 @@ export function createDraftQueue(opts: { store: DraftStore; now?: () => number; 
         await finish(draftId, chat, quoting, reply);
       })();
       return { ok: true, value: { started: true as const, done } };
+    }),
+
+    busy: () => activeId !== undefined,
+
+    take: (id, expectedText) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (d.status === 'accepting') return busyEntry();
+      // Só o texto exato que o painel mostrou: se mudou (edição, outra aba do painel), o usuário confere de novo.
+      if (typeof expectedText !== 'string' || expectedText !== d.text) {
+        return fail(ErrorCode.BAD_REQUEST, 'O rascunho mudou; confira e aprove de novo.');
+      }
+      s.drafts = s.drafts.filter((x) => x !== d);
+      await save(s);
+      return { ok: true, value: { ...d } };
+    }),
+
+    restore: (entry) => serial(async (s) => {
+      const key = chatKey(entry);
+      if (s.drafts.some((d) => d.id === entry.id || chatKey(d) === key)) {
+        return fail(ErrorCode.BUSY, 'Já há um rascunho dessa conversa no painel; descarte ou resolva aquele antes de cancelar este envio.');
+      }
+      if (s.drafts.length >= DRAFT_QUEUE_MAX) {
+        return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila de rascunhos está cheia (' + DRAFT_QUEUE_MAX + '); aceite ou descarte algum antes de cancelar este envio.');
+      }
+      const t = now();
+      s.drafts = [...s.drafts, {
+        id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
+        ...(entry.quote !== undefined ? { quote: entry.quote } : {}), status: 'pending', createdAt: entry.createdAt, updatedAt: t,
+      }];
+      await save(s);
+      return { ok: true, value: { restored: true as const } };
     }),
   };
 }

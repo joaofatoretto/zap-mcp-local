@@ -16,10 +16,12 @@ describe('constantes do limite de ritmo', () => {
     expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([120, 3600]);
     expect(ErrorCode.RATE_LIMITED).toBe('RATE_LIMITED');
   });
-  it('só ping, dom_probe, reload_extension e a fila de rascunhos do painel não contam; todo o resto conta (inclusive um método desconhecido)', () => {
+  it('só ping, dom_probe, reload_extension, a fila de rascunhos do painel e o list_sends não contam; todo o resto conta (inclusive um método desconhecido)', () => {
     expect([...UNCOUNTED_METHODS].sort()).toEqual([
-      'accept_draft', 'discard_draft', 'dom_probe', 'list_drafts', 'ping', 'propose_draft', 'reload_extension',
+      'accept_draft', 'discard_draft', 'dom_probe', 'list_drafts', 'list_sends', 'ping', 'propose_draft', 'reload_extension',
     ]);
+    // O send_draft (o Enter do envio aprovado) conta, como toda ação no WhatsApp.
+    expect(isCountedAction('send_draft')).toBe(true);
     for (const m of Object.values(Method)) expect(isCountedAction(m), m).toBe(!UNCOUNTED_METHODS.has(m));
     expect(isCountedAction('metodo_inventado')).toBe(true);
     expect([...CLEANUP_METHODS].sort()).toEqual(['cancel_quote', 'clear_draft']);
@@ -31,6 +33,9 @@ describe('constantes do limite de ritmo', () => {
       expect(flowSteps(tool)).toBe(n);
     }
     expect(FLOW_STEPS_BY_TOOL.read_messages).toBe(FLOW_RESERVE);
+    // O envio aprovado: o fluxo do aceite (4 passos) e o send_draft.
+    expect(FLOW_STEPS_BY_TOOL.send_approved).toBe(FLOW_STEPS_BY_TOOL.accept_draft! + 1);
+    expect(flowSteps('send_approved')).toBe(5);
     expect(flowSteps(undefined)).toBe(FLOW_RESERVE);
     expect(flowSteps('tool_inventada')).toBe(FLOW_RESERVE);
     expect(flowSteps('toString')).toBe(FLOW_RESERVE);

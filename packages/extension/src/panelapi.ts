@@ -1,6 +1,7 @@
 import type { ProtocolError } from '@zap/shared';
 import type { ConnectionStatus } from './connection';
 import type { DraftEntry, DraftQueue, LastAccept } from './drafts';
+import type { SendQueue, SendsView } from './sends';
 
 /**
  * Conversa entre o painel lateral (panel.html) e o service worker (sessão 2.3), por chrome.runtime.sendMessage. O service worker só
@@ -10,6 +11,17 @@ export const PANEL_GET = 'zap:panel:get';
 export const PANEL_ACCEPT = 'zap:panel:accept';
 export const PANEL_EDIT = 'zap:panel:edit';
 export const PANEL_DISCARD = 'zap:panel:discard';
+/**
+ * Envio aprovado (sessão 4.1): só o clique "Confirmar envio" do painel manda isto, com o id e o texto exato que o painel mostrou.
+ * Nenhum método da bridge nem tool do MCP aprova, cancela ou retoma envios.
+ */
+export const PANEL_APPROVE_SEND = 'zap:panel:approve_send';
+/** Volta um envio (aprovado ou que falhou) à fila de rascunhos. */
+export const PANEL_CANCEL_SEND = 'zap:panel:cancel_send';
+/** Tira um envio (aprovado ou que falhou) da fila. */
+export const PANEL_DISCARD_SEND = 'zap:panel:discard_send';
+/** Retoma os envios depois de uma parada. */
+export const PANEL_RESUME_SENDS = 'zap:panel:resume_sends';
 
 /** Chave do chrome.storage.session com o status da conexão (o painel reage por storage.onChanged). */
 export const CONN_STATUS_KEY = 'connStatus';
@@ -23,6 +35,8 @@ export interface PanelSnapshot {
   conn: ConnStatusRecord | null;
   drafts: DraftEntry[];
   lastAccept?: LastAccept;
+  /** A fila de envios aprovados, com o texto, e a contagem de hoje (sessão 4.1). */
+  sends?: SendsView;
 }
 
 export type PanelReply = { ok: true; snapshot?: PanelSnapshot } | { ok: false; error: ProtocolError };
@@ -45,6 +59,20 @@ export interface PanelDeps {
   getConn(): ConnStatusRecord | null;
   /** O mesmo aceite do accept_draft: recusa sem conexão, senão começa na fila. */
   accept(id: unknown): Promise<{ ok: true } | { ok: false; error: ProtocolError }>;
+  /** A fila de envios aprovados (sessão 4.1). */
+  sends: SendQueue;
+  /** A fila de envios mudou pelo painel: o agendador olha de novo. */
+  onSendsChanged?(): void;
+}
+
+function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: ProtocolError }): PanelReply {
+  if (!r.ok) return { ok: false, error: r.error };
+  try {
+    deps.onSendsChanged?.();
+  } catch {
+    // O agendador também acorda pelo alarme.
+  }
+  return { ok: true };
 }
 
 /** Atende uma mensagem do painel (o remetente já foi conferido). undefined: não é mensagem do painel. */
@@ -54,8 +82,20 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
   switch (m.type) {
     case PANEL_GET: {
       const s = await deps.queue.state();
-      return { ok: true, snapshot: { conn: deps.getConn(), drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}) } };
+      const sends = await deps.sends.state();
+      return {
+        ok: true,
+        snapshot: { conn: deps.getConn(), drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}), sends },
+      };
     }
+    case PANEL_APPROVE_SEND:
+      return sendsChanged(deps, await deps.sends.approve(m.id, m.text));
+    case PANEL_CANCEL_SEND:
+      return sendsChanged(deps, await deps.sends.cancel(m.id));
+    case PANEL_DISCARD_SEND:
+      return sendsChanged(deps, await deps.sends.discard(m.id));
+    case PANEL_RESUME_SENDS:
+      return sendsChanged(deps, await deps.sends.resume());
     case PANEL_ACCEPT:
       return deps.accept(m.id);
     case PANEL_EDIT: {

@@ -1,0 +1,314 @@
+// Envio aprovado no painel (sessão 4.1): o ÚLTIMO passo, o único lugar da extensão que aperta Enter na caixa de texto do WhatsApp
+// Web (no WhatsApp Web, Enter ENVIA a mensagem). O service worker só manda este passo depois de autorizar o bilhete do envio que o
+// usuário aprovou no painel, com o texto da fila da extensão (nunca o do RPC).
+// Antes do Enter confere tudo, e de novo, de forma síncrona, logo antes de apertar: a conversa aberta é a aprovada, a caixa tem
+// exatamente o texto aprovado (nada a mais, nada a menos), a citação pendente está lá só se o envio cita uma mensagem, não há não
+// lidas abaixo da tela nem na linha da conversa na lista, e nenhuma mensagem nova chegou desde o começo da digitação (a linha de
+// base que o type_draft anotou, baseline.ts). Qualquer diferença: o Enter NÃO é apertado (SEND_MISMATCH). Depois do Enter, espera a caixa esvaziar (senão SEND_NOT_CONFIRMED) e procura a mensagem nova enviada por mim
+// no fim da conversa (verified).
+// Nunca clica no botão de enviar, nunca manda o formulário, nunca digita: um único keydown/keyup de Enter (pressEnter), sem Shift.
+// Não sabe ver anexo ou prévia de mídia pendente (não há seletor para isso): o editor de mídia do WhatsApp tem a própria caixa de
+// legenda, e o Enter daqui vai só para a caixa de texto da conversa. A confirmar num teste ao vivo.
+import { ErrorCode, SEND_DRAFT_DEADLINE_MS, sendDraftContentParamsSchema } from '@zap/shared';
+import type { ChatListItem, ProtocolError, SendDraftResult } from '@zap/shared';
+import { BASELINE_MAX_AGE_MS, lastMessageId, takeBaseline } from './baseline';
+import type { Baseline } from './baseline';
+import { between, cleanText, isUnread, readVisibleChats, realPace } from './chatlist';
+import type { Pace } from './chatlist';
+import { comparableDraft } from './draft';
+import { exclusive } from './lock';
+import { readMountedMessages, readUnreadBelow } from './messages';
+import type { Quoted, RawMessage } from './messages';
+import { foldName, humanClick, readHeaderTitle } from './openchat';
+import { quoteKey, readPendingQuote } from './quote';
+import { COMPOSER_SELECTORS, CONVERSATION_SELECTORS, queryFirst, readComposerText } from './selectors';
+
+type Failure = { ok: false; error: ProtocolError };
+const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
+
+/** O que o envio precisa da página. Fácil de imitar nos testes. */
+export interface SendPage {
+  /** Título da conversa aberta (cabeçalho), ou null. */
+  headerTitle(): string | null;
+  isHidden(): boolean;
+  /** Contagem de não lidas no botão de rolar até o fim da conversa aberta, ou null. */
+  unreadBelow(): number | null;
+  /** A conversa aberta tem a caixa de texto. */
+  hasComposer(): boolean;
+  /** Texto da caixa como o usuário vê ('' quando vazia). */
+  text(): string;
+  /** A citação (resposta) pendente acima da caixa, ou null. */
+  pendingQuote(): Quoted | null;
+  /** As linhas de mensagem montadas da conversa aberta, de cima para baixo. */
+  messages(): RawMessage[];
+  /** As linhas MONTADAS agora da lista de conversas, lidas sem rolar nem clicar. */
+  listRows(): ChatListItem[];
+  /** A caixa tem o foco (e o cursor). */
+  focused(): boolean;
+  /** Clique de pessoa na caixa e foco. true só se o foco ficou na caixa. */
+  focus(pace: Pace): Promise<boolean>;
+  /**
+   * Põe o foco na caixa e aperta Enter UMA vez (keydown e keyup, sem Shift). false (e nada é disparado) se a caixa sumiu ou não
+   * ficou com o foco.
+   */
+  pressEnter(): boolean;
+}
+
+/** Faixas de tempo (ms) do envio. */
+export const SEND_PACE = {
+  /** Pausa de quem confere a caixa antes de apertar Enter. */
+  pauseMs: [600, 1600],
+  /** Intervalo entre as leituras da caixa e das mensagens depois do Enter. */
+  pollMs: [150, 300],
+  /** Quanto espera a caixa esvaziar depois do Enter. */
+  emptyWaitMs: 5_000,
+  /** Depois de a caixa esvaziar, quanto espera a mensagem nova aparecer no fim da conversa. */
+  verifyWaitMs: 3_000,
+} as const;
+
+/**
+ * Faltando menos que isto do prazo, o Enter não é apertado: precisa sobrar tempo para esperar a caixa esvaziar (e responder antes
+ * de a bridge desistir).
+ */
+export const SEND_ENTER_RESERVE_MS = SEND_PACE.emptyWaitMs + 1_000;
+
+const MSG = {
+  noChat: 'A conversa aberta não é a do envio aprovado (o cabeçalho mostra outro nome): o Enter não foi apertado, nada foi enviado.',
+  noComposer: 'A conversa aberta não tem a caixa de texto: o Enter não foi apertado, nada foi enviado.',
+  text:
+    'A caixa de texto não tem exatamente o texto aprovado (tem texto a mais, a menos ou diferente): o Enter não foi apertado, nada foi ' +
+    'enviado. Confira a caixa de texto da conversa.',
+  quoteMissing: 'O envio aprovado responde a uma mensagem, mas não há citação pendente na caixa: o Enter não foi apertado, nada foi enviado.',
+  quotePending: 'Há uma citação pendente na caixa e o envio aprovado não responde a nenhuma mensagem: o Enter não foi apertado, nada foi enviado.',
+  quoteChanged: 'A citação pendente na caixa mudou durante a conferência: o Enter não foi apertado, nada foi enviado.',
+  unread: 'A conversa tem mensagens não lidas abaixo da tela: o Enter não foi apertado, nada foi enviado.',
+  rowUnread:
+    'A linha da conversa na lista mostra mensagens não lidas: o Enter não foi apertado, nada foi enviado. Leia a conversa antes de ' +
+    'aprovar de novo.',
+  baseline:
+    'Chegou mensagem nova na conversa desde o começo do envio, ou não deu para conferir: o Enter não foi apertado, nada foi enviado. ' +
+    'Leia a conversa antes de aprovar de novo.',
+  noFocus: 'Não consegui pôr o foco na caixa de texto: o Enter não foi apertado, nada foi enviado.',
+  late: 'O prazo do envio acabou antes do Enter (a página está lenta, aba em segundo plano?): o Enter não foi apertado, nada foi enviado.',
+  notConfirmed:
+    'O Enter foi apertado, mas a caixa de texto não esvaziou: não dá para saber se a mensagem saiu. Confira a conversa antes de retomar ' +
+    'os envios.',
+} as const;
+
+/** Texto para conferir o balão enviado: como o da caixa (comparableDraft), com os espaços juntados e sem as pontas. */
+function bubbleComparable(s: string): string {
+  return comparableDraft(s).replace(/\s+/gu, ' ').trim();
+}
+const ELLIPSIS_END_RE = /\s*(?:…|\.\.\.)$/u;
+
+/**
+ * A mensagem do fim da conversa é a que acabou de sair? Tem que ser nova (id que não estava antes do Enter), enviada por mim e com
+ * o texto aprovado. Com o balão cortado ("Ler mais" ou texto longo), basta o que aparece ser o começo do texto aprovado.
+ */
+export function isSentBubble(msg: RawMessage | undefined, before: ReadonlySet<string>, text: string): boolean {
+  if (!msg || !msg.mounted || before.has(msg.id) || msg.dir !== 'out' || msg.text === null) return false;
+  const want = bubbleComparable(text);
+  if (!msg.truncated) return bubbleComparable(msg.text) === want;
+  const got = bubbleComparable(msg.text.replace(ELLIPSIS_END_RE, ''));
+  return got !== '' && want.startsWith(got);
+}
+
+export interface SendDraftOptions {
+  /** Título exato esperado no cabeçalho (o typed.chat do type_draft). */
+  chat: string;
+  /** O texto aprovado no painel (da fila da extensão). */
+  text: string;
+  /** O envio responde a uma mensagem: a citação pendente tem que estar na caixa. Sem ele, nenhuma pode estar. */
+  quoting: boolean;
+  /**
+   * A linha de base que o type_draft anotou no começo da digitação (baseline.ts), já consumida. Sem ela, ou velha, ou de outra
+   * conversa, ou com a última mensagem diferente da de agora: o Enter não é apertado.
+   */
+  baseline: Baseline | null;
+  /** Prazo do send_draft inteiro, contado do começo (padrão SEND_DRAFT_DEADLINE_MS). */
+  deadlineMs?: number;
+}
+
+/**
+ * Confere a conversa e a caixa e aperta Enter uma vez. Ordem: conferências (a)–(f); pausa curta de pessoa; as conferências de novo,
+ * mais a citação igual à de antes da pausa; foco na caixa (clique de pessoa, só se ela não estiver com o foco); as conferências
+ * mais uma vez e então, sem nenhum await no meio, o Enter. Depois: espera a caixa esvaziar (SEND_NOT_CONFIRMED se não esvaziar) e procura a
+ * mensagem nova enviada por mim no fim (verified). Nunca repete o texto nem o nome da conversa numa mensagem de erro.
+ */
+export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptions): Promise<SendDraftResult | Failure> {
+  const t0 = pace.now();
+  const deadline = t0 + (opts.deadlineMs ?? SEND_DRAFT_DEADLINE_MS);
+  const target = cleanText(opts.chat);
+  const folded = foldName(target);
+  const want = comparableDraft(opts.text);
+  const base = opts.baseline;
+  const hidden0 = page.isHidden();
+
+  /** (a)–(d), síncronas, sem tocar em nada. */
+  const check = (): Failure | null => {
+    const title = page.headerTitle();
+    if (title === null || cleanText(title) !== target) return fail(ErrorCode.SEND_MISMATCH, MSG.noChat);
+    if (!page.hasComposer()) return fail(ErrorCode.SEND_MISMATCH, MSG.noComposer);
+    if (want === '' || comparableDraft(page.text()) !== want) return fail(ErrorCode.SEND_MISMATCH, MSG.text);
+    const strip = page.pendingQuote();
+    if (opts.quoting && strip === null) return fail(ErrorCode.SEND_MISMATCH, MSG.quoteMissing);
+    if (!opts.quoting && strip !== null) return fail(ErrorCode.SEND_MISMATCH, MSG.quotePending);
+    const below = page.unreadBelow();
+    if (below !== null && below > 0) return fail(ErrorCode.SEND_MISMATCH, MSG.unread);
+    // (e) A linha da conversa na lista (as montadas com o mesmo nome; homônimas também contam) não pode ter não lidas: com a janela
+    // sem foco ou a aba escondida, o WhatsApp não marca como lida a mensagem que chega na conversa aberta. Linha não montada: não
+    // dá para saber por ela; a linha de base (f) cobre a maior parte desses casos.
+    if (page.listRows().some((r) => foldName(r.name) === folded && isUnread(r))) return fail(ErrorCode.SEND_MISMATCH, MSG.rowUnread);
+    // (f) Linha de base do começo da digitação: recente, desta conversa, e a última linha de mensagem ainda é a anotada (nenhuma
+    // mensagem chegou desde então, nem as que o WhatsApp marca como lidas sozinho).
+    const age = pace.now() - (base?.at ?? Number.NaN);
+    if (base === null || cleanText(base.chat) !== target || !(age >= 0 && age < BASELINE_MAX_AGE_MS)) {
+      return fail(ErrorCode.SEND_MISMATCH, MSG.baseline);
+    }
+    if (lastMessageId(page.messages()) !== base.lastId) return fail(ErrorCode.SEND_MISMATCH, MSG.baseline);
+    return null;
+  };
+
+  const first = check();
+  if (first) return first;
+  const quote0 = quoteKey(page.pendingQuote());
+  /** (a)–(f) de novo, mais: a citação é a mesma do começo. */
+  const unchanged = (): Failure | null => {
+    const c = check();
+    if (c) return c;
+    if (quoteKey(page.pendingQuote()) !== quote0) return fail(ErrorCode.SEND_MISMATCH, MSG.quoteChanged);
+    return null;
+  };
+
+  // Pausa de quem confere a caixa antes de apertar Enter; confere de novo e, só se a caixa não estiver com o foco, clica nela.
+  await pace.sleep(between(pace, SEND_PACE.pauseMs));
+  const again = unchanged();
+  if (again) return again;
+  if (!page.focused() && !(await page.focus(pace))) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
+  if (pace.now() > deadline - SEND_ENTER_RESERVE_MS) return fail(ErrorCode.SEND_MISMATCH, MSG.late);
+
+  // Daqui até o Enter, nada de await: a última conferência e o Enter acontecem na mesma tarefa, sem a página mudar no meio.
+  const last = unchanged();
+  if (last) return last;
+  if (!page.focused()) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
+  const beforeIds = new Set(page.messages().map((m) => m.id));
+  if (!page.pressEnter()) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
+
+  // Depois do Enter: a mensagem pode ter saído. Qualquer erro daqui em diante vira SEND_NOT_CONFIRMED (o usuário confere).
+  try {
+    const emptyUntil = Math.min(pace.now() + SEND_PACE.emptyWaitMs, deadline);
+    while (page.text() !== '') {
+      if (pace.now() >= emptyUntil) return fail(ErrorCode.SEND_NOT_CONFIRMED, MSG.notConfirmed);
+      await pace.sleep(between(pace, SEND_PACE.pollMs));
+    }
+    const verifyUntil = Math.min(pace.now() + SEND_PACE.verifyWaitMs, deadline);
+    let verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text);
+    while (!verified && pace.now() < verifyUntil) {
+      await pace.sleep(between(pace, SEND_PACE.pollMs));
+      verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text);
+    }
+    return {
+      chat: target,
+      sent: true,
+      verified,
+      durationMs: Math.max(0, Math.round(pace.now() - t0)),
+      ...(hidden0 || page.isHidden() ? { tabHidden: true as const } : {}),
+    };
+  } catch {
+    return fail(ErrorCode.SEND_NOT_CONFIRMED, MSG.notConfirmed);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Página de verdade
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * O ÚNICO lugar da extensão que dispara a tecla Enter: foca a caixa e manda um keydown e um keyup de Enter (key e code Enter,
+ * keyCode 13), sem Shift, Ctrl, Alt ou Meta. Nenhum outro evento de tecla, nenhum envio de formulário, nenhum clique no botão de
+ * enviar. false (sem disparar nada) se a caixa não ficou com o foco.
+ */
+export function pressEnter(box: HTMLElement): boolean {
+  const doc = box.ownerDocument;
+  if (!box.isConnected) return false;
+  box.focus();
+  const active = doc.activeElement;
+  if (active === null || (active !== box && !box.contains(active))) return false;
+  const win = doc.defaultView as (Window & { KeyboardEvent?: typeof KeyboardEvent }) | null;
+  const K = win?.KeyboardEvent ?? KeyboardEvent;
+  const init = {
+    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+    shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    bubbles: true, cancelable: true, composed: true,
+  };
+  const event = (type: 'keydown' | 'keyup'): KeyboardEvent => {
+    const e = new K(type, init);
+    // Navegadores que ignoram keyCode/which no init (campos antigos): o valor vai no próprio evento, para quem ainda os lê.
+    if (e.keyCode !== 13) Object.defineProperty(e, 'keyCode', { get: () => 13 });
+    if (e.which !== 13) Object.defineProperty(e, 'which', { get: () => 13 });
+    return e;
+  };
+  box.dispatchEvent(event('keydown'));
+  box.dispatchEvent(event('keyup'));
+  return true;
+}
+
+/** A caixa de texto e a conversa de verdade. null se não houver conversa aberta. */
+export function domSendPage(doc: Document): SendPage | null {
+  const root = (): Element | null => queryFirst(doc, CONVERSATION_SELECTORS.root);
+  if (!root()) return null;
+  const input = (): HTMLElement | null => {
+    const r = root();
+    const el = r ? queryFirst(r, COMPOSER_SELECTORS.input) : null;
+    return el && typeof (el as HTMLElement).focus === 'function' ? (el as HTMLElement) : null;
+  };
+  const focused = (): boolean => {
+    const el = input();
+    const active = doc.activeElement;
+    return el !== null && active !== null && (active === el || el.contains(active));
+  };
+  return {
+    headerTitle: () => readHeaderTitle(doc),
+    isHidden: () => doc.visibilityState === 'hidden',
+    unreadBelow: () => readUnreadBelow(doc),
+    hasComposer: () => input() !== null,
+    pendingQuote: () => readPendingQuote(doc),
+    text() {
+      const el = input();
+      return el ? readComposerText(el) : '';
+    },
+    messages() {
+      const r = root();
+      return r ? readMountedMessages(r) : [];
+    },
+    listRows: () => readVisibleChats(doc).map((r) => r.item),
+    focused,
+    async focus(pace) {
+      const el = input();
+      if (!el) return false;
+      await humanClick(el, pace);
+      // A conversa pode ter sido redesenhada durante o clique.
+      if (input() !== el) return false;
+      el.focus();
+      return focused();
+    },
+    pressEnter() {
+      const el = input();
+      return el ? pressEnter(el) : false;
+    },
+  };
+}
+
+const NO_CHAT = 'Nenhuma conversa aberta: o Enter não foi apertado, nada foi enviado.';
+
+/** Resposta do content script ao send_draft (só depois de o service worker autorizar o bilhete). Uma operação por aba de cada vez (BUSY). */
+export async function answerSendDraft(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<SendDraftResult | Failure> {
+  const parsed = sendDraftContentParamsSchema.safeParse(rawParams ?? {});
+  if (!parsed.success) {
+    return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para o envio (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle; quoting booleano): nada foi enviado.');
+  }
+  const page = domSendPage(doc);
+  if (!page) return fail(ErrorCode.CHAT_NOT_OPEN, NO_CHAT);
+  // A linha de base é consumida aqui (uso único), dê certo ou não.
+  return exclusive(() => sendDraft(page, pace, { ...parsed.data, baseline: takeBaseline() }));
+}

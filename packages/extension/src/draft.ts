@@ -11,6 +11,7 @@ import { ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftPara
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
+import { clearBaseline, noteBaseline, readLastMessageId } from './baseline';
 import { exclusive } from './lock';
 import { readUnreadBelow } from './messages';
 import type { Quoted, RawMessage } from './messages';
@@ -169,6 +170,11 @@ export interface TypeDraftOptions {
   deadlineMs?: number;
   /** Tempo máximo digitando (padrão TYPE_DRAFT_BUDGET_MS). */
   budgetMs?: number;
+  /**
+   * Chamado uma vez, depois das conferências e logo antes do primeiro caractere, com o título conferido. Só anota (a linha de base
+   * do envio aprovado, baseline.ts); não muda nada da digitação.
+   */
+  onStart?: (chat: string) => void;
 }
 
 const MSG = {
@@ -270,6 +276,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   // Sem tempo para digitar e conferir antes do prazo (timers muito lentos): melhor não começar do que digitar depois de a
   // bridge desistir de esperar.
   if (deadline - pace.now() < TYPING_FINISH_RESERVE_MS + TYPING_RUSH_RESERVE_MS) return fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart);
+
+  opts.onStart?.(target);
 
   // (f) Digitação.
   const lines = text.split('\n');
@@ -518,7 +526,12 @@ export async function answerTypeDraft(doc: Document, rawParams: unknown, pace: P
   }
   const page = domComposerPage(doc);
   if (!page) return fail(ErrorCode.CHAT_NOT_OPEN, NO_CHAT);
-  return exclusive(() => typeDraft(page, pace, parsed.data));
+  return exclusive(() => {
+    // Um type_draft novo invalida a linha de base do envio anterior; a nova só é anotada quando a digitação vai começar.
+    clearBaseline();
+    const onStart = (chat: string): void => noteBaseline({ chat, lastId: readLastMessageId(doc), at: pace.now() });
+    return typeDraft(page, pace, { ...parsed.data, onStart });
+  });
 }
 
 /** Resposta do content script ao clear_draft (não é tool do MCP). Uma operação por aba de cada vez (BUSY). */

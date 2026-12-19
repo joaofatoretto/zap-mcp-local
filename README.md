@@ -22,7 +22,7 @@
 
 **A personal WhatsApp assistant that reads the screen and types like you, connected to Claude Code through a local MCP server.**
 <br>
-No unofficial API, no poking at WhatsApp Web internals, and **nothing is sent until you press Enter**.
+No unofficial API, no poking at WhatsApp Web internals, and **nothing is sent without you**: either you press Enter, or you approve the send yourself in the side panel.
 
 [How it works](#how-it-works) ·
 [Principles](#principles) ·
@@ -164,7 +164,7 @@ pnpm --filter @zap/extension deploy:win   # copies to %USERPROFILE%\zap-extensio
 1. Open `chrome://extensions`, turn on **Developer mode** and use **Load unpacked** on the `zap-extension` folder.
 2. In the extension **options**, paste the token (`cat ~/.config/zap/token`).
 3. Open (or reload) the [WhatsApp Web](https://web.whatsapp.com) tab.
-4. Click the Zap icon in the toolbar to open the **side panel**: connection status and the queue of drafts proposed by Claude (`propose_draft`).
+4. Click the Zap icon in the toolbar to open the **side panel**: connection status, the queue of drafts proposed by Claude (`propose_draft`) and the queue of sends you approved.
 
 > [!TIP]
 > Every time you reload the extension, reload the WhatsApp tab **afterwards**; otherwise the content script won't answer.
@@ -196,7 +196,7 @@ Open Claude Code in the project folder and ask: *"run the zap ping"*.
 | `read_messages` | Reads the open chat (or opens `chat` first): author, time, date, text, whether it is yours, quoted replies, media as a marker (type, duration, file name, poll). Scrolls up the history at a human pace for older messages (`before`); never scrolls down to new messages without `allow_unread`. If the read left an unread chat as read, it marks it as unread again at the end unless `keep_read`. When the loaded history has no messages (only system notices), a note says so. Message content comes back delimited and marked as untrusted. Parameters: `chat`, `index`, `limit`, `before`, `allow_unread`, `keep_read` |
 | `mark_unread` | Marks a chat as unread through its menu in the chat list, the way a person would (hovers the row, opens its menu, clicks "Mark as unread"); never opens the chat and never clicks any other menu item. WhatsApp shows only the green dot, without the unread count. With the tab in the background the click can't be confirmed (`confirmed: false`) and is never repeated. If re-marking fails after a read, the answer says so at the top. Parameters: `chat`, `index` |
 | `draft_reply` | Opens the chat (like `open_chat`) and types a draft into the message box at a human pace, **without sending it**: you review it and press Enter. Line breaks become line breaks in the box (like Shift+Enter). Never touches a box that already has your text (`DRAFT_EXISTS`) and refuses chats with unread messages unless `allow_unread`. Long texts are typed in bigger chunks to fit in ~20 s. With `quote` (a message id from `read_messages`), the draft becomes a reply to that message: the extension opens the message's menu like a person, clicks "Reply" and checks that the quoted message above the box is the right one before typing (the message must be on screen). Without `quote`, a reply already pending in the box (probably yours) is never touched and nothing is typed (`QUOTE_PENDING`). The result always says whether the draft quotes a message (`quoting`). Parameters: `chat`, `index`, `text`, `allow_unread`, `quote` |
-| `propose_draft` | Puts a draft in the queue of Zap's **side panel** (click the Zap icon in Chrome's toolbar) instead of typing it: nothing is opened, typed or sent. In the panel you **accept** (the same flow as `draft_reply`, at a human pace, under the same rate limit and audit log; sending is still up to you), **edit** or **discard** each one. One draft per chat (a new one replaces the pending one), up to 20. Accepting never opens a chat with unread messages: read it yourself first. Parameters: `chat`, `index`, `text`, `quote` |
+| `propose_draft` | Puts a draft in the queue of Zap's **side panel** (click the Zap icon in Chrome's toolbar) instead of typing it: nothing is opened, typed or sent. In the panel you **accept** (the same flow as `draft_reply`, at a human pace, under the same rate limit and audit log; you send it yourself), **approve sending** it (two clicks, "Send…" then "Confirm send", showing the whole text: it then goes out on its own, one at a time, 5–15 s after approval and 30–90 s apart, at most 20 a day, only to an existing chat with no unread messages; the queue stops at the first error until you resume it), **edit** or **discard** each one. Claude can only propose: no tool approves or sends. One draft per chat (a new one replaces the pending one), up to 20. Accepting never opens a chat with unread messages: read it yourself first. Parameters: `chat`, `index`, `text`, `quote` |
 
 <a id="privacy"></a>
 
@@ -206,7 +206,7 @@ Open Claude Code in the project folder and ask: *"run the zap ping"*.
 - **The DOM probe masks everything:** letters become `a`, digits become `9`. Labels only come out in clear outside personal zones (chat list, messages, header, message box), or when they exactly match a fixed UI string ("Conversa fixada", "Entregue"). Media URLs never come out.
 - **Test fixtures are made up** and mimic the real WhatsApp Web structure (`packages/extension/test/fixtures`).
 - **Logs never include message content.**
-- **Draft queue, in memory only.** Drafts proposed to the side panel live in the extension's `chrome.storage.session`: they are never written to disk and disappear when Chrome closes; only the panel shows their text, and they never go into logs.
+- **Draft queue, in memory only.** Drafts proposed to the side panel live in the extension's `chrome.storage.session`: they are never written to disk and disappear when Chrome closes; only the panel shows their text, and they never go into logs. The same goes for approved sends; only the day's send count (a date and a number) is kept in `chrome.storage.local` for the daily cap.
 - **Audit log, on your machine only.** The bridge writes one line per action to `~/.config/zap/audit.log` (mode 600, rotated at 5 MB into `audit.log.1`): time, tool, method, the chat name, the result code, duration and a few flags (opened, marked unread, verified...). It never holds message text, previews, authors, drafts, quoted content, message ids, error messages or the token. Because it does hold your chat names, it stays outside the repository (`audit.log*` is in `.gitignore`) and should never be shared.
 
 <a id="roadmap"></a>
@@ -257,7 +257,7 @@ WhatsApp Web selectors live in **a single module** ([`selectors.ts`](packages/ex
 
 ## ⚠️ Disclaimer
 
-This is a personal project and is **not affiliated with WhatsApp or Meta**. Automating WhatsApp Web may go against WhatsApp's [Terms of Service](https://www.whatsapp.com/legal/terms-of-service): use it only with your own account, at your own risk. The project is designed to read and prepare drafts; sending is always up to you.
+This is a personal project and is **not affiliated with WhatsApp or Meta**. Automating WhatsApp Web may go against WhatsApp's [Terms of Service](https://www.whatsapp.com/legal/terms-of-service): use it only with your own account, at your own risk. The project is designed to read and prepare drafts; nothing is sent without your approval.
 
 ## 📄 License
 

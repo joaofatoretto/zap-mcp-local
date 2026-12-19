@@ -1,8 +1,12 @@
-import { DRAFT_TEXT_MAX } from '@zap/shared';
+import { DRAFT_TEXT_MAX, SEND_DAILY_CAP, SEND_QUEUE_MAX } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
-import { PANEL_ACCEPT, PANEL_DISCARD, PANEL_EDIT, PANEL_GET } from './panelapi';
+import {
+  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS,
+} from './panelapi';
+import { SEND_EXPIRED, sentNotice } from './sends';
+import type { SendEntry, SendsView } from './sends';
 import type { ConnStatusRecord, PanelReply, PanelSnapshot } from './panelapi';
 
 /**
@@ -66,6 +70,74 @@ export const NOTICE_TTL_MS = 15 * 60_000;
 
 const NOT_CONNECTED_REASON = 'Sem conexão com a bridge: aceitar fica desligado até conectar.';
 const BUSY_REASON = 'Outro rascunho está sendo digitado; espere ele terminar.';
+const SEND_QUEUE_FULL_REASON = 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou cancele algum.';
+
+const EMPTY_SENDS: SendsView = { sends: [], today: { day: '', count: 0, cap: SEND_DAILY_CAP } };
+
+/** Segundos ou minutos aproximados até t. */
+export function formatWait(ms: number): string {
+  const s = Math.max(1, Math.ceil(ms / 1000));
+  return s < 90 ? '~' + s + ' s' : '~' + Math.ceil(s / 60) + ' min';
+}
+
+/**
+ * O que a confirmação do "Enviar…" diz sobre quando a mensagem sai (a fila pode estar parada, no teto ou sem conexão: então ela
+ * espera).
+ */
+export function sendWhen(view: SendsView, conn: ConnStatusRecord | null): string {
+  if (view.halted) return 'Os envios estão parados: ela só sai depois que você retomar.';
+  if (view.today.count >= view.today.cap) return 'O teto de hoje (' + view.today.cap + ' envios) foi atingido: ela não sai hoje e a aprovação vence na virada do dia.';
+  if (conn?.state !== 'connected') return 'Sem conexão com a bridge: ela espera a conexão para sair (a aprovação vence em 60 min).';
+  return 'Ela sai sozinha daqui a alguns segundos, com intervalo entre envios. Até sair, dá para cancelar em "Envios aprovados".';
+}
+
+/** Contagem do texto que vai sair: caracteres (como o schema: CRLF vira uma quebra) e linhas. */
+export function sendTextStats(text: string): string {
+  const n = draftLength(text);
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').length;
+  return n + (n === 1 ? ' caractere, ' : ' caracteres, ') + lines + (lines === 1 ? ' linha' : ' linhas');
+}
+
+/** Link: http(s)://, www., algo como dominio.tld/caminho ou um domínio solto com um sufixo comum (o WhatsApp também o vira link). */
+const LINK_RE =
+  /https?:\/\/|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|br|io|me|ly|gl|co|app|dev|info|xyz|link|site|online|shop|store|biz|tv|us|uk|pt|gov|edu)\b/i;
+/** Linha que parece em branco: só espaços, caracteres invisíveis de formatação ou "brancos" que não são espaço (braille, Hangul). */
+const isBlankLine = (l: string): boolean => l.replace(/[\s\p{Cf}\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}]/gu, '') === '';
+
+/**
+ * Avisos da confirmação do envio sobre o que pode passar despercebido no texto: link, várias linhas em branco seguidas (texto
+ * escondido mais abaixo) e linhas em branco no começo ou no fim.
+ */
+export function sendTextWarnings(text: string): string[] {
+  const out: string[] = [];
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  if (LINK_RE.test(text)) out.push('A mensagem tem um link: confira se foi você quem quis mandá-lo.');
+  let run = 0;
+  let maxRun = 0;
+  for (const l of lines) {
+    run = isBlankLine(l) ? run + 1 : 0;
+    maxRun = Math.max(maxRun, run);
+  }
+  if (maxRun >= 3) out.push('A mensagem tem ' + maxRun + ' linhas em branco seguidas: confira se não há texto mais abaixo.');
+  if (lines.length > 1 && (isBlankLine(lines[0]!) || isBlankLine(lines[lines.length - 1]!))) {
+    out.push('A mensagem começa ou termina com linhas em branco.');
+  }
+  return out;
+}
+
+/** O estado de um envio da fila, em poucas palavras (a contagem regressiva muda a cada segundo). */
+export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRecord | null, now: number): string {
+  if (e.status === 'sending') return 'Enviando…';
+  if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : 'Falhou';
+  if (view.halted) return 'Parado: espera você retomar';
+  if (view.today.count >= view.today.cap) return 'Teto de hoje atingido: não sai hoje (vence na virada do dia)';
+  if (conn?.state !== 'connected') return 'Esperando a conexão com a bridge';
+  if (view.sends.some((x) => x.status === 'sending')) return 'Aguardando a vez';
+  const first = view.sends.filter((x) => x.status === 'approved').sort((a, b) => a.approvedAt - b.approvedAt)[0];
+  if (first?.id !== e.id) return 'Aguardando a vez';
+  const eta = Math.max(e.notBefore, view.nextSendAt ?? 0);
+  return eta > now ? 'Sai em ' + formatWait(eta - now) : 'Saindo…';
+}
 
 interface UiState {
   editing: { id: string; text: string; error?: string } | null;
@@ -77,14 +149,25 @@ interface UiState {
   dismissedAt: number;
   /** O rascunho em edição sumiu da fila (aceito pela bridge, descartado ou substituído por uma proposta nova do Claude). */
   lostEdit: boolean;
+  /** "Enviar…" clicado: a confirmação aberta, com o texto exato que o painel mostrava (é ele que vai na aprovação). */
+  confirmSend: { id: string; text: string } | null;
+  /** Clicou em "Confirmar envio" e o service worker ainda não respondeu. */
+  approving: string | null;
+  confirmDiscardSend: string | null;
+  /** Erro de uma ação do painel na fila de envios, por envio. */
+  sendErrors: Map<string, string>;
+  resumeError: string | null;
+  sendDismissedAt: number;
 }
 
 export interface PanelController {
   set(data: Partial<PanelSnapshot>): void;
   /** Pede a fila e o status ao service worker. */
   refresh(): Promise<void>;
-  /** Relógio do painel: refaz a hora e o aviso; com um aceite em andamento, pede a fila (o service worker varre aceites perdidos). */
+  /** Relógio do painel: refaz a hora e o aviso; com um aceite ou envio em andamento, pede a fila (o service worker varre perdidos). */
   tick(): Promise<void>;
+  /** Relógio de cada segundo: só a contagem regressiva dos envios. */
+  clock(): void;
 }
 
 const isReply = (v: unknown): v is PanelReply => typeof v === 'object' && v !== null && typeof (v as { ok?: unknown }).ok === 'boolean';
@@ -94,7 +177,11 @@ const replyError = (v: unknown): string | null =>
 export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): PanelController {
   const now = () => (api.now ? api.now() : Date.now());
   let data: PanelSnapshot = { conn: null, drafts: [] };
-  const ui: UiState = { editing: null, confirmDiscard: null, starting: null, rowErrors: new Map(), dismissedAt: 0, lostEdit: false };
+  const ui: UiState = {
+    editing: null, confirmDiscard: null, starting: null, rowErrors: new Map(), dismissedAt: 0, lostEdit: false,
+    confirmSend: null, approving: null, confirmDiscardSend: null, sendErrors: new Map(), resumeError: null, sendDismissedAt: 0,
+  };
+  const sendsView = (): SendsView => data.sends ?? EMPTY_SENDS;
 
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
     const e = doc.createElement(tag);
@@ -128,19 +215,49 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     render();
   }));
 
+  // Envios aprovados (sessão 4.1): aviso do último envio, faixas de parada e de teto, e a fila.
+  const sendNotice = el('div', 'notice');
+  sendNotice.setAttribute('role', 'status');
+  const sendNoticeText = el('p', 'notice-text');
+  sendNotice.append(sendNoticeText, button('Ok', 'notice-close', () => {
+    ui.sendDismissedAt = sendsView().lastSend?.at ?? now();
+    render();
+  }));
+  const halt = el('div', 'halt');
+  halt.setAttribute('role', 'alert');
+  const haltTitle = el('p', 'halt-title', 'Envios parados');
+  const haltText = el('p', 'halt-text');
+  const haltError = el('p', 'halt-error');
+  const resumeBtn = button('Retomar envios', 'btn primary', () => void resume());
+  const haltActions = el('div', 'actions');
+  haltActions.append(resumeBtn);
+  halt.append(haltTitle, haltText, haltError, haltActions);
+  const capBanner = el('div', 'cap-banner');
+  capBanner.setAttribute('role', 'status');
+  const sendsBox = el('section', 'sends');
+  const sendsHead = el('div', 'list-head');
+  const sendsTitle = el('h2', 'list-title', 'Envios aprovados');
+  const sendsCount = el('span', 'list-count');
+  sendsTitle.append(' ', sendsCount);
+  const todayLine = el('p', 'today-line');
+  const sendsWait = el('p', 'sends-wait');
+  sendsHead.append(sendsTitle, todayLine, sendsWait);
+  const sendsList = el('div', 'list');
+  sendsBox.append(sendsHead, sendsList);
+
   const listHead = el('div', 'list-head');
   const listTitle = el('h2', 'list-title', 'Rascunhos');
   const listCount = el('span', 'list-count');
   listTitle.append(' ', listCount);
-  const listHint = el('p', 'list-hint', 'Proposto pelo Claude: revise antes de aceitar');
+  const listHint = el('p', 'list-hint', 'Proposto pelo Claude: revise antes de aceitar ou enviar');
   const blockLine = el('p', 'block-line');
   const lostLine = el('p', 'lost-line', 'O rascunho que você editava saiu da fila (aceito, descartado ou trocado por uma proposta nova do Claude); a edição não foi salva.');
   listHead.append(listTitle, listHint, blockLine);
   const list = el('div', 'list');
   const empty = el('p', 'empty', 'Nenhum rascunho na fila. Peça ao Claude para propor respostas.');
-  const footer = el('footer', 'foot', 'Aceitar põe o texto na caixa da conversa em ritmo humano. Nada é enviado: você revisa e aperta Enter no WhatsApp.');
+  const footer = el('footer', 'foot', 'Aceitar põe o texto na caixa da conversa para você revisar e enviar no WhatsApp. Nada é enviado sem você: Enviar… só manda depois de "Confirmar envio", com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' por dia.');
   const main = el('main', 'body');
-  main.append(notice, lostLine, listHead, list, empty);
+  main.append(notice, sendNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
   root.replaceChildren(header, main, footer);
 
   /**
@@ -206,6 +323,46 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     await refresh();
   }
 
+  /** O segundo clique ("Confirmar envio"): manda o id e o texto que a confirmação mostrava. */
+  async function approveSend(id: string): Promise<void> {
+    const confirm = ui.confirmSend;
+    if (!confirm || confirm.id !== id || ui.approving !== null) return;
+    ui.approving = id;
+    ui.rowErrors.delete(id);
+    render();
+    await act(id, { type: PANEL_APPROVE_SEND, id, text: confirm.text });
+    ui.approving = null;
+    if (ui.confirmSend?.id === id) ui.confirmSend = null;
+    await refresh();
+  }
+
+  async function sendAction(id: string, type: string): Promise<void> {
+    ui.confirmDiscardSend = null;
+    let reply: unknown;
+    try {
+      reply = await api.send({ type, id });
+    } catch {
+      reply = undefined;
+    }
+    const problem = replyError(reply);
+    if (problem === null) ui.sendErrors.delete(id);
+    else ui.sendErrors.set(id, problem);
+    await refresh();
+  }
+
+  async function resume(): Promise<void> {
+    resumeBtn.disabled = true;
+    let reply: unknown;
+    try {
+      reply = await api.send({ type: PANEL_RESUME_SENDS });
+    } catch {
+      reply = undefined;
+    }
+    ui.resumeError = replyError(reply);
+    resumeBtn.disabled = false;
+    await refresh();
+  }
+
   function buildEditor(d: DraftEntry): HTMLElement {
     const editing = ui.editing!;
     const box = el('div', 'editor');
@@ -261,7 +418,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       row.append(buildEditor(d));
       return row;
     }
-    row.append(el('div', 'text', d.text));
+    // Na confirmação do envio, o texto inteiro aparece dentro dela (sem corte); fora dela, a caixa de texto de sempre.
+    if (ui.confirmSend?.id !== d.id || accepting) row.append(el('div', 'text', d.text));
     const rowError = ui.rowErrors.get(d.id);
     if (d.status === 'failed' && d.error) {
       const box = el('p', 'error', d.error.message);
@@ -278,6 +436,30 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const typing = el('span', 'typing', 'Digitando…');
       typing.setAttribute('role', 'status');
       actions.append(typing);
+    } else if (ui.confirmSend?.id === d.id) {
+      // Confirmação do envio, na própria linha: só "Confirmar envio" aprova.
+      const box = el('div', 'confirm-send');
+      const full = el('div', 'confirm-send-text', ui.confirmSend.text);
+      box.append(
+        el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + d.chat + '"?'),
+        full,
+        el('p', 'confirm-send-stats', sendTextStats(ui.confirmSend.text)),
+      );
+      for (const w of sendTextWarnings(ui.confirmSend.text)) {
+        const warn = el('p', 'confirm-send-warn', 'Atenção: ' + w);
+        warn.setAttribute('role', 'alert');
+        box.append(warn);
+      }
+      box.append(el('p', 'confirm-send-detail', sendWhen(sendsView(), data.conn)));
+      const approving = ui.approving === d.id;
+      const go = button(approving ? 'Aprovando…' : 'Confirmar envio', 'btn send', () => void approveSend(d.id));
+      go.disabled = approving;
+      const back = button('Voltar', 'btn', () => {
+        ui.confirmSend = null;
+        render();
+      });
+      back.disabled = approving;
+      actions.append(box, go, back);
     } else if (ui.confirmDiscard === d.id) {
       actions.append(
         el('span', 'confirm', 'Descartar este rascunho?'),
@@ -293,11 +475,23 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         acceptBtn.disabled = true;
         acceptBtn.title = block;
       }
+      const sendBtn = button('Enviar…', 'btn', () => {
+        ui.confirmSend = { id: d.id, text: d.text };
+        ui.confirmDiscard = null;
+        ui.rowErrors.delete(d.id);
+        render();
+      });
+      if (sendsView().sends.length >= SEND_QUEUE_MAX) {
+        sendBtn.disabled = true;
+        sendBtn.title = SEND_QUEUE_FULL_REASON;
+      }
       actions.append(
         acceptBtn,
+        sendBtn,
         button('Editar', 'btn', () => {
           ui.editing = { id: d.id, text: d.text };
           ui.confirmDiscard = null;
+          ui.confirmSend = null;
           ui.lostEdit = false;
           render();
         }),
@@ -349,6 +543,14 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       }
       if (ui.confirmDiscard === id) ui.confirmDiscard = null;
     }
+    // A confirmação do envio vale só para o texto que ela mostrava: o rascunho sumiu ou mudou, ela fecha (o usuário confere de novo).
+    if (ui.confirmSend && ui.approving === null) {
+      const c = ui.confirmSend;
+      const d = data.drafts.find((x) => x.id === c.id);
+      if (!d || d.text !== c.text || d.status === 'accepting') ui.confirmSend = null;
+    }
+    const sendsFull = sendsView().sends.length >= SEND_QUEUE_MAX;
+    const when = sendWhen(sendsView(), data.conn);
     lostLine.hidden = !ui.lostEdit;
     let cursor: ChildNode | null = list.firstChild;
     for (const d of data.drafts) {
@@ -357,6 +559,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const sig = JSON.stringify([
         d.status, d.chat, d.index, d.quote, d.text, d.error, d.createdAt, editing, ui.confirmDiscard === d.id,
         editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
+        ui.confirmSend?.id === d.id ? when : null, ui.approving === d.id, sendsFull,
       ]);
       let entry = rows.get(d.id);
       if (!entry || entry.sig !== sig) {
@@ -377,9 +580,128 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     }
   }
 
+  function renderSendNotice(): void {
+    const last = sendsView().lastSend;
+    const show = !!last && last.ok && last.at > ui.sendDismissedAt && now() - last.at < NOTICE_TTL_MS;
+    sendNotice.hidden = !show;
+    sendNotice.className = 'notice' + (last?.verified === false ? ' notice-warn' : '');
+    sendNoticeText.textContent = show && last ? sentNotice(last) : '';
+  }
+
+  /** Os nós de cada envio, pelo id, com a assinatura do que mostram; o estado (contagem regressiva) se atualiza por dentro. */
+  const sendRows = new Map<string, { node: HTMLElement; sig: string; state: HTMLElement }>();
+
+  function buildSendRow(e: SendEntry): { node: HTMLElement; state: HTMLElement } {
+    const row = el('article', 'draft send-item' + (e.status === 'failed' ? ' is-failed' : '') + (e.status === 'sending' ? ' is-sending' : ''));
+    const head = el('div', 'draft-head');
+    head.append(el('span', 'chat', e.chat));
+    if (e.index !== undefined) head.append(el('span', 'chat-index', 'nº ' + (e.index + 1)));
+    head.append(el('time', 'when', 'aprovado ' + formatWhen(e.approvedAt, now())));
+    row.append(head);
+    if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
+    row.append(el('div', 'text', e.text));
+    const state = el('p', 'send-state' + (e.status === 'sending' ? ' typing' : ''));
+    state.setAttribute('aria-live', 'polite');
+    row.append(state);
+    if (e.status === 'failed' && e.error) {
+      const box = el('p', 'error', e.error.message);
+      box.setAttribute('role', 'alert');
+      row.append(box);
+    }
+    const problem = ui.sendErrors.get(e.id);
+    if (problem) {
+      const box = el('p', 'error', problem);
+      box.setAttribute('role', 'alert');
+      row.append(box);
+    }
+    if (e.status !== 'sending') {
+      const actions = el('div', 'actions');
+      if (ui.confirmDiscardSend === e.id) {
+        actions.append(
+          el('span', 'confirm', 'Descartar este envio? A mensagem não sai e não volta aos rascunhos.'),
+          button('Descartar', 'btn danger', () => void sendAction(e.id, PANEL_DISCARD_SEND)),
+          button('Manter', 'btn', () => {
+            ui.confirmDiscardSend = null;
+            render();
+          }),
+        );
+      } else {
+        const cancel = button('Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
+        cancel.title = 'Não envia: a mensagem volta para os rascunhos.';
+        actions.append(cancel, button('Descartar', 'btn quiet', () => {
+          ui.confirmDiscardSend = e.id;
+          render();
+        }));
+      }
+      row.append(actions);
+    }
+    return { node: row, state };
+  }
+
+  function updateSendStates(): void {
+    const view = sendsView();
+    const t = now();
+    for (const e of view.sends) {
+      const r = sendRows.get(e.id);
+      if (r) r.state.textContent = sendStateLabel(e, view, data.conn, t);
+    }
+  }
+
+  function renderSends(): void {
+    const view = sendsView();
+    const items = view.sends;
+    // Faixa de parada: nada sai até o usuário retomar.
+    halt.hidden = !view.halted;
+    haltText.textContent = view.halted ? view.halted.message + ' Nada mais sai até você retomar.' : '';
+    if (!view.halted) ui.resumeError = null;
+    haltError.textContent = ui.resumeError ?? '';
+    haltError.hidden = ui.resumeError === null;
+    const capped = view.today.count >= view.today.cap;
+    capBanner.hidden = !capped;
+    capBanner.textContent = capped
+      ? 'Teto diário atingido: ' + view.today.count + ' de ' + view.today.cap + ' envios hoje. Nada mais sai hoje; os aprovados vencem na virada do dia (aprove de novo amanhã, se ainda quiser).'
+      : '';
+    sendsBox.hidden = items.length === 0 && !view.halted && view.today.count === 0;
+    sendsCount.textContent = items.length ? String(items.length) : '';
+    todayLine.textContent = 'Hoje: ' + view.today.count + ' de ' + view.today.cap + ' envios';
+    sendsWait.textContent = items.some((e) => e.status === 'approved') && data.conn?.state !== 'connected'
+      ? 'Sem conexão com a bridge: os aprovados esperam a conexão para sair.'
+      : '';
+    sendsWait.hidden = sendsWait.textContent === '';
+    const seen = new Set(items.map((e) => e.id));
+    for (const [id, entry] of sendRows) {
+      if (seen.has(id)) continue;
+      entry.node.remove();
+      sendRows.delete(id);
+      ui.sendErrors.delete(id);
+      if (ui.confirmDiscardSend === id) ui.confirmDiscardSend = null;
+    }
+    let cursor: ChildNode | null = sendsList.firstChild;
+    for (const e of items) {
+      const sig = JSON.stringify([
+        e.status, e.chat, e.index, e.quote, e.text, e.error, e.approvedAt, ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
+      ]);
+      let entry = sendRows.get(e.id);
+      if (!entry || entry.sig !== sig) {
+        const built = buildSendRow(e);
+        if (entry) {
+          if (entry.node === cursor) cursor = cursor.nextSibling;
+          entry.node.remove();
+        }
+        entry = { ...built, sig };
+        sendRows.set(e.id, entry);
+      }
+      if (entry.node !== cursor) sendsList.insertBefore(entry.node, cursor);
+      cursor = entry.node.nextSibling;
+    }
+    updateSendStates();
+  }
+
   function render(): void {
     renderStatus();
     renderNotice();
+    renderSendNotice();
+    renderSends();
     renderList();
   }
 
@@ -402,8 +724,12 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     },
     refresh,
     async tick() {
-      if (data.drafts.some((d) => d.status === 'accepting') && ui.starting === null) await refresh();
+      const working = data.drafts.some((d) => d.status === 'accepting') || sendsView().sends.some((e) => e.status === 'sending');
+      if (working && ui.starting === null && ui.approving === null) await refresh();
       else render();
+    },
+    clock() {
+      updateSendStates();
     },
   };
 }

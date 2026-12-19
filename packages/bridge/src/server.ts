@@ -3,9 +3,10 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
   AUTH_TIMEOUT_MS, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
-  TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds, rpcRequestSchema, runDraftFlow,
+  TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, Method, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds, rpcRequestSchema, runDraftFlow,
+  runSendFlow, sendTicketSchema,
 } from '@zap/shared';
-import type { BridgeMessage, DraftFlowOutcome, HealthResponse, RateLimits, ResponseMessage, RpcResponse } from '@zap/shared';
+import type { BridgeMessage, DraftFlowOutcome, HealthResponse, RateLimits, ResponseMessage, RpcResponse, SendFlowOutcome } from '@zap/shared';
 import { ensureToken } from '@zap/shared/node';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AuditLog, auditLogPath } from './audit';
@@ -46,6 +47,8 @@ export interface Bridge {
 const MAX_BODY_BYTES = 64 * 1024;
 /** X-Zap-Tool dos passos do aceite do painel (FLOW_STEPS_BY_TOOL.accept_draft: o mesmo fluxo do draft_reply). */
 const ACCEPT_TOOL = 'accept_draft';
+/** X-Zap-Tool dos passos do envio aprovado no painel (FLOW_STEPS_BY_TOOL.send_approved: o fluxo do rascunho e o send_draft). */
+const SEND_TOOL = 'send_approved';
 const MAX_WS_PAYLOAD = 1024 * 1024;
 /** Um código de erro como os do ErrorCode (o log da bridge só leva o código). */
 const ERROR_CODE_PATTERN = /^[A-Z_]{1,64}$/;
@@ -203,13 +206,23 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (!parsed.success) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, 'Corpo inválido.') };
     ctx.method = parsed.data.method;
     ctx.params = parsed.data.params;
+    // O send_draft (o Enter) só sai do fluxo de envio que a própria bridge roda quando o usuário aprova no painel (send_approved
+    // pelo WebSocket): pelo /rpc, nunca, com ou sem bilhete. Recusado antes do limite de ritmo; a linha de auditoria sai como a de
+    // qualquer pedido (sem o bilhete).
+    if (parsed.data.method === Method.send_draft) {
+      log('/rpc: send_draft recusado');
+      return {
+        status: 403,
+        body: fail(ErrorCode.FORBIDDEN, 'send_draft não é aceito pelo /rpc: só o usuário, no painel do Zap, aprova o envio de um rascunho. Nada foi enviado.'),
+      };
+    }
     const call = readCallHeaders(req);
     if (!call.ok) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, call.message) };
     return dispatch(parsed.data.method, parsed.data.params, call.callId, call.tool, ctx);
   }
 
   /**
-   * Um pedido já lido e conferido, do /rpc ou de um passo do aceite do painel: extensão conectada? → limite de ritmo → extensão.
+   * Um pedido já lido e conferido, do /rpc ou de um passo de um fluxo do painel (aceite ou envio aprovado): extensão conectada? → limite de ritmo → extensão.
    * Anota em ctx o que o log de auditoria precisa. O status HTTP só importa para o /rpc.
    */
   async function dispatch(method: string, params: unknown, callId: string | undefined, tool: string | undefined, ctx: RpcContext): Promise<RpcReply> {
@@ -275,8 +288,11 @@ export function createBridge(options: BridgeOptions): Bridge {
     return sendJson(res, 404, fail(ErrorCode.NOT_FOUND, 'Rota inexistente.'));
   }
 
-  /** Um aceite do painel rodando agora (um por vez: a bridge digita numa conversa de cada vez). */
-  let accepting = false;
+  /**
+   * Um fluxo do painel rodando agora, aceite ou envio aprovado (um por vez: a bridge digita numa conversa de cada vez, e um aceite
+   * nunca corre junto com um envio).
+   */
+  let panelFlowBusy = false;
 
   /** Falha do aceite antes de abrir qualquer conversa. */
   const acceptRefused = (code: string, message: string): DraftFlowOutcome => ({ ok: false, stage: 'open', error: { code, message }, quote: 'none' });
@@ -298,8 +314,8 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (!draft.success) {
       return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote). Nada foi aberto nem digitado.'));
     }
-    if (accepting) return reply(acceptRefused(ErrorCode.BUSY, 'Outro aceite do painel está em andamento; espere ele terminar e aceite de novo. Nada foi aberto nem digitado.'));
-    accepting = true;
+    if (panelFlowBusy) return reply(acceptRefused(ErrorCode.BUSY, 'Outro aceite ou envio do painel está em andamento; espere ele terminar e aceite de novo. Nada foi aberto nem digitado.'));
+    panelFlowBusy = true;
     const callId = randomUUID();
     let outcome: DraftFlowOutcome;
     try {
@@ -317,7 +333,57 @@ export function createBridge(options: BridgeOptions): Bridge {
         unknown: true, quote: draft.data.quote === undefined ? 'none' : 'maybe_left',
       };
     } finally {
-      accepting = false;
+      panelFlowBusy = false;
+    }
+    reply(outcome);
+  }
+
+  /** Falha do envio antes de abrir qualquer conversa (nada foi enviado). */
+  const sendRefused = (code: string, message: string): SendFlowOutcome => ({ ok: false, stage: 'open', error: { code, message }, quote: 'none' });
+
+  /**
+   * Envio aprovado no painel (sessão 4.1): a extensão manda send_approved quando o agendador dela começa um envio que o usuário
+   * aprovou. Roda o fluxo de envio (runSendFlow: open_chat sem allowUnread, quote_message, type_draft e, só se a caixa conferiu, o
+   * send_draft com o bilhete) com cada passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool send_approved e um
+   * X-Zap-Call novo por envio; uma linha do log de auditoria por passo) e responde send_approved_result com o mesmo id, se a conexão
+   * ainda for a atual. Os passos só vão para a conexão que pediu o envio: se ela for trocada no meio, o resto do fluxo não sai. O
+   * texto e o bilhete nunca vão para log nem para mensagem de erro; é o service worker quem confere o bilhete no send_draft.
+   */
+  async function sendApproved(ws: WebSocket, id: string, rawTicket: unknown, raw: unknown): Promise<void> {
+    const reply = (outcome: SendFlowOutcome): void => {
+      const code = outcome.ok ? 'ok' : ERROR_CODE_PATTERN.test(outcome.error.code) ? outcome.error.code : 'desconhecido';
+      log('envio do painel: ' + code);
+      if (current !== ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: 'send_approved_result', id, outcome } satisfies BridgeMessage));
+    };
+    const draft = draftPayloadSchema.safeParse(raw);
+    if (!draft.success) {
+      return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Envio inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote). Nada foi aberto nem enviado.'));
+    }
+    const ticket = sendTicketSchema.safeParse(rawTicket);
+    if (!ticket.success) return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Bilhete do envio inválido. Nada foi aberto nem enviado.'));
+    if (panelFlowBusy) return reply(sendRefused(ErrorCode.BUSY, 'Outro aceite ou envio do painel está em andamento. Nada foi aberto nem enviado.'));
+    panelFlowBusy = true;
+    const callId = randomUUID();
+    let outcome: SendFlowOutcome;
+    try {
+      outcome = await runSendFlow(async (method, params) => {
+        const startedAt = clock();
+        const ctx: RpcContext = { tool: SEND_TOOL, call: callId, method, params };
+        const r: RpcReply = current === ws
+          ? await dispatch(method, params, callId, SEND_TOOL, ctx)
+          : { status: 503, body: fail(ErrorCode.EXTENSION_DISCONNECTED, 'A conexão com a extensão mudou no meio do envio; o resto do fluxo não foi feito.') };
+        audit.record({ startedAt, endedAt: clock(), ...ctx, response: r.body });
+        return r.body;
+      }, { ...draft.data, ticket: ticket.data });
+    } catch {
+      // Não deveria acontecer (o rpc acima não lança); não dá para saber onde o fluxo parou, nem se a mensagem saiu.
+      outcome = {
+        ok: false, stage: 'send', error: { code: ErrorCode.INTERNAL, message: 'Erro interno no envio; não dá para saber se a mensagem saiu. Confira a conversa.' },
+        unknown: true, quote: draft.data.quote === undefined ? 'none' : 'maybe_left', typedLeft: true,
+      };
+    } finally {
+      panelFlowBusy = false;
     }
     reply(outcome);
   }
@@ -401,6 +467,9 @@ export function createBridge(options: BridgeOptions): Bridge {
       } else if (msg.type === 'accept_draft') {
         // Só da conexão atual (uma substituída já está fechando).
         if (ws === current) acceptDraft(ws, msg.id, msg.draft).catch(() => {});
+      } else if (msg.type === 'send_approved') {
+        // Só da conexão atual. Nenhum caminho do /rpc chega aqui: o envio só começa por esta mensagem da extensão.
+        if (ws === current) sendApproved(ws, msg.id, msg.ticket, msg.draft).catch(() => {});
       }
       // keepalive e auth repetido: nada a fazer.
     });

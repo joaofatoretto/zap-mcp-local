@@ -284,3 +284,65 @@ describe('Connection: accept_draft', () => {
     expect(await p).toEqual({ ok: false, code: 'TIMEOUT' });
   });
 });
+
+describe('Connection: send_approved (sessão 4.1)', () => {
+  const draft = { chat: 'Fulana Teste', text: 'Oi, tudo bem?' };
+  const ticket = 'ticket-000000000001';
+  const outcome = {
+    ok: true,
+    opened: { name: 'Fulana Teste', opened: true },
+    sent: { chat: 'Fulana Teste', sent: true, verified: true, durationMs: 1500 },
+  };
+  async function ready() {
+    let n = 0;
+    const ctx = setup('tok', { newId: () => 'm' + ++n });
+    ctx.conn.restart();
+    await flush();
+    ctx.sockets[0]!.onopen!();
+    ctx.sockets[0]!.onmessage!({ data: JSON.stringify({ type: 'auth_ok' }) });
+    return ctx;
+  }
+
+  it('manda o bilhete e o rascunho e casa o send_approved_result pelo id (accept_draft_result não serve)', async () => {
+    const { conn, sockets } = await ready();
+    const s = sockets[0]!;
+    const p = conn.sendApproved(ticket, draft);
+    expect(s.sent.at(-1)).toEqual({ type: 'send_approved', id: 'm1', ticket, draft });
+    s.onmessage!({ data: JSON.stringify({ type: 'accept_draft_result', id: 'm1', outcome }) });
+    s.onmessage!({ data: JSON.stringify({ type: 'send_approved_result', id: 'outro', outcome }) });
+    let done = false;
+    void p.then(() => (done = true));
+    await flush();
+    expect(done).toBe(false);
+    s.onmessage!({ data: JSON.stringify({ type: 'send_approved_result', id: 'm1', outcome }) });
+    expect(await p).toEqual({ ok: true, outcome });
+  });
+
+  it('falha do fluxo passa como outcome; outcome fora do formato: INVALID_RESPONSE', async () => {
+    const { conn, sockets } = await ready();
+    const fail = { ok: false, stage: 'send', error: { code: 'SEND_MISMATCH', message: 'x' }, quote: 'none', typedLeft: true };
+    const p1 = conn.sendApproved(ticket, draft);
+    sockets[0]!.onmessage!({ data: JSON.stringify({ type: 'send_approved_result', id: 'm1', outcome: fail }) });
+    expect(await p1).toEqual({ ok: true, outcome: fail });
+    const p2 = conn.sendApproved(ticket, draft);
+    sockets[0]!.onmessage!({ data: JSON.stringify({ type: 'send_approved_result', id: 'm2', outcome: { ...outcome, sent: { sent: false } } }) });
+    expect(await p2).toEqual({ ok: false, code: 'INVALID_RESPONSE' });
+  });
+
+  it('sem conexão: NOT_CONNECTED sem mandar nada; queda no meio: DISCONNECTED; prazo: TIMEOUT', async () => {
+    const off = setup();
+    expect(await off.conn.sendApproved(ticket, draft)).toEqual({ ok: false, code: 'NOT_CONNECTED' });
+    const a = await ready();
+    const p = a.conn.sendApproved(ticket, draft);
+    a.sockets[0]!.onclose!({ code: 1006 });
+    expect(await p).toEqual({ ok: false, code: 'DISCONNECTED' });
+    const b = await ready();
+    const q = b.conn.sendApproved(ticket, draft, 180_000);
+    let done = false;
+    void q.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await q).toEqual({ ok: false, code: 'TIMEOUT' });
+  });
+});

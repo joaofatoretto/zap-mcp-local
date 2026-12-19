@@ -9,6 +9,9 @@ import {
   openSelfChatParamsSchema, openSelfChatResultSchema, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markUnreadParamsSchema,
   markUnreadResultSchema, markUnreadToolInputSchema, markReadResultSchema,
   QUOTE_MESSAGE_DEADLINE_MS, cancelQuoteParamsSchema, cancelQuoteResultSchema, quoteMessageParamsSchema, quoteMessageResultSchema,
+  FLOW_STEPS_BY_TOOL, KNOWN_METHODS, SEND_DAILY_CAP, SEND_DRAFT_DEADLINE_MS, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
+  SEND_GAP_MIN_MS, SEND_QUEUE_MAX, SEND_STATUSES, SEND_TIMEOUT_MS, UNCOUNTED_METHODS, listSendsParamsSchema, listSendsResultSchema,
+  sendDraftContentParamsSchema, sendDraftParamsSchema, sendDraftResultSchema, sendFlowOutcomeSchema, sendTicketSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -334,5 +337,128 @@ describe('quote_message e cancel_quote (sessão 2.4)', () => {
   it('draft_reply (MCP): quote opcional, com o formato de id', () => {
     expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', quote: 'A1' }).success).toBe(true);
     expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', quote: 'a b' }).success).toBe(false);
+  });
+});
+
+describe('envio aprovado no painel (sessão 4.1)', () => {
+  const TICKET = '0b6f3c1e-7a2d-4c1b-9e8f-1234567890ab';
+  const sent = { chat: 'Ana', sent: true, verified: true, durationMs: 900 };
+
+  it('métodos, códigos de erro e constantes', () => {
+    expect(Method.send_draft).toBe('send_draft');
+    expect(Method.list_sends).toBe('list_sends');
+    expect(KNOWN_METHODS.has('send_draft')).toBe(true);
+    // send_draft conta no limite de ritmo; list_sends (só leitura) não.
+    expect(UNCOUNTED_METHODS.has('send_draft')).toBe(false);
+    expect(UNCOUNTED_METHODS.has('list_sends')).toBe(true);
+    for (const c of ['SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'SEND_MISMATCH', 'SEND_NOT_CONFIRMED', 'SEND_QUEUE_FULL', 'SEND_NOT_FOUND']) {
+      expect((ErrorCode as Record<string, string>)[c]).toBe(c);
+    }
+    expect(SEND_DAILY_CAP).toBe(20);
+    expect(SEND_QUEUE_MAX).toBe(20);
+    expect(SEND_FIRST_DELAY_MIN_MS).toBeGreaterThan(0);
+    expect(SEND_FIRST_DELAY_MIN_MS).toBeLessThan(SEND_FIRST_DELAY_MAX_MS);
+    expect(SEND_GAP_MIN_MS).toBeGreaterThanOrEqual(SEND_FIRST_DELAY_MAX_MS);
+    expect(SEND_GAP_MIN_MS).toBeLessThan(SEND_GAP_MAX_MS);
+    // O prazo do content script fica abaixo do timeout de um RPC da bridge; o do service worker cobre os passos somados.
+    expect(SEND_DRAFT_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
+    expect(SEND_TIMEOUT_MS).toBeGreaterThanOrEqual(5 * REQUEST_TIMEOUT_MS);
+    expect(FLOW_STEPS_BY_TOOL.send_approved).toBe(5);
+  });
+
+  it('bilhete: 16 a 64 de letras, dígitos e hífen (um UUID passa)', () => {
+    expect(sendTicketSchema.safeParse(TICKET).success).toBe(true);
+    expect(sendTicketSchema.safeParse('a'.repeat(64)).success).toBe(true);
+    for (const bad of ['', 'curto', 'a'.repeat(15), 'a'.repeat(65), TICKET + ' ', 'bilhete_com_sublinhado', 'bilhete/com/barra', 42, null]) {
+      expect(sendTicketSchema.safeParse(bad).success, String(bad)).toBe(false);
+    }
+  });
+
+  it('send_approved (extensão -> bridge): id, bilhete válido e draft (conferido depois pela bridge)', () => {
+    const msg = { type: 'send_approved', id: 's1', ticket: TICKET, draft: { chat: 'Ana', text: 'Oi' } };
+    expect(parseExtensionMessage(msg).success).toBe(true);
+    expect(parseExtensionMessage({ ...msg, draft: 'qualquer coisa' }).success).toBe(true);
+    for (const bad of [{ ...msg, ticket: 'curto' }, { ...msg, id: '' }, { ...msg, id: 'x'.repeat(65) }, { type: 'send_approved', id: 's1', draft: {} }]) {
+      expect(parseExtensionMessage(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    // Só a extensão manda send_approved; a bridge nunca.
+    expect(parseBridgeMessage(msg).success).toBe(false);
+    const r = parseExtensionMessage({ ...msg, ticket: 'bilhete inválido segredo' });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(r.error).not.toContain('segredo');
+  });
+
+  it('send_approved_result (bridge -> extensão): id e outcome', () => {
+    const res = { type: 'send_approved_result', id: 's1', outcome: { ok: true } };
+    expect(parseBridgeMessage(res).success).toBe(true);
+    expect(parseBridgeMessage({ ...res, id: '' }).success).toBe(false);
+    expect(parseExtensionMessage(res).success).toBe(false);
+  });
+
+  it('send_draft: params estritos {chat, ticket} (nada de texto: o texto vem da fila da extensão)', () => {
+    expect(sendDraftParamsSchema.parse({ chat: 'Ana', ticket: TICKET })).toEqual({ chat: 'Ana', ticket: TICKET });
+    for (const bad of [
+      { chat: 'Ana' }, { ticket: TICKET }, { chat: '', ticket: TICKET }, { chat: 'x'.repeat(201), ticket: TICKET },
+      { chat: 'Ana', ticket: 'curto' }, { chat: 'Ana', ticket: TICKET, text: 'Oi' }, { chat: 'Ana', ticket: TICKET, allowUnread: true },
+    ]) {
+      expect(sendDraftParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('send_draft no content script: {chat, text, quoting} estritos; texto como o do rascunho', () => {
+    expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi\r\nTchau', quoting: false })).toEqual({ chat: 'Ana', text: 'Oi\nTchau', quoting: false });
+    for (const bad of [
+      { chat: 'Ana', text: 'Oi' }, { chat: 'Ana', text: 'a\tb', quoting: false }, { chat: 'Ana', text: ' ', quoting: true },
+      { chat: 'Ana', text: 'Oi', quoting: false, ticket: TICKET }, { chat: '', text: 'Oi', quoting: false },
+    ]) {
+      expect(sendDraftContentParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('resultado do send_draft: sent sempre true; tabHidden só como true; campos extras saem', () => {
+    expect(sendDraftResultSchema.parse({ ...sent, text: 'segredo' })).toEqual(sent);
+    expect(sendDraftResultSchema.safeParse({ ...sent, verified: false, tabHidden: true }).success).toBe(true);
+    for (const bad of [{ ...sent, sent: false }, { ...sent, tabHidden: false }, { ...sent, durationMs: -1 }, { chat: 'Ana', sent: true }]) {
+      expect(sendDraftResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('outcome do fluxo de envio: ok com opened e sent; falha com stage, quote e as marcas só como true', () => {
+    const opened = { name: 'Ana', opened: true };
+    expect(sendFlowOutcomeSchema.safeParse({ ok: true, opened, sent }).success).toBe(true);
+    expect(sendFlowOutcomeSchema.safeParse({ ok: true, opened }).success).toBe(false);
+    const failure = { ok: false, stage: 'send', error: { code: 'SEND_NOT_CONFIRMED', message: 'x' }, quote: 'none' };
+    expect(sendFlowOutcomeSchema.safeParse({ ...failure, unknown: true, thrown: true, typedLeft: true }).success).toBe(true);
+    for (const stage of ['open', 'quote', 'type', 'send']) expect(sendFlowOutcomeSchema.safeParse({ ...failure, stage }).success).toBe(true);
+    for (const bad of [
+      { ...failure, stage: 'cancel' }, { ...failure, quote: 'talvez' }, { ...failure, unknown: false }, { ...failure, typedLeft: false },
+      { ok: false, stage: 'send', quote: 'none' },
+    ]) {
+      expect(sendFlowOutcomeSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('list_sends: sem parâmetros; resumo sem texto nem bilhete', () => {
+    expect(SEND_STATUSES).toEqual(['approved', 'sending', 'failed']);
+    expect(listSendsParamsSchema.parse({})).toEqual({});
+    expect(listSendsParamsSchema.safeParse({ id: 'x' }).success).toBe(false);
+    const item = { id: 'd1', chat: 'Ana', status: 'approved', length: 12, quoting: false, notBefore: 2, approvedAt: 1, updatedAt: 1 };
+    const res = { sends: [item], today: { day: '2026-12-19', count: 3, cap: SEND_DAILY_CAP } };
+    expect(listSendsResultSchema.parse(res)).toEqual(res);
+    // Campos a mais (como o texto ou o bilhete) saem.
+    const parsed = listSendsResultSchema.parse({ ...res, sends: [{ ...item, text: 'segredo', ticket: TICKET }] });
+    expect(JSON.stringify(parsed)).not.toContain('segredo');
+    expect(JSON.stringify(parsed)).not.toContain(TICKET);
+    const full = {
+      ...res, halted: { code: 'SEND_NOT_CONFIRMED', at: 5 }, nextSendAt: 9,
+      lastSend: { chat: 'Ana', ok: false, code: 'SEND_NOT_CONFIRMED', at: 5 },
+    };
+    expect(listSendsResultSchema.safeParse(full).success).toBe(true);
+    for (const bad of [
+      { ...res, sends: [{ ...item, status: 'sent' }] }, { ...res, sends: [{ ...item, id: 'a b' }] }, { sends: [] },
+      { ...res, today: { day: '2026-12-19', count: -1, cap: 20 } }, { ...res, today: { day: '2026-12-19', count: 0, cap: 0 } },
+    ]) {
+      expect(listSendsResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
   });
 });

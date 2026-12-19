@@ -7,7 +7,7 @@ import type { RpcResponse } from '@zap/shared';
  * Log de auditoria da bridge (sessão 2.2): uma linha JSON por pedido /rpc autenticado, escrita quando o pedido termina, em
  * <configDir>/audit.log (fora do repositório; modo 600). Só entram os campos de uma lista fechada (AuditEntry): nunca o texto
  * de rascunhos, mensagens, prévias, autores, citações, ids de mensagem (têm telefones), mensagens de erro, o token nem os
- * parâmetros em geral. O nome da conversa entra: o arquivo é do próprio usuário, na máquina dele.
+ * parâmetros em geral (como o bilhete de um envio aprovado). O nome da conversa entra: o arquivo é do próprio usuário, na máquina dele.
  */
 export const AUDIT_FILE = 'audit.log';
 /** Antes de uma escrita que passaria disto, audit.log vira audit.log.1 (substituindo o .1 antigo). */
@@ -47,7 +47,7 @@ export interface AuditEntry {
 const ERROR_CODE_PATTERN = /^[A-Z_]{1,64}$/;
 const OUTCOME_BOOLEANS = [
   'opened', 'wasUnread', 'alreadyUnread', 'alreadyRead', 'markedUnread', 'read', 'verified', 'cancelled', 'cleared', 'alreadyQuoted',
-  'tabHidden', 'notAtBottom', 'confirmed', 'windowUnfocused',
+  'tabHidden', 'notAtBottom', 'confirmed', 'windowUnfocused', 'sent',
 ] as const;
 const OUTCOME_NUMBERS = ['typed', 'lines', 'unreadBelow'] as const;
 const KNOWN_STOPS: ReadonlySet<string> = new Set<string>([...LIST_CHATS_STOPS, ...READ_MESSAGES_STOPS]);

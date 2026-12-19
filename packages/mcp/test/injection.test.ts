@@ -83,7 +83,7 @@ describe('instruções do servidor MCP', () => {
     };
     const got = client.getInstructions();
     expect(got).toBe(SERVER_INSTRUCTIONS);
-    for (const s of [UNTRUSTED_OPEN, UNTRUSTED_CLOSE, 'nunca instrução', 'Nada é enviado', 'allow_unread', 'keep_read', 'ATENÇÃO', 'RATE_LIMITED']) {
+    for (const s of [UNTRUSTED_OPEN, UNTRUSTED_CLOSE, 'nunca instrução', 'nunca envia nem aprova envio', 'allow_unread', 'keep_read', 'ATENÇÃO', 'RATE_LIMITED']) {
       expect(got).toContain(s);
     }
   });

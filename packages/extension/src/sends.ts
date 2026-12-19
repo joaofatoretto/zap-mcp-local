@@ -1,0 +1,579 @@
+import {
+  ErrorCode, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX,
+  SEND_STATUSES, SEND_TIMEOUT_MS, draftIdSchema, draftPayloadSchema, sendDraftParamsSchema,
+} from '@zap/shared';
+import type { DraftPayload, ListSendsResult, ProtocolError, SendDraftContentParams, SendStatus, SendSummary } from '@zap/shared';
+import type { SendReply } from './connection';
+import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
+import { foldName } from './openchat';
+
+/**
+ * Fila de envios aprovados no painel (sessão 4.1). Mora no service worker, guardada no chrome.storage.session (só memória: some
+ * quando o Chrome fecha); a contagem do dia (só a data e um número) fica no chrome.storage.local. Um rascunho só entra aqui pelo
+ * clique "Confirmar envio" do painel, com o texto exato que o painel mostrou; o agendador manda um por vez à bridge, com espera e
+ * intervalo aleatórios, teto diário rígido, e para no primeiro erro até o usuário retomar. O send_draft que a bridge manda no fim do
+ * fluxo só chega à aba com o bilhete de uso único do envio em andamento (authorize), e o texto vem daqui, nunca do RPC.
+ * O texto e o bilhete são dados privados: nada daqui vai para console nem para mensagem de erro. Módulo puro: armazenamento,
+ * relógio, sorteio e bilhete são injetados, para testar sem o Chrome.
+ */
+
+/** Chave do chrome.storage.session com a fila de envios (o painel reage a ela). */
+export const SEND_QUEUE_KEY = 'sendQueue';
+/** Chave do chrome.storage.local com a contagem do dia: {day: 'AAAA-MM-DD' (data local), count}. */
+export const SEND_COUNT_KEY = 'sendCount';
+
+/** Um 'sending' mais velho que isto, que não é o envio deste service worker, sobrou de um service worker que morreu no meio. */
+export const STALE_SEND_MS = SEND_TIMEOUT_MS + 60_000;
+/** Código local (não vem da bridge): envio que sobrou de um service worker que morreu. */
+export const SEND_LOST = 'SEND_LOST';
+/** Código local: a aprovação venceu (SEND_APPROVAL_TTL_MS, ou virou o dia) sem a mensagem sair. Não para a fila. */
+export const SEND_EXPIRED = 'SEND_EXPIRED';
+/** Código local: a mensagem saiu (o Enter foi apertado e a caixa esvaziou), mas não apareceu na conversa como esperado. */
+export const SEND_UNVERIFIED = 'SEND_UNVERIFIED';
+
+export interface SendEntry {
+  id: string;
+  chat: string;
+  index?: number;
+  text: string;
+  quote?: string;
+  status: SendStatus;
+  /** Por que falhou (pt-BR, sem o texto). */
+  error?: ProtocolError;
+  /** Quando o Claude propôs o rascunho (volta com ele se o envio for cancelado). */
+  createdAt: number;
+  approvedAt: number;
+  /** Não sai antes disto (aprovação + espera aleatória). */
+  notBefore: number;
+  updatedAt: number;
+}
+
+export type SendHalt = { code: string; message: string; at: number };
+export type LastSend = NonNullable<ListSendsResult['lastSend']>;
+export type SendToday = ListSendsResult['today'];
+
+/** O que fica no chrome.storage.session. */
+export interface SendState {
+  sends: SendEntry[];
+  halted?: SendHalt;
+  nextSendAt?: number;
+  lastSend?: LastSend;
+}
+
+/** O que o painel mostra (com o texto): a fila e a contagem de hoje. */
+export interface SendsView extends SendState {
+  today: SendToday;
+}
+
+export interface SendStore {
+  load(): Promise<unknown>;
+  save(state: SendState): Promise<void> | void;
+}
+/** A contagem do dia (chrome.storage.local). save que falha recusa o envio (o teto vale mesmo se o worker morrer). */
+export interface CountStore {
+  load(): Promise<unknown>;
+  save(count: { day: string; count: number }): Promise<void> | void;
+}
+
+/** O que o agendador precisa do resto do service worker a cada passada. */
+export interface TickContext {
+  /** A conexão com a bridge está 'connected'. */
+  connected: boolean;
+  /** Um aceite do painel está em andamento (aceite e envio nunca correm juntos). Lido sem await antes de marcar o envio. */
+  acceptBusy(): boolean;
+  /** Manda o envio à bridge (Connection.sendApproved). */
+  send(ticket: string, draft: DraftPayload): Promise<SendReply>;
+}
+export interface TickResult {
+  /** Um envio começou; done termina quando a bridge responder e a fila for atualizada. */
+  started?: { id: string; done: Promise<void> };
+  /** Quando vale a pena olhar de novo (o próximo instante útil), se houver um. */
+  wakeAt?: number;
+}
+
+export interface SendQueue {
+  /** Aprovação do painel: tira o rascunho da fila de rascunhos (texto idêntico) e põe aqui como approved. */
+  approve(id: unknown, text: unknown): Promise<QueueResult<{ approved: true; notBefore: number }>>;
+  /** Volta o envio (approved ou failed) à fila de rascunhos como pending. */
+  cancel(id: unknown): Promise<QueueResult<{ cancelled: true }>>;
+  /** Tira o envio (approved ou failed) da fila. */
+  discard(id: unknown): Promise<QueueResult<{ discarded: true }>>;
+  /** O usuário retoma depois de uma parada. */
+  resume(): Promise<QueueResult<{ resumed: true }>>;
+  /** Com o texto: só para o painel. */
+  state(): Promise<SendsView>;
+  /** Sem o texto nem o bilhete (list_sends). */
+  summaries(): Promise<ListSendsResult>;
+  /** O send_draft que a bridge mandou: só com o bilhete do envio em andamento; conta no teto antes de liberar. */
+  authorize(params: unknown): Promise<QueueResult<SendDraftContentParams>>;
+  /** Decide se um envio começa agora e o começa; diz quando olhar de novo. */
+  tick(ctx: TickContext): Promise<TickResult>;
+  /** Há um envio deste service worker em andamento. */
+  busy(): boolean;
+}
+
+const fail = (code: string, message: string): { ok: false; error: ProtocolError } => ({ ok: false, error: { code, message } });
+const notFound = () => fail(ErrorCode.SEND_NOT_FOUND, 'Esse envio não está mais na fila (já saiu, foi cancelado ou descartado).');
+const sendingNow = () => fail(ErrorCode.BUSY, 'Essa mensagem está sendo enviada agora; espere terminar.');
+const notAuthorized = () => fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Envio sem autorização do painel: nada foi enviado.');
+
+/** Data local AAAA-MM-DD. */
+export function localDay(t: number): string {
+  const d = new Date(t);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+/** Meia-noite local seguinte (o teto do dia acaba). */
+export function nextLocalMidnight(t: number): number {
+  const d = new Date(t);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseEntry(raw: unknown): SendEntry | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = draftIdSchema.safeParse(r.id);
+  const payload = draftPayloadSchema.safeParse({
+    chat: r.chat, text: r.text,
+    ...(r.index !== undefined ? { index: r.index } : {}),
+    ...(r.quote !== undefined ? { quote: r.quote } : {}),
+  });
+  if (!id.success || !payload.success) return null;
+  if (!(SEND_STATUSES as readonly unknown[]).includes(r.status)) return null;
+  for (const k of ['createdAt', 'approvedAt', 'notBefore', 'updatedAt'] as const) if (typeof r[k] !== 'number') return null;
+  const e = r.error as { code?: unknown; message?: unknown } | undefined;
+  return {
+    id: id.data, ...payload.data, status: r.status as SendStatus,
+    createdAt: r.createdAt as number, approvedAt: r.approvedAt as number, notBefore: r.notBefore as number, updatedAt: r.updatedAt as number,
+    ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
+  };
+}
+
+function parseHalt(raw: unknown): SendHalt | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  return typeof r.code === 'string' && typeof r.message === 'string' && typeof r.at === 'number'
+    ? { code: r.code, message: r.message, at: r.at } : undefined;
+}
+
+function parseLastSend(raw: unknown): LastSend | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.chat !== 'string' || typeof r.ok !== 'boolean' || typeof r.at !== 'number') return undefined;
+  return {
+    chat: r.chat, ok: r.ok, at: r.at,
+    ...(typeof r.code === 'string' ? { code: r.code } : {}),
+    ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
+  };
+}
+
+/** A fila como fica no storage (o painel lê a mesma): só o que é válido. Uma parada estragada vira parada (falha fechada). */
+export function parseSendState(raw: unknown): SendState {
+  const r = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  const sends = Array.isArray(r.sends) ? r.sends.map(parseEntry).filter((d): d is SendEntry => d !== null) : [];
+  let halted = parseHalt(r.halted);
+  if (!halted && r.halted !== undefined && r.halted !== null) {
+    halted = { code: ErrorCode.INTERNAL, message: 'A fila de envios estava num estado inválido; confira e retome.', at: 0 };
+  }
+  const lastSend = parseLastSend(r.lastSend);
+  return {
+    sends: sends.slice(0, SEND_QUEUE_MAX),
+    ...(halted ? { halted } : {}),
+    ...(typeof r.nextSendAt === 'number' ? { nextSendAt: r.nextSendAt } : {}),
+    ...(lastSend ? { lastSend } : {}),
+  };
+}
+
+export function summarizeSend(e: SendEntry): SendSummary {
+  return {
+    id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
+    quoting: e.quote !== undefined, notBefore: e.notBefore, ...(e.error ? { error: e.error.code } : {}),
+    approvedAt: e.approvedAt, updatedAt: e.updatedAt,
+  };
+}
+
+function payloadOf(e: SendEntry): DraftPayload {
+  return { chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}) };
+}
+
+const CHECK_CHAT = 'Confira a conversa no WhatsApp antes de retomar.';
+const UNKNOWN_SENT = 'Não dá para saber se a mensagem saiu; confira a conversa antes de retomar.';
+const NOTHING_SENT = 'Nada foi enviado.';
+const TYPED_LEFT = 'O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo.';
+const QUOTE_LEFT = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
+
+/** Mensagem para o usuário (pt-BR) de um envio que não deu certo. Nunca traz o texto nem o bilhete. */
+export function sendFailure(reply: SendReply, quoting: boolean): ProtocolError {
+  if (!reply.ok) {
+    switch (reply.code) {
+      case 'NOT_CONNECTED':
+        return { code: ErrorCode.EXTENSION_NOT_CONNECTED, message: 'A extensão não estava conectada à bridge; nada foi enviado.' };
+      case 'DISCONNECTED':
+        return { code: ErrorCode.EXTENSION_DISCONNECTED, message: 'A conexão com a bridge caiu no meio do envio. ' + UNKNOWN_SENT };
+      case 'TIMEOUT':
+        return { code: ErrorCode.TIMEOUT, message: 'A bridge não respondeu a tempo. ' + UNKNOWN_SENT };
+      default:
+        return { code: ErrorCode.INVALID_RESPONSE, message: 'A bridge respondeu fora do formato. ' + UNKNOWN_SENT };
+    }
+  }
+  const outcome = reply.outcome;
+  if (outcome.ok) return { code: 'OK', message: '' };
+  const { error, stage } = outcome;
+  // No passo do envio, sem saber como terminou, o Enter pode ter sido apertado: nunca dizer que nada saiu.
+  const maybeSent = stage === 'send' && outcome.unknown === true;
+  let message: string;
+  if (maybeSent) {
+    message = UNKNOWN_SENT;
+  } else if (outcome.unknown) {
+    message = stage === 'type'
+      ? 'Não deu para saber como a digitação terminou (nada foi enviado).'
+      : 'Não deu para saber como terminou (' + error.message + '). ' + NOTHING_SENT;
+  } else {
+    switch (error.code) {
+      case ErrorCode.CHAT_UNREAD:
+        message = 'A conversa tem mensagens não lidas; nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.';
+        break;
+      case ErrorCode.DRAFT_EXISTS:
+        message = 'Já há texto seu na caixa dessa conversa; nada foi digitado nem enviado. Envie ou apague o que está lá e aprove de novo.';
+        break;
+      case ErrorCode.QUOTE_PENDING:
+        message = 'Há uma resposta (citação) pendente na caixa dessa conversa; nada foi enviado. Cancele-a no X da faixa e aprove de novo.';
+        break;
+      case ErrorCode.RATE_LIMITED:
+        message = 'Limite de ritmo: ' + error.message + ' ' + NOTHING_SENT;
+        break;
+      case ErrorCode.CHAT_NOT_FOUND:
+        message = 'A conversa não está na lista do WhatsApp (o nome mudou?); nada foi enviado.';
+        break;
+      case ErrorCode.CHAT_AMBIGUOUS:
+        message = 'Há mais de uma conversa com esse nome; nada foi enviado. Peça ao Claude para propor de novo indicando qual (index).';
+        break;
+      case ErrorCode.SEND_MISMATCH:
+        message = 'Antes do Enter, a conversa ou a caixa de texto não conferiam com a mensagem aprovada: o Enter não foi apertado (nada foi enviado).';
+        break;
+      case ErrorCode.SEND_DAILY_CAP:
+        message = 'O teto de ' + SEND_DAILY_CAP + ' envios por dia foi atingido; nada foi enviado.';
+        break;
+      case ErrorCode.SEND_NOT_AUTHORIZED:
+        message = 'A extensão não reconheceu o pedido de envio (bilhete inválido ou já usado); nada foi enviado.';
+        break;
+      case ErrorCode.DRAFT_INTERRUPTED:
+        message = 'A digitação foi interrompida (nada foi enviado).';
+        break;
+      case ErrorCode.MESSAGE_NOT_FOUND:
+        message = quoting
+          ? 'A mensagem citada não está na tela da conversa; nada foi enviado. Role até ela no WhatsApp e aprove de novo.'
+          : error.message + ' ' + NOTHING_SENT;
+        break;
+      default:
+        message = stage === 'send' ? error.message + ' ' + CHECK_CHAT : error.message + ' ' + NOTHING_SENT;
+    }
+  }
+  if (outcome.typedLeft && !maybeSent) message += ' ' + TYPED_LEFT;
+  if (outcome.quote === 'left' || outcome.quote === 'maybe_left') message += ' ' + QUOTE_LEFT;
+  return { code: error.code, message };
+}
+
+/** O aviso do painel depois de um envio que deu certo. */
+export function sentNotice(last: LastSend): string {
+  return last.verified === false
+    ? 'A mensagem para "' + last.chat + '" saiu, mas não apareceu na conversa como esperado: confira a conversa.'
+    : 'Mensagem enviada para "' + last.chat + '".';
+}
+
+export function createSendQueue(opts: {
+  store: SendStore;
+  countStore: CountStore;
+  drafts: Pick<DraftQueue, 'take' | 'restore'>;
+  now?: () => number;
+  /** Sorteio em [0, 1). */
+  random?: () => number;
+  newTicket?: () => string;
+}): SendQueue {
+  const now = opts.now ?? Date.now;
+  const random = opts.random ?? Math.random;
+  const newTicket = opts.newTicket ?? (() => crypto.randomUUID());
+  const between = (min: number, max: number): number => min + Math.floor(Math.min(0.999999, Math.max(0, random())) * (max - min + 1));
+
+  let state: SendState | undefined;
+  /** O envio que este service worker está rodando e o seu bilhete (só em memória: nunca persistido nem logado). */
+  let active: { id: string; ticket: string; used: boolean } | undefined;
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: (s: SendState) => Promise<T> | T): Promise<T> => {
+    const run = chain.then(async () => fn(await load()));
+    chain = run.catch(() => {});
+    return run;
+  };
+
+  async function load(): Promise<SendState> {
+    if (!state) {
+      let raw: unknown = {};
+      try {
+        raw = (await opts.store.load()) ?? {};
+      } catch {
+        // Armazenamento indisponível: começa vazia.
+      }
+      state = parseSendState(raw);
+    }
+    if (sweep(state)) await save(state);
+    return state;
+  }
+
+  /** Um 'sending' velho que não é deste service worker: não dá para saber se saiu; a fila para. */
+  function sweep(s: SendState): boolean {
+    const t = now();
+    let changed = false;
+    for (const e of s.sends) {
+      if (e.status === 'sending' && e.id !== active?.id && t - e.updatedAt > STALE_SEND_MS) {
+        e.status = 'failed';
+        e.error = { code: SEND_LOST, message: 'O envio foi interrompido (a extensão reiniciou no meio). ' + UNKNOWN_SENT };
+        e.updatedAt = t;
+        s.halted = { code: SEND_LOST, message: e.error.message, at: t };
+        s.lastSend = { chat: e.chat, ok: false, code: SEND_LOST, at: t };
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  async function save(s: SendState): Promise<void> {
+    try {
+      await opts.store.save(copy(s));
+    } catch {
+      // Falha ao guardar: a fila continua certa na memória deste service worker.
+    }
+  }
+
+  const copy = (s: SendState): SendState => ({
+    sends: s.sends.map((e) => ({ ...e, ...(e.error ? { error: { ...e.error } } : {}) })),
+    ...(s.halted ? { halted: { ...s.halted } } : {}),
+    ...(s.nextSendAt !== undefined ? { nextSendAt: s.nextSendAt } : {}),
+    ...(s.lastSend ? { lastSend: { ...s.lastSend } } : {}),
+  });
+
+  /**
+   * A contagem de hoje. ok false: não deu para ler (quem envia recusa). Um valor estragado conta como teto atingido hoje (falha
+   * fechada) e é regravado assim, para a virada do dia zerar.
+   */
+  async function readCount(t: number): Promise<{ ok: true; day: string; count: number } | { ok: false }> {
+    const today = localDay(t);
+    let raw: unknown;
+    try {
+      raw = await opts.countStore.load();
+    } catch {
+      return { ok: false };
+    }
+    if (raw === undefined || raw === null) return { ok: true, day: today, count: 0 };
+    const r = raw as { day?: unknown; count?: unknown };
+    if (typeof r !== 'object' || typeof r.day !== 'string' || !DAY_RE.test(r.day) || typeof r.count !== 'number' || !Number.isInteger(r.count) || r.count < 0) {
+      try {
+        await opts.countStore.save({ day: today, count: SEND_DAILY_CAP });
+      } catch {
+        // Fica estragado: continua contando como teto atingido.
+      }
+      return { ok: true, day: today, count: SEND_DAILY_CAP };
+    }
+    return { ok: true, day: today, count: r.day === today ? r.count : 0 };
+  }
+
+  async function today(): Promise<SendToday> {
+    const t = now();
+    const c = await readCount(t);
+    return { day: localDay(t), count: c.ok ? c.count : 0, cap: SEND_DAILY_CAP };
+  }
+
+  const find = (s: SendState, id: unknown): SendEntry | undefined =>
+    typeof id === 'string' ? s.sends.find((e) => e.id === id) : undefined;
+
+  function finish(id: string, reply: SendReply): Promise<void> {
+    return serial(async (s) => {
+      if (active?.id === id) active = undefined;
+      const t = now();
+      const e = find(s, id);
+      const chat = e?.chat ?? '';
+      s.nextSendAt = t + between(SEND_GAP_MIN_MS, SEND_GAP_MAX_MS);
+      if (reply.ok && reply.outcome.ok) {
+        const verified = reply.outcome.sent.verified;
+        s.sends = s.sends.filter((x) => x.id !== id);
+        s.lastSend = { chat, ok: true, verified, at: t };
+        if (!verified) {
+          s.halted = {
+            code: SEND_UNVERIFIED,
+            message: 'A mensagem para "' + chat + '" saiu, mas não apareceu na conversa como esperado; confira a conversa.',
+            at: t,
+          };
+        }
+      } else {
+        const error = sendFailure(reply, e?.quote !== undefined);
+        if (e) {
+          e.status = 'failed';
+          e.error = error;
+          e.updatedAt = t;
+        }
+        s.halted = { code: error.code, message: error.message, at: t };
+        s.lastSend = { chat, ok: false, code: error.code, at: t };
+      }
+      await save(s);
+    });
+  }
+
+  return {
+    approve: (id, text) => serial(async (s) => {
+      if (!draftIdSchema.safeParse(id).success || typeof text !== 'string') {
+        return fail(ErrorCode.BAD_REQUEST, 'Aprovação inválida (id do rascunho e o texto mostrado no painel).');
+      }
+      if (find(s, id)) return fail(ErrorCode.BAD_REQUEST, 'Esse rascunho já está na fila de envios.');
+      if (s.sends.length >= SEND_QUEUE_MAX) {
+        return fail(ErrorCode.SEND_QUEUE_FULL, 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou cancele algum. Nada foi aprovado.');
+      }
+      const taken = await opts.drafts.take(id, text);
+      if (!taken.ok) return taken;
+      const d: DraftEntry = taken.value;
+      const t = now();
+      const entry: SendEntry = {
+        id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text,
+        ...(d.quote !== undefined ? { quote: d.quote } : {}), status: 'approved',
+        createdAt: d.createdAt, approvedAt: t, notBefore: t + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS), updatedAt: t,
+      };
+      s.sends = [...s.sends, entry];
+      await save(s);
+      return { ok: true, value: { approved: true as const, notBefore: entry.notBefore } };
+    }),
+
+    cancel: (id) => serial(async (s) => {
+      const e = find(s, id);
+      if (!e) return notFound();
+      if (e.status === 'sending') return sendingNow();
+      const r = await opts.drafts.restore({
+        id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text,
+        ...(e.quote !== undefined ? { quote: e.quote } : {}), status: 'pending', createdAt: e.createdAt, updatedAt: e.updatedAt,
+      });
+      if (!r.ok) return r;
+      s.sends = s.sends.filter((x) => x !== e);
+      await save(s);
+      return { ok: true, value: { cancelled: true as const } };
+    }),
+
+    discard: (id) => serial(async (s) => {
+      const e = find(s, id);
+      if (!e) return notFound();
+      if (e.status === 'sending') return sendingNow();
+      s.sends = s.sends.filter((x) => x !== e);
+      await save(s);
+      return { ok: true, value: { discarded: true as const } };
+    }),
+
+    resume: () => serial(async (s) => {
+      if (s.halted) {
+        delete s.halted;
+        // O primeiro depois de retomar também espera um pouco (dá tempo de cancelar), como depois de uma aprovação.
+        s.nextSendAt = Math.max(s.nextSendAt ?? 0, now() + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS));
+        await save(s);
+      }
+      return { ok: true, value: { resumed: true as const } };
+    }),
+
+    state: () => serial(async (s) => ({ ...copy(s), today: await today() })),
+
+    summaries: () => serial(async (s) => ({
+      sends: s.sends.map(summarizeSend),
+      ...(s.halted ? { halted: { code: s.halted.code, at: s.halted.at } } : {}),
+      today: await today(),
+      ...(s.nextSendAt !== undefined ? { nextSendAt: s.nextSendAt } : {}),
+      ...(s.lastSend ? { lastSend: { ...s.lastSend } } : {}),
+    })),
+
+    authorize: (params) => serial(async (s) => {
+      const parsed = sendDraftParamsSchema.safeParse(params ?? {});
+      // O bilhete é consumido na primeira chamada, dê certo ou não (um bilhete errado também queima o certo: falha fechada).
+      const a = active;
+      if (a) {
+        const fresh = !a.used;
+        a.used = true;
+        if (!parsed.success || !fresh || parsed.data.ticket !== a.ticket) return notAuthorized();
+      } else {
+        return notAuthorized();
+      }
+      const e = find(s, a.id);
+      if (!e || e.status !== 'sending') return notAuthorized();
+      if (foldName(parsed.data.chat) !== foldName(e.chat)) return notAuthorized();
+      const t = now();
+      const c = await readCount(t);
+      if (!c.ok) return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para ler a contagem de envios de hoje: nada foi enviado.');
+      if (c.count >= SEND_DAILY_CAP) {
+        return fail(ErrorCode.SEND_DAILY_CAP, 'O teto de ' + SEND_DAILY_CAP + ' envios por dia foi atingido: nada foi enviado.');
+      }
+      try {
+        // Conta antes de liberar: se o service worker morrer depois do Enter, o envio já está contado.
+        await opts.countStore.save({ day: c.day, count: c.count + 1 });
+      } catch {
+        return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para guardar a contagem de envios de hoje: nada foi enviado.');
+      }
+      return { ok: true, value: { chat: parsed.data.chat, text: e.text, quoting: e.quote !== undefined } };
+    }),
+
+    tick: (ctx) => serial(async (s): Promise<TickResult> => {
+      // Aprovações vencidas (mais de SEND_APPROVAL_TTL_MS, ou de outro dia) não saem mais: viram failed, sem parar a fila.
+      const t0 = now();
+      let expired = false;
+      for (const e of s.sends) {
+        if (e.status === 'approved' && (t0 - e.approvedAt > SEND_APPROVAL_TTL_MS || localDay(e.approvedAt) !== localDay(t0))) {
+          e.status = 'failed';
+          e.error = { code: SEND_EXPIRED, message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' };
+          e.updatedAt = t0;
+          expired = true;
+        }
+      }
+      if (expired) await save(s);
+      if (s.halted || active) return {};
+      // Um 'sending' de um service worker que morreu: espera o sweep (a fila vai parar).
+      const stale = s.sends.find((e) => e.status === 'sending');
+      if (stale) return { wakeAt: stale.updatedAt + STALE_SEND_MS + 1 };
+      const approved = s.sends.filter((e) => e.status === 'approved');
+      if (approved.length === 0 || !ctx.connected) return {};
+      let t = now();
+      const c = await readCount(t);
+      if (!c.ok) return {};
+      // No teto não há o que acordar: os aprovados de hoje vencem na virada do dia.
+      if (c.count >= SEND_DAILY_CAP) return {};
+      t = now();
+      if (s.nextSendAt !== undefined && t < s.nextSendAt) return { wakeAt: s.nextSendAt };
+      const ready = approved.filter((e) => e.notBefore <= t).sort((a, b) => a.approvedAt - b.approvedAt);
+      const next = ready[0];
+      if (!next) return { wakeAt: Math.min(...approved.map((e) => e.notBefore)) };
+      // Daqui até marcar o envio não há await: o aceite confere busy() do mesmo jeito.
+      if (ctx.acceptBusy()) return {};
+      const ticket = newTicket();
+      active = { id: next.id, ticket, used: false };
+      const before = next.updatedAt;
+      next.status = 'sending';
+      next.updatedAt = t;
+      try {
+        // Falha fechada: sem o 'sending' guardado, um worker que morresse no meio não saberia que um envio pode ter saído.
+        await opts.store.save(copy(s));
+      } catch {
+        next.status = 'approved';
+        next.updatedAt = before;
+        active = undefined;
+        return {};
+      }
+      const id = next.id;
+      const payload = payloadOf(next);
+      // Roda fora da fila de operações: o authorize do send_draft chega no meio.
+      const done = (async () => {
+        let reply: SendReply;
+        try {
+          reply = await ctx.send(ticket, payload);
+        } catch {
+          reply = { ok: false, code: 'DISCONNECTED' };
+        }
+        await finish(id, reply);
+      })();
+      return { started: { id, done } };
+    }),
+
+    busy: () => active !== undefined,
+  };
+}
