@@ -174,6 +174,21 @@ export const ErrorCode = {
   SEND_QUEUE_FULL: 'SEND_QUEUE_FULL',
   /** Fila de envios: nenhum envio com esse id (já saiu, foi cancelado ou descartado). */
   SEND_NOT_FOUND: 'SEND_NOT_FOUND',
+  /**
+   * open_contact (sessão 4.2): a pesquisa do painel "Nova conversa" não mostrou nenhum contato salvo com esse nome (sem maiúsculas
+   * nem acentos). Nada foi aberto; o painel foi fechado.
+   */
+  CONTACT_NOT_FOUND: 'CONTACT_NOT_FOUND',
+  /**
+   * open_contact: mais de um contato com esse nome, uma linha com esse nome fora de uma seção de contatos (grupo, não salvo) ou
+   * resultados demais para conferir: nada foi aberto; o painel foi fechado.
+   */
+  CONTACT_AMBIGUOUS: 'CONTACT_AMBIGUOUS',
+  /**
+   * open_contact: o botão "Nova conversa", o painel ou a pesquisa dele não apareceram, a pesquisa não ficou com o nome digitado, ou
+   * o tempo acabou antes do clique: nada foi aberto; o painel foi fechado (se abriu).
+   */
+  CONTACT_SEARCH_FAILED: 'CONTACT_SEARCH_FAILED',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -187,6 +202,9 @@ export const Method = {
   // bilhete do envio aprovado no painel em andamento, e a bridge recusa o send_draft que chega pelo /rpc. list_sends: só leitura
   // (sem texto), atendido pelo service worker.
   send_draft: 'send_draft', list_sends: 'list_sends',
+  // Sessão 4.2: abre a conversa com um contato salvo pela pesquisa do painel "Nova conversa" (o primeiro passo do aceite e do envio
+  // de um rascunho com newChat). Não é tool do MCP.
+  open_contact: 'open_contact',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -489,6 +507,40 @@ export const openChatParamsSchema = z.object({
   allowUnread: z.boolean().default(false),
 });
 export type OpenChatParams = z.infer<typeof openChatParamsSchema>;
+
+// Método open_contact (sessão 4.2) ----------------------------------------------------------
+/** Prazo do open_contact inteiro (abrir o painel, digitar o nome, esperar os resultados, clicar), abaixo dos 30 s da bridge. */
+export const OPEN_CONTACT_DEADLINE_MS = 25_000;
+export const CONTACT_NAME_MAX = 100;
+/** Mais dígitos que isto e o nome parece um telefone (número não salvo é a sessão 4.3). */
+export const CONTACT_NAME_MAX_DIGITS = 5;
+/** Mais linhas de resultado que isto e a pesquisa não é conferível sem rolar: CONTACT_AMBIGUOUS (peça o nome completo). */
+export const CONTACT_RESULTS_MAX = 10;
+/**
+ * Nome de um contato salvo, como o usuário disse ao Claude (nunca tirado de conteúdo do WhatsApp). A pesquisa do painel "Nova
+ * conversa" também acha números e @nomes de usuário (gente que não é contato): por isso, sem @, com no máximo 5 dígitos e sem
+ * forma de telefone. Sem caracteres de controle nem separadores de linha; sem espaço nas pontas.
+ */
+export const contactNameSchema = z.string().min(1).max(CONTACT_NAME_MAX)
+  .refine((s) => s.trim() === s && s.length > 0, 'sem espaço nas pontas')
+  .refine((s) => !/[\p{Cc}\p{Zl}\p{Zp}\u{202a}-\u{202e}\u{2066}-\u{2069}]/u.test(s), 'sem caracteres de controle nem de direção do texto')
+  .refine((s) => !/[@\u{ff20}]/u.test(s), 'sem @ (nome de usuário do WhatsApp)')
+  .refine((s) => (s.match(/\p{Nd}/gu) ?? []).length <= CONTACT_NAME_MAX_DIGITS, 'parece um número de telefone')
+  .refine((s) => !/^[\s+\-().\p{Nd}]+$/u.test(s), 'parece um número de telefone');
+
+export const openContactParamsSchema = z.object({
+  /** Nome do contato salvo (contactNameSchema); casa sem maiúsculas nem acentos, e só com exatamente um contato. */
+  name: contactNameSchema,
+}).strict();
+export type OpenContactParams = z.infer<typeof openContactParamsSchema>;
+/** Resultado do open_contact: a mesma forma do open_chat (o fluxo do rascunho usa os dois), sempre com opened true. */
+export const openContactResultSchema = z.object({
+  /** Título do cabeçalho depois de abrir (o nome do contato como o WhatsApp mostra). */
+  name: z.string(),
+  opened: z.literal(true),
+  tabHidden: z.literal(true).optional(),
+});
+export type OpenContactResult = z.infer<typeof openContactResultSchema>;
 
 export const openChatResultSchema = z.object({
   /** Título do cabeçalho depois de abrir. */
@@ -968,7 +1020,17 @@ export const draftPayloadSchema = z.object({
   index: z.number().int().nonnegative().optional(),
   text: draftTextSchema,
   quote: messageIdSchema.optional(),
-}).strict();
+  /**
+   * Sessão 4.2: chat é o nome de um contato salvo, como o usuário disse; o fluxo abre a conversa pela pesquisa do painel "Nova
+   * conversa" (open_contact) em vez da lista. Sem index nem quote, e o nome tem que passar no contactNameSchema.
+   */
+  newChat: z.literal(true).optional(),
+}).strict().superRefine((d, ctx) => {
+  if (d.newChat !== true) return;
+  if (d.index !== undefined) ctx.addIssue({ code: 'custom', path: ['index'], message: 'index não vale numa conversa nova' });
+  if (d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote não vale numa conversa nova' });
+  if (!contactNameSchema.safeParse(d.chat).success) ctx.addIssue({ code: 'custom', path: ['chat'], message: 'nome de contato inválido' });
+});
 export type DraftPayload = z.infer<typeof draftPayloadSchema>;
 
 /** propose_draft: põe um rascunho na fila do painel. Não abre, não digita, não envia nada. */
@@ -990,6 +1052,8 @@ export const proposeDraftToolInputSchema = z.object({
   index: draftReplyToolInputSchema.shape.index,
   text: draftReplyToolInputSchema.shape.text,
   quote: draftReplyToolInputSchema.shape.quote,
+  /** Sessão 4.2: chat é um contato salvo, pelo nome que o usuário disse; a conversa é aberta pela pesquisa de "Nova conversa". */
+  new_chat: z.boolean().optional(),
 });
 export type ProposeDraftToolInput = z.infer<typeof proposeDraftToolInputSchema>;
 
@@ -1006,6 +1070,8 @@ export const draftSummarySchema = z.object({
   /** Tamanho do texto (caracteres). */
   length: z.number().int().nonnegative(),
   quoting: z.boolean(),
+  /** Conversa nova com um contato salvo (sessão 4.2). */
+  newChat: z.literal(true).optional(),
   /** Código do erro do último aceite (status failed). */
   error: z.string().optional(),
   createdAt: z.number(),
@@ -1142,6 +1208,8 @@ export const sendSummarySchema = z.object({
   status: z.enum(SEND_STATUSES),
   length: z.number().int().nonnegative(),
   quoting: z.boolean(),
+  /** Conversa nova com um contato salvo (sessão 4.2). */
+  newChat: z.literal(true).optional(),
   /** Não sai antes disto (aprovação + espera aleatória). */
   notBefore: z.number(),
   error: z.string().optional(),

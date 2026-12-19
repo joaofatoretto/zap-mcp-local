@@ -1,7 +1,7 @@
 // Fluxo do rascunho (sessões 2.1, 2.4 e 2.3): abrir a conversa, citar a mensagem (com quote), digitar e, se a digitação falhar sem
 // ter digitado nada, cancelar a citação que nós criamos. Um só fluxo para o draft_reply do MCP e para o aceite do painel (que a
 // bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Sem dependências de Node.
-import { draftTextSchema, messageIdSchema } from './index';
+import { contactNameSchema, draftTextSchema, messageIdSchema } from './index';
 import type {
   DraftFlowOutcome, ErrorCodeValue, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse, TypeDraftResult,
 } from './index';
@@ -17,6 +17,11 @@ export interface DraftFlowArgs {
   quote?: string | undefined;
   /** Só o draft_reply do MCP (com autorização explícita do usuário); o aceite do painel nunca passa. */
   allowUnread?: boolean | undefined;
+  /**
+   * Sessão 4.2: chat é um contato salvo (pelo nome que o usuário deu); a conversa é aberta com open_contact (pesquisa do painel
+   * "Nova conversa") em vez do open_chat. Sem index, quote nem allowUnread.
+   */
+  newChat?: true | undefined;
 }
 
 type DraftFailure = Extract<DraftFlowOutcome, { ok: false }>;
@@ -54,6 +59,17 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   if (args.quote !== undefined && !messageIdSchema.safeParse(args.quote).success) {
     return fail('open', { code: 'BAD_REQUEST', message: 'quote inválido (o id de uma mensagem como o read_messages devolve). Nada foi aberto nem digitado.' });
   }
+  if (args.newChat === true) {
+    if (args.index !== undefined || args.quote !== undefined || args.allowUnread !== undefined) {
+      return fail('open', { code: 'BAD_REQUEST', message: 'Conversa nova com contato: sem index, quote nem allowUnread. Nada foi aberto nem digitado.' });
+    }
+    if (!contactNameSchema.safeParse(args.chat).success) {
+      return fail('open', {
+        code: 'BAD_REQUEST',
+        message: 'Nome de contato inválido para conversa nova (sem @, sem forma de telefone, no máximo 5 dígitos e 100 caracteres). Nada foi aberto nem digitado.',
+      });
+    }
+  }
   const step = async (method: string, params: unknown): Promise<Step> => {
     try {
       const r = await rpc(method, params);
@@ -65,11 +81,13 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   const thrown = (s: { thrown?: true }) => (s.thrown ? { thrown: true as const } : {});
   const allow = args.allowUnread === undefined ? {} : { allowUnread: args.allowUnread };
 
-  const o = await step('open_chat', {
-    name: args.chat,
-    ...(args.index === undefined ? {} : { index: args.index }),
-    ...allow,
-  });
+  const o = args.newChat === true
+    ? await step('open_contact', { name: args.chat })
+    : await step('open_chat', {
+      name: args.chat,
+      ...(args.index === undefined ? {} : { index: args.index }),
+      ...allow,
+    });
   if (!o.ok) return fail('open', o.error, thrown(o));
   const opened = o.result as OpenChatResult;
 

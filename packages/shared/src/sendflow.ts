@@ -13,6 +13,8 @@ export interface SendFlowArgs {
   quote?: string | undefined;
   /** Bilhete de uso único do envio (o service worker o criou ao começar este envio). */
   ticket: string;
+  /** Sessão 4.2: conversa nova com um contato salvo (open_contact no lugar do open_chat). */
+  newChat?: true | undefined;
 }
 
 type SendFailure = Extract<SendFlowOutcome, { ok: false }>;
@@ -38,6 +40,7 @@ export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<Se
     chat: args.chat, text: args.text,
     ...(args.index === undefined ? {} : { index: args.index }),
     ...(quoting ? { quote: args.quote } : {}),
+    ...(args.newChat === true ? { newChat: true as const } : {}),
   });
   if (!draft.ok) {
     const typedLeft = draft.stage === 'type' && (draft.unknown === true || draft.error.code === 'DRAFT_INTERRUPTED');
