@@ -1,8 +1,16 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { resolveConfigDir, resolvePort } from '@zap/shared/node';
-import { BridgeClient } from './client';
+import { RecordingBridgeClient } from './recording';
+import { registerSearchTool } from './search';
 import { createMcpServer } from './server';
+import { createStoreProvider, resolveDbPath } from './store';
 
 // stdout é do protocolo MCP: nada de console.log aqui.
-const client = new BridgeClient({ port: resolvePort(), configDir: resolveConfigDir() });
-await createMcpServer(client).connect(new StdioServerTransport());
+const configDir = resolveConfigDir();
+// Banco local (sessão 3.1): aberto na primeira leitura ou busca; se não abrir, as tools seguem iguais, sem gravar.
+const store = createStoreProvider(resolveDbPath(process.env, configDir));
+process.on('exit', () => store.close());
+const client = new RecordingBridgeClient({ port: resolvePort(), configDir }, store);
+const server = createMcpServer(client);
+registerSearchTool(server, store);
+await server.connect(new StdioServerTransport());

@@ -1,0 +1,49 @@
+// Grava no banco local (sessão 3.1) o que as tools já leem, sem mudar as tools: um BridgeClient que, depois de cada RPC
+// list_chats ou read_messages que deu certo, valida o resultado e o guarda. Qualquer falha do banco é engolida (aviso no stderr,
+// uma vez por operação, sem conteúdo) e a resposta volta intacta (o mesmo objeto).
+import { randomUUID } from 'node:crypto';
+import type { RpcResponse } from '@zap/shared';
+import { listChatsResultSchema, readMessagesResultSchema } from '@zap/shared';
+import { BridgeClient } from './client';
+import type { BridgeClientOptions, CallScope } from './client';
+import type { StoreProvider } from './store';
+
+export class RecordingBridgeClient extends BridgeClient {
+  constructor(
+    private readonly clientOptions: BridgeClientOptions,
+    readonly store: StoreProvider,
+    call?: CallScope,
+  ) {
+    super(clientOptions, call);
+  }
+
+  /** Como BridgeClient.forCall (um UUID novo por chamada de tool), gravando do mesmo jeito. */
+  override forCall(tool: string): RecordingBridgeClient {
+    return new RecordingBridgeClient(this.clientOptions, this.store, { id: randomUUID(), tool });
+  }
+
+  override async rpc(method: string, params?: unknown): Promise<RpcResponse> {
+    const r = await super.rpc(method, params);
+    if (r.ok && (method === 'list_chats' || method === 'read_messages')) await this.record(method, r.result);
+    return r;
+  }
+
+  /** Nunca lança: o banco é um extra e não pode fazer uma leitura falhar nem mudar a resposta dela. */
+  private async record(method: 'list_chats' | 'read_messages', result: unknown): Promise<void> {
+    try {
+      const store = await this.store.get();
+      if (!store) return;
+      if (method === 'list_chats') {
+        const parsed = listChatsResultSchema.safeParse(result);
+        if (!parsed.success) return this.store.warn('gravar list_chats', { code: 'FORMATO_INESPERADO' });
+        store.recordChatList(parsed.data);
+      } else {
+        const parsed = readMessagesResultSchema.safeParse(result);
+        if (!parsed.success) return this.store.warn('gravar read_messages', { code: 'FORMATO_INESPERADO' });
+        store.recordMessages(parsed.data);
+      }
+    } catch (err) {
+      this.store.warn('gravar ' + method, err);
+    }
+  }
+}
