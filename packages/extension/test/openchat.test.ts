@@ -97,11 +97,11 @@ describe('openChat', () => {
     }
   });
 
-  it('já aberta sem unreadRow: linha lida, homônimas montadas (uma não lida) ou a linha não montada', async () => {
+  it('já aberta sem unreadRow: linha lida ou a linha não montada; homônimas montadas: CHAT_AMBIGUOUS (sessão 1.6)', async () => {
     const read = fakePage(names(20, { 3: { name: 'Alvo' } }), { header: 'Alvo' });
     expect(await openChat(read.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false });
     const twins = fakePage(names(20, { 3: { name: 'Alvo', marked: true }, 5: { name: 'Alvo' } }), { header: 'Alvo' });
-    expect(await openChat(twins.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false });
+    expect(await openChat(twins.page, fakePace(), { name: 'Alvo', allowUnread: false })).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
     const far = fakePage(names(200, { 150: { name: 'Alvo', unread: 2 } }), { header: 'Alvo' });
     expect(await openChat(far.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false });
     for (const f of [read, twins, far]) {
