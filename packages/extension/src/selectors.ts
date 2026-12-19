@@ -2,6 +2,8 @@
 // Fonte: sondas (dom_probe) rodadas no WhatsApp Web real em 2026-12-17 (interface em português); ver docs/dom-map.md.
 // Regras: preferir data-testid / role / data-icon / ids; nunca usar as classes ofuscadas (x78zum5 e afins),
 // que mudam a cada deploy do WhatsApp.
+import { dividerDateToIso } from './dates';
+
 export const SELECTORS = {
   /** Raiz do app; existe quando o WhatsApp Web terminou de montar a página. */
   appRoot: '#app',
@@ -48,6 +50,12 @@ export const PERSONAL_ZONE_SELECTOR = [
   // Citação pendente acima da caixa de texto (sessão 2.4): autor e texto da mensagem citada.
   'footer [data-testid="popup_panel"]',
   'footer [data-testid="quoted-message"]',
+  // Sessão 1.6 (pesquisa): os resultados da pesquisa aparecem no painel lateral, com nomes, prévias e trechos de mensagens, numa
+  // estrutura ainda não sondada. Tudo dentro de #pane-side (não o próprio, cujo id é estrutural) e qualquer grade ou lista do #side.
+  '#pane-side *',
+  '#side [role~="grid"]',
+  '#side [role~="list"]',
+  '#side [role~="listbox"]',
 ].join(',');
 
 /**
@@ -73,6 +81,11 @@ export const KNOWN_UI_LABELS: ReadonlySet<string> = new Set([
   'Menu de contexto', 'Context menu', 'Mais opções', 'More options', 'Reagir', 'React', 'Responder', 'Reply',
   'Cancelar resposta', 'Cancelar citação', 'Cancelar', 'Fechar', 'Descartar', 'Cancel reply', 'Cancel', 'Close', 'Discard',
   'Mensagem apagada', 'Esta mensagem foi apagada', 'Você apagou esta mensagem', 'This message was deleted', 'You deleted this message',
+  // Caixa de pesquisa da lista de conversas e botões que podem aparecer nela durante a busca (sessão 1.6, a confirmar pela sonda)
+  'Pesquisar ou começar uma nova conversa', 'Search or start a new chat', 'Pesquisar', 'Search', 'Voltar', 'Back',
+  // O grid da lista fica dentro de #pane-side, que virou zona pessoal na sessão 1.6; o rótulo dele é fixo.
+  'Lista de conversas', 'Chat list',
+  'Cancelar pesquisa', 'Limpar pesquisa', 'Limpar', 'Cancel search', 'Clear search', 'Clear',
 ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -335,8 +348,8 @@ export const CONVERSATION_SELECTORS = {
   quotedMediaSymbol: entry('[data-testid="quoted-message"] [data-testid="chat-msg-symbol"]'),
   // ---- Rolagem do histórico (sonda de 2026-12-18, sessão 1.2). Relativos ao documento. ----
   /**
-   * Separador de data entre as mensagens ("HOJE", "ONTEM", "17/12/2026"): div[tabindex=-1] filho direto do data-tab=8, ao
-   * lado dos grupos de linhas. Só a forma DD/MM/AAAA vira data (veja parseDateDivider); os outros só separam dias.
+   * Separador de data entre as mensagens ("HOJE", "ONTEM", "TERÇA-FEIRA", "17/12/2026"): div[tabindex=-1] filho direto do
+   * data-tab=8, ao lado dos grupos de linhas. O texto vira data AAAA-MM-DD no fuso local (veja parseDateDivider).
    */
   dateDivider: entry(
     '[data-testid="conversation-panel-messages"] [data-tab="8"] > div[tabindex="-1"]',
@@ -380,7 +393,44 @@ export const SEARCH_SELECTORS = {
     '[data-testid="chat-list-search-container"] input[role="textbox"]',
     ['#side input[type="text"][data-tab="3"]', 'input[aria-label^="Pesquisar ou"]', 'input[aria-label^="Search or"]'],
   ),
+  /**
+   * Painel lateral inteiro (pesquisa, filtros e lista): a raiz da sonda da pesquisa (search_probe, sessão 1.6). Onde os resultados
+   * aparecem ainda não foi sondado; a alternativa é a lista. O botão de limpar a pesquisa também não: fica para a fase 2.
+   */
+  sidePanel: entry('#side', ['#pane-side']),
 } as const;
+
+/**
+ * Sonda da pesquisa (sessão 1.6): seletores genéricos, relativos ao painel lateral, só para CONTAR elementos com cara de linha ou de
+ * lista antes, durante e depois da busca (a estrutura dos resultados ainda não é conhecida). Nunca servem para clicar.
+ */
+export const SEARCH_PROBE_CANDIDATES: Readonly<Record<string, string>> = {
+  grid: '[role="grid"]',
+  row: '[role="row"]',
+  gridcell: '[role="gridcell"]',
+  list: '[role="list"]',
+  listitem: '[role="listitem"]',
+  listbox: '[role="listbox"]',
+  option: '[role="option"]',
+  roleButton: '[role="button"]',
+  listItemTestid: '[data-testid^="list-item-"]',
+  chatlistIndex: '[data-chatlist-index]',
+  cellFrame: '[data-testid="cell-frame-container"]',
+  cellTitle: '[data-testid="cell-frame-title"]',
+  titledSpan: 'span[title]',
+  chatList: '[data-testid="chat-list"]',
+  rowCount: '[aria-rowcount]',
+};
+
+/**
+ * Textos fixos que os resultados da pesquisa podem mostrar como cabeçalho de seção ou aviso (pt-BR e en; a confirmar pela sonda).
+ * A sonda diz onde eles aparecem (cadeia de elementos), sem mostrar nenhum outro texto.
+ */
+export const SEARCH_SECTION_LABELS: ReadonlySet<string> = new Set([
+  'Conversas', 'Chats', 'Mensagens', 'Messages', 'Contatos', 'Contacts', 'Grupos', 'Groups', 'Grupos em comum', 'Groups in common',
+  'Outros contatos', 'Other contacts', 'Nenhuma conversa, contato ou mensagem encontrada', 'No chats, contacts or messages found',
+  'Procurando mensagens…', 'Procurando mensagens...', 'Looking for messages…', 'Looking for messages...',
+]);
 
 /**
  * Painel "Nova conversa" (o botão no topo da lista de conversas abre, por cima da lista, o painel de contatos; a primeira
@@ -647,12 +697,12 @@ export function readDocument(row: Element): DocumentInfo | null {
   return { fileName: clean(name), fileType: clean(type) };
 }
 
-const DIVIDER_DATE_RE = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/;
-
-/** Data de um separador quando ele traz a data por extenso numérico ("17/12/2026"); "HOJE", "ONTEM", "TERÇA-FEIRA" -> null. */
-export function parseDateDivider(text: string | null | undefined): string | null {
-  const t = (text ?? '').replace(/\p{Cf}/gu, '').trim();
-  return DIVIDER_DATE_RE.test(t) ? t : null;
+/**
+ * Data ISO (AAAA-MM-DD) do texto de um separador de dia, no fuso local de now: "HOJE", "ONTEM", dia da semana (só dentro da
+ * última semana), "17/12/2026", "17 de dezembro [de 2026]" (regras em dates.ts). Outro texto: null (só separa os dias).
+ */
+export function parseDateDivider(text: string | null | undefined, now: Date = new Date()): string | null {
+  return dividerDateToIso(text, now);
 }
 
 export type MediaKind = 'poll' | 'album' | 'image' | 'video' | 'audio' | 'document' | 'sticker' | 'link';

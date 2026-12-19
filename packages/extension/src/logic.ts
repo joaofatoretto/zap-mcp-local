@@ -6,6 +6,7 @@ import {
   menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
   quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
+  searchProbeParamsSchema, searchProbeResultSchema,
 } from '@zap/shared';
 import type {
   DomProbeResult, ListDraftsResult, ListSendsResult, PingResult, ProposeDraftResult, ProtocolError, RequestMessage, ResponseMessage,
@@ -46,6 +47,8 @@ export const CONTENT_MARK_READ = 'zap:markRead';
 export const CONTENT_QUOTE_MESSAGE = 'zap:quoteMessage';
 /** Mensagem interna service worker -> content script: cancela a citação pendente acima da caixa de texto. */
 export const CONTENT_CANCEL_QUOTE = 'zap:cancelQuote';
+/** Mensagem interna service worker -> content script: sonda da pesquisa da lista (digita, sonda e sempre limpa a pesquisa; sessão 1.6). */
+export const CONTENT_SEARCH_PROBE = 'zap:searchProbe';
 /** Envio aprovado (sessão 4.1): o service worker só manda depois de autorizar o bilhete do send_draft; params: sendDraftContentParamsSchema. */
 export const CONTENT_SEND_DRAFT = 'zap:sendDraft';
 /** Mensagem interna options -> service worker. */
@@ -231,6 +234,11 @@ export async function handleRequest(
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para menu_probe.');
     message = { type: CONTENT_MENU_PROBE, params: params.data };
     resultSchema = menuProbeResultSchema;
+  } else if (req.method === Method.search_probe) {
+    const params = searchProbeParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para search_probe (query com 1–200 caracteres, sem controle; menu, maxDepth e maxNodes opcionais).');
+    message = { type: CONTENT_SEARCH_PROBE, params: params.data };
+    resultSchema = searchProbeResultSchema;
   } else if (req.method === Method.mark_unread) {
     const params = markUnreadParamsSchema.safeParse(req.params ?? {});
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_unread (name com 1–200 caracteres; index opcional).');

@@ -48,17 +48,25 @@ export function norm(s: string): string {
 }
 
 /**
- * Data e hora como o WhatsApp (pt-BR) mostra ("17/12/2026" ou "1/2/2026", "09:05") → 'YYYY-MM-DDTHH:MM' (hora local do usuário),
+ * Data de uma mensagem em ISO 'YYYY-MM-DD': a do read_messages desde a sessão 1.6 (já ISO) ou a das leituras antigas, como o
+ * WhatsApp (pt-BR) mostra ("17/12/2026" ou "1/2/2026"). null se não for uma data que existe.
+ */
+export function messageDateIso(date: string | null | undefined): string | null {
+  const s = (date ?? '').trim();
+  if (isValidYmd(s)) return s;
+  const d = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (!d) return null;
+  const ymd = d[3]! + '-' + d[2]!.padStart(2, '0') + '-' + d[1]!.padStart(2, '0');
+  return isValidYmd(ymd) ? ymd : null;
+}
+
+/**
+ * Data ('YYYY-MM-DD', ou a forma antiga "17/12/2026" / "1/2/2026") e hora ("09:05") → 'YYYY-MM-DDTHH:MM' (hora local do usuário),
  * ou só 'YYYY-MM-DD' sem hora válida. Sem data válida: null (a mensagem fica fora das buscas por período).
  */
 export function sentAt(date: string | undefined, time: string | undefined): string | null {
-  const d = date ? /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date.trim()) : null;
-  if (!d) return null;
-  const day = Number(d[1]);
-  const month = Number(d[2]);
-  const year = Number(d[3]);
-  if (month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
-  const ymd = String(year) + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+  const ymd = messageDateIso(date);
+  if (!ymd) return null;
   const t = time ? /^(\d{1,2}):(\d{2})$/.exec(time.trim()) : null;
   if (!t || Number(t[1]) > 23 || Number(t[2]) > 59) return ymd;
   return ymd + 'T' + t[1]!.padStart(2, '0') + ':' + t[2];
@@ -626,7 +634,8 @@ function toHit(row: MessageRow): SearchHit {
   const hit: SearchHit = { chat: row.chat_name, id: row.id, firstReadAt: row.first_read_at };
   if (row.from_me !== null) hit.fromMe = row.from_me === 1;
   if (row.author !== null) hit.author = row.author;
-  if (row.date !== null) hit.date = row.date;
+  // Linhas gravadas antes da sessão 1.6 têm a data como o WhatsApp mostrava (DD/MM/AAAA): sai sempre ISO.
+  if (row.date !== null) hit.date = messageDateIso(row.date) ?? row.date;
   if (row.time !== null) hit.time = row.time;
   if (row.text !== null) {
     if (row.text.length > SEARCH_TEXT_MAX) {

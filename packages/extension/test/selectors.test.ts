@@ -4,7 +4,7 @@ import { probeDom } from '../src/probe';
 import {
   CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, MARK_READ_LABELS, MARK_UNREAD_LABELS, MENU_ITEM_LABELS,
   PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
-  KNOWN_UI_LABELS, MESSAGE_MENU_SELECTORS, NEW_CHAT_SELECTORS, REPLY_LABELS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
+  KNOWN_UI_LABELS, MESSAGE_MENU_SELECTORS, NEW_CHAT_SELECTORS, REPLY_LABELS, SEARCH_PROBE_CANDIDATES, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
   parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
   readComposerText, readMessageMeta, readPoll, readVideoDuration, selectorList,
 } from '../src/selectors';
@@ -447,7 +447,7 @@ const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECT
     dateDivider: 'doc', olderHistoryButton: 'doc', scrollDownUnread: 'doc',
   },
   composer: { footer: 'doc', box: 'doc', input: 'doc' },
-  search: { container: 'doc', input: 'doc' },
+  search: { container: 'doc', input: 'doc', sidePanel: 'doc' },
 };
 
 /** Resolve cada entrada na fixture: devolve "grupo.chave" -> elemento achado (na primeira linha em que acha). */
@@ -579,6 +579,7 @@ describe('higiene dos seletores', () => {
     ...Object.values(SELECTORS),
     ...Object.values(PROBE_ROOT_SELECTORS),
     PERSONAL_ZONE_SELECTOR,
+    ...Object.values(SEARCH_PROBE_CANDIDATES),
     ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS, MESSAGE_MENU_SELECTORS].flatMap((group) =>
       Object.values(group as Record<string, SelectorEntry>).flatMap((e) => [...selectorList(e), ...(e.notInside ? [e.notInside] : [])]),
     ),
@@ -621,10 +622,15 @@ describe('helpers da sessão 1.2', () => {
     expect(readDocument(messageRow(MEDIA_IDS.audio))).toBeNull();
   });
 
-  it('parseDateDivider: só a data numérica vira data', () => {
-    expect(parseDateDivider('17/12/2026')).toBe('17/12/2026');
-    expect(parseDateDivider('\u{202a}1/2/2026\u{202c}')).toBe('1/2/2026');
-    for (const t of ['HOJE', 'ONTEM', 'TERÇA-FEIRA', '', null, undefined, '17/12']) expect(parseDateDivider(t)).toBeNull();
+  it('parseDateDivider: o texto do separador vira data ISO no fuso local (regras em dates.test.ts)', () => {
+    // Sábado, 19/12/2026.
+    const now = new Date(2026, 11, 19, 10, 0);
+    expect(parseDateDivider('17/12/2026', now)).toBe('2026-12-17');
+    expect(parseDateDivider('\u{202a}1/2/2026\u{202c}', now)).toBe('2026-02-01');
+    expect(parseDateDivider('HOJE', now)).toBe('2026-12-19');
+    expect(parseDateDivider('ONTEM', now)).toBe('2026-12-18');
+    expect(parseDateDivider('TERÇA-FEIRA', now)).toBe('2026-12-15');
+    for (const t of ['', null, undefined, '17/12', 'SÁBADO']) expect(parseDateDivider(t, now)).toBeNull();
   });
 
   it('plainText: <br> vira quebra de linha', () => {

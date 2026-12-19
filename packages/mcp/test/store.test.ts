@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SCHEMA_VERSION, StoreError, createStoreProvider, norm, openStore, resolveDbPath, sentAt } from '../src/store';
+import { SCHEMA_VERSION, StoreError, createStoreProvider, messageDateIso, norm, openStore, resolveDbPath, sentAt } from '../src/store';
 import type { MessageStore } from '../src/store';
 
 // Banco local (sessão 3.1). Dados inventados; cada teste usa um diretório temporário novo, apagado no fim.
@@ -64,13 +64,21 @@ describe('normalização e datas', () => {
     expect(norm('Ünïcódé')).toBe('unicode');
   });
 
-  it('sentAt: DD/MM/AAAA (e D/M/AAAA) com hora; sem hora, só o dia; data inválida, null', () => {
+  it('messageDateIso: ISO fica, DD/MM/AAAA antigo vira ISO, o resto null', () => {
+    expect(messageDateIso('2026-12-17')).toBe('2026-12-17');
+    expect(messageDateIso('17/12/2026')).toBe('2026-12-17');
+    expect(messageDateIso('1/2/2026')).toBe('2026-02-01');
+    for (const d of ['31/02/2026', '2026-02-30', '2026-1-5', 'ontem', '', null, undefined]) expect(messageDateIso(d), String(d)).toBeNull();
+  });
+
+  it('sentAt: AAAA-MM-DD (desde a sessão 1.6) ou DD/MM/AAAA (e D/M/AAAA) com hora; sem hora, só o dia; data inválida, null', () => {
+    expect(sentAt('2026-12-17', '10:00')).toBe('2026-12-17T10:00');
+    expect(sentAt('2026-02-30', '10:00')).toBeNull();
     expect(sentAt('17/12/2026', '09:05')).toBe('2026-12-17T09:05');
     expect(sentAt('1/2/2026', '9:05')).toBe('2026-02-01T09:05');
     expect(sentAt('17/12/2026', undefined)).toBe('2026-12-17');
     expect(sentAt('17/12/2026', '25:00')).toBe('2026-12-17');
     expect(sentAt('31/02/2026', '10:00')).toBeNull();
-    expect(sentAt('2026-12-17', '10:00')).toBeNull();
     expect(sentAt('ontem', '10:00')).toBeNull();
     expect(sentAt(undefined, '10:00')).toBeNull();
   });

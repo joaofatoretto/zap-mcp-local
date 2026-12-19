@@ -34,10 +34,11 @@ beforeEach(async () => {
     msg('a5', undefined, undefined, 'Mensagem sem data sobre ação'),
   ] });
   store.recordMessages({ chat: 'Grupo Teste', stop: 'top', messages: [
-    msg('g1', '01/12/2026', '08:00', 'Bom dia, grupo', { author: 'Bruno Teste' }),
-    msg('g2', '01/12/2026', '08:30', 'A ação do grupo começa hoje', { author: 'Carla Inventada' }),
-    msg('g3', '01/12/2026', '09:00', 'x'.repeat(SEARCH_TEXT_MAX + 500), { author: 'Bruno Teste' }),
-    msg('g4', '01/12/2026', '09:30', EVIL, { author: 'Bruno Teste', media: { kind: 'image' }, forwarded: true }),
+    // Leitura nova (sessão 1.6): datas ISO; as de cima, gravadas antes, têm a forma antiga DD/MM/AAAA.
+    msg('g1', '2026-12-01', '08:00', 'Bom dia, grupo', { author: 'Bruno Teste' }),
+    msg('g2', '2026-12-01', '08:30', 'A ação do grupo começa hoje', { author: 'Carla Inventada' }),
+    msg('g3', '2026-12-01', '09:00', 'x'.repeat(SEARCH_TEXT_MAX + 500), { author: 'Bruno Teste' }),
+    msg('g4', '2026-12-01', '09:30', EVIL, { author: 'Bruno Teste', media: { kind: 'image' }, forwarded: true }),
   ] });
 });
 afterEach(() => {
@@ -106,7 +107,8 @@ describe('search_messages', () => {
     expect(long.textCut).toBe(true);
     const [first] = body(await searchMessagesHandler(provider, { text: 'reuniao' })).messages;
     expect(first).toEqual({
-      chat: 'Ana Exemplo', id: 'a1', fromMe: false, author: 'Ana Exemplo', date: '28/11/2026', time: '09:00', text: 'Reunião de AÇÃO amanhã',
+      // Gravada com a data antiga (28/11/2026): sai em ISO.
+      chat: 'Ana Exemplo', id: 'a1', fromMe: false, author: 'Ana Exemplo', date: '2026-11-28', time: '09:00', text: 'Reunião de AÇÃO amanhã',
       firstReadAt: '2026-12-01T10:00:01.000Z',
     });
     const [mine] = body(await searchMessagesHandler(provider, { from_me: true })).messages;

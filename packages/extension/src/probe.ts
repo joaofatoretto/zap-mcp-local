@@ -10,6 +10,8 @@ export interface ProbeOptions {
   collapseRepeats?: boolean;
   /** Teto do JSON em bytes (a bridge recusa mensagens acima de 1 MiB). */
   maxBytes?: number;
+  /** Redação estrita: todo elemento conta como zona pessoal (veja RedactOptions.strict). */
+  strict?: boolean;
 }
 
 export interface ProbeStats {
@@ -55,9 +57,9 @@ function keptChildren(el: Element): Element[] {
   return Array.from(el.children).filter((c) => !SKIP_TAGS.has(c.localName));
 }
 
-function buildNode(el: Element): DomNode {
+function buildNode(el: Element, strict = false): DomNode {
   const node: DomNode = { tag: el.localName };
-  const { id, role, attrs } = redactAttributes(el);
+  const { id, role, attrs } = redactAttributes(el, { strict });
   if (id !== undefined) node.id = id;
   if (role !== undefined) node.role = role;
   const classes = Array.from(el.classList).slice(0, MAX_CLASSES);
@@ -103,8 +105,9 @@ export function probeDom(root: Element, options: ProbeOptions = {}): ProbeOutput
   const maxNodes = clamp(options.maxNodes, PROBE_DEFAULT_MAX_NODES, PROBE_MAX_NODES);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const collapse = options.collapseRepeats ?? true;
+  const strict = options.strict === true;
 
-  const rootNode = buildNode(root);
+  const rootNode = buildNode(root, strict);
   const cost = (n: DomNode): number => utf8Length(JSON.stringify(n)) + 17; // + vírgula e "children":[]
   let bytes = cost(rootNode);
   let visited = 1;
@@ -125,7 +128,7 @@ export function probeDom(root: Element, options: ProbeOptions = {}): ProbeOutput
     const children: DomNode[] = [];
     for (const item of planChildren(kids, collapse)) {
       const isElement = 'el' in item;
-      const child: DomNode = isElement ? buildNode(item.el) : { tag: '…', repeated: item.repeated };
+      const child: DomNode = isElement ? buildNode(item.el, strict) : { tag: '…', repeated: item.repeated };
       const c = cost(child);
       if ((isElement && visited >= maxNodes) || bytes + c > maxBytes) {
         truncated = true;

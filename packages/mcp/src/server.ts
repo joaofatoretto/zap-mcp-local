@@ -80,9 +80,10 @@ export function createMcpServer(client: BridgeClient): McpServer {
     {
       description:
         'Lê as mensagens de uma conversa do WhatsApp Web (com chat, abre a conversa antes, como o open_chat; sem chat, lê a que está aberta), ' +
-        'da mais antiga para a mais nova: id, fromMe, author (recebidas), time, date, text, media (marcador: tipo, duração, arquivo, enquete), ' +
+        'da mais antiga para a mais nova: id, fromMe, author (recebidas), time (HH:MM), date (AAAA-MM-DD, no fuso do computador do usuário; ' +
+        'ausente quando não dá para saber), text, media (marcador: tipo, duração, arquivo, enquete), ' +
         'quoted (resposta citada), edited, forwarded, truncated. Sem before, as mais recentes; com before (um id já lido), as anteriores a ela, ' +
-        'rolando o histórico para cima em ritmo humano (até ~20 s). stop diz por que parou: limit, top (começo do histórico), time, stalled ou hidden. ' +
+        'rolando o histórico para cima em ritmo humano (até ~20 s; chega rápido perto da before, então páginas seguidas custam parecido). stop diz por que parou: limit, top (começo do histórico), time, stalled ou hidden. ' +
         'Conversa com não lidas é recusada (CHAT_UNREAD) a não ser com allow_unread: true, só com autorização explícita do usuário para ela. ' +
         'Sem allow_unread a leitura nunca rola para baixo: se a conversa não estiver no fim, lê de onde a tela está para cima e devolve ' +
         'notAtBottom (as mais novas não foram lidas). ' +

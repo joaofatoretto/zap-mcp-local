@@ -80,9 +80,21 @@ export interface RedactedAttrs {
   attrs?: Record<string, string>;
 }
 
+/** Ids estruturais do WhatsApp Web que a sonda estrita (todo elemento como zona pessoal) ainda mostra em claro. */
+export const STRUCTURAL_IDS: ReadonlySet<string> = new Set(['app', 'side', 'pane-side', 'main']);
+
+export interface RedactOptions {
+  /**
+   * Sonda estrita (sessão 1.6, search_probe): todo elemento conta como zona pessoal, dentro ou fora de PERSONAL_ZONE_SELECTOR. Rótulos
+   * só saem em claro se forem exatamente um rótulo fixo da interface (KNOWN_UI_LABELS); ids, só os de STRUCTURAL_IDS.
+   */
+  strict?: boolean;
+}
+
 /** Atributos do elemento já redigidos. "class" fica de fora (a sonda trata separado). */
-export function redactAttributes(el: Element): RedactedAttrs {
-  const inZone = isInPersonalZone(el);
+export function redactAttributes(el: Element, opts: RedactOptions = {}): RedactedAttrs {
+  const strict = opts.strict === true;
+  const inZone = strict || isInPersonalZone(el);
   const result: RedactedAttrs = {};
   const attrs: Record<string, string> = {};
   for (const attr of Array.from(el.attributes)) {
@@ -90,7 +102,7 @@ export function redactAttributes(el: Element): RedactedAttrs {
     const value = attr.value;
     if (name === 'class' || DROPPED_ATTRS.has(name) || !SAFE_ATTR_NAME.test(name)) continue;
     if (name === 'id') {
-      result.id = labelValue(value, inZone);
+      result.id = strict && STRUCTURAL_IDS.has(value) ? value : labelValue(value, inZone);
     } else if (name === 'role') {
       result.role = structuralValue(value);
     } else if (VERBATIM_ATTRS.has(name)) {

@@ -7,6 +7,9 @@ import { CONVERSATION_SELECTORS, queryAllFirst, queryFirst } from '../src/select
 import { G, GROUP_APP_HTML } from './fixtures/conversation-2026-12';
 import { MESSAGES, WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
 
+/** "Agora" das leituras de fixture: o dia seguinte ao das mensagens da fixture de grupo (o "ONTEM" dela é 17/12/2026). */
+const NOW = new Date(2026, 11, 18, 12, 0, 0);
+
 const rowById = (id: string): Element => {
   const row = queryAllFirst(document, CONVERSATION_SELECTORS.messageRow)
     .find((r) => queryFirst(r, CONVERSATION_SELECTORS.messageItem)?.getAttribute('data-id') === id);
@@ -24,21 +27,21 @@ describe('conversa 1 a 1 (fixture principal)', () => {
     expect(raw.filter((r) => !r.mounted)).toHaveLength(2);
     const msgs = finalizeMessages(raw);
     expect(msgs.map((m) => m.id)).toEqual(MESSAGES.map((m) => m.id));
-    expect(msgs[0]).toEqual({ id: MESSAGES[0]!.id, fromMe: false, author: 'Ana Exemplo', time: '09:14', date: '17/12/2026', text: 'Oi! Você viu o recado?' });
-    expect(msgs[2]).toEqual({ id: MESSAGES[2]!.id, fromMe: true, time: '09:20', date: '17/12/2026', text: 'Vi sim, obrigado!' });
+    expect(msgs[0]).toEqual({ id: MESSAGES[0]!.id, fromMe: false, author: 'Ana Exemplo', time: '09:14', date: '2026-12-17', text: 'Oi! Você viu o recado?' });
+    expect(msgs[2]).toEqual({ id: MESSAGES[2]!.id, fromMe: true, time: '09:20', date: '2026-12-17', text: 'Vi sim, obrigado!' });
   });
 
   it('citações: de outra pessoa (com autor) e minha (fromMe)', () => {
-    const msgs = finalizeMessages(readMountedMessages(document));
+    const msgs = finalizeMessages(readMountedMessages(document, NOW));
     expect(msgs[3]!.quoted).toEqual({ author: 'Ana Exemplo', text: 'Mandei ontem à noite.' });
     expect(msgs[3]!.text).toBe('Pode ser na quinta?');
     expect(msgs[4]!.quoted).toEqual({ fromMe: true, text: 'Pode ser na quinta?' });
     expect(msgs[4]!.text).toBe('Quinta está ótimo.');
   });
 
-  it('o separador de data ("HOJE") antes da primeira linha é visto, mas não vira data', () => {
-    const raw = readMountedMessages(document);
-    expect(raw[0]).toMatchObject({ dividerBefore: true, dividerDate: null, mounted: false });
+  it('o separador de data ("HOJE") antes da primeira linha é visto e vira a data do dia da leitura', () => {
+    const raw = readMountedMessages(document, new Date(2026, 11, 17, 9, 30));
+    expect(raw[0]).toMatchObject({ dividerBefore: true, dividerDate: '2026-12-17', mounted: false });
     expect(raw.slice(1).every((r) => !r.dividerBefore)).toBe(true);
   });
 
@@ -53,10 +56,10 @@ describe('conversa de grupo (fixture de mídia)', () => {
   beforeEach(() => {
     document.body.innerHTML = GROUP_APP_HTML;
   });
-  const byId = () => Object.fromEntries(finalizeMessages(readMountedMessages(document)).map((m) => [m.id, m]));
+  const byId = () => Object.fromEntries(finalizeMessages(readMountedMessages(document, NOW)).map((m) => [m.id, m]));
 
   it('ordem da tela; virtualizada fica de fora', () => {
-    const ids = finalizeMessages(readMountedMessages(document)).map((m) => m.id);
+    const ids = finalizeMessages(readMountedMessages(document, NOW)).map((m) => m.id);
     expect(ids).toEqual([G.hello, G.ask, G.photo, G.reply, G.album, G.like, G.voice, G.edited, G.poll, G.doc, G.fwd, G.video, G.sticker, G.deleted]);
   });
 
@@ -75,25 +78,45 @@ describe('conversa de grupo (fixture de mídia)', () => {
 
   it('data: do data-pre-plain-text; mídia sem data herda a da vizinha do mesmo dia, sem cruzar separador', () => {
     const m = byId();
-    expect(m[G.hello]!.date).toBe('15/12/2026');
-    expect(m[G.photo]!.date).toBe('15/12/2026');
-    // O álbum vem logo depois do separador "ONTEM": a data vem da seguinte (mesmo dia), não da anterior.
-    expect(m[G.album]!.date).toBe('17/12/2026');
-    expect(m[G.voice]!.date).toBe('17/12/2026');
-    expect(m[G.sticker]!.date).toBe('17/12/2026');
+    expect(m[G.hello]!.date).toBe('2026-12-15');
+    expect(m[G.photo]!.date).toBe('2026-12-15');
+    // O álbum vem logo depois do separador "ONTEM" (17/12 para a leitura de 18/12): a data vem do separador, não da anterior.
+    expect(m[G.album]!.date).toBe('2026-12-17');
+    expect(m[G.voice]!.date).toBe('2026-12-17');
+    expect(m[G.sticker]!.date).toBe('2026-12-17');
+  });
+
+  it('dia da semana no separador: a mídia sem data-pre-plain-text logo depois dele fica com a data certa', () => {
+    const divider = queryAllFirst(document, CONVERSATION_SELECTORS.dateDivider).find((d) => d.textContent?.trim() === 'ONTEM')!;
+    divider.querySelector('span')!.textContent = 'QUINTA-FEIRA';
+    // Sábado, 19/12/2026: a quinta-feira da última semana é 17/12.
+    const m = Object.fromEntries(finalizeMessages(readMountedMessages(document, new Date(2026, 11, 19, 8, 0))).map((x) => [x.id, x]));
+    expect(m[G.album]!.date).toBe('2026-12-17');
+    expect(m[G.photo]!.date).toBe('2026-12-15');
+    // Texto que não é data: o separador só separa os dias (o álbum fica com a data da seguinte, do mesmo dia).
+    divider.querySelector('span')!.textContent = 'ALGUM DIA';
+    const n = Object.fromEntries(finalizeMessages(readMountedMessages(document, NOW)).map((x) => [x.id, x]));
+    expect(n[G.album]!.date).toBe('2026-12-17');
+  });
+
+  it('o data-pre-plain-text vence o separador', () => {
+    // Leitura em 25/12: "ONTEM" seria 24/12, mas as mensagens com data-pre-plain-text dizem 17/12.
+    const m = Object.fromEntries(finalizeMessages(readMountedMessages(document, new Date(2026, 11, 25, 8, 0))).map((x) => [x.id, x]));
+    expect(m[G.like]!.date).toBe('2026-12-17');
+    expect(m[G.album]!.date).toBe('2026-12-24');
   });
 
   it('separador com data DD/MM/AAAA vale como data', () => {
-    const raw = readMountedMessages(document);
-    expect(raw[0]).toMatchObject({ id: G.hello, dividerBefore: true, dividerDate: '15/12/2026' });
+    const raw = readMountedMessages(document, NOW);
+    expect(raw[0]).toMatchObject({ id: G.hello, dividerBefore: true, dividerDate: '2026-12-15' });
     const noDates: RawMessage[] = raw.map((r) => ({ ...r, date: r.id === G.hello ? null : r.date }));
-    expect(finalizeMessages(noDates)[0]!.date).toBe('15/12/2026');
+    expect(finalizeMessages(noDates)[0]!.date).toBe('2026-12-15');
   });
 
   it('mídia como marcador: álbum, áudio, enquete, documento, vídeo, figurinha', () => {
     const m = byId();
     expect(m[G.album]).toMatchObject({ media: { kind: 'album', count: 3 }, text: 'Fotos do passeio', truncated: true });
-    expect(m[G.voice]).toEqual({ id: G.voice, fromMe: true, time: '10:05', date: '17/12/2026', media: { kind: 'audio', duration: '0:12' } });
+    expect(m[G.voice]).toEqual({ id: G.voice, fromMe: true, time: '10:05', date: '2026-12-17', media: { kind: 'audio', duration: '0:12' } });
     expect(m[G.poll]!.media).toEqual({
       kind: 'poll', poll: { question: 'Qual sabor de pizza?', options: [{ text: 'Calabresa', votes: 2, mine: true }, { text: 'Marguerita', votes: 0 }] },
     });
@@ -111,7 +134,7 @@ describe('conversa de grupo (fixture de mídia)', () => {
   });
 
   it('balão sem texto nem mídia (apagada): marcado, sem quebrar; depois de uma linha não desenhada, sem autor herdado', () => {
-    expect(byId()[G.deleted]).toEqual({ id: G.deleted, fromMe: false, time: '10:32', date: '17/12/2026', unsupported: true });
+    expect(byId()[G.deleted]).toEqual({ id: G.deleted, fromMe: false, time: '10:32', date: '2026-12-17', unsupported: true });
   });
 
   it('texto longo é cortado no limite, com truncated', () => {
@@ -124,7 +147,7 @@ describe('conversa de grupo (fixture de mídia)', () => {
   });
 
   it('JSON enxuto: nenhuma chave false, vazia ou undefined', () => {
-    for (const m of finalizeMessages(readMountedMessages(document))) {
+    for (const m of finalizeMessages(readMountedMessages(document, NOW))) {
       for (const [k, v] of Object.entries(m)) {
         if (k !== 'fromMe') expect(v, k).not.toBe(false);
         expect(v, k).not.toBeUndefined();
@@ -167,7 +190,7 @@ describe('finalizeMessages (sequências)', () => {
 
   it('linha não desenhada com separador: o separador passa para a próxima (a data não atravessa)', () => {
     const out = finalizeMessages([
-      raw({ id: 'a', date: '15/12/2026' }),
+      raw({ id: 'a', date: '2026-12-15' }),
       raw({ id: 'v', mounted: false, dir: 'unknown', text: null, dividerBefore: true }),
       raw({ id: 'm', text: null, media: { kind: 'image' } }),
     ]);
@@ -177,11 +200,25 @@ describe('finalizeMessages (sequências)', () => {
 
   it('separador numérico numa linha não desenhada vale como data da próxima', () => {
     const out = finalizeMessages([
-      raw({ id: 'a', date: '15/12/2026' }),
-      raw({ id: 'v', mounted: false, dir: 'unknown', text: null, dividerBefore: true, dividerDate: '16/12/2026' }),
+      raw({ id: 'a', date: '2026-12-15' }),
+      raw({ id: 'v', mounted: false, dir: 'unknown', text: null, dividerBefore: true, dividerDate: '2026-12-16' }),
       raw({ id: 'm', text: null, media: { kind: 'image' } }),
     ]);
-    expect(out[1]!.date).toBe('16/12/2026');
+    expect(out[1]!.date).toBe('2026-12-16');
+  });
+
+  it('a data do separador vale para as seguintes até o próximo separador; a da própria mensagem vence', () => {
+    const out = finalizeMessages([
+      raw({ id: 'a', text: null, media: { kind: 'image' }, dividerBefore: true, dividerDate: '2026-12-16' }),
+      raw({ id: 'b', text: null, media: { kind: 'audio' } }),
+      raw({ id: 'c', date: '2026-12-16' }),
+      raw({ id: 'd', text: null, media: { kind: 'image' }, dividerBefore: true, dividerDate: '2026-12-18' }),
+      raw({ id: 'e', date: '2026-12-18' }),
+      // Separador que não virou data: não herda a de antes; só a da seguinte do mesmo dia.
+      raw({ id: 'f', text: null, media: { kind: 'image' }, dividerBefore: true, dividerDate: null }),
+      raw({ id: 'g', text: null, media: { kind: 'image' } }),
+    ]);
+    expect(out.map((m) => m.date)).toEqual(['2026-12-16', '2026-12-16', '2026-12-16', '2026-12-18', '2026-12-18', undefined, undefined]);
   });
 
   it('linha não desenhada no meio quebra a sequência: a mídia seguinte não herda o autor', () => {

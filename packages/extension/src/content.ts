@@ -3,13 +3,14 @@ import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerOpenContact } from './contact';
 import { answerClearDraft, answerTypeDraft } from './draft';
 import {
-  CONTENT_CANCEL_QUOTE, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, HELLO,
+  CONTENT_CANCEL_QUOTE, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, HELLO,
   answerPing, answerProbe,
 } from './logic';
 import { answerMarkRead } from './markread';
 import { answerReadMessages } from './messages';
 import { answerOpenChat } from './openchat';
 import { answerCancelQuote, answerQuoteMessage } from './quote';
+import { answerSearchProbe } from './searchprobe';
 import { answerOpenSelfChat } from './selfchat';
 import { answerSendDraft } from './send';
 
@@ -28,6 +29,7 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
   [CONTENT_QUOTE_MESSAGE]: { run: (p) => answerQuoteMessage(document, p), failure: 'Falha ao citar a mensagem (nada foi digitado nem enviado).' },
   [CONTENT_CANCEL_QUOTE]: { run: (p) => answerCancelQuote(document, p), failure: 'Falha ao cancelar a citação.' },
   [CONTENT_SEND_DRAFT]: { run: (p) => answerSendDraft(document, p), failure: 'Falha no envio (confira a conversa).' },
+  [CONTENT_SEARCH_PROBE]: { run: (p) => answerSearchProbe(document, p), failure: 'Falha na sonda da pesquisa (confira se a caixa de pesquisa ficou vazia).' },
 };
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {

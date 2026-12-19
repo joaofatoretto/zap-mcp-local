@@ -191,6 +191,17 @@ export const ErrorCode = {
    * o tempo acabou antes do clique: nada foi aberto; o painel foi fechado (se abriu).
    */
   CONTACT_SEARCH_FAILED: 'CONTACT_SEARCH_FAILED',
+  /** A aba do WhatsApp está em segundo plano e a operação precisa dela visível (sessão 1.6: pesquisa): nada foi feito. */
+  TAB_HIDDEN: 'TAB_HIDDEN',
+  /** A caixa de pesquisa da lista de conversas não está na página (sessão 1.6): nada foi digitado. */
+  SEARCH_NOT_FOUND: 'SEARCH_NOT_FOUND',
+  /** A caixa de pesquisa já tem texto (o usuário pode estar usando): nada foi clicado nem digitado. */
+  SEARCH_NOT_EMPTY: 'SEARCH_NOT_EMPTY',
+  /**
+   * A digitação na pesquisa parou: não deu para pôr o foco na caixa, o foco saiu dela, o texto dela mudou por outra mão ou o prazo
+   * acabou. Nada foi digitado em outro lugar; o que digitamos foi apagado se a caixa ainda tinha só o nosso texto (a mensagem diz).
+   */
+  SEARCH_INTERRUPTED: 'SEARCH_INTERRUPTED',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -198,6 +209,8 @@ export const Method = {
   ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', open_chat: 'open_chat', read_messages: 'read_messages',
   type_draft: 'type_draft', clear_draft: 'clear_draft', open_self_chat: 'open_self_chat', reload_extension: 'reload_extension',
   menu_probe: 'menu_probe', mark_unread: 'mark_unread', mark_read: 'mark_read', quote_message: 'quote_message', cancel_quote: 'cancel_quote',
+  // Sonda da pesquisa da lista de conversas (sessão 1.6; só da bridge, não é tool do MCP). Digita, então conta no limite.
+  search_probe: 'search_probe',
   // Fila de rascunhos do painel (sessão 2.3; atendidos pelo service worker, nunca vão ao content script).
   propose_draft: 'propose_draft', list_drafts: 'list_drafts', accept_draft: 'accept_draft', discard_draft: 'discard_draft',
   // Envio aprovado (sessão 4.1). send_draft: o último passo do fluxo de envio que a bridge roda; o service worker só o atende com o
@@ -710,7 +723,10 @@ export const messageSchema = z.object({
   author: z.string().optional(),
   /** "HH:MM". */
   time: z.string().optional(),
-  /** Data como o WhatsApp mostra ("17/12/2026"); em mídia sem data, vem da vizinha do mesmo dia quando dá para saber. */
+  /**
+   * Data ISO "AAAA-MM-DD" (no fuso da máquina do Chrome), do data-pre-plain-text; sem ele (mídia), do separador do dia ("HOJE",
+   * "ONTEM", dia da semana, "17/12/2026") ou da vizinha do mesmo dia. Ausente quando não dá para saber.
+   */
   date: z.string().optional(),
   /** Texto ou legenda. */
   text: z.string().optional(),
@@ -754,6 +770,8 @@ export const readMessagesResultSchema = z.object({
   trace: z.array(z.object({
     top: z.number(), clientHeight: z.number(), scrollHeight: z.number(),
     mounted: z.number().int(), fresh: z.number().int(), hidden: z.boolean(),
+    /** Leitura depois de um puxão rápido da aproximação da before (não é um passo de leitura). */
+    fast: z.literal(true).optional(),
   })).optional(),
 });
 export type ReadMessagesResult = z.infer<typeof readMessagesResultSchema>;
@@ -959,6 +977,68 @@ export const menuProbeResultSchema = z.object({
   headerSame: z.boolean(),
 });
 export type MenuProbeResult = z.infer<typeof menuProbeResultSchema>;
+
+/**
+ * search_probe (sessão 1.6; só da bridge, não é tool do MCP): digita `query` na caixa de pesquisa da lista de conversas como uma
+ * pessoa, espera os resultados, devolve a estrutura mascarada do painel lateral e só contagens (nunca nomes nem prévias) e sempre
+ * limpa a pesquisa no fim. Com `menu`, abre e fecha (Escape dentro do menu) o menu da única linha lida com exatamente esse nome,
+ * sem nunca clicar num item nem na linha.
+ */
+export const SEARCH_PROBE_DEFAULT_MAX_NODES = 3000;
+export const searchProbeParamsSchema = z.object({
+  query: z.string().min(1).max(CHAT_NAME_MAX)
+    .refine((q) => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(q), 'sem caracteres de controle nem quebras de linha')
+    .refine((q) => q.replace(/\p{Cf}/gu, '').trim() !== '', 'não pode ser só espaços'),
+  menu: z.boolean().default(false),
+  maxDepth: z.number().int().min(1).max(PROBE_MAX_DEPTH).default(PROBE_DEFAULT_MAX_DEPTH),
+  maxNodes: z.number().int().min(1).max(PROBE_MAX_NODES).default(SEARCH_PROBE_DEFAULT_MAX_NODES),
+}).strict();
+export type SearchProbeParams = z.infer<typeof searchProbeParamsSchema>;
+/** Só números: linhas da lista (CHAT_LIST_SELECTORS.row), as que dão para ler, o aria-rowcount do grid e candidatas genéricas. */
+const searchProbeCountsSchema = z.object({
+  rows: z.number().int(),
+  readable: z.number().int(),
+  gridRowCount: z.number().int().nullable(),
+  candidates: z.record(z.string(), z.number().int()),
+});
+export const searchProbeResultSchema = z.object({
+  /** Grafemas digitados e quantos a busca tinha (o query limpo e cortado em 40 grafemas). */
+  typed: z.number().int(),
+  queryGraphemes: z.number().int(),
+  /** Depois de digitar, a caixa tinha exatamente o texto digitado e o foco continuava nela. */
+  valueMatched: z.boolean(),
+  wait: z.object({ reason: z.enum(['changed', 'quiet', 'timeout']), changed: z.boolean(), ms: z.number() }),
+  before: searchProbeCountsSchema,
+  during: searchProbeCountsSchema,
+  after: searchProbeCountsSchema.optional(),
+  /** Linhas com exatamente o nome pedido (cleanText), quantas não lidas, as posições (data-chatlist-index) e as quase iguais. */
+  exact: z.object({
+    matches: z.number().int(), unread: z.number().int(), indexes: z.array(z.number().int()), withoutIndex: z.number().int(),
+    loose: z.number().int(),
+  }),
+  /** Textos fixos da interface (cabeçalhos de seção dos resultados) achados no painel, com a cadeia de elementos (mascarada). */
+  knownTexts: z.array(z.object({ label: z.string(), chain: z.array(z.string()) })),
+  /** Botões da caixa de pesquisa durante a busca (onde está o de limpar): cadeia mascarada e rótulo só se for fixo da interface. */
+  searchButtons: z.array(z.object({ chain: z.array(z.string()), label: z.string().optional() })),
+  tree: domNodeSchema,
+  treeStats: z.object({ nodesVisited: z.number().int(), nodesReturned: z.number().int(), truncated: z.boolean() }),
+  menu: z.object({
+    via: z.enum(['button', 'contextmenu']),
+    opened: z.boolean(),
+    /** Rótulos dos itens: os fixos conhecidos em claro, os outros mascarados. */
+    items: z.array(z.string()),
+    tree: domNodeSchema.optional(),
+    escapeOn: z.enum(['active', 'item', 'menu', 'none']),
+    closed: z.boolean(),
+  }).optional(),
+  menuSkipped: z.string().optional(),
+  /** A pesquisa terminou vazia, quantos caracteres sobraram nela, se o foco ficou nela e se a lista voltou a ser a de antes. */
+  cleared: z.boolean(),
+  valueLengthAfter: z.number().int(),
+  focusedAfter: z.boolean(),
+  listRestored: z.boolean().optional(),
+});
+export type SearchProbeResult = z.infer<typeof searchProbeResultSchema>;
 
 // Método mark_unread (sessão 1.4) -------------------------------------------------------
 /** Tempo máximo procurando a conversa na lista (rolando), como no open_chat. */
