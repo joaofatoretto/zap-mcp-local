@@ -346,7 +346,8 @@ export function listTimeToSentAt(listTime: string, listedAt: Date): string | nul
     const back = (listedAt.getDay() - WEEKDAYS[wd[1]!]! + 7) % 7 || 7;
     return ymdMinusDays(listed, back);
   }
-  return sentAt(s, undefined);
+  // A lista mostra a data como DD/MM/AAAA; a forma ISO (que o sentAt aceita para mensagens, sessão 1.6) não é um rótulo da lista.
+  return /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s) ? sentAt(s, undefined) : null;
 }
 
 /**
