@@ -1,5 +1,6 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { resolveConfigDir, resolvePort } from '@zap/shared/node';
+import { registerOrganizeTools } from './organize';
 import { RecordingBridgeClient } from './recording';
 import { registerSearchTool } from './search';
 import { createMcpServer } from './server';
@@ -13,4 +14,5 @@ process.on('exit', () => store.close());
 const client = new RecordingBridgeClient({ port: resolvePort(), configDir }, store);
 const server = createMcpServer(client);
 registerSearchTool(server, store);
+registerOrganizeTools(server, store);
 await server.connect(new StdioServerTransport());

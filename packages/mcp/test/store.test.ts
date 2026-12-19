@@ -86,19 +86,19 @@ describe('abrir o banco', () => {
     if (existsSync(nested + '-wal')) expect(mode(nested + '-wal')).toBe(0o600);
     if (existsSync(nested + '-shm')) expect(mode(nested + '-shm')).toBe(0o600);
     const tables = (raw(nested).prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
-    expect(tables).toEqual(['chats', 'contacts', 'messages']);
+    expect(tables).toEqual(['chats', 'contact_notes', 'contact_tags', 'contacts', 'messages']);
     const indexes = (raw(nested).prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]).map((r) => r.name);
-    expect(indexes.sort()).toEqual(['messages_chat_sent', 'messages_contact', 'messages_sent']);
+    expect(indexes.sort()).toEqual(['contact_tags_tag', 'messages_chat_sent', 'messages_contact', 'messages_sent']);
     s.close();
     const again = await open(nested);
     expect(again.counts()).toEqual({ chats: 1, contacts: 1, messages: 1 });
     expect((raw(nested).prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(1);
+    expect(SCHEMA_VERSION).toBe(2);
   });
 
   it('um banco de versão mais nova não é aberto (DB_VERSION_NEWER)', async () => {
     const db = raw();
-    db.exec('PRAGMA user_version = 2');
+    db.exec('PRAGMA user_version = ' + (SCHEMA_VERSION + 1));
     db.close();
     await expect(openStore(dbPath)).rejects.toBeInstanceOf(StoreError);
     await expect(openStore(dbPath)).rejects.toMatchObject({ code: 'DB_VERSION_NEWER' });

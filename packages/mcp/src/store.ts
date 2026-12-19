@@ -7,11 +7,18 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 
 /** Versão do esquema (PRAGMA user_version). */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 /** Texto de cada resultado da busca é cortado aqui (textCut: true). */
 export const SEARCH_TEXT_MAX = 1000;
 export const SEARCH_DEFAULT_LIMIT = 30;
 export const SEARCH_MAX_LIMIT = 100;
+/** Etiquetas (sessão 3.2): tamanho máximo de uma etiqueta (em caracteres, depois de normalizada) e quantas um contato pode ter. */
+export const TAG_MAX_LENGTH = 40;
+export const TAGS_PER_CONTACT_MAX = 20;
+export const CONTACTS_DEFAULT_LIMIT = 50;
+export const CONTACTS_MAX_LIMIT = 200;
+/** A nota de cada contato é cortada aqui no list_contacts (noteCut: true). */
+export const NOTE_LIST_MAX = 500;
 
 /**
  * Caminho do banco: ZAP_DB_PATH vazio ou ausente usa <configDir>/zap.db (por padrão ~/.config/zap/zap.db, ao lado do token);
@@ -99,6 +106,81 @@ export interface SearchResult {
   total: number;
 }
 
+/** Um contato no list_contacts: um nome como o WhatsApp mostra (de conversa, de autor em grupos, ou os dois). */
+export interface ContactItem {
+  name: string;
+  /** Etiquetas como foram gravadas (minúsculas), em ordem. */
+  tags: string[];
+  note?: string;
+  /** A nota foi cortada em NOTE_LIST_MAX caracteres. */
+  noteCut?: true;
+  /** Onde o nome foi visto: como nome de conversa (list_chats, read_messages) e/ou como autor de mensagens (grupos). */
+  seenAs: ('conversa' | 'autor')[];
+  /** Última vez que o Zap viu o nome (ISO, UTC). */
+  lastSeenAt: string;
+}
+
+export interface ContactQuery {
+  /** Etiqueta (comparada sem acentos nem maiúsculas). */
+  tag?: string;
+  /** Parte do nome, sem diferenciar acentos nem maiúsculas. */
+  contact?: string;
+  limit?: number;
+}
+
+export interface ContactList {
+  contacts: ContactItem[];
+  /** Quantos contatos casam com os filtros (antes do limit). */
+  total: number;
+  /** Quantos contatos têm cada etiqueta (todos os contatos); só sem filtro de etiqueta. */
+  tagCounts?: { tag: string; count: number }[];
+}
+
+export interface TagResult {
+  /** O nome do contato como está no banco. */
+  contact: string;
+  /** As etiquetas do contato depois da mudança, em ordem. */
+  tags: string[];
+  /** As que entraram agora (as que já estavam não contam). */
+  added: string[];
+  /** As que saíram agora (as que não estavam não contam). */
+  removed: string[];
+}
+
+export type ContactErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'AMBIGUOUS' | 'TOO_MANY_TAGS';
+
+/** Detalhes de um ContactError: só posições e contagens, nunca nomes, etiquetas ou notas. */
+export interface ContactErrorDetail {
+  /** BAD_REQUEST: a lista e a posição (1 em diante) da etiqueta recusada, e por quê. */
+  list?: 'add' | 'remove' | 'tag';
+  position?: number;
+  reason?: 'length' | 'chars' | 'conflict';
+  /** AMBIGUOUS: quantos nomes casam; TOO_MANY_TAGS: com quantas etiquetas o contato ficaria. */
+  count?: number;
+}
+
+/** Erro de um pedido sobre contatos (não é falha do banco): só um código e detalhes sem conteúdo. */
+export class ContactError extends Error {
+  constructor(
+    readonly code: ContactErrorCode,
+    readonly detail: ContactErrorDetail = {},
+  ) {
+    super('banco local: ' + code);
+  }
+}
+
+/**
+ * Etiqueta normalizada: NFC, sem espaços nas pontas, espaços internos viram um, minúsculas. De 1 a TAG_MAX_LENGTH caracteres; só
+ * letras, números, espaço, "-" e "_". Inválida: { error } com o motivo.
+ */
+export function normalizeTag(raw: string): { tag: string; tagNorm: string } | { error: 'length' | 'chars' } {
+  const tag = raw.trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR').normalize('NFC');
+  const length = [...tag].length;
+  if (length < 1 || length > TAG_MAX_LENGTH) return { error: 'length' };
+  if (!/^[\p{L}\p{N} _-]+$/u.test(tag)) return { error: 'chars' };
+  return { tag, tagNorm: norm(tag) };
+}
+
 export interface StoreCounts {
   chats: number;
   contacts: number;
@@ -109,6 +191,13 @@ export interface MessageStore {
   recordChatList(result: ListChatsResult): void;
   recordMessages(result: ReadMessagesResult): void;
   search(query: SearchQuery): SearchResult;
+  /**
+   * Põe e tira etiquetas de um contato (um nome que o banco já conhece), numa transação só. Lança ContactError (BAD_REQUEST,
+   * NOT_FOUND, AMBIGUOUS, TOO_MANY_TAGS) sem mudar nada.
+   */
+  tagContact(contact: string, add: string[], remove: string[]): TagResult;
+  /** Os nomes conhecidos (conversas e autores), com etiquetas e nota. Lança ContactError (BAD_REQUEST) para uma etiqueta inválida. */
+  listContacts(query: ContactQuery): ContactList;
   counts(): StoreCounts;
   close(): void;
 }
@@ -169,6 +258,40 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_chat_sent ON messages(chat_id, sent_at);
 CREATE INDEX IF NOT EXISTS messages_sent ON messages(sent_at);
 CREATE INDEX IF NOT EXISTS messages_contact ON messages(contact_id);
+`;
+
+// Versão 2 (sessão 3.2): etiquetas e notas por contato. "name" é o nome como o WhatsApp mostra, a mesma chave de chats.name e
+// contacts.name (sem chave estrangeira: o nome pode estar numa das duas tabelas ou nas duas).
+const SCHEMA_V2 = `
+CREATE TABLE IF NOT EXISTS contact_tags (
+  name TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  tag_norm TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (name, tag_norm)
+);
+CREATE INDEX IF NOT EXISTS contact_tags_tag ON contact_tags(tag_norm);
+CREATE TABLE IF NOT EXISTS contact_notes (
+  name TEXT PRIMARY KEY,
+  note TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
+
+/** Passos da migração: MIGRATIONS[v] leva o banco da versão v para v + 1. */
+const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2];
+
+// Os nomes conhecidos: conversas e autores, um por nome (o mesmo nome nas duas tabelas é um contato só).
+const KNOWN_NAMES = `
+WITH seen AS (
+  SELECT name, name_norm, last_seen_at, 1 AS as_chat, 0 AS as_author FROM chats
+  UNION ALL
+  SELECT name, name_norm, last_seen_at, 0, 1 FROM contacts
+),
+known AS (
+  SELECT name, min(name_norm) AS name_norm, max(last_seen_at) AS last_seen_at, max(as_chat) AS as_chat, max(as_author) AS as_author
+  FROM seen GROUP BY name
+)
 `;
 
 const UPSERT_LISTED_CHAT = `
@@ -398,6 +521,112 @@ class SqliteMessageStore implements MessageStore {
     return { messages: rows.map(toHit), total };
   }
 
+  /** O nome como está no banco: igual ao pedido; senão o único igual sem acentos nem maiúsculas. */
+  private resolveContact(input: string): string {
+    const exact = 'SELECT name FROM chats WHERE name = $name UNION SELECT name FROM contacts WHERE name = $name';
+    const trimmed = input.trim();
+    for (const name of trimmed === input ? [input] : [input, trimmed]) {
+      if (this.stmt(exact).get({ name })) return name;
+    }
+    const key = norm(trimmed);
+    const rows = this.stmt(
+      'SELECT name FROM chats WHERE name_norm = $key UNION SELECT name FROM contacts WHERE name_norm = $key',
+    ).all({ key }) as { name: string }[];
+    if (key === '' || rows.length === 0) throw new ContactError('NOT_FOUND');
+    if (rows.length > 1) throw new ContactError('AMBIGUOUS', { count: rows.length });
+    return rows[0]!.name;
+  }
+
+  private tagsOf(name: string): string[] {
+    return (this.stmt('SELECT tag FROM contact_tags WHERE name = ? ORDER BY tag_norm, tag').all(name) as { tag: string }[]).map((r) => r.tag);
+  }
+
+  tagContact(contact: string, add: string[], remove: string[]): TagResult {
+    // Valida tudo antes de tocar no banco; repetidas (mesma forma sem acentos) contam uma vez, valendo a primeira grafia.
+    // A mesma etiqueta em add e em remove é um pedido contraditório (BAD_REQUEST).
+    const parse = (list: 'add' | 'remove', raws: string[], conflicts?: Map<string, string>): Map<string, string> => {
+      const out = new Map<string, string>();
+      raws.forEach((raw, i) => {
+        const t = normalizeTag(raw);
+        if ('error' in t) throw new ContactError('BAD_REQUEST', { list, position: i + 1, reason: t.error });
+        if (conflicts?.has(t.tagNorm)) throw new ContactError('BAD_REQUEST', { list, position: i + 1, reason: 'conflict' });
+        if (!out.has(t.tagNorm)) out.set(t.tagNorm, t.tag);
+      });
+      return out;
+    };
+    const toAdd = parse('add', add);
+    const toRemove = parse('remove', remove, toAdd);
+    const now = this.now().toISOString();
+    let result!: TagResult;
+    this.transaction(() => {
+      const name = this.resolveContact(contact);
+      const removed: string[] = [];
+      for (const tagNorm of toRemove.keys()) {
+        const row = this.stmt('DELETE FROM contact_tags WHERE name = ? AND tag_norm = ? RETURNING tag').get(name, tagNorm) as { tag: string } | undefined;
+        if (row) removed.push(row.tag);
+      }
+      const added: string[] = [];
+      for (const [tagNorm, tag] of toAdd) {
+        const row = this.stmt(
+          'INSERT INTO contact_tags (name, tag, tag_norm, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(name, tag_norm) DO NOTHING RETURNING tag',
+        ).get(name, tag, tagNorm, now) as { tag: string } | undefined;
+        if (row) added.push(row.tag);
+      }
+      const tags = this.tagsOf(name);
+      // Passou do limite: a transação desfaz as remoções e inclusões deste pedido.
+      if (tags.length > TAGS_PER_CONTACT_MAX) throw new ContactError('TOO_MANY_TAGS', { count: tags.length });
+      result = { contact: name, tags, added, removed };
+    });
+    return result;
+  }
+
+  listContacts(query: ContactQuery): ContactList {
+    const where: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (query.tag !== undefined) {
+      const t = normalizeTag(query.tag);
+      if ('error' in t) throw new ContactError('BAD_REQUEST', { list: 'tag', position: 1, reason: t.error });
+      where.push('EXISTS (SELECT 1 FROM contact_tags t WHERE t.name = k.name AND t.tag_norm = ?)');
+      params.push(t.tagNorm);
+    }
+    if (query.contact !== undefined && query.contact.trim() !== '') {
+      where.push("k.name_norm LIKE ? ESCAPE '\\'");
+      params.push(likeContains(query.contact.trim()));
+    }
+    const from = KNOWN_NAMES + ' SELECT %COLUMNS% FROM known k LEFT JOIN contact_notes n ON n.name = k.name' +
+      (where.length ? ' WHERE ' + where.join(' AND ') : '');
+    const limit = Math.min(Math.max(Math.trunc(query.limit ?? CONTACTS_DEFAULT_LIMIT), 1), CONTACTS_MAX_LIMIT);
+    const total = (this.stmt(from.replace('%COLUMNS%', 'count(*) AS n')).get(...params) as { n: number }).n;
+    const rows = this.stmt(
+      from.replace('%COLUMNS%', 'k.name, k.last_seen_at, k.as_chat, k.as_author, n.note') + ' ORDER BY k.name_norm, k.name LIMIT ?',
+    ).all(...params, limit) as { name: string; last_seen_at: string; as_chat: number; as_author: number; note: string | null }[];
+    const contacts = rows.map((row): ContactItem => {
+      const item: ContactItem = { name: row.name, tags: this.tagsOf(row.name), seenAs: [], lastSeenAt: row.last_seen_at };
+      if (row.note !== null) {
+        if (row.note.length > NOTE_LIST_MAX) {
+          item.note = cutText(row.note, NOTE_LIST_MAX);
+          item.noteCut = true;
+        } else {
+          item.note = row.note;
+        }
+      }
+      if (row.as_chat === 1) item.seenAs.push('conversa');
+      if (row.as_author === 1) item.seenAs.push('autor');
+      // Ordem das chaves: name, tags, note, noteCut, seenAs, lastSeenAt.
+      const { seenAs, lastSeenAt, ...rest } = item;
+      return { ...rest, seenAs, lastSeenAt };
+    });
+    const result: ContactList = { contacts, total };
+    if (query.tag === undefined) {
+      // A grafia mostrada de cada etiqueta é a gravada primeiro.
+      result.tagCounts = this.stmt(
+        'SELECT (SELECT t2.tag FROM contact_tags t2 WHERE t2.tag_norm = t.tag_norm ORDER BY t2.created_at, t2.rowid LIMIT 1) AS tag,' +
+          ' count(*) AS count FROM contact_tags t GROUP BY t.tag_norm ORDER BY count DESC, tag',
+      ).all() as { tag: string; count: number }[];
+    }
+    return result;
+  }
+
   counts(): StoreCounts {
     const n = (table: string): number => (this.stmt('SELECT count(*) AS n FROM ' + table).get() as { n: number }).n;
     return { chats: n('chats'), contacts: n('contacts'), messages: n('messages') };
@@ -448,21 +677,37 @@ export async function openStore(path: string, options: StoreOptions = {}): Promi
   return new SqliteMessageStore(db, options.now ?? (() => new Date()));
 }
 
+const userVersion = (db: DatabaseSync): number => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+
+/**
+ * Sobe o esquema um passo de cada vez (0→1, 1→2...), cada passo na sua transação, que também grava o user_version daquele passo:
+ * uma falha desfaz só o passo em que estava. A versão é relida dentro de cada transação (outro processo do MCP pode ter migrado antes).
+ */
 function migrate(db: DatabaseSync): void {
-  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-  if (version > SCHEMA_VERSION) throw new StoreError('DB_VERSION_NEWER');
-  if (version === SCHEMA_VERSION) return;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    // Versão 0 com tabelas: não é um banco nosso (ZAP_DB_PATH apontando para outro SQLite); não mexe nele.
-    const tables = (db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get() as { n: number }).n;
-    if (tables > 0) throw new StoreError('DB_NOT_ZAP');
-    db.exec(SCHEMA_V1);
-    db.exec('PRAGMA user_version = ' + SCHEMA_VERSION);
-    db.exec('COMMIT');
-  } catch (err) {
-    rollbackQuietly(db);
-    throw err;
+  const first = userVersion(db);
+  if (first > SCHEMA_VERSION) throw new StoreError('DB_VERSION_NEWER');
+  if (first === SCHEMA_VERSION) return;
+  for (;;) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const version = userVersion(db);
+      if (version > SCHEMA_VERSION) throw new StoreError('DB_VERSION_NEWER');
+      if (version === SCHEMA_VERSION) {
+        db.exec('COMMIT');
+        return;
+      }
+      if (version === 0) {
+        // Versão 0 com tabelas: não é um banco nosso (ZAP_DB_PATH apontando para outro SQLite); não mexe nele.
+        const tables = (db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get() as { n: number }).n;
+        if (tables > 0) throw new StoreError('DB_NOT_ZAP');
+      }
+      db.exec(MIGRATIONS[version]!);
+      db.exec('PRAGMA user_version = ' + (version + 1));
+      db.exec('COMMIT');
+    } catch (err) {
+      rollbackQuietly(db);
+      throw err;
+    }
   }
 }
 
