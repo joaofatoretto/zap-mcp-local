@@ -6,9 +6,9 @@ import { createBridge } from '@zap/bridge';
 import type { Bridge } from '@zap/bridge';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { BridgeClient } from '../src/client';
-import { createMcpServer } from '../src/server';
-import { FLOW_RESERVE, FLOW_STEPS_BY_TOOL, flowSteps, runDraftFlow, runRemarkFlow } from '@zap/shared';
+import { BridgeClient, CALL_END_TIMEOUT_MS } from '../src/client';
+import { createMcpServer, runToolCall } from '../src/server';
+import { CALL_END_PATH, FLOW_RESERVE, FLOW_STEPS_BY_TOOL, flowSteps, runDraftFlow, runRemarkFlow } from '@zap/shared';
 import { QUOTE_CANCELLED_NOTE, remarkFailedWarning, remarkTiming, remarkedChats } from '../src/tools';
 
 const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -22,12 +22,25 @@ async function fakeBridge(reply: (method: string, params: any) => { status?: num
   const dir = mkdtempSync(join(tmpdir(), 'zap-mcp-rl-'));
   writeFileSync(join(dir, 'token'), 'token-inventado\n');
   const seen: Seen[] = [];
+  const ends: { call: string | undefined; tool: string | undefined; auth: string | undefined }[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
-      const { method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const h = (n: string) => (typeof req.headers[n] === 'string' ? (req.headers[n] as string) : undefined);
+      if (req.method === 'GET' && req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, extensionConnected: true }));
+        return;
+      }
+      // O aviso de fim de chamada (sessão 2.5) que o MCP manda depois de cada tool que fez RPC: anotado à parte.
+      if (req.url === CALL_END_PATH) {
+        ends.push({ call: h('x-zap-call'), tool: h('x-zap-tool'), auth: h('authorization') });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, result: { released: 0 } }));
+        return;
+      }
+      const { method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       seen.push({ method, params, call: h('x-zap-call'), tool: h('x-zap-tool') });
       const out = reply(method, params);
       res.writeHead(out.status ?? 200, { 'Content-Type': 'application/json' });
@@ -37,7 +50,7 @@ async function fakeBridge(reply: (method: string, params: any) => { status?: num
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const port = (server.address() as { port: number }).port;
   closers.push(() => new Promise<void>((r) => server.close(() => r())));
-  return { client: new BridgeClient({ port, configDir: dir }), seen };
+  return { client: new BridgeClient({ port, configDir: dir }), seen, ends };
 }
 
 const closers: (() => Promise<void>)[] = [];
@@ -210,7 +223,8 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
     const r = await tools.read_messages.handler({ chat: 'Ana Exemplo', allow_unread: true }, {});
     expect(r.isError).toBeUndefined();
     expect(textOf(r)).toContain('"remarkedUnread":true');
-    // Um começo novo (5 usadas + 2 ainda reservadas pelo read_messages + 8 do draft_reply > 8) é recusado sem chegar à extensão.
+    // Um começo novo (5 usadas + 8 do draft_reply > 8; os 2 passos que o read_messages não usou ele soltou no fim) é recusado sem
+    // chegar à extensão.
     const refused = await tools.draft_reply.handler({ chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' }, {});
     expect(refused.isError).toBe(true);
     expect(textOf(refused)).toContain('RATE_LIMITED');
@@ -218,6 +232,19 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
     expect(seen).toEqual(['list_chats', 'open_chat', 'read_messages', 'mark_unread', 'mark_unread']);
     // ping não conta e passa.
     expect((await tools.ping.handler({})).isError).toBeUndefined();
+  });
+
+  it('fim de chamada: um open_chat que usou 1 dos 5 passos solta os outros 4 na hora, e um read_messages logo depois passa', async () => {
+    const base = happy();
+    // Conversa lida: o open_chat não remarca (1 passo). Sem o aviso de fim, ele reservaria 4 e o read_messages (1 + 4 + 6 > 8)
+    // seria recusado por até 60 s.
+    const { client, seen } = await realBridge(8, async (method) =>
+      method === 'open_chat' ? { ok: true, result: { name: 'Ana Exemplo', opened: true } } : (base(method).body as object));
+    const tools = (createMcpServer(client) as any)._registeredTools;
+    expect((await tools.open_chat.handler({ chat: 'Ana Exemplo' }, {})).isError).toBeUndefined();
+    const r = await tools.read_messages.handler({ chat: 'Ana Exemplo' }, {});
+    expect(r.isError).toBeUndefined();
+    expect(seen).toEqual(['open_chat', 'open_chat', 'read_messages']);
   });
 
   it('janela cheia no meio do draft_reply: o type_draft é recusado pela bridge e o cancel_quote da limpeza passa', async () => {
@@ -304,5 +331,89 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
     expect(calls.every((x) => x.tool === 'accept_draft')).toBe(true);
     expect(new Set(calls.map((x) => x.call)).size).toBe(1);
     expect(calls.length).toBeLessThanOrEqual(flowSteps('accept_draft'));
+  });
+});
+
+describe('fim de chamada (sessão 2.5): o MCP avisa a bridge quando a tool termina', () => {
+  it('draft_reply: um aviso só, depois dos RPCs, com o mesmo X-Zap-Call, o nome da tool e o token', async () => {
+    const { client, seen, ends } = await fakeBridge(happy());
+    const r = await tool(client, 'draft_reply').handler({ chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' }, {});
+    expect(r.isError).toBeUndefined();
+    expect(ends).toEqual([{ call: seen[0]!.call, tool: 'draft_reply', auth: 'Bearer token-inventado' }]);
+    expect(new Set(seen.map((s) => s.call))).toEqual(new Set([ends[0]!.call]));
+    // Outra chamada, outro aviso com o id dela.
+    await tool(client, 'list_chats').handler({}, {});
+    expect(ends).toHaveLength(2);
+    expect(ends[1]).toMatchObject({ call: seen.at(-1)!.call, tool: 'list_chats' });
+    expect(ends[1]!.call).not.toBe(ends[0]!.call);
+  });
+
+  it('também quando a tool devolve erro (RATE_LIMITED) ou o handler lança', async () => {
+    const { client, seen, ends } = await fakeBridge(() => limited());
+    const r = await tool(client, 'open_chat').handler({ chat: 'Ana Exemplo' }, {});
+    expect(r.isError).toBe(true);
+    expect(ends).toEqual([{ call: seen[0]!.call, tool: 'open_chat', auth: 'Bearer token-inventado' }]);
+    await expect(runToolCall(client, 'mark_unread', async (c) => {
+      await c.rpc('mark_unread', { name: 'Ana Exemplo' });
+      throw new Error('falha inventada');
+    })).rejects.toThrow('falha inventada');
+    expect(ends).toHaveLength(2);
+    expect(ends[1]).toMatchObject({ call: seen[1]!.call, tool: 'mark_unread' });
+  });
+
+  it('sem RPC, nenhum aviso: bridge_status (só /health), token ausente, handler que falha antes de qualquer RPC', async () => {
+    const { client, seen, ends } = await fakeBridge(happy());
+    expect((await tool(client, 'bridge_status').handler({})).isError).toBeUndefined();
+    const port = Number((client as any).opts.port);
+    const noToken = new BridgeClient({ port, configDir: mkdtempSync(join(tmpdir(), 'zap-mcp-rl-vazio-')) });
+    expect((await tool(noToken, 'ping').handler({})).isError).toBe(true);
+    await expect(runToolCall(client, 'open_chat', async () => { throw new Error('antes do RPC'); })).rejects.toThrow('antes do RPC');
+    expect(seen).toEqual([]);
+    expect(ends).toEqual([]);
+  });
+
+  it('endCall: uma vez só; cliente sem chamada não manda; bridge fora do ar ou muda não lança nem passa do prazo', async () => {
+    const { client, ends } = await fakeBridge(happy());
+    const c = client.forCall('list_chats');
+    await c.rpc('list_chats', {});
+    await c.endCall();
+    await c.endCall();
+    expect(ends).toHaveLength(1);
+    await client.rpc('list_chats', {});
+    await client.endCall();
+    expect(ends).toHaveLength(1);
+    // Bridge fora do ar: o RPC falha, o aviso é engolido.
+    const dir = mkdtempSync(join(tmpdir(), 'zap-mcp-rl-'));
+    writeFileSync(join(dir, 'token'), 'token-inventado\n');
+    const down = new BridgeClient({ port: 1, configDir: dir }).forCall('open_chat');
+    await expect(down.rpc('open_chat', { name: 'X' })).rejects.toThrow();
+    await expect(down.endCall()).resolves.toBeUndefined();
+    // Bridge que nunca responde ao aviso: endCall desiste no prazo.
+    const asked: string[] = [];
+    const mute = http.createServer((req) => {
+      // Nunca responde a nada.
+      asked.push(req.url ?? '');
+    });
+    await new Promise<void>((r) => mute.listen(0, '127.0.0.1', () => r()));
+    closers.push(() => new Promise<void>((r) => { mute.closeAllConnections(); mute.close(() => r()); }));
+    const mutePort = (mute.address() as { port: number }).port;
+    const slow = new BridgeClient({ port: mutePort, configDir: dir, endTimeoutMs: 100, timeoutMs: 100 }).forCall('open_chat');
+    await expect(slow.rpc('open_chat', { name: 'X' })).rejects.toThrow();
+    const t0 = Date.now();
+    await expect(slow.endCall()).resolves.toBeUndefined();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(asked).toEqual(['/rpc', CALL_END_PATH]);
+    expect(CALL_END_TIMEOUT_MS).toBe(2_000);
+  });
+
+  it('bridge de verdade: o aviso de uma tool sem RPC contado ou de id desconhecido é inofensivo', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'zap-mcp-rl-'));
+    bridge = createBridge({ port: 0, configDir: dir, extensionId: EXT_ID, rateLimit: { perMinute: 8, perHour: 600 } });
+    const port = await bridge.listen();
+    const client = new BridgeClient({ port, configDir: dir });
+    // Sem extensão: o RPC volta EXTENSION_NOT_CONNECTED (não contado) e o aviso solta 0, sem erro.
+    const r = await tool(client, 'list_chats').handler({}, {});
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toContain('EXTENSION_NOT_CONNECTED');
   });
 });

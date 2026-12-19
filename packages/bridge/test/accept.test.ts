@@ -398,3 +398,18 @@ describe('aceite de uma conversa nova com um contato salvo (newChat, sessão 4.2
     expect(s.lines()).toEqual([]);
   });
 });
+
+describe('aceite do painel solta a reserva no fim (sessão 2.5)', () => {
+  it('depois do aceite, os passos que ele não usou ficam livres na hora: um começo que caberia só sem a reserva passa', async () => {
+    const s = await setup({ perMinute: 8 });
+    const ext = await panelExtension(s.port, s.bridge.token);
+    // O aceite usa 2 passos (open_chat e type_draft) dos 8 do accept_draft; sem soltar, reservaria 6 e um list_chats
+    // (2 + 6 + 1 > 8) seria recusado.
+    const res = await ext.accept('r1', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(res.outcome.ok).toBe(true);
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft']);
+    const r = await rpc(s.port, s.bridge.token, { 'X-Zap-Call': 'depois-do-aceite', 'X-Zap-Tool': 'list_chats' }, body('list_chats'));
+    expect(r.status).toBe(200);
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft', 'list_chats']);
+  });
+});

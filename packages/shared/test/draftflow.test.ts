@@ -257,7 +257,9 @@ describe('runDraftFlow com newChat (sessão 4.2: conversa nova com um contato sa
 
   it('o type_draft falha depois do open_contact: stage type, sem cancel_quote (não há citação)', async () => {
     const f = fakeRpc({ list_chats: unread([]), open_contact: contact, type_draft: err('DRAFT_EXISTS') });
-    expect(await runDraftFlow(f.rpc, newChat)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'none' });
+    expect(await runDraftFlow(f.rpc, newChat)).toEqual({
+      ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'none', opened: { name: 'Ana Exemplo', opened: true },
+    });
     expect(f.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
   });
 

@@ -166,6 +166,75 @@ describe('BridgeRateLimiter', () => {
     expect(l.admit('open_chat')).toMatchObject({ ok: true });
   });
 
+  it('end solta na hora a reserva que sobrou: um começo que a reserva recusava passa logo depois', () => {
+    const l = new BridgeRateLimiter({ perMinute: 8, perHour: 100 }, clock().now);
+    // open_chat (5 passos) terminou com 1: sem o end, segura 4 até ficar parada.
+    expect(l.admit('open_chat', 'a', 'open_chat')).toMatchObject({ ok: true, kind: 'start' });
+    expect(l.reserved()).toBe(4);
+    // 1 usada + 4 reservadas + 6 do read_messages > 8.
+    expect(l.admit('open_chat', 'b', 'read_messages')).toMatchObject({ ok: false, kind: 'start' });
+    expect(l.end('a')).toBe(4);
+    expect(l.reserved()).toBe(0);
+    // 1 + 0 + 6 <= 8. As janelas não mudam: o que foi contado continua contado.
+    expect(l.admit('open_chat', 'b', 'read_messages')).toMatchObject({ ok: true, kind: 'start' });
+    expect(l.used('minuto')).toBe(2);
+    expect(l.reserved()).toBe(5);
+  });
+
+  it('end de id desconhecido, repetido, que já usou todos os passos ou já parado: 0, sem efeito nas outras chamadas', () => {
+    const c = clock(0);
+    const l = new BridgeRateLimiter({ perMinute: 60, perHour: 600 }, c.now);
+    expect(l.end('nunca-vista')).toBe(0);
+    expect(l.rememberedCalls()).toBe(0);
+    l.admit('open_chat', 'a', 'read_messages');
+    l.admit('open_chat', 'b', 'read_messages');
+    expect(l.reserved()).toBe(10);
+    expect(l.end('a')).toBe(5);
+    expect(l.end('a')).toBe(0);
+    expect(l.reserved()).toBe(5);
+    // Uma chamada de 1 passo já usou tudo.
+    l.admit('list_chats', 'lista', 'list_chats');
+    expect(l.end('lista')).toBe(0);
+    // Parada há FLOW_IDLE_MS: a reserva já tinha acabado.
+    c.t = FLOW_IDLE_MS;
+    expect(l.reserved()).toBe(0);
+    expect(l.end('b')).toBe(0);
+    expect(l.used('minuto')).toBe(0);
+    expect(l.used('hora')).toBe(3);
+  });
+
+  it('sem end, a reserva continua acabando depois de FLOW_IDLE_MS parada (rede de segurança)', () => {
+    const c = clock(0);
+    const l = new BridgeRateLimiter({ perMinute: 8, perHour: 100 }, c.now);
+    l.admit('open_chat', 'a', 'open_chat');
+    c.t = FLOW_IDLE_MS - 1;
+    expect(l.admit('open_chat', 'b', 'read_messages')).toMatchObject({ ok: false, kind: 'start' });
+    c.t = FLOW_IDLE_MS;
+    expect(l.admit('open_chat', 'b', 'read_messages')).toMatchObject({ ok: true, kind: 'start' });
+  });
+
+  it('RPC depois do end é continuação (até o limite) e não volta a reservar; nem o idle o acorda', () => {
+    const c = clock(0);
+    const l = new BridgeRateLimiter({ perMinute: 8, perHour: 100 }, c.now);
+    l.admit('open_chat', 'a', 'open_chat');
+    expect(l.end('a')).toBe(4);
+    expect(l.admit('mark_unread', 'a')).toMatchObject({ ok: true, kind: 'continuation' });
+    expect(l.reserved()).toBe(0);
+    for (let i = 0; i < 6; i++) expect(l.admit('mark_unread', 'a'), String(i)).toMatchObject({ ok: true, kind: 'continuation' });
+    expect(l.used('minuto')).toBe(8);
+    expect(l.admit('mark_unread', 'a')).toMatchObject({ ok: false, kind: 'continuation' });
+    expect(l.end('a')).toBe(0);
+    // Depois de parada, um RPC atrasado também não volta a reservar (ao contrário de uma chamada só parada, que volta).
+    const l2 = new BridgeRateLimiter({ perMinute: 60, perHour: 600 }, c.now);
+    l2.admit('open_chat', 'x', 'read_messages');
+    l2.admit('open_chat', 'y', 'read_messages');
+    expect(l2.end('x')).toBe(5);
+    c.t += FLOW_IDLE_MS;
+    expect(l2.admit('read_messages', 'x')).toMatchObject({ ok: true, kind: 'continuation' });
+    expect(l2.admit('read_messages', 'y')).toMatchObject({ ok: true, kind: 'continuation' });
+    expect(l2.reserved()).toBe(4);
+  });
+
   it('o id da chamada vence em 10 min (vira começo de novo) e a memória tem teto', () => {
     const c = clock(0);
     const l = new BridgeRateLimiter({ perMinute: 60, perHour: 600 }, c.now, { maxCallIds: 5 });

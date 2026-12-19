@@ -24,7 +24,8 @@ async function start(perMinute: number) {
 
 describe('open_contact na bridge', () => {
   it('conta no limite de ritmo: com o limite cheio, 429 e nada vai para a extensão; o log não traz o nome', async () => {
-    const s = await start(6);
+    // Sem X-Zap-Tool, cada começo reserva FLOW_RESERVE (8, sessão 2.5): com o limite 8, o segundo já não cabe.
+    const s = await start(8);
     const ext = await countingExtension(s.port, s.bridge.token, () => ({ ok: true, result: { name: 'Bruno Teste', opened: true } }));
     const first = await rpc(s.port, s.bridge.token, {}, body('open_contact', { name: 'Bruno Teste' }));
     expect(first.status).toBe(200);

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { CALL_END_PATH } from '@zap/shared';
 import type { HealthResponse, RpcResponse } from '@zap/shared';
 import { readToken } from '@zap/shared/node';
 
@@ -15,7 +16,12 @@ export interface BridgeClientOptions {
   port: number;
   configDir: string;
   timeoutMs?: number;
+  /** Prazo do aviso de fim de chamada (endCall; padrão CALL_END_TIMEOUT_MS). */
+  endTimeoutMs?: number;
 }
+
+/** O aviso de fim de chamada nunca segura o resultado da tool por mais que isto. */
+export const CALL_END_TIMEOUT_MS = 2_000;
 
 /** Uma chamada de tool do MCP: todos os RPCs dela levam o mesmo id (o limite de ritmo da bridge nunca corta um fluxo no meio). */
 export interface CallScope {
@@ -24,6 +30,10 @@ export interface CallScope {
 }
 
 export class BridgeClient {
+  /** Este cliente já mandou algum RPC à bridge (só então o fim da chamada tem o que soltar). */
+  private rpcSent = false;
+  private endSent = false;
+
   constructor(
     private readonly opts: BridgeClientOptions,
     /** A chamada de tool a que este cliente pertence (veja forCall). */
@@ -70,6 +80,7 @@ export class BridgeClient {
     if (!token) {
       throw new BridgeError('NO_TOKEN', 'Token não encontrado. Rode pnpm build e depois pnpm bridge uma vez para criá-lo e cole-o nas opções da extensão.');
     }
+    this.rpcSent = true;
     const { json } = await this.fetchJson('/rpc', {
       method: 'POST',
       headers: {
@@ -82,5 +93,29 @@ export class BridgeClient {
     const r = json as RpcResponse | null;
     if (!r || typeof r !== 'object' || typeof r.ok !== 'boolean') throw new BridgeError('BAD_REPLY', 'Resposta inesperada da bridge.');
     return r;
+  }
+
+  /**
+   * Fim da chamada de tool (sessão 2.5): avisa a bridge (POST CALL_END_PATH com o mesmo X-Zap-Call) para ela soltar na hora a
+   * reserva dos passos que a chamada não usou. Só manda se este cliente é de uma chamada (forCall) e já fez algum RPC, e uma vez só.
+   * Nunca lança e nunca demora mais que endTimeoutMs: bridge fora do ar, token ausente ou resposta estranha são engolidos (a
+   * bridge solta a reserva sozinha depois de 60 s parada).
+   */
+  async endCall(): Promise<void> {
+    if (!this.call || !this.rpcSent || this.endSent) return;
+    this.endSent = true;
+    try {
+      const token = readToken(this.opts.configDir);
+      if (!token) return;
+      const res = await fetch(this.base() + CALL_END_PATH, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'X-Zap-Call': this.call.id, 'X-Zap-Tool': this.call.tool },
+        signal: AbortSignal.timeout(this.opts.endTimeoutMs ?? CALL_END_TIMEOUT_MS),
+      });
+      // Só para liberar a conexão; o conteúdo não importa.
+      await res.arrayBuffer();
+    } catch {
+      // Sem a bridge, a reserva some sozinha (FLOW_IDLE_MS).
+    }
   }
 }

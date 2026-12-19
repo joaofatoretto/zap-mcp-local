@@ -9,8 +9,10 @@ export const CALL_TTL_MS = 10 * 60_000;
 /** No máximo quantas chamadas lembra (as mais antigas saem primeiro). */
 export const MAX_CALL_IDS = 1_000;
 /**
- * Uma chamada sem nenhum RPC há este tempo deixa de reservar os passos que faltam (terminou mais cedo, ou o MCP caiu). Cada RPC
- * tem timeout de 30 s e a maior espera entre dois RPCs de um fluxo é a conferência da remarcação (3 s).
+ * Rede de segurança: uma chamada sem nenhum RPC há este tempo deixa de reservar os passos que faltam. O normal é o fim da chamada
+ * soltar a reserva na hora (end: o MCP avisa em CALL_END_PATH quando a tool termina, e a bridge no fim do aceite e do envio do
+ * painel); este prazo só vale quando o aviso não chega (o MCP caiu ou a bridge estava fora do ar). Cada RPC tem timeout de 30 s e
+ * a maior espera entre dois RPCs de um fluxo é a conferência da remarcação (3 s).
  */
 export const FLOW_IDLE_MS = 60_000;
 
@@ -55,7 +57,9 @@ export function normalizeLimits(limits: Partial<RateLimits> = {}): RateLimits {
  *   fez menos passos que os da tool e o último RPC dela foi há menos de FLOW_IDLE_MS; ela reserva os passos que faltam;
  * - um RPC de um id que já começou é uma CONTINUAÇÃO: passa com usadas + 1 <= limite (gasta a própria reserva);
  * - cancel_quote e clear_draft (desfazem uma mudança nossa) nunca são recusados: passam sempre, contam nas janelas e valem como
- *   continuação (gastam a reserva da chamada, se ela for conhecida).
+ *   continuação (gastam a reserva da chamada, se ela for conhecida);
+ * - quando a tool termina, end(id) solta na hora os passos que ela não usou: a chamada deixa de reservar (um RPC que ainda chegue
+ *   com o id é continuação, sem reservar de novo). Sem o end, a reserva acaba sozinha depois de FLOW_IDLE_MS parada.
  * Assim a bridge nunca corta no meio um fluxo que deixou começar, nem quando dois começam juntos. Só chame admit para um pedido
  * que vai mesmo para a extensão: quem passa é contado na hora.
  */
@@ -127,6 +131,23 @@ export class BridgeRateLimiter {
       this.remember(callId, { startedAt: t, lastAt: t, steps: 1, budget: flowSteps(tool) });
     }
     return { ok: true, counted: true, kind };
+  }
+
+  /**
+   * Fim da chamada de tool callId: solta na hora a reserva dos passos que ela não usou e devolve quantos foram soltos. Id
+   * desconhecido (ou já esquecido), fim repetido, chamada que já usou todos os passos ou parada há FLOW_IDLE_MS: 0, nada a soltar.
+   * As janelas não mudam (o que foi contado continua contado). Depois do fim, a chamada nunca mais reserva: um RPC que ainda
+   * chegue com o id é continuação (usadas + 1 <= limite), nunca um começo novo.
+   */
+  end(callId: string): number {
+    const t = this.now();
+    this.pruneCalls(t);
+    const c = this.calls.get(callId);
+    if (!c) return 0;
+    const released = c.steps < c.budget && t - c.lastAt < FLOW_IDLE_MS ? c.budget - c.steps : 0;
+    // Terminada: sem passos a reservar, nem se um RPC atrasado a "acordar" (steps só cresce).
+    c.budget = Math.min(c.budget, c.steps);
+    return released;
   }
 
   /** Ações contadas na janela agora (testes e diagnóstico). */

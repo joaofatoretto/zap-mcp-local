@@ -2,12 +2,12 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
-  AUTH_TIMEOUT_MS, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
+  AUTH_TIMEOUT_MS, CALL_END_PATH, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
   REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, Method, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds,
   rpcRequestSchema, runDraftFlow, runRemarkFlow, runSendFlow, sendTicketSchema,
 } from '@zap/shared';
 import type {
-  AcceptRemark, BridgeMessage, DraftFlowOutcome, DraftRpc, HealthResponse, RateLimits, RemarkOutcome, RemarkTiming, ResponseMessage, RpcResponse,
+  AcceptRemark, BridgeMessage, CallEndResult, DraftFlowOutcome, DraftRpc, HealthResponse, RateLimits, RemarkOutcome, RemarkTiming, ResponseMessage, RpcResponse,
   SendFlowOutcome,
 } from '@zap/shared';
 import { ensureToken } from '@zap/shared/node';
@@ -266,6 +266,42 @@ export function createBridge(options: BridgeOptions): Bridge {
     return { status, body: out };
   }
 
+  /**
+   * Portão do /rpc e do CALL_END_PATH: só POST, sem Origin e com o token em tempo constante. Se recusar, já respondeu e devolve false.
+   */
+  function authorizedPost(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, fail(ErrorCode.METHOD_NOT_ALLOWED, 'Use POST.'));
+      return false;
+    }
+    // Navegadores sempre mandam Origin em requisições cross-origin; o MCP não manda.
+    if (req.headers.origin !== undefined) {
+      sendJson(res, 403, fail(ErrorCode.FORBIDDEN, 'Requisições com Origin são recusadas.'));
+      return false;
+    }
+    const auth = req.headers.authorization ?? '';
+    const m = /^Bearer (.+)$/.exec(auth);
+    if (!m || !m[1] || !tokensEqual(m[1], token)) {
+      sendJson(res, 401, fail(ErrorCode.UNAUTHORIZED, 'Token ausente ou inválido.'));
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Fim de uma chamada de tool do MCP (CALL_END_PATH, já com o token): solta na hora a reserva dos passos que ela não usou. Não
+   * conta no limite de ritmo, não vai para a extensão e não entra no log de auditoria (não é ação no WhatsApp). O corpo é ignorado.
+   */
+  async function callEnd(req: http.IncomingMessage): Promise<RpcReply> {
+    const tooLarge: RpcReply = { status: 413, body: fail(ErrorCode.PAYLOAD_TOO_LARGE, 'Corpo grande demais.'), closeAfter: true };
+    if (Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES || (await readBody(req)) === null) return tooLarge;
+    const call = readCallHeaders(req);
+    if (!call.ok) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, call.message) };
+    if (call.callId === undefined) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, 'Falta o header X-Zap-Call (o id da chamada que terminou).') };
+    const result: CallEndResult = { released: limiter.end(call.callId) };
+    return { status: 200, body: { ok: true, result } };
+  }
+
   async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const path = (req.url ?? '/').split('?')[0];
     // Anti DNS rebinding: o Host tem que ser o loopback com a nossa porta.
@@ -277,17 +313,13 @@ export function createBridge(options: BridgeOptions): Bridge {
       const body: HealthResponse = { ok: true, extensionConnected: current?.readyState === WebSocket.OPEN };
       return sendJson(res, 200, body);
     }
+    if (path === CALL_END_PATH) {
+      if (!authorizedPost(req, res)) return;
+      const reply = await callEnd(req);
+      return sendJson(res, reply.status, reply.body, reply.closeAfter ?? false);
+    }
     if (path === '/rpc') {
-      if (req.method !== 'POST') return sendJson(res, 405, fail(ErrorCode.METHOD_NOT_ALLOWED, 'Use POST.'));
-      // Navegadores sempre mandam Origin em requisições cross-origin; o MCP não manda.
-      if (req.headers.origin !== undefined) {
-        return sendJson(res, 403, fail(ErrorCode.FORBIDDEN, 'Requisições com Origin são recusadas.'));
-      }
-      const auth = req.headers.authorization ?? '';
-      const m = /^Bearer (.+)$/.exec(auth);
-      if (!m || !m[1] || !tokensEqual(m[1], token)) {
-        return sendJson(res, 401, fail(ErrorCode.UNAUTHORIZED, 'Token ausente ou inválido.'));
-      }
+      if (!authorizedPost(req, res)) return;
       // Daqui em diante todo pedido vira uma linha do log de auditoria, escrita depois de a resposta sair.
       const startedAt = clock();
       const ctx: RpcContext = {};
@@ -367,7 +399,9 @@ export function createBridge(options: BridgeOptions): Bridge {
         unknown: true, quote: draft.data.quote === undefined ? 'none' : 'maybe_left',
       };
     } finally {
-      // Só depois da remarcação: nenhum outro fluxo do painel começa no meio dela.
+      // Só depois da remarcação: nenhum outro fluxo do painel começa no meio dela. O aceite terminou: solta na hora a reserva dos
+      // passos que ele não usou (sessão 2.5), como o MCP faz no fim de uma tool.
+      limiter.end(callId);
       panelFlowBusy = false;
     }
     reply(outcome, remark);
@@ -418,6 +452,8 @@ export function createBridge(options: BridgeOptions): Bridge {
         unknown: true, quote: draft.data.quote === undefined ? 'none' : 'maybe_left', typedLeft: true,
       };
     } finally {
+      // O envio terminou: solta na hora a reserva dos passos que ele não usou (sessão 2.5).
+      limiter.end(callId);
       panelFlowBusy = false;
     }
     reply(outcome);

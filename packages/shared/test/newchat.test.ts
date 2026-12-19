@@ -55,7 +55,7 @@ describe('open_contact (contrato)', () => {
     expect(isCountedAction('open_contact')).toBe(true);
     expect(Object.hasOwn(FLOW_STEPS_BY_TOOL, 'open_contact')).toBe(false);
     // O fluxo de conversa nova (open_contact + type_draft, e o send_draft no envio) cabe nos tetos de sempre.
-    expect(FLOW_STEPS_BY_TOOL.accept_draft).toBe(4);
+    expect(FLOW_STEPS_BY_TOOL.accept_draft).toBe(8); // sessão 2.5: mais a remarcação conferida (até 4 mark_unread)
     expect(FLOW_STEPS_BY_TOOL.send_approved).toBe(5);
   });
 

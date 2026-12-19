@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { CALL_END_PATH, callEndResultSchema } from '@zap/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Bridge } from '../src/index';
 import { countingExtension, fakeExtension, httpReq, rpc, startBridge } from './helpers';
@@ -181,5 +183,65 @@ describe('limite de ritmo na bridge', () => {
     await countingExtension(s.port, s.bridge.token);
     await rpc(s.port, s.bridge.token, {}, body('list_chats'));
     for (let i = 0; i < 5; i++) expect((await httpReq(s.port, { method: 'GET', path: '/health' })).status).toBe(200);
+  });
+});
+
+describe('fim de chamada (POST /call/end)', () => {
+  const end = (port: number, headers: Record<string, string>, opts: { method?: string; body?: string } = {}) =>
+    httpReq(port, { path: CALL_END_PATH, headers, body: opts.body ?? '', ...(opts.method ? { method: opts.method } : {}) });
+  const auditLines = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0);
+
+  it('a mesma proteção do /rpc: 401 sem token ou com token errado, 403 com Origin, 405 fora de POST, 400 sem X-Zap-Call ou com header inválido', async () => {
+    const s = await limited(8);
+    const auth = { Authorization: 'Bearer ' + s.bridge.token };
+    expect(CALL_END_PATH).toBe('/call/end');
+    expect((await end(s.port, { 'X-Zap-Call': 'c1' })).status).toBe(401);
+    const wrong = await end(s.port, { Authorization: 'Bearer outro-token', 'X-Zap-Call': 'c1' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.json.error.code).toBe('UNAUTHORIZED');
+    const origin = await end(s.port, { ...auth, Origin: 'https://exemplo.invalid', 'X-Zap-Call': 'c1' });
+    expect(origin.status).toBe(403);
+    expect(origin.json.error.code).toBe('FORBIDDEN');
+    expect((await end(s.port, { ...auth, 'X-Zap-Call': 'c1' }, { method: 'GET' })).status).toBe(405);
+    const bads: Record<string, string>[] = [{}, { 'X-Zap-Call': 'com espaço' }, { 'X-Zap-Call': 'a'.repeat(65) }, { 'X-Zap-Call': 'c1', 'X-Zap-Tool': 'Tool-X' }];
+    for (const h of bads) {
+      const r = await end(s.port, { ...auth, ...h });
+      expect(r.status, JSON.stringify(h)).toBe(400);
+      expect(r.json.error.code).toBe('BAD_REQUEST');
+    }
+    const bad = await httpReq(s.port, { path: CALL_END_PATH, headers: { ...auth, 'X-Zap-Call': 'c1', Host: 'exemplo.invalid' } });
+    expect(bad.status).toBe(403);
+  });
+
+  it('id desconhecido ou repetido: 200 com released 0; corpo pequeno é ignorado; sem extensão também responde', async () => {
+    const s = await limited(8);
+    const auth = { Authorization: 'Bearer ' + s.bridge.token };
+    const r = await end(s.port, { ...auth, ...call('nunca-vista', 'open_chat') });
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ ok: true, result: { released: 0 } });
+    expect(callEndResultSchema.safeParse(r.json.result).success).toBe(true);
+    const withBody = await end(s.port, { ...auth, 'X-Zap-Call': 'outra', 'Content-Type': 'application/json' }, { body: '{"qualquer":"coisa"}' });
+    expect(withBody.json).toEqual({ ok: true, result: { released: 0 } });
+  });
+
+  it('uma chamada que deixou reserva, seguida do fim, deixa passar a próxima que antes dava RATE_LIMITED; o fim não conta, não vai à extensão nem ao log de auditoria', async () => {
+    const s = await limited(8);
+    const auth = { Authorization: 'Bearer ' + s.bridge.token };
+    const ext = await countingExtension(s.port, s.bridge.token);
+    // open_chat (5 passos) usou 1: reserva 4. Um read_messages (6) não cabe: 1 + 4 + 6 > 8.
+    expect((await rpc(s.port, s.bridge.token, call('c1', 'open_chat'), body('open_chat', { name: 'X' }))).status).toBe(200);
+    expect((await rpc(s.port, s.bridge.token, call('c2'), body('open_chat', { name: 'X' }))).status).toBe(429);
+    const lines = auditLines(s.bridge.auditPath);
+    const r = await end(s.port, { ...auth, ...call('c1', 'open_chat') });
+    expect(r.json).toEqual({ ok: true, result: { released: 4 } });
+    expect(auditLines(s.bridge.auditPath)).toBe(lines);
+    // Repetido: nada mais a soltar.
+    expect((await end(s.port, { ...auth, ...call('c1', 'open_chat') })).json).toEqual({ ok: true, result: { released: 0 } });
+    // 1 + 0 + 6 <= 8: passa, e a chamada c2 faz os passos dela.
+    expect((await rpc(s.port, s.bridge.token, call('c2'), body('open_chat', { name: 'X' }))).status).toBe(200);
+    expect((await rpc(s.port, s.bridge.token, call('c2'), body('read_messages'))).status).toBe(200);
+    expect(ext.seen).toEqual(['open_chat', 'open_chat', 'read_messages']);
+    // Os fins não contaram: 3 usadas, c2 reserva 4; um começo de 1 passo cabe (3 + 4 + 1 = 8).
+    expect((await rpc(s.port, s.bridge.token, call('c3', 'list_chats'), body('list_chats'))).status).toBe(200);
   });
 });

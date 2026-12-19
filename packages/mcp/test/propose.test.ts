@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CALL_END_PATH } from '@zap/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
@@ -27,12 +28,20 @@ async function fakeBridge(reply: (method: string, params: any) => { status?: num
   const dir = mkdtempSync(join(tmpdir(), 'zap-mcp-propose-'));
   writeFileSync(join(dir, 'token'), 'token-inventado\n');
   const seen: Seen[] = [];
+  const ends: { call: string | undefined; tool: string | undefined; auth: string | undefined }[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
-      const { method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const h = (n: string) => (typeof req.headers[n] === 'string' ? (req.headers[n] as string) : undefined);
+      // O aviso de fim de chamada (sessão 2.5) que o MCP manda depois de cada tool que fez RPC: anotado à parte.
+      if (req.url === CALL_END_PATH) {
+        ends.push({ call: h('x-zap-call'), tool: h('x-zap-tool'), auth: h('authorization') });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, result: { released: 0 } }));
+        return;
+      }
+      const { method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       seen.push({ method, params, call: h('x-zap-call'), tool: h('x-zap-tool') });
       const out = reply(method, params);
       res.writeHead(out.status ?? 200, { 'Content-Type': 'application/json' });
@@ -42,7 +51,7 @@ async function fakeBridge(reply: (method: string, params: any) => { status?: num
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const port = (server.address() as { port: number }).port;
   closers.push(() => new Promise<void>((r) => server.close(() => r())));
-  return { client: new BridgeClient({ port, configDir: dir }), seen };
+  return { client: new BridgeClient({ port, configDir: dir }), seen, ends };
 }
 
 const queued = (extra: object = {}) => ({ body: { ok: true, result: { id: DRAFT_ID, chat: 'Ana Exemplo', queued: 1, ...extra } } });

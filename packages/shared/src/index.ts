@@ -1288,6 +1288,16 @@ export type ListSendsResult = z.infer<typeof listSendsResultSchema>;
 export * from './sendflow';
 
 // HTTP /rpc ---------------------------------------------------------------------
+/**
+ * Fim de uma chamada de tool do MCP (sessão 2.5): POST com o mesmo token do /rpc e o header X-Zap-Call da chamada (obrigatório;
+ * X-Zap-Tool opcional), sem corpo (um corpo pequeno é ignorado). A bridge solta na hora a reserva dos passos que a chamada não
+ * usou (o FLOW_IDLE_MS da bridge fica só como rede de segurança). Não age no WhatsApp: não conta no limite de ritmo, não vai para
+ * a extensão e não entra no log de auditoria. Resposta: o envelope RpcResponse, com result no formato de callEndResultSchema.
+ */
+export const CALL_END_PATH = '/call/end';
+/** Resultado do fim de chamada: quantos passos de reserva foram soltos (0 para id desconhecido, repetido ou já parado). */
+export const callEndResultSchema = z.object({ released: z.number().int().nonnegative() });
+export type CallEndResult = z.infer<typeof callEndResultSchema>;
 export const rpcRequestSchema = z.object({
   method: z.string().min(1).max(64),
   params: z.unknown().optional(),

@@ -417,3 +417,18 @@ describe('envio aprovado de uma conversa nova com um contato salvo (newChat, ses
     expect(s.lines()).toEqual([]);
   });
 });
+
+describe('envio do painel solta a reserva no fim (sessão 2.5)', () => {
+  it('depois do envio, os passos que ele não usou ficam livres na hora: um começo que caberia só sem a reserva passa', async () => {
+    const s = await setup({ perMinute: 8 });
+    const ext = await panelExtension(s.port, s.bridge.token);
+    // O envio usa 3 passos (open_chat, type_draft e send_draft) dos 5 do send_approved; sem soltar, reservaria 2 e um open_chat
+    // (5 passos: 3 + 2 + 5 > 8) seria recusado.
+    const res = await ext.send('r1', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(res.outcome.ok).toBe(true);
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft', 'send_draft']);
+    const r = await rpc(s.port, s.bridge.token, { 'X-Zap-Call': 'depois-do-envio', 'X-Zap-Tool': 'open_chat' }, body('open_chat', { name: 'Ana Exemplo' }));
+    expect(r.status).toBe(200);
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft', 'send_draft', 'open_chat']);
+  });
+});
