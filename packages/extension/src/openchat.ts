@@ -123,8 +123,12 @@ export const FIND_SEARCH = {
   retryPauseMs: 1_500,
   /** Depois de esvaziar a caixa, esperar a lista voltar. */
   clearWaitMs: 1_000,
-  /** O que o fluxo guarda do prazo para a limpeza no fim (o clique na caixa, o delete e a espera da lista). */
-  clearReserveMs: 1_500,
+  /**
+   * O que o fluxo guarda do prazo para a limpeza no fim. Pior caso ~1,8 s: o clique na caixa (0,14 s), o delete e, se ele não
+   * esvaziou, o clique no botão de limpar (0,14 s) e até 5 conferências de 0,1 s, mais até FIND_SEARCH.clearWaitMs (1 s) esperando a
+   * lista voltar.
+   */
+  clearReserveMs: 2_000,
 } as const;
 
 /** O que a busca de uma linha precisa da página (o open_chat, o mark_unread e o mark_read usam a mesma). */
@@ -189,12 +193,17 @@ export function searchStateTail(c: ClearSearchResult | null): string {
     'avise o usuário para apagá-la.';
 }
 
-/** Numa falha, acrescenta à mensagem que a pesquisa não ficou vazia (se for o caso). Sucessos passam sem mudar. */
+/**
+ * Como a pesquisa ficou, no resultado. Numa falha, acrescenta à mensagem que a pesquisa não ficou vazia (se for o caso). Num sucesso
+ * em que o nosso texto ficou na caixa (a limpeza não conseguiu apagá-lo), põe searchLeftText (só a contagem de caracteres, nunca o
+ * texto), para o MCP avisar o usuário. Texto que não é nosso, ou a caixa que sumiu: o sucesso passa sem mudar.
+ */
 export function withSearchState<T>(value: T, c: ClearSearchResult | null | undefined): T {
   if (!c || c.empty) return value;
   const v = value as unknown as Partial<Failure>;
-  if (v.ok !== false || !v.error) return value;
-  return { ...v, error: { ...v.error, message: v.error.message + searchStateTail(c) } } as unknown as T;
+  if (v.ok === false && v.error) return { ...v, error: { ...v.error, message: v.error.message + searchStateTail(c) } } as unknown as T;
+  if (v.ok === undefined && c.ours && c.valueLength > 0) return { ...(value as object), searchLeftText: c.valueLength } as unknown as T;
+  return value;
 }
 
 /**
@@ -437,9 +446,10 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   // prazo de 25 s. Pela pesquisa: clique na caixa 0,14 s + pausa 0,4 s + digitação até FIND_SEARCH.typeBudgetMs (8 s, nenhum grafema
   // depois disso; com a nova tentativa depois de o foco sair da caixa, até FIND_SEARCH.typeMaxMs, 13 s, do começo da busca) +
   // resultados até 3 s, ajuste 0,6 s + olhar 0,52 s + clique 0,14 s (~18 s), a espera cortada ao prazo menos
-  // FIND_SEARCH.clearReserveMs (1,5 s), e a limpeza (clique na caixa 0,14 s + delete, talvez o botão de limpar + 0,5 s, + até 1 s
-  // esperando a lista voltar) dentro dessa reserva. Nos dois casos termina em ~25 s, abaixo dos 30 s da bridge. Aba escondida: o Chrome estica os timers (1 s cada, ou
-  // mais), então não há pausas de olhar.
+  // FIND_SEARCH.clearReserveMs (2 s; o clique só sai com MIN_WAIT_AFTER_CLICK_MS de folga, então a espera acaba em até 23 s), e a
+  // limpeza (clique na caixa 0,14 s + delete, talvez o botão de limpar 0,14 s + até 0,5 s conferindo, + até 1 s esperando a lista
+  // voltar: ~1,8 s) dentro dessa reserva: ~24,8 s. Nos dois casos termina em ~25 s, abaixo dos 30 s da bridge. Aba escondida: o
+  // Chrome estica os timers (1 s cada, ou mais), então não há pausas de olhar.
   const t0 = pace.now();
   let deadline = t0 + (opts.deadlineMs ?? OPEN_CHAT_DEADLINE_MS);
   const target = cleanText(opts.name);

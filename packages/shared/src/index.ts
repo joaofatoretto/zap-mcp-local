@@ -655,6 +655,11 @@ export const openChatResultSchema = z.object({
    * Quem digita ou lê nela devolve a marca no fim (a remarcação conferida).
    */
   unreadRow: z.literal(true).optional(),
+  /**
+   * Sucesso pela pesquisa, mas a limpeza no fim não conseguiu apagar o texto que o Zap digitou na caixa de pesquisa do WhatsApp:
+   * quantos caracteres ficaram (nunca o texto). O MCP avisa o usuário para apagá-lo.
+   */
+  searchLeftText: z.number().int().positive().optional(),
 });
 export type OpenChatResult = z.infer<typeof openChatResultSchema>;
 
@@ -1108,6 +1113,11 @@ export const markUnreadResultSchema = z.object({
   confirmed: z.literal(false).optional(),
   /** Nota do Zap (pt-BR) que explica um resultado não confirmado. Nunca traz conteúdo do WhatsApp. */
   note: z.string().max(500).optional(),
+  /**
+   * Sucesso pela pesquisa, mas a limpeza no fim não conseguiu apagar o texto que o Zap digitou na caixa de pesquisa do WhatsApp:
+   * quantos caracteres ficaram (nunca o texto). O MCP avisa o usuário para apagá-lo.
+   */
+  searchLeftText: z.number().int().positive().optional(),
 });
 export type MarkUnreadResult = z.infer<typeof markUnreadResultSchema>;
 
@@ -1137,6 +1147,11 @@ export const markReadResultSchema = z.object({
   windowUnfocused: z.literal(true).optional(),
   /** Nota do Zap (pt-BR) que explica um resultado não confirmado. Nunca traz conteúdo do WhatsApp. */
   note: z.string().max(500).optional(),
+  /**
+   * Sucesso pela pesquisa, mas a limpeza no fim não conseguiu apagar o texto que o Zap digitou na caixa de pesquisa do WhatsApp:
+   * quantos caracteres ficaram (nunca o texto). O MCP avisa o usuário para apagá-lo.
+   */
+  searchLeftText: z.number().int().positive().optional(),
 });
 export type MarkReadResult = z.infer<typeof markReadResultSchema>;
 

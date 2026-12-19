@@ -3,7 +3,7 @@
 // A1/A2 do openchat.ts), sempre limpando a pesquisa; e homônimas sem index são sempre CHAT_AMBIGUOUS. Nomes todos inventados.
 import { MARK_UNREAD_DEADLINE_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readChatRow } from '../src/chatlist';
+import { answerListChats, readChatRow } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import { MENU_AFTER_FIND_MS, answerMarkUnread, answerMenuProbe } from '../src/chatmenu';
 import { answerMarkRead } from '../src/markread';
@@ -490,6 +490,28 @@ describe('pesquisa com texto do usuário (SEARCH_NOT_EMPTY antes de ler qualquer
     expect(input().value).toBe('texto do usuário');
   });
 
+  it('list_chats (e a triagem, que é um list_chats): SEARCH_NOT_EMPTY sem ler linha nenhuma nem rolar; com a caixa vazia, lê a lista', async () => {
+    const log = installFakeWhatsApp({
+      results: () => [{ label: 'Mensagens', rows: [{ spec: spec(CHAT_ROWS[1]!), kind: 'message' }] }],
+    });
+    userTyped(log);
+    const pane = document.querySelector('#pane-side')!;
+    let scrolls = 0;
+    pane.addEventListener('scroll', () => scrolls++);
+    for (const params of [{}, { unreadOnly: true, limit: 200 }]) {
+      const r = await answerListChats(document, params, fakePace());
+      expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringContaining('limpar a pesquisa do WhatsApp') } });
+      if (!('ok' in r)) throw new Error('esperava falha');
+      expect(r.error.message).not.toContain('Bruno');
+    }
+    expect(scrolls).toBe(0);
+    expect(log).toEqual([]);
+    expect(input().value).toBe('texto do usuário');
+    input().value = '';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    expect(await answerListChats(document, {}, fakePace())).toMatchObject({ chats: expect.arrayContaining([expect.objectContaining({ name: 'Bruno Teste' })]) });
+  });
+
   it('o atalho "já aberta" também recusa (não lê as linhas dos resultados), mesmo sem como digitar na pesquisa', async () => {
     const log = installFakeWhatsApp();
     expect(header()).toBe(CHAT_ROWS[0]!.title);
@@ -694,7 +716,7 @@ describe('releitura antes do clique, resultados que não vêm e limpeza', () => 
     cleared();
   });
 
-  it('nem o delete nem o botão: o erro diz que a pesquisa ficou com o nosso texto (só a contagem), e o sucesso não apaga nada além dele', async () => {
+  it('nem o delete nem o botão: o erro diz que a pesquisa ficou com o nosso texto (só a contagem), e o texto fica na caixa', async () => {
     installFakeWhatsApp();
     const ed = { ...fakeEditor(document), delete: () => false };
     const r = await answerOpenChat(document, { name: 'Ninguém Inventado' }, fakePace(), ed);
@@ -703,6 +725,24 @@ describe('releitura antes do clique, resultados que não vêm e limpeza', () => 
     expect(r.error.message).toContain('17 caracteres');
     expect(r.error.message).not.toContain('Ninguém');
     expect(input().value).toBe('Ninguém Inventado');
+  });
+
+  it('sucesso, mas nem o delete nem o botão limparam: o resultado traz searchLeftText (só a contagem), no open_chat, no mark_unread e no mark_read', async () => {
+    const noDelete = () => ({ ...fakeEditor(document), delete: () => false });
+    installFakeWhatsApp();
+    expect(await answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), noDelete()))
+      .toEqual({ name: 'Zeca Distante', opened: true, searchLeftText: 'Zeca Distante'.length });
+    expect(input().value).toBe('Zeca Distante');
+    installFakeWhatsApp();
+    expect(await answerMarkUnread(document, { name: 'Zeca Distante' }, fakePace(), noDelete()))
+      .toEqual({ name: 'Zeca Distante', markedUnread: true, searchLeftText: 'Zeca Distante'.length });
+    installFakeWhatsApp();
+    expect(await answerMarkRead(document, { name: 'Wanda Marcada' }, fakePace(), noDelete()))
+      .toEqual({ name: 'Wanda Marcada', read: true, searchLeftText: 'Wanda Marcada'.length });
+    // Com o botão de limpar, a caixa esvazia: nada de searchLeftText.
+    installFakeWhatsApp({ clearButton: true });
+    expect(await answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), noDelete())).toEqual({ name: 'Zeca Distante', opened: true });
+    cleared();
   });
 
   it('a falha depois do clique (a conversa não abre) também diz que a pesquisa ficou com texto', async () => {

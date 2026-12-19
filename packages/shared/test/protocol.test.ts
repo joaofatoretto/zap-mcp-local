@@ -151,6 +151,11 @@ describe('open_chat e read_messages', () => {
     expect(openChatResultSchema.safeParse({ name: 'Ana', opened: true, wasUnread: false }).success).toBe(false);
     expect(openChatResultSchema.safeParse({ name: 'Ana', opened: false, unreadRow: true }).success).toBe(true);
     expect(openChatResultSchema.safeParse({ name: 'Ana', opened: false, unreadRow: false }).success).toBe(false);
+    // A pesquisa ficou com o texto do Zap: só a contagem (inteiro positivo), nos três resultados que podem passar pela pesquisa.
+    expect(openChatResultSchema.parse({ name: 'Ana', opened: true, searchLeftText: 3 })).toEqual({ name: 'Ana', opened: true, searchLeftText: 3 });
+    for (const bad of [0, -1, 1.5, 'Ana']) expect(openChatResultSchema.safeParse({ name: 'Ana', opened: true, searchLeftText: bad }).success).toBe(false);
+    expect(markUnreadResultSchema.parse({ name: 'Ana', markedUnread: true, searchLeftText: 3 })).toMatchObject({ searchLeftText: 3 });
+    expect(markReadResultSchema.parse({ name: 'Ana', read: true, searchLeftText: 3 })).toMatchObject({ searchLeftText: 3 });
     expect(openChatToolInputSchema.safeParse({ chat: 'Ana', index: 2, allow_unread: true }).success).toBe(true);
     expect(openChatToolInputSchema.safeParse({}).success).toBe(false);
   });

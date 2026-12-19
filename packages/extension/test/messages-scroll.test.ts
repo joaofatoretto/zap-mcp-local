@@ -24,6 +24,8 @@ interface FakeOpts {
   offsets?: 'none' | number;
   /** Telas desenhadas acima e abaixo da visível (padrão 1). 0: só a tela visível, menos que um puxão rápido. */
   margin?: number;
+  /** false: o DOM não guarda os invólucros das linhas não desenhadas (read só devolve as desenhadas). */
+  wrappers?: boolean;
 }
 
 /**
@@ -53,7 +55,7 @@ function fakeChat(o: FakeOpts) {
       const first = start + Math.floor(Math.max(0, t - margin) / H);
       const last = start + Math.ceil((t + height + margin) / H);
       const rows: RawMessage[] = [];
-      for (let i = start; i < o.n; i++) rows.push(msg(i, i >= first && i <= last));
+      for (let i = start; i < o.n; i++) if (o.wrappers !== false || (i >= first && i <= last)) rows.push(msg(i, i >= first && i <= last));
       return rows;
     },
     offsetOf(id) {
@@ -353,6 +355,28 @@ describe('collectMessages', () => {
     for (let i = 1; i < chat.tops.length; i++) expect(chat.tops[i]!).toBeLessThanOrEqual(chat.tops[i - 1]!);
   });
 
+  it('começou no fim e chegou mensagem nova sem a contagem do botão: sem allowUnread, a tela não termina abaixo do ponto de início', async () => {
+    for (const offsets of [0, 'none'] as const) {
+      const chat = fakeChat({ n: 400, loaded: 400, offsets });
+      const startTop = chat.getTop();
+      const view: MessagesView = {
+        ...chat.view,
+        setTop(t) {
+          // No primeiro passo para cima chega uma mensagem nova, sem contagem no botão de rolar até o fim.
+          if (chat.tops.length === 0) chat.append();
+          chat.view.setTop(t);
+        },
+      };
+      ok(await collectMessages(view, fakePace().pace, { limit: 60, allowUnread: false }));
+      expect(chat.getTop(), 'offsets ' + offsets).toBeLessThanOrEqual(startTop);
+      if (offsets === 0) expect(chat.fromBottom()).toBe(chat.height + H);
+    }
+    // Sem a posição da última linha e sem nada novo: volta ao fim.
+    const chat = fakeChat({ n: 400, loaded: 400, offsets: 'none' });
+    ok(await collectMessages(chat.view, fakePace().pace, { limit: 60, allowUnread: false }));
+    expect(chat.fromBottom()).toBe(chat.height);
+  });
+
   it('a rolagem volta ao lugar mesmo se a leitura falhar', async () => {
     const chat = fakeChat({ n: 300, loaded: 300 });
     const startFromBottom = chat.fromBottom();
@@ -425,8 +449,8 @@ describe('collectMessages: paginação com before (aproximação rápida)', () =
     for (const offsets of [0, -3000, 2500]) {
       const startTop = 1500 * H;
       const chat = fakeChat({ n: 2000, loaded: 2000, top: startTop, offsets });
-      // Orçamento folgado (relógio falso): passando da before (-3000), a leitura volta e sobe passo a passo as 30 telas.
-      const r = ok(await collectMessages(chat.view, fakePace(4).pace, { limit: 30, before: 'm1200', allowUnread: false, budgetMs: 120_000 }));
+      // Passando da before (-3000), as linhas lidas no caminho valem: no orçamento padrão.
+      const r = ok(await collectMessages(chat.view, fakePace(4).pace, { limit: 30, before: 'm1200', allowUnread: false }));
       expect(r.messages.map((m) => m.id), 'offsets ' + offsets).toEqual(ids(1170, 1200));
       expect(r.notAtBottom).toBe(true);
       expect(Math.max(...chat.tops)).toBeLessThanOrEqual(startTop);
@@ -434,16 +458,32 @@ describe('collectMessages: paginação com before (aproximação rápida)', () =
     }
   });
 
-  it('posição errada que faz passar da before: volta para onde começou e sobe passo a passo', async () => {
+  it('posição errada que faz passar da before: as linhas lidas no caminho valem (sem subir passo a passo) e a rolagem volta ao fim', async () => {
     const chat = fakeChat({ n: 2000, loaded: 2000, offsets: -4000 });
     const startTop = chat.getTop();
-    // Orçamento folgado (relógio falso): subir passo a passo as 30 telas até a before passa dos 18 s.
-    const r = ok(await collectMessages(chat.view, fakePace(2).pace, { limit: 30, before: 'm1700', allowUnread: false, budgetMs: 120_000 }));
+    const r = ok(await collectMessages(chat.view, fakePace(2).pace, { limit: 30, before: 'm1700', allowUnread: false, debug: true }));
     expect(r.messages.map((m) => m.id)).toEqual(ids(1670, 1700));
     expect(Math.max(...chat.tops)).toBeLessThanOrEqual(startTop);
-    // Passou dela (a tela ficou toda acima da linha dela) e depois voltou ao começo.
+    // Passou dela (a tela ficou toda acima da linha dela), mas a página já estava lida, contígua, no caminho.
     expect(Math.min(...chat.tops) + chat.height).toBeLessThan(1700 * H);
-    expect(chat.tops).toContain(startTop);
+    expect(r.trace!.filter((t) => !t.fast)).toHaveLength(1);
+    expect(chat.getTop()).toBe(startTop);
+  });
+
+  it('passou da before depois de os puxões chegarem ao topo e carregarem antigas por cima: volta pela posição de uma linha lida, não pelo scrollTop', async () => {
+    for (const margin of [1, 0]) {
+      for (const seed of [1, 2, 3]) {
+        // 200 carregadas (12000 px); a posição errada leva os puxões ao topo, onde chegam mais 100 por cima (a rolagem desce 6000 px).
+        const chat = fakeChat({ n: 2000, loaded: 200, batch: 100, offsets: -12000, margin });
+        const startTop = chat.getTop();
+        const r = ok(await collectMessages(chat.view, fakePace(seed).pace, { limit: 30, before: 'm1960', allowUnread: false, debug: true }));
+        expect(r.messages.map((m) => m.id), 'margin ' + margin + ' seed ' + seed).toEqual(ids(1930, 1960));
+        expect(r.stop).toBe('limit');
+        // Nunca abaixo do começo (no conteúdo: as 100 antigas entraram por cima), e no fim volta ao fim.
+        expect(Math.max(...chat.tops)).toBeLessThanOrEqual(startTop + 100 * H);
+        expect(chat.fromBottom()).toBe(chat.height);
+      }
+    }
   });
 
   it('puxões que passam da before com a janela desenhada menor que um puxão: descarta as ilhas lidas, sem buracos na página', async () => {
@@ -451,11 +491,20 @@ describe('collectMessages: paginação com before (aproximação rápida)', () =
       // Só a tela visível fica desenhada: cada puxão (1,8–2,6 telas) deixa uma ilha solta de linhas lidas.
       const chat = fakeChat({ n: 2000, loaded: 2000, offsets: -4000, margin: 0 });
       const startTop = chat.getTop();
-      const r = ok(await collectMessages(chat.view, fakePace(seed).pace, { limit: 30, before: 'm1850', allowUnread: false, budgetMs: 120_000, debug: true }));
+      const r = ok(await collectMessages(chat.view, fakePace(seed).pace, { limit: 30, before: 'm1850', allowUnread: false, debug: true }));
       expect(r.messages.map((m) => m.id), 'seed ' + seed).toEqual(ids(1820, 1850));
       expect(r.stop).toBe('limit');
       expect(r.trace!.some((t) => t.fast)).toBe(true);
       expect(Math.max(...chat.tops)).toBeLessThanOrEqual(startTop);
+    }
+  });
+
+  it('ilhas soltas (o DOM sem os invólucros do meio): a página nunca atravessa um buraco entre ilhas', async () => {
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const chat = fakeChat({ n: 2000, loaded: 2000, offsets: -1500, margin: 0, wrappers: false });
+      const r = ok(await collectMessages(chat.view, fakePace(seed).pace, { limit: 30, before: 'm1950', allowUnread: false, debug: true }));
+      expect(r.messages.map((m) => m.id), 'seed ' + seed).toEqual(ids(1920, 1950));
+      expect(r.trace!.some((t) => t.fast)).toBe(true);
     }
   });
 

@@ -1077,6 +1077,44 @@ describe('mark_unread e a devolução das não lidas (sessão 1.4)', () => {
     }
   });
 
+  it('a pesquisa ficou com o texto do Zap (searchLeftText): ATENÇÃO fora do delimitador, só com a contagem, em toda tool que abre ou marca', async () => {
+    const { port, client } = await start();
+    let n = 0;
+    let readFails = false;
+    await scriptedExtension(port, bridge!.token, (m) => {
+      if (m.method === 'open_chat') {
+        return { ok: true, result: { name: 'Zeca Inventado', opened: true, searchLeftText: 14, ...(m.params.allowUnread ? { wasUnread: true } : {}) } };
+      }
+      if (m.method === 'read_messages') return readFails ? { ok: false, error: { code: 'CHAT_NOT_OPEN', message: 'x' } } : { ok: true, result: readResult };
+      // A remarcação: marca e, na conferência, já acha a marca; as duas pela pesquisa que ficou com texto.
+      return marked('Zeca Inventado', { searchLeftText: 14, ...(n++ % 2 === 1 ? { alreadyUnread: true } : {}) });
+    });
+    const warningOf = (raw: string): string => {
+      const lines = raw.slice(0, raw.includes(UNTRUSTED_OPEN) ? raw.indexOf(UNTRUSTED_OPEN) : raw.length).split('\n');
+      const w = lines.filter((l) => l.startsWith('ATENÇÃO') && l.includes('pesquisa do WhatsApp'));
+      expect(w, raw).toHaveLength(1);
+      return w[0]!;
+    };
+    const results = [
+      await openChatHandler(client, { chat: 'Zeca Inventado' }),
+      await readMessagesHandler(client, { chat: 'Zeca Inventado' }),
+      await markUnreadHandler(client, { chat: 'Zeca Inventado' }),
+      // Com a remarcação depois (allow_unread, wasUnread): um aviso só.
+      await openChatHandler(client, { chat: 'Zeca Inventado', allow_unread: true }),
+    ];
+    readFails = true;
+    results.push(await readMessagesHandler(client, { chat: 'Zeca Inventado' }));
+    for (const r of results) {
+      const w = warningOf(textOf(r as any));
+      expect(w).toContain('14 caracteres');
+      expect(w).toContain('Avise o usuário para apagar a pesquisa');
+      expect(w).not.toContain('Zeca');
+    }
+    expect(results[4]!.isError).toBe(true);
+    expect(textOf(results[4] as any).split('\n')[0]).toMatch(/^ATENÇÃO/);
+    expect(unwrap(textOf(results[3] as any)).inner).toMatchObject({ remarkedUnread: true });
+  });
+
   it('open_chat numa conversa que estava não lida: marca como não lida de novo logo depois e confere depois de settleMs (nome e index pedidos)', async () => {
     const { port, client } = await start();
     const mark = sticky('Carla Modelo');

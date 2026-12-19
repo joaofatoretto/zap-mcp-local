@@ -414,6 +414,33 @@ export const remarkedChats = new Map<string, number | undefined>();
 
 const NO_REMARK = { field: {}, top: [] as string[], notes: [] as string[] };
 
+const SEARCH_LEFT_PREFIX = 'ATENÇÃO: o texto que o Zap digitou na caixa de pesquisa do WhatsApp para achar a conversa';
+
+/**
+ * Aviso (fora do delimitador) quando o open_chat, o mark_unread ou o mark_read acharam a conversa pela pesquisa do WhatsApp e a
+ * limpeza no fim não conseguiu apagar o que o Zap digitou nela (searchLeftText: só a contagem; o texto nunca vem).
+ */
+export function searchLeftWarning(...results: ({ searchLeftText?: number | undefined } | undefined)[]): string[] {
+  const n = results.find((r) => (r?.searchLeftText ?? 0) > 0)?.searchLeftText;
+  if (n === undefined) return [];
+  return [
+    SEARCH_LEFT_PREFIX + ' (' + n + ' caracteres) ficou lá: não ' +
+      'consegui apagá-lo. Avise o usuário para apagar a pesquisa do WhatsApp; enquanto ela tiver texto, a lista mostra os resultados da ' +
+      'pesquisa e não as conversas, e o Zap não lê a lista nem procura conversas (SEARCH_NOT_EMPTY).',
+  ];
+}
+
+/** Um aviso de pesquisa com texto só (o open_chat e a remarcação depois dele podem dar o mesmo aviso): fica o primeiro. */
+function oneSearchWarning(lines: string[]): string[] {
+  let seen = false;
+  return lines.filter((l) => !l.startsWith(SEARCH_LEFT_PREFIX) || (!seen && (seen = true)));
+}
+
+/** Põe avisos na primeira linha de um resultado de texto (sem eles, o mesmo resultado). */
+function withTop(r: CallToolResult, top: string[]): CallToolResult {
+  return top.length === 0 ? r : text([...top, textOf(r)].join('\n'), r.isError === true);
+}
+
 /**
  * Depois de abrir/ler uma conversa que estava não lida: marca como não lida de novo (target: nome e index do mark_unread), a não
  * ser com keep_read. titles são os títulos do cabeçalho dessa conversa (chaves de remarkedChats). Devolve o campo do resultado
@@ -426,12 +453,13 @@ async function giveBackUnread(
     for (const t of titles) remarkedChats.delete(t);
     // Só diz que ficou lida se a linha estiver lida: uma marca nossa de antes pode continuar lá (abrir a conversa já aberta não a tira).
     const k = await keepReadRow(client, target.name, target.index);
+    const left = k.ok ? searchLeftWarning(k.result) : [];
     // Aba em segundo plano: o clique sem a linha lida a tempo (confirmed: false), ou a linha lida numa lista que pode estar velha.
     if (k.ok && (k.result.confirmed === false || (k.result.tabHidden === true && k.result.alreadyRead === true))) {
       const unfocused = k.result.windowUnfocused === true && k.result.tabHidden !== true;
-      return { field: { keptRead: 'unconfirmed' }, top: [], notes: [unfocused ? KEEP_READ_UNFOCUSED_NOTE : KEEP_READ_UNCONFIRMED_NOTE] };
+      return { field: { keptRead: 'unconfirmed' }, top: left, notes: [unfocused ? KEEP_READ_UNFOCUSED_NOTE : KEEP_READ_UNCONFIRMED_NOTE] };
     }
-    if (k.ok) return { field: { keptRead: true }, top: [], notes: [k.result.alreadyRead ? KEEP_READ_NOTE : KEEP_READ_UNMARKED_NOTE] };
+    if (k.ok) return { field: { keptRead: true }, top: left, notes: [k.result.alreadyRead ? KEEP_READ_NOTE : KEEP_READ_UNMARKED_NOTE] };
     if (k.code === ErrorCode.CHAT_UNREAD) return { field: { keptRead: false }, top: [KEEP_READ_COUNT_NOTE], notes: [] };
     return { field: { keptRead: false }, top: [keepReadFailedNote(k.code, k.message)], notes: [] };
   }
@@ -439,8 +467,9 @@ async function giveBackUnread(
   if (r.ok) {
     // Também sem confirmação: uma próxima leitura desta conversa confere de novo (o menu diz o estado real; nunca desfaz a marca).
     for (const t of titles) remarkedChats.set(t, target.index);
-    if (r.unconfirmed) return { field: { remarkedUnread: 'unconfirmed' }, top: [], notes: [REMARK_UNCONFIRMED_NOTE] };
-    return { field: { remarkedUnread: true }, top: [], notes: [REMARK_OK_NOTE] };
+    const left = searchLeftWarning(r.result);
+    if (r.unconfirmed) return { field: { remarkedUnread: 'unconfirmed' }, top: left, notes: [REMARK_UNCONFIRMED_NOTE] };
+    return { field: { remarkedUnread: true }, top: left, notes: [REMARK_OK_NOTE] };
   }
   return { field: { remarkedUnread: false }, top: [remarkFailedWarning(r.code, r.message)], notes: [] };
 }
@@ -493,7 +522,10 @@ export async function openChatHandler(client: BridgeClient, args: OpenChatToolIn
       ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, [result.name])
       : NO_REMARK;
     // O nome vem da tela (o de grupos é escolhido por terceiros): vai delimitado como o resto. O aviso de falha vai no topo.
-    return untrusted({ ...result, ...back.field }, [...back.top, ...back.notes, ...(result.tabHidden ? [READ_NOTES.openHidden] : [])]);
+    return untrusted(
+      { ...result, ...back.field },
+      oneSearchWarning([...searchLeftWarning(result), ...back.top, ...back.notes, ...(result.tabHidden ? [READ_NOTES.openHidden] : [])]),
+    );
   } catch (err) {
     return failure(err);
   }
@@ -520,9 +552,9 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
     });
     if (!r.ok) {
       // A leitura falhou, mas a conversa já foi aberta (e lida): devolve o sinal de não lida mesmo assim.
-      if (!opened?.wasUnread && !opened?.unreadRow) return errorText(r.error);
+      if (!opened?.wasUnread && !opened?.unreadRow) return withTop(errorText(r.error), searchLeftWarning(opened));
       const back = await giveBackUnread(client, { name: args.chat ?? opened.name, index: args.index }, args.keep_read, [opened.name]);
-      return text([...back.top, textOf(errorText(r.error)), ...back.notes].join('\n'), true);
+      return text(oneSearchWarning([...searchLeftWarning(opened), ...back.top, textOf(errorText(r.error)), ...back.notes]).join('\n'), true);
     }
     const result = r.result as ReadMessagesResult;
     const titles = [...new Set([result.chat, ...(opened ? [opened.name] : [])])];
@@ -538,7 +570,8 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
       : { name: result.chat, index: knownIndex };
     const back = wasUnread ? await giveBackUnread(client, target, args.keep_read, titles) : NO_REMARK;
     const note = result.tabHidden ? READ_NOTES.hidden : result.stop === 'limit' ? undefined : READ_NOTES[result.stop];
-    const notes = [
+    const notes = oneSearchWarning([
+      ...searchLeftWarning(opened),
       ...back.top,
       ...back.notes,
       ...(result.notAtBottom
@@ -546,7 +579,7 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
         : []),
       ...(note ? [note] : []),
       ...(result.messages.length === 0 ? [emptyReadNote(result.notices)] : []),
-    ];
+    ]);
     const body = {
       ...result,
       ...(opened
@@ -570,6 +603,7 @@ export async function markUnreadHandler(client: BridgeClient, args: MarkUnreadTo
     if (!r.ok) return errorText(r.error);
     const result = r.result as MarkUnreadResult;
     const notes = [
+      ...searchLeftWarning(result),
       result.confirmed === false
         ? MARK_UNREAD_UNCONFIRMED_NOTE
         : result.alreadyUnread
@@ -707,11 +741,12 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
     if (args.keep_read === true) for (const t of titles) remarkedChats.delete(t);
     const needsBack = at !== undefined && (at.wasUnread === true || at.unreadRow === true || known);
     const back = needsBack ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, titles) : NO_REMARK;
+    const left = searchLeftWarning(at);
     if (!outcome.ok) {
       const failed = draftFailureText(outcome);
-      if (!needsBack) return failed;
+      if (!needsBack) return withTop(failed, left);
       // A conversa já foi aberta (e pode ter ficado lida): o aviso de falha da remarcação no topo, as notas depois do erro.
-      return text([...back.top, textOf(failed), ...back.notes].join('\n'), true);
+      return text(oneSearchWarning([...left, ...back.top, textOf(failed), ...back.notes]).join('\n'), true);
     }
     const { opened, typed: result } = outcome;
     const tabHidden = result.tabHidden === true || opened.tabHidden === true;
@@ -727,14 +762,15 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
       ...(tabHidden ? { tabHidden: true } : {}),
       ...back.field,
     };
-    const notes = [
+    const notes = oneSearchWarning([
+      ...left,
       ...back.top,
       DRAFT_NOTE,
       quoting === false ? DRAFT_NOT_QUOTING_NOTE : DRAFT_QUOTING_NOTE,
       ...(result.verified ? [] : [DRAFT_NOT_VERIFIED]),
       ...(tabHidden ? [DRAFT_HIDDEN] : []),
       ...back.notes,
-    ];
+    ]);
     // O nome da conversa e a mensagem citada vêm da tela (texto de terceiros): delimitados; as notas, nossas, ficam fora.
     return untrusted(body, notes);
   } catch (err) {

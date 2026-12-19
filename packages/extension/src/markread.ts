@@ -46,7 +46,7 @@ async function waitFor<T>(probe: () => T | null, timeoutMs: number, pace: Pace):
 }
 
 export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opts: { name: string; index?: number | undefined }): Promise<MarkReadResult | Failure> {
-  // Pela pesquisa, como no mark_unread: o prazo do resto fica FIND_SEARCH.clearReserveMs menor, para a limpeza no fim.
+  // Pela pesquisa, como no mark_unread: o prazo do resto fica FIND_SEARCH.clearReserveMs (2 s) menor, para a limpeza no fim (~25,4 s).
   let deadline = pace.now() + MARK_UNREAD_DEADLINE_MS;
   const hidden = page.isHidden();
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));

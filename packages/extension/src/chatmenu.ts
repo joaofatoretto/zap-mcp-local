@@ -296,10 +296,11 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
   // pelo menos 7 s de prazo: seta 1,5 s + olhar 0,52 s + clique 0,14 s + menu 2 s + olhar 0,52 s; só clica no item com 1,5 s
   // de prazo; a conferência e o fechamento do menu são cortados ao prazo de 25 s; a volta da rolagem, 0,6 s. Abaixo dos 30 s da bridge.
   // Pela pesquisa (sem index, conversa fora das linhas montadas; sessão 1.6): clique na caixa + pausa ~0,5 s, digitação até 8 s e,
-  // com a nova tentativa depois de o foco sair da caixa, até o prazo menos os resultados (3 s), a reserva da limpeza (1,5 s,
-  // FIND_SEARCH.clearReserveMs) e MENU_AFTER_FIND_MS (~12,4 s do começo: cabe a pausa de 1,5 s e 40 grafemas no ritmo mais lento se o
-  // foco saiu nos primeiros ~3,5 s); o menu ainda tem os seus MIN_TIME_TO_OPEN_MENU_MS. Um resultado sem menu (a conversa consigo
-  // mesmo) faz a pesquisa ser limpa e a lista ser percorrida no que sobrou dos 15 s da busca.
+  // com a nova tentativa depois de o foco sair da caixa, até o prazo menos os resultados (3 s), a reserva da limpeza (2 s,
+  // FIND_SEARCH.clearReserveMs) e MENU_AFTER_FIND_MS (~11,9 s do começo: cabe a pausa de 1,5 s e 40 grafemas no ritmo mais lento se o
+  // foco saiu nos primeiros ~3,2 s); o menu ainda tem os seus MIN_TIME_TO_OPEN_MENU_MS. Achada pela pesquisa, o menu, a conferência e
+  // o fechamento são cortados ao prazo menos a reserva (23 s); depois a limpeza (até ~1,8 s) e a volta da rolagem (0,6 s): ~25,4 s.
+  // Um resultado sem menu (a conversa consigo mesmo) faz a pesquisa ser limpa e a lista ser percorrida no que sobrou dos 15 s da busca.
   const t0 = pace.now();
   let deadline = t0 + (opts.deadlineMs ?? MARK_UNREAD_DEADLINE_MS);
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));

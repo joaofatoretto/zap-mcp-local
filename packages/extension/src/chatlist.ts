@@ -2,6 +2,7 @@
 import { ErrorCode, LIST_CHATS_BUDGET_MS, LIST_CHATS_PREVIEW_MAX, listChatsParamsSchema } from '@zap/shared';
 import type { ChatListItem, ListChatsParams, ListChatsResult, ListChatsStop, ProtocolError } from '@zap/shared';
 import { exclusive } from './lock';
+import { readSearchText } from './search';
 import { CHAT_LIST_SELECTORS, parseChatRowIndex, parseUnreadCount, plainText, queryAllFirst, queryFirst } from './selectors';
 
 /** Uma linha lida, com a posição (data-chatlist-index / list-item-N), que serve para ordenar e não repetir. */
@@ -389,7 +390,14 @@ export function domChatListView(doc: Document): ChatListView | null {
   };
 }
 
-/** Resposta do content script ao list_chats. Uma leitura por vez: outra chamada no meio devolve BUSY. */
+const SEARCH_NOT_EMPTY_LIST =
+  'A caixa de pesquisa do WhatsApp tem texto (o usuário pode estar usando): com ela, a lista mostra os resultados da pesquisa e não as ' +
+  'conversas, então não li nenhuma linha. Peça ao usuário para limpar a pesquisa do WhatsApp e tente de novo.';
+
+/**
+ * Resposta do content script ao list_chats (e à triagem, que é um list_chats). Uma leitura por vez: outra chamada no meio devolve
+ * BUSY. Caixa de pesquisa com texto: SEARCH_NOT_EMPTY sem ler nenhuma linha.
+ */
 export async function answerListChats(
   doc: Document,
   rawParams: unknown,
@@ -403,6 +411,9 @@ export async function answerListChats(
     return { ok: false, error: { code: ErrorCode.CHAT_LIST_NOT_FOUND, message: 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' } };
   }
   return exclusive(async () => {
+    // Com texto na pesquisa (sessão 1.6), o grid mostra os resultados dela (linhas de mensagem, list-item-N da posição nos resultados).
+    const q = readSearchText(doc);
+    if (q !== null && q !== '') return { ok: false as const, error: { code: ErrorCode.SEARCH_NOT_EMPTY, message: SEARCH_NOT_EMPTY_LIST } };
     const result = await collectChats(view, pace, { ...params, isHidden: () => doc.visibilityState === 'hidden' });
     if (doc.visibilityState === 'hidden' && (result.stop === 'stalled' || result.stop === 'hidden')) result.tabHidden = true;
     return result;

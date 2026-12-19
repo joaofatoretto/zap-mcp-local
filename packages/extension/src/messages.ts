@@ -370,15 +370,22 @@ export const HISTORY_PACE = {
   restoreRetries: 2,
 } as const;
 
+/** Marca de um buraco entre ilhas para o finalizeMessages: uma linha nunca desenhada com um separador de data desconhecida. */
+const HOLE: RawMessage = {
+  id: '', mounted: false, dir: 'unknown', firstOfSeq: false, bubbleAuthor: null, preAuthor: null, time: null, date: null, text: null,
+  truncated: false, media: null, quoted: null, edited: false, forwarded: false, dividerBefore: true, dividerDate: null,
+};
+
 /**
  * Lê as mensagens da conversa aberta. Sem before: as `limit` mais recentes. Se a tela não está no fim, só desce até lá com
  * allowUnread (descer pode marcar como lidas mensagens novas); sem ele, lê de onde a tela está para cima e marca notAtBottom.
- * Com before: rola para cima até achar essa mensagem e junta as `limit` anteriores a ela. Se o invólucro dela já está no DOM
+ * Com before: rola para cima até achar essa mensagem e junta as `limit` anteriores a ela, contíguas (a página nunca tem
+ * buraco: parando antes, por tempo ou no topo, ela vem menor). Se o invólucro dela já está no DOM
  * acima da tela (o WhatsApp guarda os invólucros com o data-id das linhas que não desenha), chega perto dela antes com puxões
  * rápidos (HISTORY_PACE.fast*), para a página N não custar mais que a primeira. Sobe em passos de 55–85% da tela com pausas
  * aleatórias, descarta as já vistas (mesmo data-id) e, no fim, volta a rolagem para onde estava: se começou no fim, para o fim
- * (conferindo depois de uma espera, porque as antigas que a subida pediu podem entrar por cima depois da volta; com não lidas
- * abaixo e sem allowUnread, nunca abaixo do ponto de início); senão, para o mesmo lugar contado do fim (as antigas entram por cima).
+ * (conferindo depois de uma espera, porque as antigas que a subida pediu podem entrar por cima depois da volta; sem allowUnread,
+ * nunca abaixo do ponto de início); senão, para o mesmo lugar contado do fim (as antigas entram por cima).
  */
 export async function collectMessages(view: MessagesView, pace: Pace, opts: CollectMessagesOptions): Promise<CollectedMessages | Failure> {
   // Pior caso (aba visível), contado de t0: espera das primeiras linhas (até 3 s), a descida até o fim (até 1,3 s) e a
@@ -393,8 +400,19 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   const hidden0 = view.isHidden();
   const startTop = view.getTop();
   const startFromBottom = view.scrollHeight() - startTop;
+  const startHeight = view.scrollHeight();
   const order: string[] = [];
   const byId = new Map<string, RawMessage>();
+  /**
+   * Ids com um possível buraco logo antes deles (entre eles e o anterior em order): uma leitura que não encosta em nada já visto
+   * (uma ilha solta depois de um puxão, se o DOM não guardar os invólucros do meio) entra no topo de order sem as linhas do meio.
+   * O buraco some quando uma leitura mostra os dois vizinhos lado a lado. Nenhuma página atravessa um buraco.
+   */
+  const holes = new Set<string>();
+  /** Linhas sem balão vistas entre duas desenhadas da mesma leitura (avisos do sistema, e não invólucros fora da tela). */
+  const blanks = new Set<string>();
+  /** A última leitura de take(). */
+  let lastRead: RawMessage[] = [];
   const trace: MessagesTraceEntry[] = [];
   const notices = new Set<string>();
 
@@ -402,8 +420,11 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   const take = (fast = false): number => {
     for (const k of view.notices?.() ?? []) notices.add(k);
     const rows = view.read();
+    lastRead = rows;
     let fresh = 0;
     const firstKnown = rows.find((r) => byId.has(r.id));
+    // Uma leitura sem nada já visto (ilha solta, depois de um puxão) entra no topo, com um buraco entre ela e o resto.
+    if (!firstKnown && rows.length > 0 && order.length > 0) holes.add(order[0]!);
     // Linhas novas antes da primeira conhecida entram logo acima dela (subindo, são as mais antigas).
     let insertAt = firstKnown ? order.indexOf(firstKnown.id) : 0;
     for (const r of rows) {
@@ -424,10 +445,21 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
         continue;
       }
       byId.set(r.id, r);
+      // Entrando logo antes de uma linha com buraco, a nova também fica com um (os que ficaram lado a lado fecham logo abaixo).
+      if (holes.has(order[insertAt] ?? '')) holes.add(r.id);
       order.splice(insertAt, 0, r.id);
       insertAt++;
       if (r.mounted) fresh++;
     }
+    // Vizinhas lado a lado nesta leitura e em order: não há buraco entre elas.
+    for (let k = 1; k < rows.length && holes.size > 0; k++) {
+      const id = rows[k]!.id;
+      if (holes.has(id) && order[order.indexOf(id) - 1] === rows[k - 1]!.id) holes.delete(id);
+    }
+    const firstDrawn = rows.findIndex((r) => r.mounted);
+    let lastDrawnRow = -1;
+    rows.forEach((r, k) => { if (r.mounted) lastDrawnRow = k; });
+    for (let k = firstDrawn + 1; k < lastDrawnRow; k++) if (!rows[k]!.mounted) blanks.add(rows[k]!.id);
     if (opts.debug) {
       trace.push({
         top: view.getTop(), clientHeight: view.clientHeight(), scrollHeight: view.scrollHeight(), mounted: rows.length, fresh,
@@ -437,12 +469,25 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     return fresh;
   };
   const mountedCount = (ids: string[]): number => ids.reduce((n, id) => n + (byId.get(id)?.mounted ? 1 : 0), 0);
-  const enough = (): boolean => {
-    if (opts.before === undefined) return mountedCount(order) >= opts.limit;
-    const i = order.indexOf(opts.before);
-    // A própria before tem que ter sido desenhada: só um invólucro dela não garante que as anteriores lidas são as vizinhas.
-    return i >= 0 && byId.get(opts.before)!.mounted && mountedCount(order.slice(0, i)) >= opts.limit;
+  /**
+   * A página antes da before: as até `limit` mensagens desenhadas logo antes dela, contíguas (nenhum invólucro ainda não lido nem
+   * buraco de ilha entre elas e a before; um aviso do sistema no meio não conta). null: a própria before não foi desenhada (só um
+   * invólucro dela não garante que as anteriores lidas são as vizinhas).
+   */
+  const pageBefore = (before: string): string[] | null => {
+    const i = order.indexOf(before);
+    if (i < 0 || !byId.get(before)!.mounted) return null;
+    const page: string[] = [];
+    for (let k = i - 1; k >= 0 && page.length < opts.limit; k--) {
+      if (holes.has(order[k + 1]!)) break;
+      const id = order[k]!;
+      if (byId.get(id)!.mounted) page.push(id);
+      else if (!blanks.has(id)) break;
+    }
+    return page.reverse();
   };
+  const enough = (): boolean =>
+    opts.before === undefined ? mountedCount(order) >= opts.limit : (pageBefore(opts.before)?.length ?? 0) >= opts.limit;
   /** A before está na página, mas abaixo de tudo o que está desenhado (só subindo, nunca chega nela). */
   const beforeBelowView = (): boolean => {
     if (opts.before === undefined) return false;
@@ -453,23 +498,38 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   };
   const atBottom = (): boolean => view.getTop() + view.clientHeight() >= view.scrollHeight() - 4;
 
+  /** Uma linha desenhada e a distância do topo da tela até ela: põe a tela de novo no mesmo lugar do conteúdo (offsetOf + gap). */
+  type Anchor = { id: string; gap: number };
+  /** A última linha desenhada de uma leitura, com a posição da tela; null se ela não dá posição. */
+  const anchorOf = (rows: RawMessage[]): Anchor | null => {
+    const last = rows.filter((r) => r.mounted).at(-1);
+    const off = last ? view.offsetOf(last.id) : null;
+    return last && off !== null ? { id: last.id, gap: view.getTop() - off } : null;
+  };
+  /** Onde pôr a tela para voltar ao lugar da âncora (as antigas que entraram por cima empurram tudo); null sem a posição. */
+  const anchorTop = (a: Anchor | null): number | null => {
+    const off = a ? view.offsetOf(a.id) : null;
+    return a && off !== null ? Math.max(0, Math.round(off + a.gap)) : null;
+  };
+
   /**
    * Chega perto da before com puxões rápidos para cima (só para cima: cada alvo fica acima de onde a tela está), enquanto o
-   * invólucro dela der uma posição, até ela ficar a fastRowAt da altura da tela. Depois a leitura segue como sempre. Se os
-   * puxões passaram dela (alturas dos invólucros erradas, conteúdo que mudou), ela fica abaixo de tudo o que está desenhado e,
-   * subindo, nunca apareceria: volta para onde a aproximação começou (nunca mais abaixo que o começo da leitura, a não ser
-   * depois da descida com allowUnread) e sobe passo a passo, como antes.
+   * invólucro dela der uma posição, até ela ficar a fastRowAt da altura da tela (ou até a página já estar lida no caminho). Depois
+   * a leitura segue como sempre. Se os puxões passaram dela (alturas dos invólucros erradas, conteúdo que mudou), ela fica abaixo de
+   * tudo o que está desenhado e, subindo, nunca apareceria. O que os puxões leram fica (as ilhas soltas com um buraco antes, que
+   * nenhuma página atravessa), e a tela volta para o lugar já lido mais perto abaixo da before (o de um puxão que ainda não tinha
+   * chegado a ela, ou o começo, pela posição de uma linha lida ali: as antigas que os puxões trouxeram entram por cima), nunca abaixo
+   * do começo da aproximação; daí sobe passo a passo, como antes. Sem a posição dessas linhas, o mesmo lugar contado do fim.
    */
   const approachBefore = async (id: string): Promise<void> => {
     const from = view.getTop();
     const fromBottom = view.scrollHeight() - from;
-    // O que já foi juntado antes dos puxões: se eles passarem da before, o que leram são ilhas soltas lá em cima (linhas não
-    // desenhadas entre elas e a tela), que dariam páginas com buracos ou um stalled falso. Volta a este estado.
-    const savedOrder = [...order];
-    const savedById = new Map(byId);
+    // Onde a tela estava antes dos puxões e depois de cada um, para voltar a um lugar já lido.
+    const startAnchor = anchorOf(lastRead);
+    const anchors: Anchor[] = startAnchor ? [startAnchor] : [];
     let steps = 0;
     for (; steps < HISTORY_PACE.fastMaxSteps; steps++) {
-      if (view.isHidden() || pace.now() - t0 >= budgetMs) break;
+      if (view.isHidden() || pace.now() - t0 >= budgetMs || enough()) break;
       const off = view.offsetOf(id);
       if (off === null) break;
       const top = view.getTop();
@@ -482,21 +542,30 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       moved = true;
       await pace.sleep(between(pace, HISTORY_PACE.fastPauseMs));
       take(true);
+      const a = anchorOf(lastRead);
+      if (a) anchors.push(a);
       if (view.getTop() >= top) break; // a rolagem não andou
     }
-    if (steps === 0) return;
+    if (steps === 0 || enough()) return;
     const rows = view.read();
     const at = rows.findIndex((r) => r.id === id);
     if (at >= 0 && rows[at]!.mounted) return;
     let lastDrawn = -1;
     rows.forEach((r, k) => { if (r.mounted) lastDrawn = k; });
     if (at < 0 || (lastDrawn >= 0 && at > lastDrawn)) {
-      order.splice(0, order.length, ...savedOrder);
-      byId.clear();
-      for (const [k, v] of savedById) byId.set(k, v);
+      // O lugar já lido mais perto abaixo da before: a âncora (última linha desenhada) mais alta que ainda vem depois dela.
+      const bi = order.indexOf(id);
+      let best: Anchor | null = null;
+      let bestAt = Infinity;
+      for (const a of bi < 0 ? [] : anchors) {
+        const k = order.indexOf(a.id);
+        if (k > bi && k < bestAt) { best = a; bestAt = k; }
+      }
+      const maxTop = Math.max(0, view.scrollHeight() - view.clientHeight());
+      // Nunca abaixo do começo: o mesmo lugar do conteúdo (pela âncora) ou, sem a posição dela, o mesmo lugar contado do fim.
+      const floor = anchorTop(startAnchor) ?? Math.max(0, Math.min(from, view.scrollHeight() - fromBottom));
       await pace.sleep(between(pace, HISTORY_PACE.fastPauseMs));
-      // O mesmo lugar contado do fim (as antigas que os puxões trouxeram entram por cima), nunca abaixo de onde começou.
-      view.setTop(Math.max(0, Math.min(from, view.scrollHeight() - fromBottom, view.scrollHeight() - view.clientHeight())));
+      view.setTop(Math.min(anchorTop(best) ?? floor, floor, maxTop));
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
       take(true);
     }
@@ -505,16 +574,17 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   /**
    * Volta para o fim, numa leitura que começou no fim. As antigas que a subida pediu podem chegar depois da volta e entrar por
    * cima (a tela fica acima do fim): espera HISTORY_PACE.restoreSettleMs e, se a altura mudou ou a tela não está no fim, põe de
-   * novo, até restoreRetries vezes. Com não lidas abaixo (a contagem do botão) e sem allowUnread, o alvo nunca passa do ponto
-   * de início (a última linha desenhada no começo, na mesma altura da tela): descer pode marcar como lidas mensagens novas; sem
-   * a posição dela, não desce.
+   * novo, até restoreRetries vezes. Sem allowUnread, o alvo nunca passa do ponto de início: com a âncora (a última linha desenhada
+   * no começo, na mesma altura da tela), o mesmo lugar do conteúdo, haja ou não a contagem de não lidas do botão (não confirmada
+   * ao vivo): uma mensagem nova que chegou durante a leitura fica abaixo da tela. Sem a âncora, só volta ao fim se nada indica
+   * mensagem nova (nem a contagem, nem a altura diferente da do começo); senão não desce.
    */
   const returnToBottom = async (): Promise<void> => {
     const target = (): number => {
       const bottom = Math.max(0, view.scrollHeight() - view.clientHeight());
-      if (opts.allowUnread || view.unreadBelow() === null) return bottom;
-      const off = anchor ? view.offsetOf(anchor.id) : null;
-      return Math.min(bottom, off === null || !anchor ? view.getTop() : Math.max(0, Math.round(off + anchor.gap)));
+      if (opts.allowUnread) return bottom;
+      if (anchor) return Math.min(bottom, anchorTop(anchor) ?? view.getTop());
+      return view.unreadBelow() === null && view.scrollHeight() === startHeight ? bottom : Math.min(bottom, view.getTop());
     };
     if (Math.abs(view.getTop() - target()) > 2) {
       await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
@@ -538,14 +608,9 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   const unreadBelow = view.unreadBelow();
   // A leitura começou no fim: no fim ela volta para o fim (e não para "o mesmo lugar contado do fim", que fica errado se o
   // WhatsApp ainda trouxer as antigas depois da volta). Guarda a última linha desenhada e a distância dela até o topo da tela:
-  // com não lidas novas abaixo e sem allowUnread, a volta para nela (o ponto de início), sem descer mais.
+  // sem allowUnread, a volta para nela (o ponto de início), sem descer mais (uma mensagem nova abaixo fica fora da tela).
   const startedAtBottom = !hidden0 && atBottom();
-  let anchor: { id: string; gap: number } | null = null;
-  if (startedAtBottom) {
-    const lastRow = view.read().filter((r) => r.mounted).at(-1);
-    const off = lastRow ? view.offsetOf(lastRow.id) : null;
-    if (lastRow && off !== null) anchor = { id: lastRow.id, gap: view.getTop() - off };
-  }
+  const anchor = startedAtBottom ? anchorOf(view.read()) : null;
   // Só conta se a linha estiver montada: um invólucro virtualizado pode estar longe da tela (acima ou abaixo).
   const beforeMounted = opts.before !== undefined && view.read().some((r) => r.id === opts.before && r.mounted);
   let moved = false;
@@ -622,19 +687,21 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     }
   }
 
-  const all = finalizeMessages(order.map((id) => byId.get(id)!));
+  // Um buraco de ilha vira um separador de data desconhecida: a data e o autor de uma vizinha não passam por ele.
+  const all = finalizeMessages(order.flatMap((id, k) => (k > 0 && holes.has(id) ? [HOLE, byId.get(id)!] : [byId.get(id)!])));
   let messages: ChatMessage[];
   if (opts.before !== undefined) {
-    const i = order.indexOf(opts.before);
-    if (i < 0 || !byId.get(opts.before)!.mounted) {
+    const page = pageBefore(opts.before);
+    if (page === null) {
       const why = beforeBelow ? 'ela está abaixo da tela' : stop === 'hidden' ? 'a aba está em segundo plano, então o histórico não foi rolado'
         : stop === 'top' ? 'cheguei ao começo do histórico carregado'
         : stop === 'time' ? 'parou no tempo máximo' : 'o histórico parou de carregar';
       const below = notAtBottom ? '; a tela não estava no fim e, sem allowUnread, a leitura não rola para baixo' : '';
       return fail(ErrorCode.MESSAGE_NOT_FOUND, 'A mensagem before não apareceu (' + why + below + ').');
     }
-    const older = new Set(order.slice(0, i));
-    messages = all.filter((m) => older.has(m.id));
+    // Só as contíguas logo antes da before (sem buraco): parando antes do limite (tempo, topo), a página vem menor.
+    const keep = new Set(page);
+    messages = all.filter((m) => keep.has(m.id));
   } else {
     messages = all;
   }
