@@ -44,7 +44,8 @@ const HINTS: Record<string, string> = {
   [ErrorCode.CHAT_OPEN_FAILED]: 'O WhatsApp Web não mostrou a conversa a tempo; tente de novo em alguns segundos.',
   [ErrorCode.MESSAGE_NOT_FOUND]:
     'No read_messages: use como before o id da mensagem mais antiga devolvida pela leitura anterior; se ela estiver muito longe do fim, a rolagem não chega a tempo. ' +
-    'No draft_reply com quote: a mensagem precisa estar na tela da conversa; rode read_messages nessa conversa e use um id que ele acabou de devolver (as mais recentes ficam na tela).',
+    'No draft_reply com quote: a mensagem precisa estar na tela da conversa; leia as últimas mensagens (read_messages sem before) antes ' +
+    '(depois de uma paginação com before a tela fica parada na página) e use um id que ele acabou de devolver (as mais recentes ficam na tela).',
   [ErrorCode.COMPOSER_NOT_FOUND]:
     'A conversa não tem a caixa de texto ou ela não aceitou o foco/o texto; nada foi enviado. Confira a tela do WhatsApp e tente de novo.',
   [ErrorCode.CHAT_MISMATCH]:

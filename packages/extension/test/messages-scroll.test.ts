@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { READ_MESSAGES_BUDGET_MS } from '@zap/shared';
 import { HUMAN_PACE, SCAN_STEP_WORST_MS, answerListChats } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
-import { HISTORY_PACE, answerReadMessages, collectMessages, domMessagesView } from '../src/messages';
+import { HISTORY_PACE, PARK_FRESH_MS, answerReadMessages, collectMessages, domMessagesView } from '../src/messages';
 import type { Parked } from '../src/messages';
 import type { CollectedMessages, MessagesView, RawMessage } from '../src/messages';
 import { G, GROUP_APP_HTML, GROUP_TITLE } from './fixtures/conversation-2026-12';
@@ -84,10 +84,19 @@ function fakeChat(o: FakeOpts) {
   };
   return {
     view, tops, height, getTop: () => top, fromBottom: () => (o.n - start) * H - top,
-    /** O WhatsApp entrega `rows` antigas carregadas antes: entram por cima, sem mexer no scrollTop (a tela fica acima do fim). */
-    lateLoad(rows: number) { start = Math.max(0, start - rows); },
+    /**
+     * O WhatsApp entrega `rows` antigas carregadas antes: entram por cima, sem mexer no scrollTop (a tela fica acima do fim). anchored:
+     * como o navegador com a ancoragem da rolagem, o scrollTop desce junto e a tela continua mostrando as mesmas linhas.
+     */
+    lateLoad(rows: number, anchored = false) {
+      const add = Math.min(rows, start);
+      start -= add;
+      if (anchored) top += add * H;
+    },
     /** Chega uma mensagem nova no fim (a mais nova passa a ser m{n}). */
     append() { o.n++; },
+    /** O WhatsApp descarrega as k mais novas (somem do DOM e a altura encolhe embaixo); append() as traz de volta, uma a uma. */
+    dropTail(k: number) { o.n -= k; },
     setUnread(n: number | null) { o.unread = n; },
   };
 }
@@ -395,7 +404,8 @@ describe('collectMessages', () => {
   });
 
   it('parking: a página fica parada onde parou, a próxima continua dali e a leitura sem before volta ao fim', async () => {
-    const chat = fakeChat({ n: 600, loaded: 600 });
+    // offsetsMountedOnly: como ao vivo, as linhas longe da tela não dão posição (a origem, no fim, some da conta lá em cima).
+    const chat = fakeChat({ n: 700, loaded: 600, offsetsMountedOnly: true });
     let parked: Parked | null = null;
     const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
     const clock = fakePace();
@@ -404,29 +414,190 @@ describe('collectMessages', () => {
     expect(parked).toBeNull();
     let before = first.messages[0]!.id;
     let lastTop = chat.getTop();
+    let origin: Parked['origin'] | null = null;
     for (let p = 0; p < 4; p++) {
       const r = ok(await collectMessages(chat.view, clock.pace, { limit: 25, before, allowUnread: false, parking }));
       expect(r.messages).toHaveLength(25);
       expect(r.notAtBottom).toBeUndefined();
       expect(r.messages.at(-1)!.id).toBe('m' + (Number(before.slice(1)) - 1));
       before = r.messages[0]!.id;
-      // Parada na página (acima de onde estava), e lembrada.
+      // Parada na página (acima de onde estava), e lembrada, com o before que continua dali e a mesma origem desde a primeira.
       expect(chat.getTop()).toBeLessThan(lastTop);
-      expect(parked).toMatchObject({ top: chat.getTop(), height: chat.view.scrollHeight() });
+      const now = parked as Parked | null;
+      expect(now).toMatchObject({ top: chat.getTop(), height: chat.view.scrollHeight(), next: before, at: clock.elapsed() });
+      origin ??= now!.origin;
+      expect(now!.origin).toBe(origin);
       lastTop = chat.getTop();
     }
-    // O WhatsApp traz antigas por cima depois da página (scrollTop e altura mudam): continua sendo a mesma tela.
-    chat.lateLoad(30);
-    // Sem before: desce de volta ao fim e lê as últimas, sem notAtBottom, mesmo se o fim se afasta na primeira descida (o WhatsApp
-    // monta de novo as mais novas que tinha descarregado: aqui, a altura cresce uma vez embaixo, como uma mensagem que chega).
-    let grew = false;
-    const view: MessagesView = { ...chat.view, setTop(t) { chat.view.setTop(t); if (!grew && chat.fromBottom() <= chat.height) { grew = true; chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); chat.append(); } } };
+    expect(origin!.rows!.length).toBeGreaterThan(1);
+    expect(origin!.fromBottom).toBe(chat.height);
+    // O WhatsApp traz antigas por cima depois da página (o scrollTop e a altura mudam, a tela mostra as mesmas linhas): continua
+    // sendo a mesma tela. E descarrega as 15 mais novas (a origem some do DOM); ao chegar perto do fim, ele as monta de novo e o fim
+    // se afasta.
+    chat.lateLoad(30, true);
+    chat.dropTail(15);
+    let remounted = false;
+    const view: MessagesView = {
+      ...chat.view,
+      setTop(t) {
+        chat.view.setTop(t);
+        if (!remounted && chat.fromBottom() <= 2 * chat.height) { remounted = true; for (let k = 0; k < 15; k++) chat.append(); }
+      },
+    };
     const last = ok(await collectMessages(view, clock.pace, { limit: 5, allowUnread: false, parking }));
+    expect(remounted).toBe(true);
     expect(last.notAtBottom).toBeUndefined();
-    expect(grew).toBe(true);
-    expect(last.messages.map((m) => m.id)).toEqual(ids(610, 615));
+    expect(last.messages.map((m) => m.id)).toEqual(ids(695, 700));
     expect(chat.fromBottom()).toBe(chat.height);
     expect(parked).toBeNull();
+  });
+
+  it('parking: mensagens novas sem a contagem do botão depois da página: a descida para na origem, nunca as mostra', async () => {
+    for (const offsetsMountedOnly of [false, true]) {
+      const chat = fakeChat({ n: 600, loaded: 600, offsetsMountedOnly });
+      let parked: Parked | null = null;
+      const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+      const clock = fakePace();
+      const first = ok(await collectMessages(chat.view, clock.pace, { limit: 25, allowUnread: false, parking }));
+      const p1 = ok(await collectMessages(chat.view, clock.pace, { limit: 25, before: first.messages[0]!.id, allowUnread: false, parking }));
+      ok(await collectMessages(chat.view, clock.pace, { limit: 25, before: p1.messages[0]!.id, allowUnread: false, parking }));
+      const before = parked as Parked | null;
+      // Chegam 3 mensagens (m600–m602) com a tela parada lá em cima, e o seletor da contagem não as vê.
+      chat.append(); chat.append(); chat.append();
+      let lowest = Infinity;
+      const view: MessagesView = { ...chat.view, setTop(t) { chat.view.setTop(t); lowest = Math.min(lowest, chat.fromBottom()); } };
+      for (let k = 0; k < 2; k++) {
+        const r = ok(await collectMessages(view, clock.pace, { limit: 5, allowUnread: false, parking }));
+        expect(r.notAtBottom, String(offsetsMountedOnly)).toBe(true);
+        // Nunca desceu além da origem (a tela nunca mostrou m600).
+        expect(lowest).toBeGreaterThanOrEqual(chat.height + 3 * H);
+        // Parada de novo, com a mesma origem e a mesma hora (a próxima tenta de novo).
+        expect(parked).toMatchObject({ origin: before!.origin, at: before!.at });
+      }
+      expect(chat.fromBottom()).toBe(chat.height + 3 * H);
+    }
+  });
+
+  it('parking: a tela parada há mais de PARK_FRESH_MS não desce', async () => {
+    const chat = fakeChat({ n: 600, loaded: 600 });
+    let parked: Parked | null = null;
+    const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+    const clock = fakePace();
+    const first = ok(await collectMessages(chat.view, clock.pace, { limit: 25, allowUnread: false, parking }));
+    ok(await collectMessages(chat.view, clock.pace, { limit: 25, before: first.messages[0]!.id, allowUnread: false, parking }));
+    await clock.pace.sleep(PARK_FRESH_MS + 1);
+    const top = chat.getTop();
+    const n0 = chat.tops.length;
+    const r = ok(await collectMessages(chat.view, clock.pace, { limit: 5, allowUnread: false, parking }));
+    expect(r.notAtBottom).toBe(true);
+    expect(chat.tops.slice(n0).every((t) => t <= top)).toBe(true);
+    expect(chat.getTop()).toBe(top);
+    expect(parked).toBeNull();
+  });
+
+  it('parking: before fora de sequência segue o caminho de sempre; a tela continua parada para o before certo', async () => {
+    const chat = fakeChat({ n: 600, loaded: 600 });
+    let parked: Parked | null = null;
+    const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+    const clock = fakePace();
+    const first = ok(await collectMessages(chat.view, clock.pace, { limit: 25, allowUnread: false, parking }));
+    const p1 = ok(await collectMessages(chat.view, clock.pace, { limit: 25, before: first.messages[0]!.id, allowUnread: false, parking }));
+    const kept = parked as Parked | null;
+    expect(kept!.next).toBe(p1.messages[0]!.id);
+    const top = chat.getTop();
+    // Um before abaixo da tela parada (da primeira leitura): sem allowUnread, recusado sem rolar.
+    const below = await collectMessages(chat.view, clock.pace, { limit: 10, before: first.messages[20]!.id, allowUnread: false, parking });
+    expect(below).toMatchObject({ ok: false, error: { code: 'MESSAGE_NOT_FOUND', message: expect.stringContaining('abaixo da tela') } });
+    expect(chat.getTop()).toBe(top);
+    expect(parked).toBe(kept);
+    // Um before acima da tela, mas não o que continua a página: lê pelo caminho de sempre, com notAtBottom, e volta para o lugar.
+    const other = 'm' + (Number(kept!.next!.slice(1)) - 40);
+    const r = ok(await collectMessages(chat.view, clock.pace, { limit: 10, before: other, allowUnread: false, parking }));
+    expect(r.notAtBottom).toBe(true);
+    expect(r.messages.at(-1)!.id).toBe('m' + (Number(other.slice(1)) - 1));
+    expect(chat.getTop()).toBe(top);
+    expect(parked).toBe(kept);
+    // O before certo continua dali.
+    const p2 = ok(await collectMessages(chat.view, clock.pace, { limit: 25, before: kept!.next, allowUnread: false, parking }));
+    expect(p2.notAtBottom).toBeUndefined();
+    expect(p2.messages.at(-1)!.id).toBe('m' + (Number(kept!.next!.slice(1)) - 1));
+  });
+
+  it('parking: com a aba escondida a tela parada fica; uma continuação que termina escondida fica parada em vez de voltar', async () => {
+    const chat = fakeChat({ n: 600, loaded: 600 });
+    let parked: Parked | null = null;
+    const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+    const clock = fakePace();
+    let hidden = false;
+    let readsUntilHidden = Infinity;
+    const view: MessagesView = {
+      ...chat.view,
+      read() { if (--readsUntilHidden <= 0) hidden = true; return chat.view.read(); },
+      isHidden: () => hidden,
+    };
+    const first = ok(await collectMessages(view, clock.pace, { limit: 25, allowUnread: false, parking }));
+    ok(await collectMessages(view, clock.pace, { limit: 25, before: first.messages[0]!.id, allowUnread: false, parking }));
+    const kept = parked as Parked | null;
+    // Leitura com a aba escondida: não mexe em nada, nem esquece a tela parada.
+    hidden = true;
+    const h = ok(await collectMessages(view, clock.pace, { limit: 5, allowUnread: false, parking }));
+    expect(h.tabHidden).toBe(true);
+    expect(parked).toBe(kept);
+    // A continuação começa visível e a aba some no meio: fica parada onde parou (com a mesma origem), sem descer.
+    hidden = false;
+    readsUntilHidden = 6;
+    const tops = chat.tops.length;
+    await collectMessages(view, clock.pace, { limit: 25, before: kept!.next, allowUnread: false, parking });
+    expect(hidden).toBe(true);
+    expect(chat.tops.length).toBeGreaterThan(tops);
+    expect(Math.max(...chat.tops.slice(tops))).toBeLessThanOrEqual(kept!.top);
+    expect(parked).toMatchObject({ top: chat.getTop(), origin: kept!.origin });
+  });
+
+  it('parking: com as linhas guardadas fora do DOM, o mesmo scrollTop não basta para reconhecer a tela', async () => {
+    const chat = fakeChat({ n: 600, loaded: 600, offsetsMountedOnly: true, top: 300 * H });
+    const top = chat.getTop();
+    let parked: Parked | null = {
+      top, height: chat.view.scrollHeight(), rows: [{ id: 'm5', gap: 0 }], next: 'm280',
+      origin: { rows: [{ id: 'm595', gap: 0 }], fromBottom: chat.height }, at: 0,
+    };
+    const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+    const r = ok(await collectMessages(chat.view, fakePace().pace, { limit: 5, allowUnread: false, parking }));
+    expect(r.notAtBottom).toBe(true);
+    expect(chat.tops.every((t) => t <= top)).toBe(true);
+    expect(parked).toBeNull();
+  });
+
+  it('volta sem nenhuma linha da âncora montada e uma mensagem nova chegou na leitura: nunca a mostra; sem chegar, a tela fica parada', async () => {
+    for (const badge of [true, false]) {
+      const chat = fakeChat({ n: 400, loaded: 400, offsetsMountedOnly: true, margin: 1 });
+      let parked: Parked | null = null;
+      const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+      let calls = 0;
+      let lowest = Infinity;
+      const view: MessagesView = {
+        ...chat.view,
+        read() { if (++calls === 6) { chat.append(); if (badge) chat.setUnread(1); } return chat.view.read(); },
+        setTop(t) { chat.view.setTop(t); if (calls >= 6) lowest = Math.min(lowest, chat.fromBottom()); },
+      };
+      const clock = fakePace();
+      ok(await collectMessages(view, clock.pace, { limit: 150, allowUnread: false, parking }));
+      // A tela nunca desceu até a mensagem nova (m400, abaixo da origem).
+      expect(lowest, 'badge ' + badge).toBeGreaterThanOrEqual(chat.height + H);
+      if (badge) {
+        // Com a contagem, não desce: fica lá em cima, parada com a origem, e a próxima leitura (ainda com a contagem) não desce.
+        expect(chat.fromBottom()).toBeGreaterThan(2 * chat.height);
+        expect(parked).toMatchObject({ origin: { fromBottom: chat.height } });
+        const top = chat.getTop();
+        const r = ok(await collectMessages(view, clock.pace, { limit: 5, allowUnread: false, parking }));
+        expect(r.notAtBottom).toBe(true);
+        expect(chat.getTop()).toBe(top);
+      } else {
+        // Sem a contagem: a estimativa menos uma tela, depois a posição exata da origem (a mensagem nova fica abaixo da tela).
+        expect(chat.fromBottom()).toBe(chat.height + H);
+        expect(parked).toBeNull();
+      }
+    }
   });
 
   it('parking: se a tela mudou depois da página (o usuário rolou) ou há não lidas abaixo, nunca desce', async () => {

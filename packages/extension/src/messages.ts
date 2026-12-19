@@ -347,18 +347,36 @@ export interface CollectMessagesOptions {
   parking?: { get(): Parked | null; set(p: Parked | null): void };
 }
 
-/** Onde uma página deixou a tela: o scrollTop e a altura do conteúdo naquela hora. */
+/**
+ * Onde a paginação começou (o fim da conversa naquela hora), levado de página em página: a descida de volta nunca passa dele.
+ * rows: as linhas desenhadas no fim, com a distância até o topo da tela (a posição exata, com qualquer uma montada; null sem a
+ * posição de nenhuma). fromBottom: a distância do topo da tela até o fim do conteúdo naquela hora; com antigas entrando por cima
+ * ela não muda, então scrollHeight - fromBottom estima o lugar (com n px de mensagens novas no fim, a estimativa fica n px abaixo).
+ */
+export interface ParkOrigin {
+  rows: { id: string; gap: number }[] | null;
+  fromBottom: number;
+}
+
+/** Onde uma leitura deixou a tela parada (veja collectMessages): o scrollTop e a altura do conteúdo naquela hora. */
 export interface Parked {
   top: number;
   height: number;
   /** Linhas desenhadas na hora, com a distância até o topo da tela (como a âncora da leitura). */
   rows?: { id: string; gap: number }[];
+  /** O before que continua dali: o id da mensagem mais antiga que a leitura que parou a tela devolveu. */
+  next?: string;
+  origin: ParkOrigin;
+  /** pace.now() da hora em que a tela parou. */
+  at: number;
 }
 
 /** As telas paradas numa página, por conversa (título do cabeçalho), na memória do content script; no máximo 32. */
 const PARKED = new Map<string, Parked>();
-/** Quantas vezes a leitura sem before desce de volta ao fim depois de uma página parada (cada uma com a pausa de HUMAN_PACE). */
+/** Quantos passos tem a descida de volta à origem depois de uma tela parada (cada um com a pausa de HUMAN_PACE). */
 const PARK_DESCENT_TRIES = 6;
+/** A descida de volta só vale com a tela parada há no máximo isto (depois, mensagens novas sem aviso podem ter chegado). */
+export const PARK_FRESH_MS = 120_000;
 
 export type MessagesTraceEntry = NonNullable<ReadMessagesResult['trace']>[number];
 export type CollectedMessages = Omit<ReadMessagesResult, 'chat'>;
@@ -403,22 +421,26 @@ const HOLE: RawMessage = {
  * rápidos (HISTORY_PACE.fast*), para a página N não custar mais que a primeira. Sobe em passos de 55–85% da tela com pausas
  * aleatórias, descarta as já vistas (mesmo data-id) e, no fim, volta a rolagem para onde estava: se começou no fim, para o fim
  * (conferindo depois de uma espera, porque as antigas que a subida pediu podem entrar por cima depois da volta; sem allowUnread,
- * nunca abaixo do ponto de início); senão, para o mesmo lugar contado do fim (as antigas entram por cima).
+ * nunca abaixo do ponto de início); senão, para o mesmo lugar contado do fim (as antigas entram por cima). Com opts.parking, uma
+ * página com before que começou no fim fica parada na página (Parked), e a leitura seguinte continua dali ou desce de volta à
+ * origem da paginação (veja a tela parada no corpo).
  */
 export async function collectMessages(view: MessagesView, pace: Pace, opts: CollectMessagesOptions): Promise<CollectedMessages | Failure> {
-  // Pior caso (aba visível), contado de t0: espera das primeiras linhas (até 3 s), a descida até o fim (até 1,3 s) e a
-  // aproximação rápida da before (orçamento conferido antes de cada puxão de até 0,3 s; se ela passou da before, a volta leva
-  // até 1,6 s) ficam dentro do orçamento de 18 s ou passam dele em no máximo 1,9 s; depois, o orçamento é conferido no começo
-  // de cada volta; a última volta começa antes dos 18 s e leva no máximo SCAN_STEP_WORST_MS (5,5 s: passo, pausa longa e
-  // esperas de lista parada) ou as esperas do topo (2,1 s); depois a volta da rolagem (até 0,6 s; se a leitura começou no fim,
-  // até 1,4 s: a pausa, a espera de 0,4 s que confere o fim e, se precisou, mais uma). Total ~25 s, abaixo dos 30 s da bridge.
+  // Pior caso (aba visível), contado de t0: espera das primeiras linhas (até 3 s); a descida de uma tela parada (a pausa de até
+  // 0,6 s e até PARK_DESCENT_TRIES passos de até 1,3 s, o orçamento conferido antes de cada um: termina antes dos 18 s ou passa
+  // deles em no máximo 1,3 s, e aí a leitura para logo no tempo); a descida até o fim com allowUnread (até 1,3 s) e a aproximação
+  // rápida da before (orçamento conferido antes de cada puxão de até 0,3 s; se ela passou da before, a volta leva até 1,6 s)
+  // ficam dentro do orçamento de 18 s ou passam dele em no máximo 1,9 s; depois, o orçamento é conferido no começo de cada volta;
+  // a última volta começa antes dos 18 s e leva no máximo SCAN_STEP_WORST_MS (5,5 s: passo, pausa longa e esperas de lista
+  // parada) ou as esperas do topo (2,1 s); depois a volta da rolagem (até 0,6 s; se a leitura começou no fim, até 1,4 s: a pausa,
+  // a espera de 0,4 s que confere o lugar e, se precisou, mais uma). Total ~25 s, abaixo dos 30 s da bridge.
   // Aba escondida: não rola nem pausa, só a espera das linhas (limitada pelo relógio).
   const budgetMs = opts.budgetMs ?? READ_MESSAGES_BUDGET_MS;
   const t0 = pace.now();
   const hidden0 = view.isHidden();
-  const startTop = view.getTop();
-  const startFromBottom = view.scrollHeight() - startTop;
-  const startHeight = view.scrollHeight();
+  // De onde a leitura começa (refeitos depois da descida de uma tela parada, que muda o começo).
+  let startFromBottom = view.scrollHeight() - view.getTop();
+  let startHeight = view.scrollHeight();
   const order: string[] = [];
   const byId = new Map<string, RawMessage>();
   /**
@@ -606,27 +628,43 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     }
   };
 
+  /** O scrollTop do lugar da origem: o exato (com uma linha dela montada) ou null. */
+  const originTop = (o: ParkOrigin): number | null => {
+    const at = anchorTop(o.rows);
+    return at === null ? null : Math.min(at, Math.max(0, view.scrollHeight() - view.clientHeight()));
+  };
+  /**
+   * Sem nenhuma linha da origem montada: a estimativa do lugar (pela distância até o fim) menos uma tela, como margem para
+   * mensagens novas que chegaram no fim (a estimativa fica abaixo do lugar exato tanto quanto elas ocupam). Nunca sobe por isso.
+   */
+  const originMargin = (o: ParkOrigin): number =>
+    Math.max(view.getTop(), view.scrollHeight() - o.fromBottom - view.clientHeight());
+  const atOrigin = (o: ParkOrigin): boolean => {
+    const at = originTop(o);
+    return at !== null && Math.abs(view.getTop() - at) <= 2;
+  };
+
   /**
    * Volta para o fim, numa leitura que começou no fim. As antigas que a subida pediu podem chegar depois da volta e entrar por
-   * cima (a tela fica acima do fim): espera HISTORY_PACE.restoreSettleMs e, se a altura mudou ou a tela não está no fim, põe de
-   * novo, até restoreRetries vezes. Sem allowUnread, o alvo nunca passa do ponto de início: com a âncora (a última linha desenhada
+   * cima (a tela fica acima do fim): espera HISTORY_PACE.restoreSettleMs e, se a altura mudou ou a tela não está no lugar, põe de
+   * novo, até restoreRetries vezes. Sem allowUnread, o alvo nunca passa do ponto de início: com a âncora (as linhas desenhadas
    * no começo, na mesma altura da tela), o mesmo lugar do conteúdo, haja ou não a contagem de não lidas do botão (não confirmada
-   * ao vivo): uma mensagem nova que chegou durante a leitura fica abaixo da tela. Sem a âncora, só volta ao fim se nada indica
-   * mensagem nova (nem a contagem, nem a altura diferente da do começo); senão não desce.
+   * ao vivo): uma mensagem nova que chegou durante a leitura fica abaixo da tela. Sem nenhuma linha da âncora montada (ao vivo,
+   * 2026-12-19: depois de subir umas 150 mensagens o WhatsApp desmonta as mais novas e não as monta de novo a tempo), desce só até
+   * a estimativa menos uma tela (originMargin), e nem isso com a contagem do botão; a conferência seguinte, com uma linha da âncora
+   * montada, acerta pelo lugar exato. Sem a âncora (sem a posição de nenhuma linha no começo), só volta ao fim se nada indica
+   * mensagem nova (nem a contagem, nem a altura diferente da do começo); senão não desce. Devolve false quando havia âncora e a
+   * tela não terminou no lugar dela (quem chama deixa a tela parada, para a próxima leitura terminar a descida).
    */
-  const returnToBottom = async (): Promise<void> => {
+  const returnToBottom = async (): Promise<boolean> => {
+    const origin: ParkOrigin | null = anchor ? { rows: anchor, fromBottom: startFromBottom } : null;
     const target = (): number => {
       const bottom = Math.max(0, view.scrollHeight() - view.clientHeight());
       if (opts.allowUnread) return bottom;
-      if (anchor) {
-        const at = anchorTop(anchor);
-        if (at !== null) return Math.min(bottom, at);
-        // Nenhuma linha da âncora está no DOM (ao vivo, 2026-12-19: depois de subir umas 150 mensagens o WhatsApp desmonta as mais
-        // novas e não as monta de novo a tempo, e a tela ficava lá em cima, com notAtBottom na leitura seguinte). Volta para o mesmo
-        // lugar contado do fim, que é o fim: a leitura começou no fim, onde o próprio WhatsApp já mostra (e dá como lida) uma
-        // mensagem que chega com a conversa aberta, então voltar ao fim devolve o estado de antes. Na próxima conferência, com uma
-        // linha da âncora montada, acerta pelo lugar exato. Nunca sobe por causa disso.
-        return Math.min(bottom, Math.max(view.getTop(), view.scrollHeight() - startFromBottom));
+      if (origin) {
+        const at = originTop(origin);
+        if (at !== null) return at;
+        return view.unreadBelow() !== null ? Math.min(bottom, view.getTop()) : Math.min(bottom, originMargin(origin));
       }
       return view.unreadBelow() === null && view.scrollHeight() === startHeight ? bottom : Math.min(bottom, view.getTop());
     };
@@ -641,6 +679,7 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       if (view.scrollHeight() === height && Math.abs(view.getTop() - t) <= 2) break;
       view.setTop(t);
     }
+    return opts.allowUnread || origin === null || atOrigin(origin);
   };
 
   // Conversa recém-aberta: espera as primeiras linhas aparecerem (limitado pelo relógio: numa aba escondida cada espera dura 1 s ou mais).
@@ -651,35 +690,71 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
 
   const unreadBelow = view.unreadBelow();
   // A leitura começou no fim: no fim ela volta para o fim (e não para "o mesmo lugar contado do fim", que fica errado se o
-  // WhatsApp ainda trouxer as antigas depois da volta). Guarda a última linha desenhada e a distância dela até o topo da tela:
-  // sem allowUnread, a volta para nela (o ponto de início), sem descer mais (uma mensagem nova abaixo fica fora da tela).
-  // A tela está onde a nossa página anterior desta conversa a deixou (parking: a leitura começou no fim, ninguém rolou depois).
-  // Com before, é a continuação: segue dali, sem notAtBottom. Sem before, desce de volta ao fim antes de ler as últimas (o estado
-  // de antes da paginação; no fim o próprio WhatsApp já mostra uma mensagem que chega com a conversa aberta), a não ser com não
-  // lidas abaixo (a contagem do botão): aí lê dali e avisa, como sempre.
+  // WhatsApp ainda trouxer as antigas depois da volta). Guarda as linhas desenhadas e a distância delas até o topo da tela:
+  // sem allowUnread, a volta para nelas (o ponto de início), sem descer mais (uma mensagem nova abaixo fica fora da tela).
+  //
+  // Tela parada (parking): a tela está onde uma leitura nossa desta conversa a deixou (ninguém rolou depois). Com o before que
+  // continua aquela página (parked.next), segue dali, sem notAtBottom; com outro before, é o caminho de sempre. Sem before, com a
+  // tela parada há pouco (PARK_FRESH_MS) e sem a contagem de não lidas do botão, desce de volta à origem da paginação (o fim de
+  // quando ela começou, nunca abaixo dele: uma mensagem que chegou depois fica fora da tela) e lê as últimas; se não chega lá, ou
+  // há mensagens novas abaixo da origem, lê dali para cima com notAtBottom e deixa a tela parada de novo, para a próxima tentar.
+  // Aba escondida: a leitura não mexe na rolagem, e a tela parada fica como está.
   const parked = opts.parking?.get() ?? null;
-  opts.parking?.set(null);
-  // A mesma tela: as mesmas linhas no mesmo lugar da tela (o WhatsApp ainda pode trazer antigas por cima depois da página, e aí
-  // o scrollTop e a altura mudam) ou, sem a posição delas, o mesmo scrollTop ou a mesma distância até o fim.
-  const parkedAt = parked?.rows ? anchorTop(parked.rows) : null;
-  const ours = !hidden0 && parked !== null && !atBottom()
-    && (parkedAt !== null ? Math.abs(view.getTop() - parkedAt) <= 4
-      : Math.abs(view.getTop() - parked.top) <= 2 || Math.abs(view.scrollHeight() - view.getTop() - (parked.height - parked.top)) <= 2);
+  if (!hidden0) opts.parking?.set(null);
+  /**
+   * A mesma tela: as mesmas linhas no mesmo lugar da tela (o WhatsApp ainda pode trazer antigas por cima depois da página, e aí
+   * o scrollTop e a altura mudam). Só quando a tela parada não guardou linhas: o mesmo scrollTop ou a mesma distância até o fim.
+   */
+  const recognizes = (p: Parked): boolean => {
+    if (atBottom()) return false;
+    if (p.rows) {
+      const at = anchorTop(p.rows);
+      return at !== null && Math.abs(view.getTop() - at) <= 4;
+    }
+    return Math.abs(view.getTop() - p.top) <= 2 || Math.abs(view.scrollHeight() - view.getTop() - (p.height - p.top)) <= 2;
+  };
+  const ours = !hidden0 && parked !== null && recognizes(parked);
   let moved = false;
-  if (ours && opts.before === undefined && unreadBelow === null) {
+  /** A descida de uma tela parada não terminou no fim: a tela fica parada de novo, com a mesma origem, no fim da leitura. */
+  let repark = false;
+  if (ours && opts.before === undefined && unreadBelow === null && pace.now() - parked.at <= PARK_FRESH_MS) {
+    const origin = parked.origin;
     await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
-    // O WhatsApp descarregou as mais novas enquanto a tela estava lá em cima: ao chegar no fim ele as monta de novo e o fim se
-    // afasta (ao vivo, 2026-12-19, ~2,7 mil px). Repete até ficar no fim (até PARK_DESCENT_TRIES vezes, dentro do orçamento),
-    // parando se a contagem de não lidas aparecer.
-    for (let i = 0; i < PARK_DESCENT_TRIES && !atBottom() && view.unreadBelow() === null && pace.now() - t0 < budgetMs; i++) {
-      view.setTop(Math.max(0, view.scrollHeight() - view.clientHeight()));
-      moved = true;
+    // O WhatsApp descarregou as mais novas enquanto a tela estava lá em cima: ao chegar perto do fim ele as monta de novo e o fim
+    // se afasta (ao vivo, 2026-12-19, ~2,7 mil px). Cada passo vai ao lugar exato da origem (com uma linha dela montada) ou, sem
+    // nenhuma, até a estimativa menos uma tela, e espera; até PARK_DESCENT_TRIES passos, dentro do orçamento, parando se a
+    // contagem de não lidas aparecer. Com allowUnread, o alvo é o fim.
+    for (let i = 0; i < PARK_DESCENT_TRIES && view.unreadBelow() === null && pace.now() - t0 < budgetMs; i++) {
+      if (opts.allowUnread ? atBottom() : atOrigin(origin)) break;
+      const exact = opts.allowUnread ? Math.max(0, view.scrollHeight() - view.clientHeight()) : originTop(origin);
+      const target = exact ?? originMargin(origin);
+      if (Math.abs(view.getTop() - target) > 2) {
+        view.setTop(target);
+        moved = true;
+      }
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
     }
+    repark = !opts.allowUnread && !atBottom();
+    // A leitura começa daqui: a volta no fim é para este lugar.
+    startFromBottom = view.scrollHeight() - view.getTop();
+    startHeight = view.scrollHeight();
   }
-  const continuing = ours && opts.before !== undefined;
-  const startedAtBottom = !hidden0 && (atBottom() || continuing);
+  const continuing = ours && opts.before !== undefined && opts.before === parked.next;
+  const startedAtBottom = !hidden0 && !repark && (atBottom() || continuing);
   const anchor = startedAtBottom && atBottom() ? anchorOf(view.read()) : null;
+  /** O id da mensagem mais antiga que esta leitura devolve (o before que continua dali). */
+  const oldestReturned = (): string | undefined => {
+    if (opts.before !== undefined) return pageBefore(opts.before)?.[0];
+    return order.filter((id) => byId.get(id)!.mounted).slice(-opts.limit)[0];
+  };
+  /** Deixa a tela parada aqui, com a origem da paginação. */
+  const park = (origin: ParkOrigin, at: number): void => {
+    const rows = anchorOf(view.read());
+    const next = oldestReturned();
+    opts.parking?.set({
+      top: view.getTop(), height: view.scrollHeight(), ...(rows ? { rows } : {}), ...(next !== undefined ? { next } : {}), origin, at,
+    });
+  };
   // Só conta se a linha estiver montada: um invólucro virtualizado pode estar longe da tela (acima ou abaixo).
   const beforeMounted = opts.before !== undefined && view.read().some((r) => r.id === opts.before && r.mounted);
   let notAtBottom = false;
@@ -689,7 +764,8 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     if (!hidden0 && !beforeMounted && !continuing && !atBottom()) {
       // Ler "as últimas" começa do fim. Mas rolar para baixo pode marcar como lidas mensagens novas abaixo da tela, e a
       // contagem do botão de rolar até o fim é um seletor não confirmado: sem allowUnread, NUNCA rola para baixo. Lê de onde
-      // a tela está para cima e avisa (notAtBottom). Depois do open_chat e das nossas leituras a tela já fica no fim.
+      // a tela está para cima e avisa (notAtBottom). Depois do open_chat e das nossas leituras sem before a tela fica no fim;
+      // depois de uma página com before ela fica parada na página até a próxima leitura (veja a tela parada acima).
       if (!opts.allowUnread) {
         notAtBottom = true;
       } else {
@@ -742,14 +818,16 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       }
     }
   } finally {
-    if (startedAtBottom && opts.before !== undefined && opts.parking && !view.isHidden() && !atBottom()) {
-      // Página (before) que começou no fim: a tela fica parada na página, e a próxima página continua dali. Voltar ao fim faria o
-      // WhatsApp descarregar o histórico antigo (ao vivo, 2026-12-19: a altura do conteúdo encolhia de novo), e cada página subiria
-      // tudo outra vez desde o fim até acabar o tempo. A próxima leitura sem before desce de volta ao fim (veja parking acima).
-      const rows = anchorOf(view.read());
-      opts.parking.set({ top: view.getTop(), height: view.scrollHeight(), ...(rows ? { rows } : {}) });
+    if (startedAtBottom && opts.before !== undefined && opts.parking && !atBottom()) {
+      // Página (before) que começou no fim (ou que continua uma tela parada): a tela fica parada na página, e a próxima página
+      // continua dali. Voltar ao fim faria o WhatsApp descarregar o histórico antigo (ao vivo, 2026-12-19: a altura do conteúdo
+      // encolhia de novo), e cada página subiria tudo outra vez desde o fim até acabar o tempo. A próxima leitura sem before desce
+      // de volta à origem (veja a tela parada acima). Também com a aba escondida no fim: parar não mexe na rolagem.
+      park(continuing ? parked.origin : { rows: anchor, fromBottom: startFromBottom }, pace.now());
     } else if (moved && startedAtBottom) {
-      await returnToBottom();
+      // Não chegou ao lugar da âncora (nenhuma linha dela montada, ou a contagem de não lidas apareceu): a tela fica parada, e a
+      // próxima leitura sem before termina a descida pelas regras da tela parada.
+      if (!(await returnToBottom()) && anchor) park({ rows: anchor, fromBottom: startFromBottom }, pace.now());
     } else if (moved) {
       // Volta para o mesmo lugar contado do fim (e não para o mesmo scrollTop): as mensagens antigas que o WhatsApp carregou
       // entram por cima e empurram tudo para baixo.
@@ -758,6 +836,12 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
         await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
         view.setTop(target);
       }
+    }
+    if (repark && parked) {
+      park(parked.origin, parked.at);
+    } else if (ours && parked && !continuing && opts.before !== undefined && recognizes(parked)) {
+      // Um before fora de sequência leu pelo caminho de sempre e a tela voltou para onde estava parada: continua parada.
+      opts.parking?.set(parked);
     }
   }
 
