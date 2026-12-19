@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { DraftEntry } from '../src/drafts';
-import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
+import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
 import { NEW_CHAT_TAG, createPanel, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
@@ -194,6 +194,71 @@ describe('painel: lista', () => {
     await settle();
     expect(m.root.querySelector('textarea')).not.toBeNull();
     expect(m.root.querySelector('.editor-problem')!.textContent).toBe('Esse rascunho está sendo digitado agora.');
+  });
+
+  it('aceite que falhou (sessão 2.5): o aviso fica com o editor aberto e depois de salvar, até Dispensar aviso', async () => {
+    const warning = 'Não deu para saber como a digitação terminou: pode ter ficado parte do texto na caixa. Confira a caixa de texto da conversa no WhatsApp antes de aceitar de novo.';
+    const failed = draft({ status: 'failed', error: { code: 'TIMEOUT', message: warning } });
+    const m = mount({ conn: conn('connected'), drafts: [failed] });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.error')!.textContent).toBe(warning);
+    expect(m.root.querySelector('.error')!.getAttribute('role')).toBe('alert');
+    expect(m.buttons('Dispensar aviso')).toHaveLength(1);
+    // Com o editor aberto, o aviso continua acima dele.
+    m.buttons('Editar')[0]!.click();
+    const area = m.root.querySelector('textarea')!;
+    const err = m.root.querySelector('.error')!;
+    expect(err.textContent).toBe(warning);
+    expect(err.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(m.buttons('Dispensar aviso')).toHaveLength(1);
+    area.value = 'Texto revisado';
+    area.dispatchEvent(new Event('input'));
+    // O service worker mantém o status failed e o erro depois da edição.
+    m.setSnap({ conn: conn('connected'), drafts: [{ ...failed, text: 'Texto revisado' }] });
+    m.buttons('Salvar')[0]!.click();
+    await settle();
+    await settle();
+    expect(m.root.querySelector('textarea')).toBeNull();
+    expect(m.root.querySelector('.error')!.textContent).toBe(warning);
+    expect(m.root.querySelector('.text')!.textContent).toBe('Texto revisado');
+    // Dispensar manda a ação e o aviso some quando o rascunho vira pendente.
+    m.setSnap({ conn: conn('connected'), drafts: [draft({ text: 'Texto revisado' })] });
+    m.buttons('Dispensar aviso')[0]!.click();
+    await settle();
+    await settle();
+    expect(m.sent.find((s) => s.type === PANEL_DISMISS)).toEqual({ type: PANEL_DISMISS, id: 'd1' });
+    expect(m.root.querySelector('.error')).toBeNull();
+    expect(m.buttons('Dispensar aviso')).toHaveLength(0);
+  });
+
+  it('Dispensar aviso: não aparece em rascunho pendente nem enquanto aceita; o erro da ação aparece na linha', async () => {
+    const failed = draft({ status: 'failed', error: { code: 'TIMEOUT', message: 'Confira a caixa.' } });
+    const m = mount({ conn: conn('connected'), drafts: [draft({ id: 'd2', chat: 'Beltrano Silva' }), failed] }, (msg) =>
+      msg.type === PANEL_DISMISS ? { ok: false, error: { code: 'BUSY', message: 'Esse rascunho está sendo digitado agora.' } } : { ok: true });
+    await m.panel.refresh();
+    expect(m.buttons('Dispensar aviso')).toHaveLength(1);
+    m.buttons('Dispensar aviso')[0]!.click();
+    await settle();
+    await settle();
+    const rows = m.root.querySelectorAll('.draft');
+    expect([...rows[1]!.querySelectorAll('.error')].map((e) => e.textContent)).toEqual(['Confira a caixa.', 'Esse rascunho está sendo digitado agora.']);
+    // O aceite começa (status accepting, sem o erro): nada de aviso nem do botão.
+    m.panel.set({ drafts: [draft({ id: 'd2', chat: 'Beltrano Silva' }), { ...failed, status: 'accepting' }] });
+    expect(m.buttons('Dispensar aviso')).toHaveLength(0);
+    // Ainda 'failed' no snapshot, mas o clique em Aceitar já está em andamento: sem botão.
+    m.panel.set({ drafts: [draft({ id: 'd2', chat: 'Beltrano Silva' }), failed] });
+    expect(m.buttons('Dispensar aviso')).toHaveLength(1);
+    m.buttons('Aceitar')[1]!.click();
+    expect(m.buttons('Dispensar aviso')).toHaveLength(0);
+    await settle();
+  });
+
+  it('o aviso de um aceite que falhou entra como texto, nunca como HTML', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft({ status: 'failed', error: { code: 'X', message: '<img src=x onerror=alert(1)> confira' } })] });
+    await m.panel.refresh();
+    m.buttons('Editar')[0]!.click();
+    expect(m.root.querySelector('img')).toBeNull();
+    expect(m.root.querySelector('.error')!.textContent).toBe('<img src=x onerror=alert(1)> confira');
   });
 
   it('descartar pede confirmação na própria linha', async () => {

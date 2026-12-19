@@ -11,6 +11,8 @@ export const PANEL_GET = 'zap:panel:get';
 export const PANEL_ACCEPT = 'zap:panel:accept';
 export const PANEL_EDIT = 'zap:panel:edit';
 export const PANEL_DISCARD = 'zap:panel:discard';
+/** Dispensa o aviso de um aceite que falhou ("Dispensar aviso"): o rascunho volta a pendente. Só o painel manda isto. */
+export const PANEL_DISMISS = 'zap:panel:dismiss';
 /**
  * Envio aprovado (sessão 4.1): só o clique "Confirmar envio" do painel manda isto, com o id e o texto exato que o painel mostrou.
  * Nenhum método da bridge nem tool do MCP aprova, cancela ou retoma envios.
@@ -104,6 +106,10 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
     }
     case PANEL_DISCARD: {
       const r = await deps.queue.discard(m.id);
+      return r.ok ? { ok: true } : r;
+    }
+    case PANEL_DISMISS: {
+      const r = await deps.queue.dismiss(m.id);
       return r.ok ? { ok: true } : r;
     }
     default:

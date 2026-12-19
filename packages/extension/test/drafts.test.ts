@@ -72,9 +72,11 @@ describe('fila de rascunhos: propose', () => {
 });
 
 describe('fila de rascunhos: editar, descartar e resumo', () => {
-  it('edita: valida o texto, volta para pending e limpa o erro', async () => {
+  it('edita: valida o texto; um pendente continua pendente e um failed mantém o aviso (sessão 2.5)', async () => {
     const { queue } = setup();
     await queue.propose(fulana);
+    expect(await queue.edit('id-1', 'texto pendente')).toEqual({ ok: true, value: { edited: true } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ text: 'texto pendente', status: 'pending' });
     const r = await queue.accept('id-1', async () => ({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: 'x' }, quote: 'none' } }));
     if (r.ok) await r.value.done;
     expect((await queue.state()).drafts[0]).toMatchObject({ status: 'failed', error: { code: 'CHAT_UNREAD' } });
@@ -82,9 +84,72 @@ describe('fila de rascunhos: editar, descartar e resumo', () => {
     expect(await queue.edit('id-1', 'x'.repeat(4001))).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await queue.edit('id-1', 'texto novo')).toEqual({ ok: true, value: { edited: true } });
     const d = (await queue.state()).drafts[0]!;
-    expect(d).toMatchObject({ text: 'texto novo', status: 'pending' });
-    expect(d.error).toBeUndefined();
+    expect(d).toMatchObject({ text: 'texto novo', status: 'failed', error: { code: 'CHAT_UNREAD' } });
     expect(await queue.edit('nao-existe', 'oi')).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+  });
+
+  it('editar um rascunho que falhou mantém o aviso (status failed e error) e troca só o texto', async () => {
+    const { queue, tick } = setup();
+    await queue.propose(fulana);
+    const r = await queue.accept('id-1', async () => ({ ok: false, code: 'DISCONNECTED' }));
+    if (r.ok) await r.value.done;
+    const before = (await queue.state()).drafts[0]!;
+    expect(before).toMatchObject({ status: 'failed', error: { code: 'EXTENSION_DISCONNECTED' } });
+    tick(1000);
+    expect(await queue.edit('id-1', 'texto novo')).toEqual({ ok: true, value: { edited: true } });
+    const after = (await queue.state()).drafts[0]!;
+    expect(after).toMatchObject({ text: 'texto novo', status: 'failed', error: before.error });
+    expect(after.updatedAt).toBeGreaterThan(before.updatedAt);
+    // Texto inválido continua recusado e não mexe em nada.
+    expect(await queue.edit('id-1', '  ')).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ text: 'texto novo', status: 'failed' });
+  });
+
+  it('dismiss: failed vira pending e perde o erro; pending não muda; accepting é BUSY; inexistente é DRAFT_NOT_FOUND', async () => {
+    const { queue, tick, saves } = setup();
+    await queue.propose(fulana);
+    await queue.propose({ chat: 'Beltrano Silva', text: 'bom dia' });
+    const r = await queue.accept('id-1', async () => ({ ok: false, code: 'TIMEOUT' }));
+    if (r.ok) await r.value.done;
+    await queue.edit('id-1', 'texto novo');
+    tick(500);
+    const failedAt = (await queue.state()).drafts[0]!.updatedAt;
+    expect(await queue.dismiss('id-1')).toEqual({ ok: true, value: { dismissed: true } });
+    const d = (await queue.state()).drafts[0]!;
+    expect(d).toMatchObject({ id: 'id-1', text: 'texto novo', status: 'pending' });
+    expect(d.error).toBeUndefined();
+    expect(d.updatedAt).toBeGreaterThan(failedAt);
+    expect(saves[saves.length - 1]!.drafts[0]!.status).toBe('pending');
+    // Pendente sem aviso: inofensivo, nada muda (nem grava).
+    const n = saves.length;
+    const pendingAt = (await queue.state()).drafts[1]!.updatedAt;
+    tick(500);
+    expect(await queue.dismiss('id-2')).toEqual({ ok: true, value: { dismissed: true } });
+    expect((await queue.state()).drafts[1]).toMatchObject({ status: 'pending', updatedAt: pendingAt });
+    expect(saves).toHaveLength(n);
+    expect(await queue.dismiss('nao-existe')).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    expect(await queue.dismiss(42)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    let resolve!: (r: AcceptReply) => void;
+    await queue.accept('id-1', () => new Promise((res) => (resolve = res)));
+    expect(await queue.dismiss('id-1')).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    resolve({ ok: true, outcome: OK_OUTCOME });
+  });
+
+  it('aceitar de novo limpa o aviso ao começar e uma falha nova põe o aviso novo', async () => {
+    const { queue } = setup();
+    await queue.propose(fulana);
+    const first = await queue.accept('id-1', async () => ({ ok: false, code: 'TIMEOUT' }));
+    if (first.ok) await first.value.done;
+    await queue.edit('id-1', 'texto novo');
+    expect((await queue.state()).drafts[0]).toMatchObject({ status: 'failed', error: { code: 'TIMEOUT' } });
+    let resolve!: (r: AcceptReply) => void;
+    const second = await queue.accept('id-1', () => new Promise((res) => (resolve = res)));
+    const during = (await queue.state()).drafts[0]!;
+    expect(during.status).toBe('accepting');
+    expect(during.error).toBeUndefined();
+    resolve({ ok: false, code: 'DISCONNECTED' });
+    if (second.ok) await second.value.done;
+    expect((await queue.state()).drafts[0]).toMatchObject({ status: 'failed', error: { code: 'EXTENSION_DISCONNECTED' } });
   });
 
   it('descarta; recusa durante o aceite', async () => {

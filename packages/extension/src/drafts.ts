@@ -262,6 +262,11 @@ export interface DraftQueue {
   edit(id: unknown, text: unknown): Promise<QueueResult<{ edited: true }>>;
   discard(id: unknown): Promise<QueueResult<{ discarded: true }>>;
   /**
+   * Dispensa o aviso de um aceite que falhou (o usuário conferiu a caixa do WhatsApp): o rascunho 'failed' volta a 'pending' e perde o
+   * erro. Um 'pending' não tem aviso (nada muda); 'accepting' é BUSY. Só o painel chama (PANEL_DISMISS): nem a bridge nem o MCP.
+   */
+  dismiss(id: unknown): Promise<QueueResult<{ dismissed: true }>>;
+  /**
    * Começa o aceite (um por vez na fila inteira) e responde logo; done termina quando a bridge responder e a fila for atualizada.
    * send manda o rascunho à bridge (Connection.sendAcceptDraft).
    */
@@ -392,11 +397,28 @@ export function createDraftQueue(opts: {
       const parsed = draftTextSchema.safeParse(text);
       if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, draftTextProblem(typeof text === 'string' ? text : '') ?? 'Texto inválido.');
       d.text = parsed.data;
-      d.status = 'pending';
-      delete d.error;
+      // Mexer no texto não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou (conferir a caixa, citação que
+      // sobrou) fica até o usuário dispensá-lo (dismiss) ou aceitar de novo.
+      if (!(d.status === 'failed' && d.error)) {
+        d.status = 'pending';
+        delete d.error;
+      }
       d.updatedAt = now();
       await save(s);
       return { ok: true, value: { edited: true as const } };
+    }),
+
+    dismiss: (id) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (d.status === 'accepting') return busyEntry();
+      if (d.status === 'failed') {
+        d.status = 'pending';
+        delete d.error;
+        d.updatedAt = now();
+        await save(s);
+      }
+      return { ok: true, value: { dismissed: true as const } };
     }),
 
     discard: (id) => serial(async (s) => {

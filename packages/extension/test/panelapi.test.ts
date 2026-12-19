@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createDraftQueue } from '../src/drafts';
 import {
-  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS,
-  handlePanelMessage, isPanelSender,
+  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET,
+  PANEL_RESUME_SENDS, handlePanelMessage, isPanelSender,
 } from '../src/panelapi';
 import { createSendQueue } from '../src/sends';
 import backgroundSource from '../src/background.ts?raw';
@@ -51,6 +51,21 @@ describe('handlePanelMessage', () => {
     expect(await handlePanelMessage({ type: PANEL_DISCARD, id: 'd1' }, d)).toEqual({ ok: true });
     expect(await handlePanelMessage({ type: PANEL_DISCARD, id: 'd1' }, d)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
   });
+  it('dismiss: dispensa o aviso de um rascunho que falhou; id que não existe é recusado', async () => {
+    const d = deps();
+    await d.queue.propose({ chat: 'Fulana Teste', text: 'oi' });
+    const r = await d.queue.accept('d1', async () => ({ ok: false, code: 'TIMEOUT' }));
+    if (r.ok) await r.value.done;
+    // Editar um rascunho que falhou mantém o aviso.
+    expect(await handlePanelMessage({ type: PANEL_EDIT, id: 'd1', text: 'oi de novo' }, d)).toEqual({ ok: true });
+    expect(await handlePanelMessage({ type: PANEL_GET }, d)).toMatchObject({ ok: true, snapshot: { drafts: [{ id: 'd1', status: 'failed', error: { code: 'TIMEOUT' } }] } });
+    expect(await handlePanelMessage({ type: PANEL_DISMISS, id: 'd1' }, d)).toEqual({ ok: true });
+    const snap = await handlePanelMessage({ type: PANEL_GET }, d);
+    expect(snap).toMatchObject({ ok: true, snapshot: { drafts: [{ id: 'd1', status: 'pending', text: 'oi de novo' }] } });
+    expect((snap as { snapshot: { drafts: { error?: unknown }[] } }).snapshot.drafts[0]!.error).toBeUndefined();
+    expect(await handlePanelMessage({ type: PANEL_DISMISS, id: 'nao-existe' }, d)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    expect(await handlePanelMessage({ type: PANEL_DISMISS }, d)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+  });
   it('envios: aprovar (texto idêntico), cancelar, descartar e retomar; cada mudança acorda o agendador', async () => {
     const d = deps();
     await d.queue.propose({ chat: 'Fulana Teste', text: 'oi' });
@@ -85,6 +100,11 @@ describe('service worker: só o painel aprova, cancela, descarta ou retoma envio
     expect(gate).toBeGreaterThan(0);
     expect(call).toBeGreaterThan(gate);
     expect(backgroundSource.slice(gate, call)).not.toContain('}');
+  });
+  it('dispensar aviso é só do painel: nem a bridge (handleRequest) nem o service worker fora do if conhecem a ação', () => {
+    expect(backgroundSource).not.toMatch(/dismiss/i);
+    const gate = backgroundSource.indexOf('if (isPanelSender(sender, chrome.runtime.id)) {');
+    expect(backgroundSource.slice(0, gate)).not.toContain('PANEL_DISMISS');
   });
   it('nenhum método da bridge aprova envios: handleRequest não conhece approve/resume/cancel', () => {
     expect(backgroundSource).not.toMatch(/approve:\s*\(/);

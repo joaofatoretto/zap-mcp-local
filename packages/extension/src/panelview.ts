@@ -3,7 +3,8 @@ import type { ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
 import {
-  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS,
+  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET,
+  PANEL_RESUME_SENDS,
 } from './panelapi';
 import { SEND_EXPIRED, sentNotice } from './sends';
 import type { SendEntry, SendsView } from './sends';
@@ -339,6 +340,12 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     await refresh();
   }
 
+  /** "Dispensar aviso": o conferir-a-caixa de um aceite que falhou some (o rascunho volta a pendente). */
+  async function dismissWarning(id: string): Promise<void> {
+    await act(id, { type: PANEL_DISMISS, id });
+    await refresh();
+  }
+
   /** O segundo clique ("Confirmar envio"): manda o id e o texto que a confirmação mostrava. */
   async function approveSend(id: string): Promise<void> {
     const confirm = ui.confirmSend;
@@ -417,6 +424,27 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     return box;
   }
 
+  /**
+   * O aviso do último aceite que falhou (fica até o usuário dispensar, mesmo editando o texto) e, abaixo, o erro da última ação do
+   * painel nessa linha. O "Dispensar aviso" não aparece enquanto o aceite está em andamento.
+   */
+  function appendWarnings(row: HTMLElement, d: DraftEntry, accepting: boolean): void {
+    if (d.status === 'failed' && d.error) {
+      const warning = el('div', 'warning');
+      const box = el('p', 'error', d.error.message);
+      box.setAttribute('role', 'alert');
+      warning.append(box);
+      if (!accepting) warning.append(button('Dispensar aviso', 'btn', () => void dismissWarning(d.id)));
+      row.append(warning);
+    }
+    const rowError = ui.rowErrors.get(d.id);
+    if (rowError) {
+      const box = el('p', 'error', rowError);
+      box.setAttribute('role', 'alert');
+      row.append(box);
+    }
+  }
+
   function buildRow(d: DraftEntry, block: string | null): HTMLElement {
     const accepting = d.status === 'accepting' || ui.starting === d.id;
     const row = el('article', 'draft' + (d.status === 'failed' ? ' is-failed' : '') + (accepting ? ' is-accepting' : ''));
@@ -433,22 +461,14 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
 
     const editing = ui.editing?.id === d.id;
     if (editing) {
+      // O aviso de um aceite que falhou continua aqui enquanto o usuário edita: a caixa do WhatsApp não mudou.
+      appendWarnings(row, d, accepting);
       row.append(buildEditor(d));
       return row;
     }
     // Na confirmação do envio, o texto inteiro aparece dentro dela (sem corte); fora dela, a caixa de texto de sempre.
     if (ui.confirmSend?.id !== d.id || accepting) row.append(el('div', 'text', d.text));
-    const rowError = ui.rowErrors.get(d.id);
-    if (d.status === 'failed' && d.error) {
-      const box = el('p', 'error', d.error.message);
-      box.setAttribute('role', 'alert');
-      row.append(box);
-    }
-    if (rowError) {
-      const box = el('p', 'error', rowError);
-      box.setAttribute('role', 'alert');
-      row.append(box);
-    }
+    appendWarnings(row, d, accepting);
     const actions = el('div', 'actions');
     if (accepting) {
       const typing = el('span', 'typing', 'Digitando…');
@@ -509,6 +529,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         sendBtn,
         button('Editar', 'btn', () => {
           ui.editing = { id: d.id, text: d.text };
+          ui.rowErrors.delete(d.id);
           ui.confirmDiscard = null;
           ui.confirmSend = null;
           ui.lostEdit = false;
