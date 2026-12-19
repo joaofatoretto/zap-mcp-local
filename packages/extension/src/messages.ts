@@ -4,7 +4,7 @@ import { ErrorCode, MESSAGE_TEXT_MAX, QUOTED_TEXT_MAX, READ_MESSAGES_BUDGET_MS, 
 import type { ChatMessage, MessageMedia, ProtocolError, ReadMessagesResult, ReadMessagesStop } from '@zap/shared';
 import { HUMAN_PACE, between, cleanText, humanStep, realPace } from './chatlist';
 import type { Pace } from './chatlist';
-import { numericDateToIso } from './dates';
+import { isRelativeDivider, numericDateToIso } from './dates';
 import { exclusive } from './lock';
 import { readHeaderTitle } from './openchat';
 import {
@@ -45,6 +45,8 @@ export interface RawMessage {
   dividerBefore: boolean;
   /** A data ISO (AAAA-MM-DD) do separador ("HOJE", "ONTEM", dia da semana, DD/MM/AAAA...), ou null se não deu para saber. */
   dividerDate: string | null;
+  /** O separador é relativo ("HOJE", "ONTEM", dia da semana): a data de uma vizinha do mesmo dia vale mais que a calculada. */
+  dividerRelative?: boolean;
 }
 
 /** Tira só as marcas invisíveis de direção (mantém o ZWJ dos emojis compostos) e as pontas em branco. */
@@ -187,10 +189,10 @@ export function readMountedMessages(root: ParentNode, now: Date = new Date()): R
   // 4 = DOCUMENT_POSITION_FOLLOWING: a antes de b.
   const all = [...rows, ...dividers].sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1));
   const out: RawMessage[] = [];
-  let pending: { date: string | null } | null = null;
+  let pending: { date: string | null; relative: boolean } | null = null;
   for (const el of all) {
     if (dividers.has(el)) {
-      pending = { date: parseDateDivider(el.textContent, now) };
+      pending = { date: parseDateDivider(el.textContent, now), relative: isRelativeDivider(el.textContent) };
       continue;
     }
     const msg = readMessageRow(el);
@@ -198,6 +200,7 @@ export function readMountedMessages(root: ParentNode, now: Date = new Date()): R
     if (pending) {
       msg.dividerBefore = true;
       msg.dividerDate = pending.date;
+      if (pending.relative) msg.dividerRelative = true;
       pending = null;
     }
     out.push(msg);
@@ -209,7 +212,10 @@ export function readMountedMessages(root: ParentNode, now: Date = new Date()): R
  * Junta as linhas lidas (da mais antiga para a mais nova) no formato da resposta: herda o autor dentro de uma sequência
  * recebida (só a primeira mostra o nome no balão), dá data a quem não tem (a do separador do dia, que vale até o próximo
  * separador, ou a da vizinha do mesmo dia, sem cruzar um separador; a do data-pre-plain-text da própria mensagem sempre vence)
- * e deixa só as chaves que valem. Linhas não montadas ficam de fora. As datas são ISO (AAAA-MM-DD).
+ * e deixa só as chaves que valem. Num separador relativo ("HOJE", "ONTEM", dia da semana), a data do data-pre-plain-text de uma
+ * mensagem do mesmo dia (a primeira que tiver, depois dele, sem cruzar outro separador nem uma linha nunca desenhada) vale mais
+ * que a calculada pelo relógio da máquina, que erra perto da meia-noite ou com a página aberta de um dia para o outro. Linhas não
+ * montadas ficam de fora. As datas são ISO (AAAA-MM-DD).
  */
 export function finalizeMessages(raw: RawMessage[]): ChatMessage[] {
   // Percorre a lista inteira: uma linha nunca desenhada (sem balão) fica de fora, mas o separador de data dela passa para a
@@ -217,12 +223,14 @@ export function finalizeMessages(raw: RawMessage[]): ChatMessage[] {
   const rows: (RawMessage & { gapBefore: boolean })[] = [];
   let pendingDivider = false;
   let pendingDate: string | null = null;
+  let pendingRelative = false;
   let gap = false;
   for (const r of raw) {
     if (!r.mounted) {
       if (r.dividerBefore) {
         pendingDivider = true;
         pendingDate = r.dividerDate;
+        pendingRelative = r.dividerRelative === true;
       }
       gap = true;
       continue;
@@ -230,11 +238,24 @@ export function finalizeMessages(raw: RawMessage[]): ChatMessage[] {
     const dividerBefore = r.dividerBefore || pendingDivider;
     // O separador mais perto (o da própria linha) é o que vale.
     const dividerDate = r.dividerBefore ? r.dividerDate : pendingDivider ? pendingDate : null;
-    rows.push({ ...r, dividerBefore, dividerDate, gapBefore: gap });
+    const dividerRelative = r.dividerBefore ? r.dividerRelative === true : pendingDivider && pendingRelative;
+    rows.push({ ...r, dividerBefore, dividerDate, dividerRelative, gapBefore: gap });
     pendingDivider = false;
     pendingDate = null;
+    pendingRelative = false;
     gap = false;
   }
+  // Separador relativo: a data de uma mensagem do mesmo bloco (do separador até o próximo, sem passar por uma linha nunca
+  // desenhada, que pode esconder outro separador) vence a calculada.
+  rows.forEach((r, i) => {
+    if (!r.dividerBefore || !r.dividerRelative) return;
+    for (let j = i; j < rows.length && (j === i || (!rows[j]!.dividerBefore && !rows[j]!.gapBefore)); j++) {
+      if (rows[j]!.date) {
+        r.dividerDate = rows[j]!.date;
+        return;
+      }
+    }
+  });
   // Datas: para frente (a anterior do mesmo dia) e depois para trás (a seguinte do mesmo dia).
   const dates: (string | null)[] = rows.map((r) => r.date);
   let last: string | null = null;
@@ -340,6 +361,13 @@ export const HISTORY_PACE = {
   fastPauseMs: [120, 300],
   fastRowAt: 0.95,
   fastMaxSteps: 60,
+  /**
+   * Volta para o fim (leitura que começou no fim): depois de pôr a rolagem no fim, espera restoreSettleMs e confere; se a altura
+   * mudou (o WhatsApp ainda trazia as antigas que a subida pediu, e elas entram por cima) ou a tela não está no fim, põe de novo,
+   * no máximo restoreRetries vezes.
+   */
+  restoreSettleMs: 400,
+  restoreRetries: 2,
 } as const;
 
 /**
@@ -348,16 +376,18 @@ export const HISTORY_PACE = {
  * Com before: rola para cima até achar essa mensagem e junta as `limit` anteriores a ela. Se o invólucro dela já está no DOM
  * acima da tela (o WhatsApp guarda os invólucros com o data-id das linhas que não desenha), chega perto dela antes com puxões
  * rápidos (HISTORY_PACE.fast*), para a página N não custar mais que a primeira. Sobe em passos de 55–85% da tela com pausas
- * aleatórias, descarta as já vistas (mesmo data-id) e, no fim, volta a rolagem para onde estava (contando do fim, porque as
- * antigas entram por cima).
+ * aleatórias, descarta as já vistas (mesmo data-id) e, no fim, volta a rolagem para onde estava: se começou no fim, para o fim
+ * (conferindo depois de uma espera, porque as antigas que a subida pediu podem entrar por cima depois da volta; com não lidas
+ * abaixo e sem allowUnread, nunca abaixo do ponto de início); senão, para o mesmo lugar contado do fim (as antigas entram por cima).
  */
 export async function collectMessages(view: MessagesView, pace: Pace, opts: CollectMessagesOptions): Promise<CollectedMessages | Failure> {
   // Pior caso (aba visível), contado de t0: espera das primeiras linhas (até 3 s), a descida até o fim (até 1,3 s) e a
   // aproximação rápida da before (orçamento conferido antes de cada puxão de até 0,3 s; se ela passou da before, a volta leva
   // até 1,6 s) ficam dentro do orçamento de 18 s ou passam dele em no máximo 1,9 s; depois, o orçamento é conferido no começo
   // de cada volta; a última volta começa antes dos 18 s e leva no máximo SCAN_STEP_WORST_MS (5,5 s: passo, pausa longa e
-  // esperas de lista parada) ou as esperas do topo (2,1 s); depois a volta da rolagem (0,6 s). Total ~24 s, abaixo dos 30 s da
-  // bridge. Aba escondida: não rola nem pausa, só a espera das linhas (limitada pelo relógio).
+  // esperas de lista parada) ou as esperas do topo (2,1 s); depois a volta da rolagem (até 0,6 s; se a leitura começou no fim,
+  // até 1,4 s: a pausa, a espera de 0,4 s que confere o fim e, se precisou, mais uma). Total ~25 s, abaixo dos 30 s da bridge.
+  // Aba escondida: não rola nem pausa, só a espera das linhas (limitada pelo relógio).
   const budgetMs = opts.budgetMs ?? READ_MESSAGES_BUDGET_MS;
   const t0 = pace.now();
   const hidden0 = view.isHidden();
@@ -381,11 +411,15 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       if (prev) {
         insertAt = order.indexOf(r.id) + 1;
         if (!prev.mounted && r.mounted) {
-          byId.set(r.id, { ...r, dividerBefore: r.dividerBefore || prev.dividerBefore, dividerDate: r.dividerDate ?? prev.dividerDate });
+          byId.set(r.id, {
+            ...r, dividerBefore: r.dividerBefore || prev.dividerBefore, dividerDate: r.dividerDate ?? prev.dividerDate,
+            ...(r.dividerRelative || (!r.dividerBefore && prev.dividerRelative) ? { dividerRelative: true } : {}),
+          });
           fresh++;
         } else if (r.dividerBefore && !prev.dividerBefore) {
           prev.dividerBefore = true;
           prev.dividerDate = r.dividerDate;
+          if (r.dividerRelative) prev.dividerRelative = true;
         }
         continue;
       }
@@ -428,6 +462,11 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
    */
   const approachBefore = async (id: string): Promise<void> => {
     const from = view.getTop();
+    const fromBottom = view.scrollHeight() - from;
+    // O que já foi juntado antes dos puxões: se eles passarem da before, o que leram são ilhas soltas lá em cima (linhas não
+    // desenhadas entre elas e a tela), que dariam páginas com buracos ou um stalled falso. Volta a este estado.
+    const savedOrder = [...order];
+    const savedById = new Map(byId);
     let steps = 0;
     for (; steps < HISTORY_PACE.fastMaxSteps; steps++) {
       if (view.isHidden() || pace.now() - t0 >= budgetMs) break;
@@ -452,10 +491,41 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     let lastDrawn = -1;
     rows.forEach((r, k) => { if (r.mounted) lastDrawn = k; });
     if (at < 0 || (lastDrawn >= 0 && at > lastDrawn)) {
+      order.splice(0, order.length, ...savedOrder);
+      byId.clear();
+      for (const [k, v] of savedById) byId.set(k, v);
       await pace.sleep(between(pace, HISTORY_PACE.fastPauseMs));
-      view.setTop(Math.min(from, view.scrollHeight() - view.clientHeight()));
+      // O mesmo lugar contado do fim (as antigas que os puxões trouxeram entram por cima), nunca abaixo de onde começou.
+      view.setTop(Math.max(0, Math.min(from, view.scrollHeight() - fromBottom, view.scrollHeight() - view.clientHeight())));
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
       take(true);
+    }
+  };
+
+  /**
+   * Volta para o fim, numa leitura que começou no fim. As antigas que a subida pediu podem chegar depois da volta e entrar por
+   * cima (a tela fica acima do fim): espera HISTORY_PACE.restoreSettleMs e, se a altura mudou ou a tela não está no fim, põe de
+   * novo, até restoreRetries vezes. Com não lidas abaixo (a contagem do botão) e sem allowUnread, o alvo nunca passa do ponto
+   * de início (a última linha desenhada no começo, na mesma altura da tela): descer pode marcar como lidas mensagens novas; sem
+   * a posição dela, não desce.
+   */
+  const returnToBottom = async (): Promise<void> => {
+    const target = (): number => {
+      const bottom = Math.max(0, view.scrollHeight() - view.clientHeight());
+      if (opts.allowUnread || view.unreadBelow() === null) return bottom;
+      const off = anchor ? view.offsetOf(anchor.id) : null;
+      return Math.min(bottom, off === null || !anchor ? view.getTop() : Math.max(0, Math.round(off + anchor.gap)));
+    };
+    if (Math.abs(view.getTop() - target()) > 2) {
+      await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
+      view.setTop(target());
+    }
+    for (let i = 0; i < HISTORY_PACE.restoreRetries && !view.isHidden(); i++) {
+      const height = view.scrollHeight();
+      await pace.sleep(HISTORY_PACE.restoreSettleMs);
+      const t = target();
+      if (view.scrollHeight() === height && Math.abs(view.getTop() - t) <= 2) break;
+      view.setTop(t);
     }
   };
 
@@ -466,6 +536,16 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   }
 
   const unreadBelow = view.unreadBelow();
+  // A leitura começou no fim: no fim ela volta para o fim (e não para "o mesmo lugar contado do fim", que fica errado se o
+  // WhatsApp ainda trouxer as antigas depois da volta). Guarda a última linha desenhada e a distância dela até o topo da tela:
+  // com não lidas novas abaixo e sem allowUnread, a volta para nela (o ponto de início), sem descer mais.
+  const startedAtBottom = !hidden0 && atBottom();
+  let anchor: { id: string; gap: number } | null = null;
+  if (startedAtBottom) {
+    const lastRow = view.read().filter((r) => r.mounted).at(-1);
+    const off = lastRow ? view.offsetOf(lastRow.id) : null;
+    if (lastRow && off !== null) anchor = { id: lastRow.id, gap: view.getTop() - off };
+  }
   // Só conta se a linha estiver montada: um invólucro virtualizado pode estar longe da tela (acima ou abaixo).
   const beforeMounted = opts.before !== undefined && view.read().some((r) => r.id === opts.before && r.mounted);
   let moved = false;
@@ -529,7 +609,9 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       }
     }
   } finally {
-    if (moved) {
+    if (moved && startedAtBottom) {
+      await returnToBottom();
+    } else if (moved) {
       // Volta para o mesmo lugar contado do fim (e não para o mesmo scrollTop): as mensagens antigas que o WhatsApp carregou
       // entram por cima e empurram tudo para baixo.
       const target = Math.max(0, view.scrollHeight() - startFromBottom);

@@ -2,7 +2,8 @@
 // grafema por grafema, e no fim apaga o que digitou. Fase 1: as peças e a sonda (search_probe); o open_chat e o mark_unread ainda
 // não usam a pesquisa. Regras: nunca dispara evento de tecla (nada de Enter, que na pesquisa abre o primeiro resultado, nem de
 // Escape); o texto entra só por document.execCommand('insertText') e sai só por execCommand('delete'), os dois injetados pela
-// página (o jsdom não tem execCommand); antes de cada grafema, confere que o foco é a caixa e que ela tem exatamente o que digitamos.
+// página (o jsdom não tem execCommand); antes de cada grafema, confere que a aba continua visível, que o foco é a caixa e que ela
+// tem exatamente o que digitamos.
 import { ErrorCode } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
 import { between, cleanText, readChatRow } from './chatlist';
@@ -122,9 +123,10 @@ async function focusSearch(page: SearchPage, pace: Pace): Promise<boolean> {
 /**
  * Digita `query` (já preparado por searchQuery) na caixa de pesquisa. Pré-condições, sem tocar em nada se falharem: aba visível
  * (TAB_HIDDEN), caixa na página (SEARCH_NOT_FOUND) e vazia (SEARCH_NOT_EMPTY: o usuário pode estar usando). Depois: clique de pessoa,
- * foco exatamente na caixa, pausa, e um grafema de cada vez, em ritmo humano, sempre dentro do prazo. Antes de cada grafema, o foco
- * tem que ser a caixa e o texto dela exatamente o que digitamos até ali; senão (ou no fim do prazo) para, apaga o que digitamos se a
- * caixa ainda tem só o nosso texto, e falha com SEARCH_INTERRUPTED sem digitar em nenhum outro lugar.
+ * foco exatamente na caixa, pausa, e um grafema de cada vez, em ritmo humano, sempre dentro do prazo. Antes de cada grafema, a aba
+ * tem que estar visível, o foco tem que ser a caixa e o texto dela exatamente o que digitamos até ali; senão (ou no fim do prazo)
+ * para, apaga o que digitamos se a caixa ainda tem só o nosso texto, e falha com SEARCH_INTERRUPTED sem digitar em nenhum outro
+ * lugar.
  */
 export async function typeInSearch(page: SearchPage, pace: Pace, query: string, opts: TypeInSearchOptions): Promise<TypeInSearchResult> {
   const t0 = pace.now();

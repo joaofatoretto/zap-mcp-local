@@ -47,6 +47,15 @@ const MONTHS: Readonly<Record<string, number>> = {
   janeiro: 1, fevereiro: 2, marco: 3, abril: 4, maio: 5, junho: 6, julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12,
 };
 
+/**
+ * O separador é relativo ao dia de hoje ("HOJE", "ONTEM", um dia da semana): a data dele depende do "agora" da máquina, que pode
+ * errar perto da meia-noite ou quando a página ficou aberta de um dia para o outro (o WhatsApp não redesenha o separador).
+ */
+export function isRelativeDivider(text: string | null | undefined): boolean {
+  const t = fold(text ?? '');
+  return t === 'hoje' || t === 'today' || t === 'ontem' || t === 'yesterday' || WEEKDAYS[t.replace(/[- ]feira$/, '')] !== undefined;
+}
+
 /** "17 de dezembro de 2026" ou "17 de dezembro" (o ano é o atual, ou o anterior se a data ainda não chegou). */
 const LONG_RE = /^(\d{1,2}) de ([a-z]+)(?: de (\d{4}))?$/;
 

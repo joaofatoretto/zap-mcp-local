@@ -99,11 +99,25 @@ describe('conversa de grupo (fixture de mídia)', () => {
     expect(n[G.album]!.date).toBe('2026-12-17');
   });
 
-  it('o data-pre-plain-text vence o separador', () => {
-    // Leitura em 25/12: "ONTEM" seria 24/12, mas as mensagens com data-pre-plain-text dizem 17/12.
+  it('o data-pre-plain-text vence o separador; num separador relativo, o da vizinha do mesmo dia vence o relógio', () => {
+    // Página aberta de um dia para o outro (leitura em 25/12, separador ainda "ONTEM"): pelo relógio seria 24/12, mas a vizinha
+    // do mesmo bloco diz 17/12, e o álbum (sem data-pre-plain-text) fica com ela.
     const m = Object.fromEntries(finalizeMessages(readMountedMessages(document, new Date(2026, 11, 25, 8, 0))).map((x) => [x.id, x]));
     expect(m[G.like]!.date).toBe('2026-12-17');
-    expect(m[G.album]!.date).toBe('2026-12-24');
+    expect(m[G.album]!.date).toBe('2026-12-17');
+    expect(m[G.voice]!.date).toBe('2026-12-17');
+  });
+
+  it('"HOJE" logo depois da meia-noite: a data vem da vizinha do mesmo dia, não do relógio', () => {
+    const divider = queryAllFirst(document, CONVERSATION_SELECTORS.dateDivider).find((d) => d.textContent?.trim() === 'ONTEM')!;
+    divider.querySelector('span')!.textContent = 'HOJE';
+    // 18/12 às 00:00:30: o separador ainda diz "HOJE" (desenhado em 17/12); pelo relógio daria 18/12.
+    const raw = readMountedMessages(document, new Date(2026, 11, 18, 0, 0, 30));
+    expect(raw.find((r) => r.id === G.album)).toMatchObject({ dividerBefore: true, dividerDate: '2026-12-18', dividerRelative: true });
+    const m = Object.fromEntries(finalizeMessages(raw).map((x) => [x.id, x]));
+    expect(m[G.album]!.date).toBe('2026-12-17');
+    // O separador numérico não é relativo.
+    expect(raw.find((r) => r.id === G.hello)!.dividerRelative).toBeUndefined();
   });
 
   it('separador com data DD/MM/AAAA vale como data', () => {
@@ -219,6 +233,32 @@ describe('finalizeMessages (sequências)', () => {
       raw({ id: 'g', text: null, media: { kind: 'image' } }),
     ]);
     expect(out.map((m) => m.date)).toEqual(['2026-12-16', '2026-12-16', '2026-12-16', '2026-12-18', '2026-12-18', undefined, undefined]);
+  });
+
+  it('separador relativo: a primeira data do mesmo bloco vence a do relógio; sem ela (ou depois de uma lacuna), vale a calculada', () => {
+    const out = finalizeMessages([
+      // "ONTEM" calculado como 18/12, mas a vizinha do mesmo bloco diz 17/12.
+      raw({ id: 'a', text: null, media: { kind: 'image' }, dividerBefore: true, dividerDate: '2026-12-18', dividerRelative: true }),
+      raw({ id: 'b', text: null, media: { kind: 'audio' } }),
+      raw({ id: 'c', date: '2026-12-17' }),
+      // Bloco sem nenhuma data própria: fica a calculada (e não a do bloco seguinte).
+      raw({ id: 'd', text: null, media: { kind: 'image' }, dividerBefore: true, dividerDate: '2026-12-19', dividerRelative: true }),
+      // Separador relativo numa linha não desenhada: passa para a próxima, que acha a data no bloco.
+      raw({ id: 'v', mounted: false, dir: 'unknown', text: null, dividerBefore: true, dividerDate: '2026-12-20', dividerRelative: true }),
+      raw({ id: 'e', text: null, media: { kind: 'image' } }),
+      raw({ id: 'f', date: '2026-12-19' }),
+      // Uma linha nunca desenhada pode esconder outro separador: a data depois dela não vale para o bloco.
+      raw({ id: 'g', text: null, media: { kind: 'image' }, dividerBefore: true, dividerDate: '2026-12-21', dividerRelative: true }),
+      raw({ id: 'w', mounted: false, dir: 'unknown', text: null }),
+      raw({ id: 'h', date: '2026-12-22' }),
+      // Separador numérico: a data dele vale, mesmo com uma vizinha diferente (o próprio data-pre-plain-text sempre vence).
+      raw({ id: 'i', text: null, media: { kind: 'image' }, dividerBefore: true, dividerDate: '2026-12-23' }),
+      raw({ id: 'j', date: '2026-12-24' }),
+    ]);
+    expect(out.map((m) => [m.id, m.date])).toEqual([
+      ['a', '2026-12-17'], ['b', '2026-12-17'], ['c', '2026-12-17'], ['d', '2026-12-19'], ['e', '2026-12-19'], ['f', '2026-12-19'],
+      ['g', '2026-12-21'], ['h', '2026-12-22'], ['i', '2026-12-23'], ['j', '2026-12-24'],
+    ]);
   });
 
   it('linha não desenhada no meio quebra a sequência: a mídia seguinte não herda o autor', () => {

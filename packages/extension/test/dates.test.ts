@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { dividerDateToIso, isoDate, localDayIso, numericDateToIso } from '../src/dates';
+import { dividerDateToIso, isRelativeDivider, isoDate, localDayIso, numericDateToIso } from '../src/dates';
 
 // Instantes montados com o construtor local (new Date(a, m, d, h, mi, s)): os testes valem em qualquer fuso.
 const at = (y: number, m: number, d: number, h = 12, mi = 0, s = 0, ms = 0): Date => new Date(y, m - 1, d, h, mi, s, ms);
@@ -114,6 +114,17 @@ describe('dividerDateToIso', () => {
   it('outros textos: null', () => {
     for (const t of ['', '   ', null, undefined, 'MENSAGENS NÃO LIDAS', '17/12', 'feira', 'amanhã', '32 de dezembro', '5 de brumário de 2026']) {
       expect(dividerDateToIso(t, SAT), String(t)).toBeNull();
+    }
+  });
+});
+
+describe('isRelativeDivider', () => {
+  it('"HOJE", "ONTEM" e dias da semana (também os que não viram data) são relativos; datas e outros textos, não', () => {
+    for (const t of ['HOJE', 'Hoje', '\u{202a} ONTEM \u{202c}', 'TODAY', 'Yesterday', 'TERÇA-FEIRA', 'terca', 'SÁBADO', 'Sunday']) {
+      expect(isRelativeDivider(t), t).toBe(true);
+    }
+    for (const t of ['17/12/2026', '17 de dezembro', '17 de dezembro de 2026', 'ALGUM DIA', '', null, undefined]) {
+      expect(isRelativeDivider(t), String(t)).toBe(false);
     }
   });
 });

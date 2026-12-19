@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { READ_MESSAGES_BUDGET_MS } from '@zap/shared';
-import { SCAN_STEP_WORST_MS, answerListChats } from '../src/chatlist';
+import { HUMAN_PACE, SCAN_STEP_WORST_MS, answerListChats } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import { HISTORY_PACE, answerReadMessages, collectMessages, domMessagesView } from '../src/messages';
 import type { CollectedMessages, MessagesView, RawMessage } from '../src/messages';
@@ -9,6 +9,8 @@ import { G, GROUP_APP_HTML, GROUP_TITLE } from './fixtures/conversation-2026-12'
 import { WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
 
 const H = 60;
+/** Pior caso da volta para o fim: a pausa antes de voltar e as esperas que conferem o fim. */
+const RESTORE_WORST_MS = HUMAN_PACE.restorePauseMs[1] + HISTORY_PACE.restoreRetries * HISTORY_PACE.restoreSettleMs;
 
 const msg = (i: number, mounted: boolean): RawMessage => ({
   id: 'm' + i, mounted, dir: mounted ? (i % 3 === 0 ? 'out' : 'in') : 'unknown', firstOfSeq: i % 3 === 0, bubbleAuthor: null,
@@ -20,6 +22,8 @@ interface FakeOpts {
   n: number; loaded?: number; batch?: number; height?: number; top?: number; unread?: number | null; frozen?: boolean; hidden?: boolean; emptyReads?: number;
   /** offsetOf: 'none' = nenhum invólucro dá posição (sem aproximação rápida); um número = posição errada por tantos px. */
   offsets?: 'none' | number;
+  /** Telas desenhadas acima e abaixo da visível (padrão 1). 0: só a tela visível, menos que um puxão rápido. */
+  margin?: number;
 }
 
 /**
@@ -45,8 +49,9 @@ function fakeChat(o: FakeOpts) {
       }
       pendingLoad = false;
       const t = o.frozen ? 0 : top;
-      const first = start + Math.floor(Math.max(0, t - height) / H);
-      const last = start + Math.ceil((t + 2 * height) / H);
+      const margin = (o.margin ?? 1) * height;
+      const first = start + Math.floor(Math.max(0, t - margin) / H);
+      const last = start + Math.ceil((t + height + margin) / H);
       const rows: RawMessage[] = [];
       for (let i = start; i < o.n; i++) rows.push(msg(i, i >= first && i <= last));
       return rows;
@@ -68,7 +73,14 @@ function fakeChat(o: FakeOpts) {
     olderHistoryButton: () => start === 0,
     isHidden: () => o.hidden ?? false,
   };
-  return { view, tops, height, getTop: () => top, fromBottom: () => (o.n - start) * H - top };
+  return {
+    view, tops, height, getTop: () => top, fromBottom: () => (o.n - start) * H - top,
+    /** O WhatsApp entrega `rows` antigas carregadas antes: entram por cima, sem mexer no scrollTop (a tela fica acima do fim). */
+    lateLoad(rows: number) { start = Math.max(0, start - rows); },
+    /** Chega uma mensagem nova no fim (a mais nova passa a ser m{n}). */
+    append() { o.n++; },
+    setUnread(n: number | null) { o.unread = n; },
+  };
 }
 
 function fakePace(seed = 7) {
@@ -247,9 +259,9 @@ describe('collectMessages', () => {
       const chat = fakeChat({ n: 5000, loaded: 5000, emptyReads: 20 });
       const p = fakePace(seed);
       await collectMessages(chat.view, p.pace, { limit: 200, allowUnread: false });
-      expect(p.elapsed()).toBeLessThanOrEqual(READ_MESSAGES_BUDGET_MS + SCAN_STEP_WORST_MS + 600);
+      expect(p.elapsed()).toBeLessThanOrEqual(READ_MESSAGES_BUDGET_MS + SCAN_STEP_WORST_MS + RESTORE_WORST_MS);
     }
-    expect(READ_MESSAGES_BUDGET_MS + SCAN_STEP_WORST_MS + 600).toBeLessThan(25_000);
+    expect(READ_MESSAGES_BUDGET_MS + SCAN_STEP_WORST_MS + RESTORE_WORST_MS).toBeLessThan(25_000);
   });
 
   it('conversa recém-aberta sem linhas: espera elas aparecerem', async () => {
@@ -265,6 +277,80 @@ describe('collectMessages', () => {
     const r = ok(await collectMessages(chat.view, fakePace().pace, { limit: 50, allowUnread: false, debug: true }));
     expect(r.trace!.length).toBeGreaterThan(1);
     for (const t of r.trace!) for (const v of Object.values(t)) expect(['number', 'boolean']).toContain(typeof v);
+  });
+
+  it('começou no fim: volta para o fim mesmo se as antigas chegarem por cima depois da volta (uma ou duas vezes)', async () => {
+    for (const loads of [1, 2]) {
+      const chat = fakeChat({ n: 400, loaded: 300 });
+      const { pace, elapsed } = fakePace();
+      // Cada volta para o fim "pede" ao WhatsApp mais antigas, que chegam na espera seguinte (38 linhas, ~2280 px por cima).
+      let armed = false;
+      let left = loads;
+      let returnedAt = -1;
+      const view: MessagesView = {
+        ...chat.view,
+        setTop(t) {
+          chat.view.setTop(t);
+          if (chat.tops.length > 1 && chat.fromBottom() === chat.height) {
+            armed = true;
+            if (returnedAt < 0) returnedAt = elapsed();
+          }
+        },
+      };
+      // O tempo passa (numa espera da leitura, ou depois que ela acabou): as antigas pedidas chegam.
+      const settle = (): void => {
+        if (armed && left > 0) { chat.lateLoad(38); left--; }
+        armed = false;
+      };
+      const sleep = pace.sleep;
+      pace.sleep = async (ms) => {
+        await sleep(ms);
+        settle();
+      };
+      const r = ok(await collectMessages(view, pace, { limit: 60, allowUnread: false }));
+      settle();
+      expect(r.messages.map((m) => m.id)).toEqual(ids(340, 400));
+      expect(chat.fromBottom(), 'loads ' + loads).toBe(chat.height);
+      expect(elapsed() - returnedAt).toBeLessThanOrEqual(HISTORY_PACE.restoreRetries * HISTORY_PACE.restoreSettleMs);
+      // A leitura seguinte começa no fim.
+      expect(ok(await collectMessages(chat.view, fakePace().pace, { limit: 5, allowUnread: false })).notAtBottom).toBeUndefined();
+    }
+  });
+
+  it('começou no fim e chegou mensagem nova (não lida abaixo): sem allowUnread, volta só até o ponto de início', async () => {
+    for (const allowUnread of [false, true]) {
+      const chat = fakeChat({ n: 400, loaded: 400 });
+      const startTop = chat.getTop();
+      const view: MessagesView = {
+        ...chat.view,
+        setTop(t) {
+          // No primeiro passo para cima chega uma mensagem nova, e o botão de rolar até o fim mostra a contagem.
+          if (chat.tops.length === 0) { chat.append(); chat.setUnread(1); }
+          chat.view.setTop(t);
+        },
+      };
+      ok(await collectMessages(view, fakePace().pace, { limit: 60, allowUnread }));
+      if (allowUnread) {
+        expect(chat.fromBottom()).toBe(chat.height);
+      } else {
+        // A mensagem nova (60 px) fica abaixo da tela: a tela volta ao mesmo lugar do começo.
+        expect(chat.getTop()).toBe(startTop);
+        expect(chat.fromBottom()).toBe(chat.height + H);
+      }
+    }
+  });
+
+  it('começou no fim, não lida abaixo e sem a posição da última linha: não desce', async () => {
+    const chat = fakeChat({ n: 400, loaded: 400, offsets: 'none' });
+    const view: MessagesView = {
+      ...chat.view,
+      setTop(t) {
+        if (chat.tops.length === 0) { chat.append(); chat.setUnread(1); }
+        chat.view.setTop(t);
+      },
+    };
+    ok(await collectMessages(view, fakePace().pace, { limit: 60, allowUnread: false }));
+    for (let i = 1; i < chat.tops.length; i++) expect(chat.tops[i]!).toBeLessThanOrEqual(chat.tops[i - 1]!);
   });
 
   it('a rolagem volta ao lugar mesmo se a leitura falhar', async () => {
@@ -339,7 +425,8 @@ describe('collectMessages: paginação com before (aproximação rápida)', () =
     for (const offsets of [0, -3000, 2500]) {
       const startTop = 1500 * H;
       const chat = fakeChat({ n: 2000, loaded: 2000, top: startTop, offsets });
-      const r = ok(await collectMessages(chat.view, fakePace(4).pace, { limit: 30, before: 'm1200', allowUnread: false }));
+      // Orçamento folgado (relógio falso): passando da before (-3000), a leitura volta e sobe passo a passo as 30 telas.
+      const r = ok(await collectMessages(chat.view, fakePace(4).pace, { limit: 30, before: 'm1200', allowUnread: false, budgetMs: 120_000 }));
       expect(r.messages.map((m) => m.id), 'offsets ' + offsets).toEqual(ids(1170, 1200));
       expect(r.notAtBottom).toBe(true);
       expect(Math.max(...chat.tops)).toBeLessThanOrEqual(startTop);
@@ -350,12 +437,26 @@ describe('collectMessages: paginação com before (aproximação rápida)', () =
   it('posição errada que faz passar da before: volta para onde começou e sobe passo a passo', async () => {
     const chat = fakeChat({ n: 2000, loaded: 2000, offsets: -4000 });
     const startTop = chat.getTop();
-    const r = ok(await collectMessages(chat.view, fakePace(2).pace, { limit: 30, before: 'm1700', allowUnread: false }));
+    // Orçamento folgado (relógio falso): subir passo a passo as 30 telas até a before passa dos 18 s.
+    const r = ok(await collectMessages(chat.view, fakePace(2).pace, { limit: 30, before: 'm1700', allowUnread: false, budgetMs: 120_000 }));
     expect(r.messages.map((m) => m.id)).toEqual(ids(1670, 1700));
     expect(Math.max(...chat.tops)).toBeLessThanOrEqual(startTop);
     // Passou dela (a tela ficou toda acima da linha dela) e depois voltou ao começo.
     expect(Math.min(...chat.tops) + chat.height).toBeLessThan(1700 * H);
     expect(chat.tops).toContain(startTop);
+  });
+
+  it('puxões que passam da before com a janela desenhada menor que um puxão: descarta as ilhas lidas, sem buracos na página', async () => {
+    for (const seed of [1, 2, 3, 4]) {
+      // Só a tela visível fica desenhada: cada puxão (1,8–2,6 telas) deixa uma ilha solta de linhas lidas.
+      const chat = fakeChat({ n: 2000, loaded: 2000, offsets: -4000, margin: 0 });
+      const startTop = chat.getTop();
+      const r = ok(await collectMessages(chat.view, fakePace(seed).pace, { limit: 30, before: 'm1850', allowUnread: false, budgetMs: 120_000, debug: true }));
+      expect(r.messages.map((m) => m.id), 'seed ' + seed).toEqual(ids(1820, 1850));
+      expect(r.stop).toBe('limit');
+      expect(r.trace!.some((t) => t.fast)).toBe(true);
+      expect(Math.max(...chat.tops)).toBeLessThanOrEqual(startTop);
+    }
   });
 
   it('posição que deixa a before ainda acima da tela: continua subindo passo a passo', async () => {
@@ -391,7 +492,7 @@ describe('collectMessages: paginação com before (aproximação rápida)', () =
     const fp = fakePace(5);
     const r = await collectMessages(chat.view, fp.pace, { limit: 30, before: 'm100', allowUnread: false, budgetMs: 2000 });
     expect(r).toMatchObject({ ok: false, error: { code: 'MESSAGE_NOT_FOUND', message: expect.stringContaining('tempo máximo') } });
-    expect(fp.elapsed()).toBeLessThanOrEqual(2000 + HISTORY_PACE.fastPauseMs[1] + 1300 + 600 + HISTORY_PACE.fastPauseMs[1]);
+    expect(fp.elapsed()).toBeLessThanOrEqual(2000 + HISTORY_PACE.fastPauseMs[1] + 1300 + RESTORE_WORST_MS + HISTORY_PACE.fastPauseMs[1]);
     expect(chat.fromBottom()).toBe(chat.height);
   });
 });

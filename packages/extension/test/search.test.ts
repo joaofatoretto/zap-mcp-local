@@ -170,6 +170,20 @@ describe('typeInSearch', () => {
     expect(f.st.focused).toBe(false);
   });
 
+  it('a aba vai para segundo plano no meio: para antes do próximo grafema, apaga o que digitou e tira o foco', async () => {
+    const pace = fakePace();
+    let hidden = false;
+    const f = fakeSearch({ onInsert: (n) => { if (n === 2) hidden = true; } }, pace);
+    f.page.isHidden = () => hidden;
+    const r = await typeInSearch(f.page, pace, 'Ana Exemplo', { deadlineAt: 60_000 });
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_INTERRUPTED' }, typed: 2, touched: true, reason: 'hidden', cleanup: { empty: true, via: 'delete' } });
+    expect(r.ok ? '' : r.error.message).toContain('segundo plano');
+    expect(r.ok ? '' : r.error.message).toContain('ficou vazia');
+    expect(f.log.filter((l) => l.startsWith('insert:'))).toEqual(['insert:A', 'insert:n']);
+    expect(f.st.value).toBe('');
+    expect(f.st.focused).toBe(false);
+  });
+
   it('o texto muda por outra mão no meio: para e não apaga o que não é nosso', async () => {
     const pace = fakePace();
     const f = fakeSearch({ onInsert: (n, st) => { if (n === 2) st.value = 'Outro texto'; } }, pace);
