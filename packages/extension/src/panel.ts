@@ -1,0 +1,33 @@
+import { DRAFTS_KEY, LAST_ACCEPT_KEY, parseDraftState } from './drafts';
+import { CONN_STATUS_KEY } from './panelapi';
+import type { ConnStatusRecord } from './panelapi';
+import { createPanel } from './panelview';
+
+// Painel lateral (sessão 2.3): pede a fila e o status ao service worker ao abrir e depois reage ao storage.session.
+const root = document.getElementById('app');
+if (root) {
+  const panel = createPanel(document, root, {
+    send: (message) => chrome.runtime.sendMessage(message),
+    openOptions: () => void chrome.runtime.openOptionsPage(),
+  });
+  void panel.refresh();
+
+  const asConn = (v: unknown): ConnStatusRecord | null =>
+    typeof v === 'object' && v !== null && typeof (v as ConnStatusRecord).state === 'string' && typeof (v as ConnStatusRecord).since === 'number'
+      ? (v as ConnStatusRecord)
+      : null;
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'session') return;
+    if (CONN_STATUS_KEY in changes) panel.set({ conn: asConn(changes[CONN_STATUS_KEY]?.newValue) });
+    if (DRAFTS_KEY in changes || LAST_ACCEPT_KEY in changes) {
+      // Lê as duas chaves juntas: a fila e o último aceite mudam juntos no fim de um aceite.
+      void chrome.storage.session.get([DRAFTS_KEY, LAST_ACCEPT_KEY]).then((raw) => {
+        const s = parseDraftState(raw);
+        panel.set({ drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : { lastAccept: undefined }) });
+      });
+    }
+  });
+  // A hora "desde" e o aviso que expira se atualizam sozinhos; um aceite perdido (service worker que morreu) sai do "Digitando…".
+  setInterval(() => void panel.tick(), 30_000);
+}

@@ -16,8 +16,10 @@ describe('constantes do limite de ritmo', () => {
     expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([120, 1200]);
     expect(ErrorCode.RATE_LIMITED).toBe('RATE_LIMITED');
   });
-  it('só ping, dom_probe e reload_extension não contam; todo o resto conta (inclusive um método desconhecido)', () => {
-    expect([...UNCOUNTED_METHODS].sort()).toEqual(['dom_probe', 'ping', 'reload_extension']);
+  it('só ping, dom_probe, reload_extension e a fila de rascunhos do painel não contam; todo o resto conta (inclusive um método desconhecido)', () => {
+    expect([...UNCOUNTED_METHODS].sort()).toEqual([
+      'accept_draft', 'discard_draft', 'dom_probe', 'list_drafts', 'ping', 'propose_draft', 'reload_extension',
+    ]);
     for (const m of Object.values(Method)) expect(isCountedAction(m), m).toBe(!UNCOUNTED_METHODS.has(m));
     expect(isCountedAction('metodo_inventado')).toBe(true);
     expect([...CLEANUP_METHODS].sort()).toEqual(['cancel_quote', 'clear_draft']);

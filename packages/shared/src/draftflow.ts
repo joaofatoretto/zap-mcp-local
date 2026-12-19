@@ -1,0 +1,111 @@
+// Fluxo do rascunho (sessões 2.1, 2.4 e 2.3): abrir a conversa, citar a mensagem (com quote), digitar e, se a digitação falhar sem
+// ter digitado nada, cancelar a citação que nós criamos. Um só fluxo para o draft_reply do MCP e para o aceite do painel (que a
+// bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Sem dependências de Node.
+import { draftTextSchema, messageIdSchema } from './index';
+import type {
+  DraftFlowOutcome, ErrorCodeValue, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse, TypeDraftResult,
+} from './index';
+
+/** Um RPC à extensão. Pode lançar (no MCP, BridgeError: a bridge caiu ou não respondeu): vira falha com thrown. */
+export type DraftRpc = (method: string, params: unknown) => Promise<RpcResponse>;
+
+export interface DraftFlowArgs {
+  chat: string;
+  index?: number | undefined;
+  text: string;
+  /** id da mensagem a citar. */
+  quote?: string | undefined;
+  /** Só o draft_reply do MCP (com autorização explícita do usuário); o aceite do painel nunca passa. */
+  allowUnread?: boolean | undefined;
+}
+
+type DraftFailure = Extract<DraftFlowOutcome, { ok: false }>;
+
+// Literais (e não ErrorCode.X): index.ts reexporta este módulo e pode ainda não ter terminado de carregar quando ele é avaliado.
+/** Sem resposta da extensão: não dá para saber como o passo terminou. */
+const UNKNOWN_CODES: ReadonlySet<string> = new Set<ErrorCodeValue>(['TIMEOUT', 'EXTENSION_DISCONNECTED']);
+/** Códigos do type_draft em que algo pode ter sido digitado (a citação não pode ser cancelada sem olhar). */
+const MAYBE_TYPED_CODES: ReadonlySet<string> = new Set<ErrorCodeValue>(['DRAFT_INTERRUPTED', 'TIMEOUT', 'EXTENSION_DISCONNECTED']);
+
+/** Um erro lançado pelo rpc como erro do protocolo: com code (BridgeError), ele e a mensagem; sem, INTERNAL. */
+export function thrownError(err: unknown): ProtocolError {
+  const e = err as { code?: unknown; message?: unknown } | null | undefined;
+  if (e && typeof e === 'object' && typeof e.code === 'string') return { code: e.code, message: String(e.message) };
+  return { code: 'INTERNAL', message: 'Erro inesperado: ' + (e && typeof e === 'object' ? String(e.message) : String(err)) };
+}
+
+type Step = { ok: true; result: unknown } | { ok: false; error: ProtocolError; thrown?: true };
+
+/**
+ * Roda o fluxo do rascunho e diz como terminou (draftFlowOutcomeSchema). Nunca envia nada. O texto é conferido antes de abrir a
+ * conversa (BAD_REQUEST, sem repetir o texto); quem chama pode conferir antes com mensagens próprias. Com quote, cita a mensagem
+ * (quote_message) antes de digitar; se o type_draft falhar sem ter digitado (nem DRAFT_INTERRUPTED nem sem resposta), cancela a
+ * citação que criamos (não a que já estava lá, alreadyQuoted) com a impressão digital dela.
+ */
+export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<DraftFlowOutcome> {
+  const fail = (stage: DraftFailure['stage'], error: ProtocolError, extra: Partial<Omit<DraftFailure, 'ok' | 'stage' | 'error'>> = {}): DraftFailure =>
+    ({ ok: false, stage, error, quote: 'none', ...extra });
+  if (!draftTextSchema.safeParse(args.text).success) {
+    return fail('open', {
+      code: 'BAD_REQUEST',
+      message: 'Texto inválido para o rascunho (1 a 4000 caracteres, não vazio, sem caracteres de controle como tab). Nada foi aberto nem digitado.',
+    });
+  }
+  if (args.quote !== undefined && !messageIdSchema.safeParse(args.quote).success) {
+    return fail('open', { code: 'BAD_REQUEST', message: 'quote inválido (o id de uma mensagem como o read_messages devolve). Nada foi aberto nem digitado.' });
+  }
+  const step = async (method: string, params: unknown): Promise<Step> => {
+    try {
+      const r = await rpc(method, params);
+      return r.ok ? { ok: true, result: r.result } : { ok: false, error: r.error };
+    } catch (err) {
+      return { ok: false, error: thrownError(err), thrown: true };
+    }
+  };
+  const thrown = (s: { thrown?: true }) => (s.thrown ? { thrown: true as const } : {});
+  const allow = args.allowUnread === undefined ? {} : { allowUnread: args.allowUnread };
+
+  const o = await step('open_chat', {
+    name: args.chat,
+    ...(args.index === undefined ? {} : { index: args.index }),
+    ...allow,
+  });
+  if (!o.ok) return fail('open', o.error, thrown(o));
+  const opened = o.result as OpenChatResult;
+
+  // Com quote: cita a mensagem antes de digitar. created: fomos nós que pusemos a citação na caixa (não alreadyQuoted).
+  let created = false;
+  let fingerprint: QuoteFingerprint = {};
+  if (args.quote !== undefined) {
+    const q = await step('quote_message', { chat: opened.name, id: args.quote, ...allow });
+    if (!q.ok) {
+      // Sem resposta, ou QUOTE_LEFT_PENDING: uma citação nossa pode ter ficado na caixa.
+      if (q.thrown || UNKNOWN_CODES.has(q.error.code)) return fail('quote', q.error, { unknown: true, ...thrown(q), quote: 'maybe_left' });
+      if (q.error.code === 'QUOTE_LEFT_PENDING') return fail('quote', q.error, { quote: 'maybe_left' });
+      return fail('quote', q.error);
+    }
+    const quoted = q.result as QuoteMessageResult;
+    created = quoted.alreadyQuoted !== true;
+    const { id: _id, ...rest } = quoted.quoting;
+    fingerprint = rest;
+  }
+
+  const t = await step('type_draft', {
+    chat: opened.name,
+    text: args.text,
+    ...allow,
+    ...(args.quote === undefined ? {} : { quote: args.quote }),
+  });
+  if (!t.ok) {
+    // A digitação pode ter deixado texto na caixa: a citação que criamos fica (o texto pode estar com ela).
+    const kept = created ? ('kept' as const) : ('none' as const);
+    if (t.thrown || UNKNOWN_CODES.has(t.error.code)) return fail('type', t.error, { unknown: true, ...thrown(t), quote: kept });
+    if (MAYBE_TYPED_CODES.has(t.error.code)) return fail('type', t.error, { quote: kept });
+    if (!created || args.quote === undefined) return fail('type', t.error);
+    // Falhou sem digitar nada: tira a citação que nós criamos. A impressão digital (quoting sem o id) deixa a limpeza funcionar
+    // mesmo se a mensagem saiu da tela.
+    const c = await step('cancel_quote', { chat: opened.name, id: args.quote, quoting: fingerprint });
+    return c.ok ? fail('type', t.error, { quote: 'cancelled' }) : fail('type', t.error, { quote: 'left', quoteCleanupError: c.error });
+  }
+  return { ok: true, opened, typed: t.result as TypeDraftResult };
+}

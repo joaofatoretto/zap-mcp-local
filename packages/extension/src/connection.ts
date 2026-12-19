@@ -1,7 +1,7 @@
 import {
-  CLOSE_AUTH_FAILED, CLOSE_REPLACED, KEEPALIVE_INTERVAL_MS, PROTOCOL_VERSION, WS_PATH, parseBridgeMessage,
+  CLOSE_AUTH_FAILED, CLOSE_REPLACED, KEEPALIVE_INTERVAL_MS, PROTOCOL_VERSION, WS_PATH, draftFlowOutcomeSchema, parseBridgeMessage,
 } from '@zap/shared';
-import type { RequestMessage, ResponseMessage } from '@zap/shared';
+import type { DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage } from '@zap/shared';
 import { backoffDelay } from './logic';
 
 export type ConnectionState =
@@ -10,6 +10,21 @@ export interface ConnectionStatus {
   state: ConnectionState;
   attempt: number;
 }
+
+/**
+ * Prazo de segurança do aceite do painel: a bridge roda open_chat, quote_message, type_draft e talvez cancel_quote, cada um com o
+ * seu prazo; passou disto sem resposta, desiste (sem saber como terminou).
+ */
+export const ACCEPT_TIMEOUT_MS = 150_000;
+
+/**
+ * Como terminou um accept_draft mandado à bridge. ok: a bridge respondeu com um outcome válido. Falha local: NOT_CONNECTED (nada
+ * foi mandado), DISCONNECTED (a conexão caiu depois de mandar), TIMEOUT (passou do prazo) e INVALID_RESPONSE (outcome fora do
+ * formato): nos três últimos não dá para saber como o fluxo terminou.
+ */
+export type AcceptReply =
+  | { ok: true; outcome: DraftFlowOutcome }
+  | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE' };
 
 /** Depois de ser substituída por outra instância, não reconecta sozinha por este tempo. */
 export const REPLACED_COOLDOWN_MS = 5 * 60_000;
@@ -35,21 +50,75 @@ export interface ConnectionDeps {
   /** Persistência do instante da substituição (o service worker pode morrer e acordar). */
   loadReplacedAt?(): Promise<number | undefined>;
   saveReplacedAt?(at: number | undefined): void;
+  /** Chamado a cada mudança do status (o service worker publica no storage.session para o painel). */
+  onStatus?(status: ConnectionStatus): void;
+  /** id de cada accept_draft (um novo por aceite, para uma resposta atrasada nunca casar com outro aceite). */
+  newId?(): string;
 }
 
 /** Mantém a conexão com a bridge: auth, keepalive e reconexão com backoff. */
 export class Connection {
-  private status: ConnectionStatus = { state: 'idle', attempt: 0 };
   private gen = 0;
   private socket: SocketLike | null = null;
   private retryTimer: unknown = null;
   private keepaliveTimer: unknown = null;
   private replacedAt: number | undefined;
+  /** accept_draft mandados esperando o accept_draft_result, pelo id da mensagem. */
+  private readonly pendingAccepts = new Map<string, { settle(reply: AcceptReply): void; timer: unknown }>();
+  private _status: ConnectionStatus = { state: 'idle', attempt: 0 };
 
   constructor(private readonly deps: ConnectionDeps) {}
 
+  private get status(): ConnectionStatus {
+    return this._status;
+  }
+
+  /** Toda troca de status passa por aqui, para o painel saber (só quando muda de fato). */
+  private set status(next: ConnectionStatus) {
+    const prev = this._status;
+    this._status = next;
+    if (prev.state !== next.state || prev.attempt !== next.attempt) {
+      try {
+        this.deps.onStatus?.({ ...next });
+      } catch {
+        // Publicar o status nunca derruba a conexão.
+      }
+    }
+  }
+
   getStatus(): ConnectionStatus {
     return { ...this.status };
+  }
+
+  /**
+   * Manda o rascunho aceito no painel à bridge ({type:'accept_draft'}) pela conexão atual e espera o accept_draft_result com o mesmo
+   * id. Sem conexão, falha na hora (nada foi mandado); se a conexão cair no meio ou o prazo passar, falha sem saber como terminou.
+   */
+  sendAcceptDraft(draft: DraftPayload, timeoutMs: number = ACCEPT_TIMEOUT_MS): Promise<AcceptReply> {
+    const socket = this.socket;
+    if (this.status.state !== 'connected' || !socket) return Promise.resolve({ ok: false, code: 'NOT_CONNECTED' });
+    const id = this.deps.newId?.() ?? crypto.randomUUID();
+    return new Promise<AcceptReply>((resolve) => {
+      const settle = (reply: AcceptReply): void => {
+        const p = this.pendingAccepts.get(id);
+        if (!p) return;
+        this.pendingAccepts.delete(id);
+        this.deps.clearTimeout(p.timer);
+        resolve(reply);
+      };
+      const timer = this.deps.setTimeout(() => settle({ ok: false, code: 'TIMEOUT' }), timeoutMs);
+      this.pendingAccepts.set(id, { settle, timer });
+      try {
+        socket.send(JSON.stringify({ type: 'accept_draft', id, draft }));
+      } catch {
+        settle({ ok: false, code: 'NOT_CONNECTED' });
+      }
+    });
+  }
+
+  /** A conexão caiu ou foi trocada: os aceites em andamento nunca terão resposta. */
+  private failPendingAccepts(): void {
+    for (const p of [...this.pendingAccepts.values()]) p.settle({ ok: false, code: 'DISCONNECTED' });
   }
 
   /** (Re)inicia agora, descartando conexão, espera e quarentena anteriores. */
@@ -79,6 +148,7 @@ export class Connection {
 
   private teardown(): void {
     this.gen++;
+    this.failPendingAccepts();
     if (this.retryTimer !== null) this.deps.clearTimeout(this.retryTimer);
     if (this.keepaliveTimer !== null) this.deps.clearInterval(this.keepaliveTimer);
     this.retryTimer = this.keepaliveTimer = null;
@@ -127,6 +197,12 @@ export class Connection {
         this.keepaliveTimer = this.deps.setInterval(() => {
           try { socket.send(JSON.stringify({ type: 'keepalive' })); } catch { /* o close cuida */ }
         }, KEEPALIVE_INTERVAL_MS);
+      } else if (msg.type === 'accept_draft_result') {
+        // Só a resposta de um aceite nosso em andamento; o outcome é conferido aqui (a bridge pode estar com defeito).
+        const pending = this.pendingAccepts.get(msg.id);
+        if (!pending) return;
+        const outcome = draftFlowOutcomeSchema.safeParse(msg.outcome);
+        pending.settle(outcome.success ? { ok: true, outcome: outcome.data } : { ok: false, code: 'INVALID_RESPONSE' });
       } else if (this.status.state === 'connected') {
         void this.deps.handleRequest(msg).then((res) => {
           if (gen === this.gen) socket.send(JSON.stringify(res));
@@ -142,6 +218,7 @@ export class Connection {
   }
 
   private enterReplaced(): void {
+    this.failPendingAccepts();
     if (this.keepaliveTimer !== null) this.deps.clearInterval(this.keepaliveTimer);
     this.keepaliveTimer = null;
     this.socket = null;
@@ -151,6 +228,7 @@ export class Connection {
   }
 
   private scheduleRetry(gen: number, state: ConnectionState): void {
+    this.failPendingAccepts();
     if (this.keepaliveTimer !== null) this.deps.clearInterval(this.keepaliveTimer);
     this.keepaliveTimer = null;
     this.socket = null;

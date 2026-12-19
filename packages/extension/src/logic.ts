@@ -5,8 +5,9 @@ import {
   clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema,
   menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
   quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
+  listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema,
 } from '@zap/shared';
-import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
+import type { DomProbeResult, ListDraftsResult, PingResult, ProposeDraftResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
 import type { ActionLimiter } from './ratelimit';
 import { PROBE_ROOT_SELECTORS, SELECTORS } from './selectors';
@@ -82,6 +83,40 @@ interface ResultParser {
 export interface ExtensionControl {
   /** Agenda chrome.runtime.reload() para logo depois da resposta sair. */
   scheduleReload(): void;
+  /** Fila de rascunhos do painel (sessão 2.3): atendida aqui no service worker, sem aba do WhatsApp. */
+  drafts?: DraftMethods;
+}
+
+type Outcome<T> = { ok: true; value: T } | { ok: false; error: ProtocolError };
+
+/** propose_draft, list_drafts, accept_draft e discard_draft (drafts.ts com a conexão; injetável para os testes). */
+export interface DraftMethods {
+  propose(params: unknown): Promise<Outcome<ProposeDraftResult>>;
+  list(): Promise<ListDraftsResult>;
+  /** Começa o mesmo aceite do botão do painel e responde logo (o resultado fica na fila). */
+  accept(id: string): Promise<Outcome<{ started: true }>>;
+  discard(id: string): Promise<Outcome<{ discarded: true }>>;
+}
+
+const DRAFT_METHODS: ReadonlySet<string> = new Set<string>([Method.propose_draft, Method.list_drafts, Method.accept_draft, Method.discard_draft]);
+
+/** Os métodos da fila: nunca vão ao content script nem contam na trava (UNCOUNTED_METHODS). */
+async function handleDraftRequest(req: RequestMessage, drafts: DraftMethods): Promise<ResponseMessage> {
+  const done = <T>(r: Outcome<T>): ResponseMessage =>
+    r.ok ? { type: 'response', id: req.id, ok: true, result: r.value } : err(req.id, r.error.code, r.error.message);
+  try {
+    if (req.method === Method.propose_draft) return done(await drafts.propose(req.params ?? {}));
+    if (req.method === Method.list_drafts) {
+      if (!listDraftsParamsSchema.safeParse(req.params ?? {}).success) return err(req.id, ErrorCode.BAD_REQUEST, 'list_drafts não recebe parâmetros.');
+      return { type: 'response', id: req.id, ok: true, result: await drafts.list() };
+    }
+    const schema = req.method === Method.accept_draft ? acceptDraftParamsSchema : discardDraftParamsSchema;
+    const params = schema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para ' + req.method + ' (id de um rascunho do list_drafts).');
+    return req.method === Method.accept_draft ? done(await drafts.accept(params.data.id)) : done(await drafts.discard(params.data.id));
+  } catch {
+    return err(req.id, ErrorCode.INTERNAL, 'Falha na fila de rascunhos.');
+  }
 }
 
 /**
@@ -99,6 +134,7 @@ export async function handleRequest(
     control.scheduleReload();
     return { type: 'response', id: req.id, ok: true, result: { reloading: true } };
   }
+  if (DRAFT_METHODS.has(req.method) && control?.drafts) return handleDraftRequest(req, control.drafts);
   if (req.method === Method.ping) {
     message = { type: CONTENT_PING };
     resultSchema = pingResultSchema;

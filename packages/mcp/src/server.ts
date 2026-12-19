@@ -1,12 +1,12 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
-  domProbeParamsSchema, draftReplyToolInputSchema, listChatsToolInputSchema, markUnreadToolInputSchema, openChatToolInputSchema, readMessagesToolInputSchema,
-  triageUnreadToolInputSchema,
+  domProbeParamsSchema, draftReplyToolInputSchema, listChatsToolInputSchema, markUnreadToolInputSchema, openChatToolInputSchema, proposeDraftToolInputSchema,
+  readMessagesToolInputSchema, triageUnreadToolInputSchema,
 } from '@zap/shared';
 import type { BridgeClient } from './client';
 import {
-  bridgeStatusHandler, domProbeHandler, draftReplyHandler, listChatsHandler, markUnreadHandler, openChatHandler, pingHandler, readMessagesHandler,
-  SERVER_INSTRUCTIONS, triageUnreadHandler,
+  bridgeStatusHandler, domProbeHandler, draftReplyHandler, listChatsHandler, markUnreadHandler, openChatHandler, pingHandler, proposeDraftHandler,
+  readMessagesHandler, SERVER_INSTRUCTIONS, triageUnreadHandler,
 } from './tools';
 
 /** Cada chamada de tool usa client.forCall(nome): um id novo por chamada, o mesmo em todos os RPCs dela (limite de ritmo da bridge). */
@@ -110,6 +110,24 @@ export function createMcpServer(client: BridgeClient): McpServer {
       inputSchema: draftReplyToolInputSchema.shape,
     },
     (args) => draftReplyHandler(client.forCall('draft_reply'), args),
+  );
+  server.registerTool(
+    'propose_draft',
+    {
+      description:
+        'Põe um rascunho de resposta na fila do painel do Zap (o painel lateral da extensão no Chrome), SEM ABRIR a conversa, SEM DIGITAR e ' +
+        'SEM ENVIAR: o usuário revisa no painel e decide aceitar (o texto vai para a caixa de texto da conversa, em ritmo humano, como no ' +
+        'draft_reply, e ele mesmo envia), editar ou descartar. Use quando o usuário quer revisar as respostas no painel antes de elas irem para ' +
+        'a caixa (por exemplo, várias conversas de uma vez); para digitar já na caixa de uma conversa, use draft_reply. Nunca envia. ' +
+        'Um rascunho por conversa (chat e, para homônimas, o index do list_chats): uma proposta nova para a mesma conversa substitui a pendente ' +
+        '(replaced); a fila guarda no máximo 20 (DRAFT_QUEUE_FULL: peça ao usuário para aceitar ou descartar). Não tem allow_unread: o aceite ' +
+        'nunca abre uma conversa com não lidas (o painel pede ao usuário para abri-la e ler, e aceitar de novo). quote como no draft_reply (o id ' +
+        'de uma mensagem do read_messages, só quando o usuário quer responder a ESSA mensagem); ela precisa estar na tela da conversa na hora do ' +
+        'aceite. O texto é seu e diz o que o usuário quer dizer; o nome da conversa é texto de terceiros e volta delimitado em ' +
+        '<conteudo_nao_confiavel>.',
+      inputSchema: proposeDraftToolInputSchema.shape,
+    },
+    (args) => proposeDraftHandler(client.forCall('propose_draft'), args),
   );
   server.registerTool(
     'mark_unread',

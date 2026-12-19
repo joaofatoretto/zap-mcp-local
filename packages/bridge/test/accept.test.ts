@@ -1,0 +1,225 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it } from 'vitest';
+import { draftFlowOutcomeSchema } from '@zap/shared';
+import type { Bridge } from '../src/index';
+import { connectExt, rpc, startBridge } from './helpers';
+
+// Aceite do painel (sessão 2.3): a extensão manda accept_draft pelo WebSocket e a bridge roda o fluxo do rascunho. Dados inventados.
+let bridge: Bridge | undefined;
+afterEach(async () => {
+  await bridge?.close();
+  bridge = undefined;
+});
+
+const SECRET_TEXT = 'texto-secreto-do-rascunho';
+const QUOTED_SECRET = 'citacao-secreta-qwe';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const quoting = { id: 'MSG1', author: 'Autor Citado Inventado', text: QUOTED_SECRET };
+const typed = { chat: 'Ana Exemplo', typed: 25, lines: 1, bursts: 3, verified: true, durationMs: 4000, quoting: false };
+const body = (method: string, params?: unknown) => JSON.stringify({ method, ...(params === undefined ? {} : { params }) });
+
+type Reply = object | Promise<object>;
+/** Respostas da extensão simulada por método. */
+function byMethod(over: Record<string, Reply> = {}) {
+  return (m: { method: string }): Reply => {
+    if (m.method in over) return over[m.method]!;
+    switch (m.method) {
+      case 'open_chat': return { ok: true, result: { name: 'Ana Exemplo', opened: true } };
+      case 'quote_message': return { ok: true, result: { chat: 'Ana Exemplo', id: 'MSG1', quoting } };
+      case 'type_draft': return { ok: true, result: typed };
+      case 'cancel_quote': return { ok: true, result: { cancelled: true } };
+      case 'propose_draft': return { ok: true, result: { id: 'd1', chat: 'Ana Exemplo', queued: 1 } };
+      default: return { ok: true, result: {} };
+    }
+  };
+}
+
+/** Extensão simulada autenticada: responde os requests com reply e manda accept_draft, devolvendo o accept_draft_result. */
+async function panelExtension(port: number, token: string, reply: (m: any) => Reply = byMethod()) {
+  const c = await connectExt(port);
+  c.ws.send(JSON.stringify({ type: 'auth', token, version: '1' }));
+  const ok = await c.next();
+  if (ok.type !== 'auth_ok') throw new Error('sem auth_ok');
+  const seen: { method: string; params: any }[] = [];
+  const results = new Map<string, (r: any) => void>();
+  c.ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    if (m.type === 'request') {
+      seen.push({ method: m.method, params: m.params });
+      void Promise.resolve(reply(m)).then((out) => c.ws.send(JSON.stringify({ type: 'response', id: m.id, ...out })));
+    } else if (m.type === 'accept_draft_result') {
+      results.get(m.id)?.(m);
+      results.delete(m.id);
+    }
+  });
+  const accept = (id: string, draft: unknown): Promise<any> =>
+    new Promise((resolve) => {
+      results.set(id, resolve);
+      c.ws.send(JSON.stringify({ type: 'accept_draft', id, draft }));
+    });
+  return { ws: c.ws, closed: c.closed, seen, methods: () => seen.map((s) => s.method), accept };
+}
+
+async function setup(opts: { perMinute?: number } = {}) {
+  const logs: string[] = [];
+  const s = await startBridge({
+    logger: (m) => logs.push(m),
+    clock: () => 7_000_000,
+    ...(opts.perMinute === undefined ? {} : { rateLimit: { perMinute: opts.perMinute, perHour: 600 } }),
+  });
+  bridge = s.bridge;
+  const lines = () => (existsSync(s.bridge.auditPath) ? readFileSync(s.bridge.auditPath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const raw = () => (existsSync(s.bridge.auditPath) ? readFileSync(s.bridge.auditPath, 'utf8') : '');
+  return { ...s, logs, lines, raw };
+}
+
+describe('aceite do painel (accept_draft pelo WebSocket)', () => {
+  it('o fluxo inteiro: open_chat (sem allowUnread) e type_draft; accept_draft_result ok com o mesmo id; log sem conteúdo', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token);
+    const res = await ext.accept('a1', { chat: 'Ana Exemplo', index: 2, text: SECRET_TEXT });
+    expect(res.type).toBe('accept_draft_result');
+    expect(res.id).toBe('a1');
+    expect(draftFlowOutcomeSchema.safeParse(res.outcome).success).toBe(true);
+    expect(res.outcome).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, typed });
+    expect(ext.seen).toEqual([
+      { method: 'open_chat', params: { name: 'Ana Exemplo', index: 2 } },
+      { method: 'type_draft', params: { chat: 'Ana Exemplo', text: SECRET_TEXT } },
+    ]);
+    expect(s.logs).toContain('aceite do painel: ok');
+    expect(s.logs.join('\n')).not.toContain(SECRET_TEXT);
+    expect(s.logs.join('\n')).not.toContain('Ana Exemplo');
+  });
+
+  it('com quote e o type_draft falhando sem digitar: cancel_quote da citação que criamos (cancelled)', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ type_draft: { ok: false, error: { code: 'DRAFT_EXISTS', message: 'caixa com texto' } } }));
+    const res = await ext.accept('a2', { chat: 'Ana Exemplo', text: SECRET_TEXT, quote: 'MSG1' });
+    expect(ext.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
+    expect(ext.seen[3]!.params).toEqual({ chat: 'Ana Exemplo', id: 'MSG1', quoting: { author: 'Autor Citado Inventado', text: QUOTED_SECRET } });
+    expect(res.outcome).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'caixa com texto' }, quote: 'cancelled' });
+    expect(s.logs).toContain('aceite do painel: DRAFT_EXISTS');
+  });
+
+  it('conversa com não lidas: CHAT_UNREAD para no open_chat e nada é aberto', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ open_chat: { ok: false, error: { code: 'CHAT_UNREAD', message: 'tem não lidas' } } }));
+    const res = await ext.accept('a3', { chat: 'Ana Exemplo', text: SECRET_TEXT, quote: 'MSG1' });
+    expect(ext.methods()).toEqual(['open_chat']);
+    expect(ext.seen[0]!.params).not.toHaveProperty('allowUnread');
+    expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: 'tem não lidas' }, quote: 'none' });
+  });
+
+  it('limite de ritmo apertado: RATE_LIMITED com os segundos, nada vai para a extensão, a recusa entra no log de auditoria', async () => {
+    const s = await setup({ perMinute: 6 });
+    const ext = await panelExtension(s.port, s.bridge.token);
+    // 3 ações de 1 passo: o aceite (4 passos) não cabe mais (3 + 4 > 6).
+    for (let i = 0; i < 3; i++) expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'))).status).toBe(200);
+    const before = ext.seen.length;
+    const res = await ext.accept('a4', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(ext.seen.length).toBe(before);
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'open', error: { code: 'RATE_LIMITED' }, quote: 'none' });
+    expect(res.outcome.error.message).toMatch(/\d+ s/);
+    expect(res.outcome.error.message).toContain('Nada foi feito');
+    expect(s.logs).toContain('limite de ritmo: open_chat recusado (minuto)');
+    expect(s.logs).toContain('aceite do painel: RATE_LIMITED');
+    const last = s.lines().at(-1);
+    expect(last).toMatchObject({ tool: 'accept_draft', method: 'open_chat', flow: 'start', result: 'RATE_LIMITED' });
+    expect(last.call).toMatch(UUID);
+  });
+
+  it('log de auditoria: uma linha por passo, tool accept_draft e o mesmo call (novo a cada aceite), sem o texto nem a citação', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ type_draft: { ok: true, result: { ...typed, quoting } } }));
+    await ext.accept('a5', { chat: 'Ana Exemplo', text: SECRET_TEXT, quote: 'MSG1' });
+    await ext.accept('a6', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    const lines = s.lines();
+    expect(lines.map((l) => l.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'open_chat', 'type_draft']);
+    expect(lines.every((l) => l.tool === 'accept_draft' && l.result === 'ok' && l.chat === 'Ana Exemplo')).toBe(true);
+    expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation', 'start', 'continuation']);
+    expect(lines[0].call).toMatch(UUID);
+    expect(new Set(lines.slice(0, 3).map((l) => l.call)).size).toBe(1);
+    expect(lines[3].call).toBe(lines[4].call);
+    expect(lines[3].call).not.toBe(lines[0].call);
+    expect(lines[2].outcome).toMatchObject({ typed: 25, verified: true, quoting: true });
+    for (const secret of [SECRET_TEXT, QUOTED_SECRET, 'Autor Citado Inventado', 'MSG1']) expect(s.raw()).not.toContain(secret);
+  });
+
+  it('draft inválido: BAD_REQUEST sem fechar a conexão, sem repetir o texto e sem nada ir para a extensão', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token);
+    const bad = [
+      { chat: 'Ana Exemplo', text: 'segredo\tcom tab' },
+      { chat: 'Ana Exemplo', text: '   ' },
+      { chat: '', text: 'segredo' },
+      { chat: 'Ana Exemplo', text: 'segredo', quote: 'a b<x>' },
+      { chat: 'Ana Exemplo', text: 'segredo', allowUnread: true },
+      'segredo',
+      null,
+    ];
+    for (const [i, draft] of bad.entries()) {
+      const res = await ext.accept('bad' + i, draft);
+      expect(res.outcome).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(JSON.stringify(res)).not.toContain('segredo');
+    }
+    expect(ext.seen).toEqual([]);
+    expect(ext.ws.readyState).toBe(1);
+    expect((await rpc(s.port, s.bridge.token)).json.ok).toBe(true);
+    expect(s.logs.join('\n')).not.toContain('segredo');
+  });
+
+  it('dois aceites juntos: o segundo é recusado com BUSY (nada dele vai para a extensão); depois do primeiro, um novo passa', async () => {
+    const s = await setup();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const ext = await panelExtension(s.port, s.bridge.token, (m) =>
+      m.method === 'open_chat' ? held.then(() => ({ ok: true, result: { name: 'Ana Exemplo', opened: true } })) : byMethod()(m));
+    const first = ext.accept('p1', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    while (ext.seen.length === 0) await new Promise((r) => setTimeout(r, 5));
+    const second = await ext.accept('p2', { chat: 'Bruno Exemplo', text: SECRET_TEXT });
+    expect(second.outcome).toMatchObject({ ok: false, stage: 'open', error: { code: 'BUSY' }, quote: 'none' });
+    release();
+    expect((await first).outcome.ok).toBe(true);
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft']);
+    expect((await ext.accept('p3', { chat: 'Ana Exemplo', text: SECRET_TEXT })).outcome.ok).toBe(true);
+  });
+
+  it('accept_draft antes da autenticação fecha a conexão (4001), como qualquer mensagem', async () => {
+    const s = await setup();
+    const c = await connectExt(s.port);
+    c.ws.send(JSON.stringify({ type: 'accept_draft', id: 'x1', draft: { chat: 'Ana Exemplo', text: SECRET_TEXT } }));
+    expect(await c.closed).toBe(4001);
+  });
+
+  it('a extensão cai no meio do aceite: o fluxo termina (unknown) e a resposta não vai para ninguém', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, (m) => (m.method === 'type_draft' ? new Promise<object>(() => {}) : byMethod()(m)));
+    void ext.accept('c1', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    while (!ext.methods().includes('type_draft')) await new Promise((r) => setTimeout(r, 5));
+    ext.ws.close();
+    for (let i = 0; i < 100 && !s.logs.includes('aceite do painel: EXTENSION_DISCONNECTED'); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(s.logs).toContain('aceite do painel: EXTENSION_DISCONNECTED');
+    expect(s.lines().at(-1)).toMatchObject({ method: 'type_draft', result: 'EXTENSION_DISCONNECTED' });
+  });
+});
+
+describe('propose_draft pelo /rpc', () => {
+  it('chega à extensão (atendido pelo service worker) e não conta no limite de ritmo', async () => {
+    const s = await setup({ perMinute: 6 });
+    const ext = await panelExtension(s.port, s.bridge.token);
+    for (let i = 0; i < 10; i++) {
+      const r = await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'propose_draft' }, body('propose_draft', { chat: 'Ana Exemplo', text: SECRET_TEXT }));
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({ ok: true, result: { id: 'd1', chat: 'Ana Exemplo', queued: 1 } });
+    }
+    expect(ext.methods()).toEqual(Array<string>(10).fill('propose_draft'));
+    expect(ext.seen[0]!.params).toEqual({ chat: 'Ana Exemplo', text: SECRET_TEXT });
+    // Nada foi contado: um começo sem tool conhecida (6 passos) ainda cabe em 6 por minuto.
+    expect((await rpc(s.port, s.bridge.token, {}, body('list_chats'))).status).toBe(200);
+    // O log de auditoria tem as propostas, sem o texto e sem flow (não contadas).
+    const lines = s.lines().filter((l) => l.method === 'propose_draft');
+    expect(lines).toHaveLength(10);
+    expect(lines.every((l) => l.flow === undefined && l.chat === 'Ana Exemplo')).toBe(true);
+    expect(s.raw()).not.toContain(SECRET_TEXT);
+  });
+});

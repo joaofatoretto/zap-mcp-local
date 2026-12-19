@@ -180,3 +180,107 @@ describe('Connection', () => {
     expect(sockets).toHaveLength(0);
   });
 });
+
+describe('Connection: status publicado', () => {
+  it('chama onStatus a cada mudança (e só quando muda)', async () => {
+    const seen: string[] = [];
+    const { conn, sockets } = setup('tok', { onStatus: (s: { state: string; attempt: number }) => seen.push(s.state + ':' + s.attempt) });
+    conn.restart();
+    await flush();
+    sockets[0]!.onopen!();
+    sockets[0]!.onmessage!({ data: JSON.stringify({ type: 'auth_ok' }) });
+    sockets[0]!.onclose!({ code: 4001 });
+    expect(seen).toEqual(['connecting:0', 'authenticating:0', 'connected:0', 'auth_failed:1']);
+  });
+  it('sem token e substituída também são publicados', async () => {
+    const seen: string[] = [];
+    const a = setup(null, { onStatus: (s: { state: string }) => seen.push(s.state) });
+    a.conn.restart();
+    await flush();
+    const b = setup('tok', { onStatus: (s: { state: string }) => seen.push(s.state) });
+    b.conn.restart();
+    await flush();
+    b.sockets[0]!.onclose!({ code: 4002 });
+    expect(seen).toEqual(['connecting', 'no_token', 'connecting', 'replaced']);
+  });
+});
+
+describe('Connection: accept_draft', () => {
+  const draft = { chat: 'Fulana Teste', text: 'Oi, tudo bem?' };
+  const outcome = {
+    ok: true,
+    opened: { name: 'Fulana Teste', opened: true },
+    typed: { chat: 'Fulana Teste', typed: 13, lines: 1, bursts: 13, verified: true, durationMs: 900, quoting: false },
+  };
+  async function ready() {
+    let n = 0;
+    const ctx = setup('tok', { newId: () => 'm' + ++n });
+    ctx.conn.restart();
+    await flush();
+    ctx.sockets[0]!.onopen!();
+    ctx.sockets[0]!.onmessage!({ data: JSON.stringify({ type: 'auth_ok' }) });
+    return ctx;
+  }
+
+  it('manda pela conexão e casa o resultado pelo id (outros ids e requests não se misturam)', async () => {
+    const { conn, sockets } = await ready();
+    const s = sockets[0]!;
+    const p = conn.sendAcceptDraft(draft);
+    expect(s.sent.at(-1)).toEqual({ type: 'accept_draft', id: 'm1', draft });
+    s.onmessage!({ data: JSON.stringify({ type: 'accept_draft_result', id: 'outro', outcome }) });
+    s.onmessage!({ data: JSON.stringify({ type: 'request', id: 'r9', method: 'ping' }) });
+    await flush();
+    expect(s.sent.at(-1)).toEqual({ type: 'response', id: 'r9', ok: true, result: 1 });
+    s.onmessage!({ data: JSON.stringify({ type: 'accept_draft_result', id: 'm1', outcome }) });
+    expect(await p).toEqual({ ok: true, outcome });
+  });
+
+  it('outcome fora do formato: INVALID_RESPONSE', async () => {
+    const { conn, sockets } = await ready();
+    const p = conn.sendAcceptDraft(draft);
+    sockets[0]!.onmessage!({ data: JSON.stringify({ type: 'accept_draft_result', id: 'm1', outcome: { ok: 'sim' } }) });
+    expect(await p).toEqual({ ok: false, code: 'INVALID_RESPONSE' });
+  });
+
+  it('sem conexão falha na hora, sem mandar nada', async () => {
+    const { conn, sockets } = setup();
+    expect(await conn.sendAcceptDraft(draft)).toEqual({ ok: false, code: 'NOT_CONNECTED' });
+    conn.restart();
+    await flush();
+    sockets[0]!.onopen!(); // autenticando
+    expect(await conn.sendAcceptDraft(draft)).toEqual({ ok: false, code: 'NOT_CONNECTED' });
+    expect(sockets[0]!.sent.some((m) => m.type === 'accept_draft')).toBe(false);
+  });
+
+  it('conexão que cai no meio: DISCONNECTED (e a resposta atrasada é ignorada)', async () => {
+    const { conn, sockets } = await ready();
+    const p = conn.sendAcceptDraft(draft);
+    const s = sockets[0]!;
+    const onmessage = s.onmessage!;
+    s.onclose!({ code: 1006 });
+    expect(await p).toEqual({ ok: false, code: 'DISCONNECTED' });
+    onmessage({ data: JSON.stringify({ type: 'accept_draft_result', id: 'm1', outcome }) });
+  });
+
+  it('restart e substituição no meio também: DISCONNECTED', async () => {
+    const a = await ready();
+    const p1 = a.conn.sendAcceptDraft(draft);
+    a.conn.restart();
+    expect(await p1).toEqual({ ok: false, code: 'DISCONNECTED' });
+    const b = await ready();
+    const p2 = b.conn.sendAcceptDraft(draft);
+    b.sockets[0]!.onclose!({ code: 4002 });
+    expect(await p2).toEqual({ ok: false, code: 'DISCONNECTED' });
+  });
+
+  it('prazo de segurança: TIMEOUT', async () => {
+    const { conn } = await ready();
+    const p = conn.sendAcceptDraft(draft, 150_000);
+    let done = false;
+    void p.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(149_999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toEqual({ ok: false, code: 'TIMEOUT' });
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_CANCEL_QUOTE, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
-import type { TabsApi } from '../src/logic';
+import type { DraftMethods, TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
 const tabs = (over: Partial<TabsApi>): TabsApi => ({
@@ -374,5 +374,49 @@ describe('ensureContentScripts', () => {
   it('falha na injeção ou na consulta não quebra', async () => {
     expect(await ensureContentScripts(tabs({ sendMessage: async () => { throw new Error('x'); } }), async () => { throw new Error('y'); })).toBe(0);
     expect(await ensureContentScripts(tabs({ query: async () => { throw new Error('x'); } }), async () => {})).toBe(0);
+  });
+});
+
+describe('handleRequest: fila de rascunhos do painel', () => {
+  const noTabs = tabs({
+    query: async () => { throw new Error('não deveria procurar abas'); },
+    sendMessage: async () => { throw new Error('não deveria falar com o content script'); },
+  });
+  const calls: unknown[][] = [];
+  const drafts: DraftMethods = {
+    propose: async (p) => (calls.push(['propose', p]), { ok: true, value: { id: 'd1', chat: 'Fulana Teste', queued: 1 } }),
+    list: async () => (calls.push(['list']), { drafts: [], sidePanel: true }),
+    accept: async (id) => (calls.push(['accept', id]), id === 'd1' ? { ok: true, value: { started: true } } : { ok: false, error: { code: 'DRAFT_NOT_FOUND', message: 'x' } }),
+    discard: async (id) => (calls.push(['discard', id]), { ok: true, value: { discarded: true } }),
+  };
+  const control = { scheduleReload: () => { throw new Error('não'); }, drafts };
+  const limiter = { take: async () => { throw new Error('não conta na trava'); } };
+  const r = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'q1', method, ...(params === undefined ? {} : { params }) });
+
+  it('atende os 4 métodos sem tocar em abas nem na trava', async () => {
+    expect(await handleRequest(r('propose_draft', { chat: 'Fulana Teste', text: 'oi' }), noTabs, control, limiter))
+      .toEqual({ type: 'response', id: 'q1', ok: true, result: { id: 'd1', chat: 'Fulana Teste', queued: 1 } });
+    expect(await handleRequest(r('list_drafts'), noTabs, control, limiter)).toEqual({ type: 'response', id: 'q1', ok: true, result: { drafts: [], sidePanel: true } });
+    expect(await handleRequest(r('accept_draft', { id: 'd1' }), noTabs, control, limiter)).toMatchObject({ ok: true, result: { started: true } });
+    expect(await handleRequest(r('accept_draft', { id: 'd2' }), noTabs, control, limiter)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    expect(await handleRequest(r('discard_draft', { id: 'd1' }), noTabs, control, limiter)).toMatchObject({ ok: true, result: { discarded: true } });
+    expect(calls).toEqual([['propose', { chat: 'Fulana Teste', text: 'oi' }], ['list'], ['accept', 'd1'], ['accept', 'd2'], ['discard', 'd1']]);
+  });
+
+  it('parâmetros inválidos: BAD_REQUEST', async () => {
+    for (const [m, p] of [['list_drafts', { x: 1 }], ['accept_draft', {}], ['accept_draft', { id: '../x' }], ['discard_draft', { id: 5 }]] as const) {
+      expect(await handleRequest(r(m, p), noTabs, control, limiter)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    }
+  });
+
+  it('sem a fila injetada (content script não atende): UNKNOWN_METHOD', async () => {
+    expect(await handleRequest(r('list_drafts'), noTabs)).toMatchObject({ ok: false, error: { code: 'UNKNOWN_METHOD' } });
+  });
+
+  it('a fila que lança vira INTERNAL', async () => {
+    const broken = { scheduleReload: () => {}, drafts: { ...drafts, list: async () => { throw new Error('segredo'); } } };
+    const res = await handleRequest(r('list_drafts'), noTabs, broken);
+    expect(res).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+    expect(JSON.stringify(res)).not.toContain('segredo');
   });
 });

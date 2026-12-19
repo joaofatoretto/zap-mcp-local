@@ -35,6 +35,9 @@ export const FLOW_RESERVE = 6;
  */
 export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
   read_messages: 6, open_chat: 5, draft_reply: 4, list_chats: 1, triage_unread: 1, mark_unread: 1,
+  // Sessão 2.3: o aceite do painel faz o mesmo fluxo do draft_reply (a bridge o roda com X-Zap-Tool accept_draft); propose_draft
+  // só põe o rascunho na fila (não age no WhatsApp).
+  accept_draft: 4, propose_draft: 1,
 };
 /** Passos que uma chamada da tool pode precisar (FLOW_RESERVE se a tool não vier ou não for conhecida). */
 export function flowSteps(tool?: string): number {
@@ -141,6 +144,10 @@ export const ErrorCode = {
    * recusado antes de qualquer ação e NADA foi feito. A mensagem diz a janela, o limite e em quantos segundos abre uma vaga.
    */
   RATE_LIMITED: 'RATE_LIMITED',
+  /** Fila de rascunhos do painel (sessão 2.3): cheia (DRAFT_QUEUE_MAX); nada foi posto na fila. */
+  DRAFT_QUEUE_FULL: 'DRAFT_QUEUE_FULL',
+  /** Fila de rascunhos do painel: nenhum rascunho com esse id (já aceito ou descartado). */
+  DRAFT_NOT_FOUND: 'DRAFT_NOT_FOUND',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -148,6 +155,8 @@ export const Method = {
   ping: 'ping', dom_probe: 'dom_probe', list_chats: 'list_chats', open_chat: 'open_chat', read_messages: 'read_messages',
   type_draft: 'type_draft', clear_draft: 'clear_draft', open_self_chat: 'open_self_chat', reload_extension: 'reload_extension',
   menu_probe: 'menu_probe', mark_unread: 'mark_unread', mark_read: 'mark_read', quote_message: 'quote_message', cancel_quote: 'cancel_quote',
+  // Fila de rascunhos do painel (sessão 2.3; atendidos pelo service worker, nunca vão ao content script).
+  propose_draft: 'propose_draft', list_drafts: 'list_drafts', accept_draft: 'accept_draft', discard_draft: 'discard_draft',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -155,8 +164,15 @@ export const reloadExtensionResultSchema = z.object({ reloading: z.literal(true)
 export type ReloadExtensionResult = z.infer<typeof reloadExtensionResultSchema>;
 export type MethodName = (typeof Method)[keyof typeof Method];
 
-/** Métodos que não contam no limite de ritmo: não agem no WhatsApp (ping, sonda) ou só recarregam a extensão. */
-export const UNCOUNTED_METHODS: ReadonlySet<string> = new Set<string>([Method.ping, Method.dom_probe, Method.reload_extension]);
+/**
+ * Métodos que não contam no limite de ritmo: não agem no WhatsApp (ping, sonda, a fila de rascunhos do painel) ou só recarregam a
+ * extensão. O accept_draft só pede ao service worker o aceite (o mesmo do botão do painel); os passos do aceite (open_chat,
+ * quote_message, type_draft, cancel_quote) a bridge roda e conta como qualquer fluxo, com X-Zap-Tool accept_draft.
+ */
+export const UNCOUNTED_METHODS: ReadonlySet<string> = new Set<string>([
+  Method.ping, Method.dom_probe, Method.reload_extension,
+  Method.propose_draft, Method.list_drafts, Method.accept_draft, Method.discard_draft,
+]);
 /** Todos os nomes de métodos conhecidos (logs e auditoria só escrevem nomes daqui). */
 export const KNOWN_METHODS: ReadonlySet<string> = new Set<string>(Object.values(Method));
 /**
@@ -200,15 +216,34 @@ export const responseErrMessageSchema = z.object({
 export const responseMessageSchema = z.union([responseOkMessageSchema, responseErrMessageSchema]);
 export const keepaliveMessageSchema = z.object({ type: z.literal('keepalive') });
 
+/**
+ * Aceite do painel (sessão 2.3), extensão -> bridge: a bridge roda o fluxo do rascunho (runDraftFlow: open_chat, quote_message,
+ * type_draft, cancel_quote) passando cada passo pelo limite de ritmo e pelo log de auditoria, como um /rpc com X-Zap-Tool
+ * accept_draft, e responde com accept_draft_result (o mesmo id). draft é conferido pela bridge com draftPayloadSchema (inválido:
+ * resultado de erro BAD_REQUEST, sem fechar a conexão; o texto nunca vai para log nem para mensagem de erro).
+ */
+export const acceptDraftMessageSchema = z.object({
+  type: z.literal('accept_draft'),
+  id: z.string().min(1).max(64),
+  draft: z.unknown(),
+});
+/** Resposta da bridge ao accept_draft: outcome segue draftFlowOutcomeSchema (a extensão confere). */
+export const acceptDraftResultMessageSchema = z.object({
+  type: z.literal('accept_draft_result'),
+  id: z.string().min(1).max(64),
+  outcome: z.unknown(),
+});
+
 /** Mensagens que a extensão envia para a bridge. */
 export const extensionMessageSchema = z.union([
   authMessageSchema,
   responseOkMessageSchema,
   responseErrMessageSchema,
   keepaliveMessageSchema,
+  acceptDraftMessageSchema,
 ]);
 /** Mensagens que a bridge envia para a extensão. */
-export const bridgeMessageSchema = z.union([authOkMessageSchema, requestMessageSchema]);
+export const bridgeMessageSchema = z.union([authOkMessageSchema, requestMessageSchema, acceptDraftResultMessageSchema]);
 
 export type AuthMessage = z.infer<typeof authMessageSchema>;
 export type AuthOkMessage = z.infer<typeof authOkMessageSchema>;
@@ -217,6 +252,8 @@ export type ResponseMessage = z.infer<typeof responseMessageSchema>;
 export type KeepaliveMessage = z.infer<typeof keepaliveMessageSchema>;
 export type ExtensionMessage = z.infer<typeof extensionMessageSchema>;
 export type BridgeMessage = z.infer<typeof bridgeMessageSchema>;
+export type AcceptDraftMessage = z.infer<typeof acceptDraftMessageSchema>;
+export type AcceptDraftResultMessage = z.infer<typeof acceptDraftResultMessageSchema>;
 
 // Método ping -----------------------------------------------------------------
 export const pingResultSchema = z.object({
@@ -834,6 +871,113 @@ export type CancelQuoteResult = z.infer<typeof cancelQuoteResultSchema>;
 
 /** Erro devolvido pelo content script (ex.: raiz da sonda não encontrada). */
 export const contentErrorSchema = z.object({ ok: z.literal(false), error: errorSchema });
+
+// Fila de rascunhos do painel (sessão 2.3) ------------------------------------------
+/** Quantos rascunhos a fila guarda no máximo (um por conversa: uma proposta nova para a mesma conversa substitui a pendente). */
+export const DRAFT_QUEUE_MAX = 20;
+/** id de um rascunho da fila (um UUID criado pelo service worker). */
+export const draftIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9-]+$/);
+
+/**
+ * O rascunho que o aceite digita: a conversa (o nome como o list_chats mostra, e o index para homônimas), o texto (as mesmas regras
+ * do draft_reply) e, se ele responde a uma mensagem, o id dela (quote). Sem allowUnread: o aceite nunca abre conversa não lida.
+ */
+export const draftPayloadSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  index: z.number().int().nonnegative().optional(),
+  text: draftTextSchema,
+  quote: messageIdSchema.optional(),
+}).strict();
+export type DraftPayload = z.infer<typeof draftPayloadSchema>;
+
+/** propose_draft: põe um rascunho na fila do painel. Não abre, não digita, não envia nada. */
+export const proposeDraftParamsSchema = draftPayloadSchema;
+export type ProposeDraftParams = z.infer<typeof proposeDraftParamsSchema>;
+export const proposeDraftResultSchema = z.object({
+  id: draftIdSchema,
+  chat: z.string(),
+  /** Quantos rascunhos a fila tem agora (com este). */
+  queued: z.number().int().nonnegative(),
+  /** Substituiu um rascunho pendente da mesma conversa. */
+  replaced: z.literal(true).optional(),
+});
+export type ProposeDraftResult = z.infer<typeof proposeDraftResultSchema>;
+
+/** Entrada da tool propose_draft no MCP (snake_case como as outras; sem allow_unread: o aceite nunca abre conversa não lida). */
+export const proposeDraftToolInputSchema = z.object({
+  chat: draftReplyToolInputSchema.shape.chat,
+  index: draftReplyToolInputSchema.shape.index,
+  text: draftReplyToolInputSchema.shape.text,
+  quote: draftReplyToolInputSchema.shape.quote,
+});
+export type ProposeDraftToolInput = z.infer<typeof proposeDraftToolInputSchema>;
+
+/** Estado de um rascunho da fila: esperando o usuário, sendo digitado agora (aceito) ou o último aceite falhou. */
+export const DRAFT_STATUSES = ['pending', 'accepting', 'failed'] as const;
+export type DraftStatus = (typeof DRAFT_STATUSES)[number];
+
+/** Um rascunho da fila, sem o texto (list_drafts, teste manual): o texto é dado privado e só o painel o mostra. */
+export const draftSummarySchema = z.object({
+  id: draftIdSchema,
+  chat: z.string(),
+  index: z.number().int().nonnegative().optional(),
+  status: z.enum(DRAFT_STATUSES),
+  /** Tamanho do texto (caracteres). */
+  length: z.number().int().nonnegative(),
+  quoting: z.boolean(),
+  /** Código do erro do último aceite (status failed). */
+  error: z.string().optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type DraftSummary = z.infer<typeof draftSummarySchema>;
+
+export const listDraftsParamsSchema = z.object({}).strict();
+export const listDraftsResultSchema = z.object({
+  drafts: z.array(draftSummarySchema),
+  /** O Chrome carregou a extensão com o painel lateral (chrome.sidePanel existe): confere que a permissão nova pegou. */
+  sidePanel: z.boolean(),
+  /** O último aceite que terminou (sem texto): a conversa, se deu certo e o código do erro. */
+  lastAccept: z.object({ chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number() }).optional(),
+});
+export type ListDraftsResult = z.infer<typeof listDraftsResultSchema>;
+
+/** accept_draft (só da bridge, teste manual): começa o mesmo aceite do botão do painel e responde logo; o resultado fica na fila. */
+export const acceptDraftParamsSchema = z.object({ id: draftIdSchema }).strict();
+export const acceptDraftResultSchema = z.object({ started: z.literal(true) });
+/** discard_draft (só da bridge, teste manual): tira o rascunho da fila, como o "Descartar" do painel. */
+export const discardDraftParamsSchema = z.object({ id: draftIdSchema }).strict();
+export const discardDraftResultSchema = z.object({ discarded: z.literal(true) });
+
+/**
+ * Como terminou o fluxo do rascunho (runDraftFlow), para o MCP (draft_reply) e para o aceite do painel.
+ * ok: o type_draft digitou (verified diz se a caixa ficou igual ao pedido).
+ * Falha: stage é o passo que falhou; unknown: não deu para saber como o passo terminou (TIMEOUT, extensão caiu, bridge fora do ar):
+ * pode ter digitado em parte ou por inteiro (type) ou deixado a citação (quote); quote diz o que aconteceu com a citação que nós
+ * criamos: none (não criamos nenhuma), cancelled (cancelada depois de o type_draft falhar sem digitar), left (o cancelamento
+ * falhou: ficou na caixa; quoteCleanupError diz por quê), maybe_left (o quote_message devolveu QUOTE_LEFT_PENDING ou não
+ * respondeu), kept (ficou de propósito: algo pode ter sido digitado junto).
+ */
+export const draftFlowOutcomeSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    opened: openChatResultSchema,
+    typed: typeDraftResultSchema,
+  }),
+  z.object({
+    ok: z.literal(false),
+    stage: z.enum(['open', 'quote', 'type']),
+    error: errorSchema,
+    unknown: z.literal(true).optional(),
+    /** O erro veio de fora da extensão (a bridge caiu ou não respondeu, sem token): mensagem pronta, sem dica de código. */
+    thrown: z.literal(true).optional(),
+    quote: z.enum(['none', 'cancelled', 'left', 'maybe_left', 'kept']),
+    quoteCleanupError: errorSchema.optional(),
+  }),
+]);
+export type DraftFlowOutcome = z.infer<typeof draftFlowOutcomeSchema>;
+/** O fluxo em si (runDraftFlow) mora em draftflow.ts. */
+export * from './draftflow';
 
 // HTTP /rpc ---------------------------------------------------------------------
 export const rpcRequestSchema = z.object({

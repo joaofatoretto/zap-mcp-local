@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
-import { FLOW_RESERVE, FLOW_STEPS_BY_TOOL, flowSteps } from '@zap/shared';
+import { FLOW_RESERVE, FLOW_STEPS_BY_TOOL, flowSteps, runDraftFlow } from '@zap/shared';
 import { QUOTE_CANCELLED_NOTE, remarkFailedWarning, remarkTiming, remarkedChats } from '../src/tools';
 
 const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -128,7 +128,8 @@ describe('chamadas de tool e headers do limite de ritmo', () => {
     await tools.triage_unread.handler({}, {});
     await tools.mark_unread.handler({ chat: 'Ana Exemplo' }, {});
     await tools.open_chat.handler({ chat: 'Ana Exemplo', keep_read: true }, {});
-    expect(seen.map((s) => s.tool)).toEqual(['ping', 'list_chats', 'triage_unread', 'mark_unread', 'open_chat', 'open_chat']);
+    await tools.propose_draft.handler({ chat: 'Ana Exemplo', text: 'Oi' }, {});
+    expect(seen.map((s) => s.tool)).toEqual(['ping', 'list_chats', 'triage_unread', 'mark_unread', 'open_chat', 'open_chat', 'propose_draft']);
   });
 });
 
@@ -244,11 +245,13 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
 });
 
 describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
-  it('as contas: read_messages 2 + remarcação, open_chat 1 + remarcação, draft_reply 4, todas <= FLOW_RESERVE', () => {
+  it('as contas: read_messages 2 + remarcação, open_chat 1 + remarcação, draft_reply 4, accept_draft 4 (o mesmo fluxo), propose_draft 1, todas <= FLOW_RESERVE', () => {
     const remark = 1 + remarkTiming.extraAttempts + 1;
     expect(2 + remark).toBeLessThanOrEqual(FLOW_STEPS_BY_TOOL.read_messages!);
     expect(1 + remark).toBeLessThanOrEqual(FLOW_STEPS_BY_TOOL.open_chat!);
     expect(4).toBeLessThanOrEqual(FLOW_STEPS_BY_TOOL.draft_reply!);
+    expect(FLOW_STEPS_BY_TOOL.accept_draft).toBe(FLOW_STEPS_BY_TOOL.draft_reply);
+    expect(FLOW_STEPS_BY_TOOL.propose_draft).toBe(1);
     for (const n of Object.values(FLOW_STEPS_BY_TOOL)) expect(n).toBeLessThanOrEqual(FLOW_RESERVE);
   });
 
@@ -267,6 +270,7 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
       ['list_chats', {}],
       ['triage_unread', {}],
       ['mark_unread', { chat: 'Ana Exemplo' }],
+      ['propose_draft', { chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' }],
     ];
     for (const [name, args] of worst) {
       const before = seen.length;
@@ -277,6 +281,16 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
       expect(calls.length, name).toBeLessThanOrEqual(flowSteps(name));
       if (name === 'read_messages') expect(calls).toHaveLength(FLOW_STEPS_BY_TOOL.read_messages!);
       if (name === 'draft_reply') expect(calls.map((x) => x.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
+      if (name === 'propose_draft') expect(calls.map((x) => x.method)).toEqual(['propose_draft']);
     }
+    // O aceite do painel: a bridge roda o mesmo runDraftFlow com X-Zap-Tool accept_draft; o pior caso também cabe (4 passos).
+    const before = seen.length;
+    const accept = client.forCall('accept_draft');
+    await runDraftFlow((m, p) => accept.rpc(m, p), { chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' });
+    const calls = seen.slice(before);
+    expect(calls.map((x) => x.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
+    expect(calls.every((x) => x.tool === 'accept_draft')).toBe(true);
+    expect(new Set(calls.map((x) => x.call)).size).toBe(1);
+    expect(calls.length).toBeLessThanOrEqual(flowSteps('accept_draft'));
   });
 });

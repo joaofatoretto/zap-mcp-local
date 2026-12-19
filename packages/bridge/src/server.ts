@@ -3,9 +3,9 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
   AUTH_TIMEOUT_MS, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
-  TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, parseExtensionMessage, retryAfterSeconds, rpcRequestSchema,
+  TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds, rpcRequestSchema, runDraftFlow,
 } from '@zap/shared';
-import type { BridgeMessage, HealthResponse, RateLimits, ResponseMessage, RpcResponse } from '@zap/shared';
+import type { BridgeMessage, DraftFlowOutcome, HealthResponse, RateLimits, ResponseMessage, RpcResponse } from '@zap/shared';
 import { ensureToken } from '@zap/shared/node';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AuditLog, auditLogPath } from './audit';
@@ -44,7 +44,11 @@ export interface Bridge {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+/** X-Zap-Tool dos passos do aceite do painel (FLOW_STEPS_BY_TOOL.accept_draft: o mesmo fluxo do draft_reply). */
+const ACCEPT_TOOL = 'accept_draft';
 const MAX_WS_PAYLOAD = 1024 * 1024;
+/** Um código de erro como os do ErrorCode (o log da bridge só leva o código). */
+const ERROR_CODE_PATTERN = /^[A-Z_]{1,64}$/;
 
 interface Pending {
   ws: WebSocket;
@@ -201,21 +205,31 @@ export function createBridge(options: BridgeOptions): Bridge {
     ctx.params = parsed.data.params;
     const call = readCallHeaders(req);
     if (!call.ok) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, call.message) };
+    return dispatch(parsed.data.method, parsed.data.params, call.callId, call.tool, ctx);
+  }
+
+  /**
+   * Um pedido já lido e conferido, do /rpc ou de um passo do aceite do painel: extensão conectada? → limite de ritmo → extensão.
+   * Anota em ctx o que o log de auditoria precisa. O status HTTP só importa para o /rpc.
+   */
+  async function dispatch(method: string, params: unknown, callId: string | undefined, tool: string | undefined, ctx: RpcContext): Promise<RpcReply> {
+    ctx.method = method;
+    ctx.params = params;
     // Só conta o que vai mesmo para a extensão: sem ela conectada, nada é contado.
     if (!connected()) return { status: 503, body: fail(ErrorCode.EXTENSION_NOT_CONNECTED, 'A extensão não está conectada à bridge.') };
-    const admission = limiter.admit(parsed.data.method, call.callId, call.tool);
+    const admission = limiter.admit(method, callId, tool);
     if (!admission.ok) ctx.flow = admission.kind;
     else if (admission.counted) ctx.flow = admission.kind;
     if (!admission.ok) {
       // Nunca repassa um pedido recusado. O log não leva parâmetros.
-      log('limite de ritmo: ' + methodForLog(parsed.data.method) + ' recusado (' + admission.refusal.window + ')');
+      log('limite de ritmo: ' + methodForLog(method) + ' recusado (' + admission.refusal.window + ')');
       return {
         status: 429,
         body: fail(ErrorCode.RATE_LIMITED, admission.message),
         extra: { 'Retry-After': String(retryAfterSeconds(admission.refusal)) },
       };
     }
-    const out = await forward(parsed.data.method, parsed.data.params);
+    const out = await forward(method, params);
     const status = out.ok
       ? 200
       : out.error.code === ErrorCode.EXTENSION_NOT_CONNECTED || out.error.code === ErrorCode.EXTENSION_DISCONNECTED
@@ -259,6 +273,53 @@ export function createBridge(options: BridgeOptions): Bridge {
       return;
     }
     return sendJson(res, 404, fail(ErrorCode.NOT_FOUND, 'Rota inexistente.'));
+  }
+
+  /** Um aceite do painel rodando agora (um por vez: a bridge digita numa conversa de cada vez). */
+  let accepting = false;
+
+  /** Falha do aceite antes de abrir qualquer conversa. */
+  const acceptRefused = (code: string, message: string): DraftFlowOutcome => ({ ok: false, stage: 'open', error: { code, message }, quote: 'none' });
+
+  /**
+   * Aceite do painel (sessão 2.3): roda o fluxo do rascunho (runDraftFlow, o mesmo do draft_reply do MCP, sem allowUnread) com cada
+   * passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool accept_draft e um X-Zap-Call novo por aceite; uma linha do
+   * log de auditoria por passo) e responde accept_draft_result com o mesmo id, se a conexão ainda for a atual. O texto do rascunho
+   * nunca vai para log nem para mensagem de erro.
+   */
+  async function acceptDraft(ws: WebSocket, id: string, raw: unknown): Promise<void> {
+    const reply = (outcome: DraftFlowOutcome): void => {
+      const code = outcome.ok ? 'ok' : ERROR_CODE_PATTERN.test(outcome.error.code) ? outcome.error.code : 'desconhecido';
+      log('aceite do painel: ' + code);
+      if (current !== ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: 'accept_draft_result', id, outcome } satisfies BridgeMessage));
+    };
+    const draft = draftPayloadSchema.safeParse(raw);
+    if (!draft.success) {
+      return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote). Nada foi aberto nem digitado.'));
+    }
+    if (accepting) return reply(acceptRefused(ErrorCode.BUSY, 'Outro aceite do painel está em andamento; espere ele terminar e aceite de novo. Nada foi aberto nem digitado.'));
+    accepting = true;
+    const callId = randomUUID();
+    let outcome: DraftFlowOutcome;
+    try {
+      outcome = await runDraftFlow(async (method, params) => {
+        const startedAt = clock();
+        const ctx: RpcContext = { tool: ACCEPT_TOOL, call: callId };
+        const r = await dispatch(method, params, callId, ACCEPT_TOOL, ctx);
+        audit.record({ startedAt, endedAt: clock(), ...ctx, response: r.body });
+        return r.body;
+      }, draft.data);
+    } catch {
+      // Não deveria acontecer (o rpc acima não lança); não dá para saber onde o fluxo parou.
+      outcome = {
+        ok: false, stage: 'type', error: { code: ErrorCode.INTERNAL, message: 'Erro interno no aceite; confira a caixa de texto da conversa.' },
+        unknown: true, quote: draft.data.quote === undefined ? 'none' : 'maybe_left',
+      };
+    } finally {
+      accepting = false;
+    }
+    reply(outcome);
   }
 
   const server = http.createServer((req, res) => {
@@ -337,6 +398,9 @@ export function createBridge(options: BridgeOptions): Bridge {
         pending.delete(msg.id);
         const r: ResponseMessage = msg;
         p.settle(r.ok ? { ok: true, result: r.result } : { ok: false, error: r.error });
+      } else if (msg.type === 'accept_draft') {
+        // Só da conexão atual (uma substituída já está fechando).
+        if (ws === current) acceptDraft(ws, msg.id, msg.draft).catch(() => {});
       }
       // keepalive e auth repetido: nada a fazer.
     });

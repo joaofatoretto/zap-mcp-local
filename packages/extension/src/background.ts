@@ -1,8 +1,11 @@
-import { DEFAULT_PORT } from '@zap/shared';
+import { DEFAULT_PORT, ErrorCode } from '@zap/shared';
 import { Connection } from './connection';
-import type { SocketLike } from './connection';
+import type { ConnectionStatus, SocketLike } from './connection';
+import { DRAFTS_KEY, LAST_ACCEPT_KEY, createDraftQueue } from './drafts';
 import { GET_STATUS, RECONNECT_ALARM, ensureContentScripts, handleRequest, isTrustedHello } from './logic';
-import type { TabsApi } from './logic';
+import type { DraftMethods, TabsApi } from './logic';
+import { CONN_STATUS_KEY, handlePanelMessage, isPanelSender } from './panelapi';
+import type { ConnStatusRecord, PanelDeps } from './panelapi';
 import { createExtensionLimiter } from './ratelimit';
 
 const tabsApi: TabsApi = {
@@ -22,6 +25,27 @@ const limiter = createExtensionLimiter({
   },
 });
 
+/** O status publicado para o painel (storage.session, chave connStatus), com desde quando está nesse estado. */
+let connRecord: ConnStatusRecord | null = null;
+function publishStatus(s: ConnectionStatus): void {
+  connRecord = { ...s, since: connRecord?.state === s.state ? connRecord.since : Date.now() };
+  void chrome.storage.session.set({ [CONN_STATUS_KEY]: connRecord }).catch(() => {});
+}
+
+/** Fila de rascunhos do painel (sessão 2.3), no storage.session: só memória, some quando o Chrome fecha. */
+const queue = createDraftQueue({
+  store: {
+    load: () => chrome.storage.session.get([DRAFTS_KEY, LAST_ACCEPT_KEY]),
+    async save(s) {
+      if (s.lastAccept) await chrome.storage.session.set({ [DRAFTS_KEY]: s.drafts, [LAST_ACCEPT_KEY]: s.lastAccept });
+      else {
+        await chrome.storage.session.set({ [DRAFTS_KEY]: s.drafts });
+        await chrome.storage.session.remove(LAST_ACCEPT_KEY);
+      }
+    },
+  },
+});
+
 const conn = new Connection({
   async getConfig() {
     const { token, port } = await chrome.storage.local.get(['token', 'port']);
@@ -33,7 +57,7 @@ const conn = new Connection({
   },
   createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
   handleRequest: (req) =>
-    handleRequest(req, tabsApi, { scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS) }, limiter),
+    handleRequest(req, tabsApi, { scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS), drafts: draftMethods }, limiter),
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as number),
@@ -47,7 +71,37 @@ const conn = new Connection({
     if (at === undefined) void chrome.storage.session.remove('replacedAt');
     else void chrome.storage.session.set({ replacedAt: at });
   },
+  onStatus: publishStatus,
 });
+publishStatus(conn.getStatus());
+
+/** O aceite (botão do painel ou accept_draft da bridge): sem conexão, recusa sem mexer na fila; o resultado chega depois. */
+async function startAccept(id: unknown): Promise<{ ok: true; value: { started: true } } | { ok: false; error: { code: string; message: string } }> {
+  if (conn.getStatus().state !== 'connected') {
+    return { ok: false, error: { code: ErrorCode.EXTENSION_NOT_CONNECTED, message: 'A extensão não está conectada à bridge; aceite quando ela conectar.' } };
+  }
+  const r = await queue.accept(id, (draft) => conn.sendAcceptDraft(draft));
+  return r.ok ? { ok: true, value: { started: true } } : r;
+}
+
+const draftMethods: DraftMethods = {
+  propose: (params) => queue.propose(params),
+  async list() {
+    const s = await queue.summaries();
+    return { drafts: s.drafts, sidePanel: typeof chrome.sidePanel !== 'undefined', ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}) };
+  },
+  accept: startAccept,
+  discard: (id) => queue.discard(id),
+};
+
+const panelDeps: PanelDeps = {
+  queue,
+  getConn: () => connRecord,
+  async accept(id) {
+    const r = await startAccept(id);
+    return r.ok ? { ok: true } : r;
+  },
+};
 
 /** O alarme acorda o service worker (setTimeout não) e reconecta se preciso. */
 function ensureAlarm(): void {
@@ -79,6 +133,14 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   // Só aceita mensagens da própria extensão.
   if (sender.id !== chrome.runtime.id) return false;
+  if (isPanelSender(sender, chrome.runtime.id)) {
+    // Painel lateral: a fila de rascunhos (nunca de um content script, que sempre tem sender.tab).
+    handlePanelMessage(message, panelDeps).then(
+      (r) => sendResponse(r ?? { ok: false, error: { code: ErrorCode.UNKNOWN_METHOD, message: 'Mensagem desconhecida.' } }),
+      () => sendResponse({ ok: false, error: { code: ErrorCode.INTERNAL, message: 'Falha na fila de rascunhos.' } }),
+    );
+    return true;
+  }
   if (isTrustedHello(message, sender, chrome.runtime.id)) {
     void conn.ensureConnected();
   } else if (typeof message === 'object' && message !== null && (message as { type?: unknown }).type === GET_STATUS) {
@@ -86,6 +148,11 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   }
   return false;
 });
+
+// O ícone da extensão abre o painel lateral (Chrome 116+; sem a API, só as opções continuam).
+if (typeof chrome.sidePanel !== 'undefined') {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+}
 
 ensureAlarm();
 void conn.ensureConnected();

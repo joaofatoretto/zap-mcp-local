@@ -1,0 +1,357 @@
+import { DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, draftIdSchema, draftPayloadSchema, draftTextSchema } from '@zap/shared';
+import type { DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, ProposeDraftResult, ProtocolError } from '@zap/shared';
+import type { AcceptReply } from './connection';
+
+/**
+ * Fila de rascunhos do painel (sessão 2.3). Mora no service worker, guardada no chrome.storage.session (só memória: some quando o
+ * Chrome fecha). O texto é dado privado: nada daqui vai para console nem para mensagem de erro. Módulo puro: o armazenamento e o
+ * relógio são injetados, para testar sem o Chrome.
+ */
+
+/** Chaves do chrome.storage.session (o painel lê as mesmas). */
+export const DRAFTS_KEY = 'drafts';
+export const LAST_ACCEPT_KEY = 'lastAccept';
+
+/**
+ * Um 'accepting' mais velho que isto (passou com folga do prazo do aceite, ACCEPT_TIMEOUT_MS) sobrou de um service worker que morreu
+ * no meio: vira 'failed'.
+ */
+export const STALE_ACCEPT_MS = 3 * 60_000;
+
+/** Código local (não vem da bridge) do aceite que sobrou de um service worker que morreu. */
+export const ACCEPT_LOST = 'ACCEPT_LOST';
+
+export interface DraftEntry {
+  id: string;
+  chat: string;
+  index?: number;
+  text: string;
+  quote?: string;
+  status: DraftStatus;
+  /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
+  error?: ProtocolError;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** O último aceite que terminou, sem o texto. */
+export type LastAccept = NonNullable<ListDraftsResult['lastAccept']>;
+
+export interface DraftState {
+  drafts: DraftEntry[];
+  lastAccept?: LastAccept;
+}
+
+/** Onde a fila fica (chrome.storage.session no service worker). */
+export interface DraftStore {
+  load(): Promise<{ drafts?: unknown; lastAccept?: unknown }>;
+  save(state: DraftState): Promise<void> | void;
+}
+
+export type QueueResult<T> = { ok: true; value: T } | { ok: false; error: ProtocolError };
+
+const fail = (code: string, message: string): { ok: false; error: ProtocolError } => ({ ok: false, error: { code, message } });
+const notFound = () => fail(ErrorCode.DRAFT_NOT_FOUND, 'Esse rascunho não está mais na fila (já foi aceito ou descartado).');
+const busyEntry = () => fail(ErrorCode.BUSY, 'Esse rascunho está sendo digitado agora; espere o aceite terminar.');
+
+/** Uma conversa da fila: o nome e o index (homônimas). */
+const chatKey = (d: { chat: string; index?: number | undefined }): string => JSON.stringify([d.chat, d.index ?? null]);
+
+/** Explica por que um texto de rascunho não vale (sem repetir o texto). null: vale. */
+export function draftTextProblem(text: string): string | null {
+  if (draftTextSchema.safeParse(text).success) return null;
+  const normalized = text.replace(/\r\n?/g, '\n');
+  if (normalized.trim() === '') return 'O texto não pode ficar em branco.';
+  if (normalized.length > DRAFT_TEXT_MAX) return 'O texto passa de ' + DRAFT_TEXT_MAX + ' caracteres.';
+  return 'O texto tem um caractere de controle (como tab); use só texto e quebras de linha.';
+}
+
+/** Confere uma entrada lida do storage (pode ser de uma versão antiga ou estar estragada: descarta o que não serve). */
+function parseEntry(raw: unknown): DraftEntry | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = draftIdSchema.safeParse(r.id);
+  const payload = draftPayloadSchema.safeParse({
+    chat: r.chat, text: r.text,
+    ...(r.index !== undefined ? { index: r.index } : {}),
+    ...(r.quote !== undefined ? { quote: r.quote } : {}),
+  });
+  if (!id.success || !payload.success) return null;
+  if (!(DRAFT_STATUSES as readonly unknown[]).includes(r.status)) return null;
+  if (typeof r.createdAt !== 'number' || typeof r.updatedAt !== 'number') return null;
+  const e = r.error as { code?: unknown; message?: unknown } | undefined;
+  return {
+    id: id.data, ...payload.data, status: r.status as DraftStatus, createdAt: r.createdAt, updatedAt: r.updatedAt,
+    ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
+  };
+}
+
+function parseLastAccept(raw: unknown): LastAccept | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.chat !== 'string' || typeof r.ok !== 'boolean' || typeof r.at !== 'number') return undefined;
+  return {
+    chat: r.chat, ok: r.ok, at: r.at,
+    ...(typeof r.code === 'string' ? { code: r.code } : {}),
+    ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
+  };
+}
+
+/** A fila como o painel a guarda e lê (chrome.storage.session): só entradas válidas. */
+export function parseDraftState(raw: { drafts?: unknown; lastAccept?: unknown }): DraftState {
+  const drafts = Array.isArray(raw.drafts) ? raw.drafts.map(parseEntry).filter((d): d is DraftEntry => d !== null) : [];
+  const lastAccept = parseLastAccept(raw.lastAccept);
+  return { drafts: drafts.slice(0, DRAFT_QUEUE_MAX), ...(lastAccept ? { lastAccept } : {}) };
+}
+
+export function summarize(d: DraftEntry): DraftSummary {
+  return {
+    id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: d.text.length,
+    quoting: d.quote !== undefined, ...(d.error ? { error: d.error.code } : {}), createdAt: d.createdAt, updatedAt: d.updatedAt,
+  };
+}
+
+/** O que o aceite manda à bridge: só os campos do draftPayloadSchema. */
+export function payloadOf(d: DraftEntry): DraftPayload {
+  return { chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...(d.quote !== undefined ? { quote: d.quote } : {}) };
+}
+
+const CHECK_BOX = 'Confira a caixa de texto da conversa no WhatsApp antes de aceitar de novo.';
+
+/** Mensagem para o usuário (pt-BR) de um aceite que não deu certo. Nunca traz o texto do rascunho. */
+export function acceptFailure(reply: AcceptReply, quoting: boolean): ProtocolError {
+  if (!reply.ok) {
+    switch (reply.code) {
+      case 'NOT_CONNECTED':
+        return { code: ErrorCode.EXTENSION_NOT_CONNECTED, message: 'A extensão não está conectada à bridge; nada foi feito. Aceite de novo quando ela conectar.' };
+      case 'DISCONNECTED':
+        return { code: ErrorCode.EXTENSION_DISCONNECTED, message: 'A conexão com a bridge caiu no meio do aceite: não dá para saber como terminou. ' + CHECK_BOX };
+      case 'TIMEOUT':
+        return { code: ErrorCode.TIMEOUT, message: 'A bridge não respondeu a tempo: não dá para saber como o aceite terminou. ' + CHECK_BOX };
+      default:
+        return { code: ErrorCode.INVALID_RESPONSE, message: 'A bridge respondeu fora do formato: não dá para saber como o aceite terminou. ' + CHECK_BOX };
+    }
+  }
+  const outcome = reply.outcome;
+  if (outcome.ok) return { code: 'OK', message: '' };
+  const { error, stage } = outcome;
+  let message: string;
+  if (outcome.unknown) {
+    message = stage === 'type'
+      ? 'Não deu para saber como a digitação terminou: pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX
+      : 'Não deu para saber como terminou (' + error.message + '). ' + CHECK_BOX;
+  } else {
+    switch (error.code) {
+      case ErrorCode.CHAT_UNREAD:
+        message = 'A conversa tem mensagens não lidas e não foi aberta. Abra e leia você mesmo no WhatsApp e aceite de novo.';
+        break;
+      case ErrorCode.DRAFT_EXISTS:
+        message = 'Já há texto seu na caixa dessa conversa; nada foi digitado. Envie ou apague o que está lá e aceite de novo.';
+        break;
+      case ErrorCode.QUOTE_PENDING:
+        message = 'Há uma resposta (citação) pendente na caixa dessa conversa; nada foi digitado. Cancele-a no X da faixa e aceite de novo.';
+        break;
+      case ErrorCode.RATE_LIMITED:
+        message = 'Limite de ritmo: ' + error.message;
+        break;
+      case ErrorCode.CHAT_NOT_FOUND:
+        message = 'A conversa não está na lista do WhatsApp (o nome mudou?); nada foi digitado.';
+        break;
+      case ErrorCode.CHAT_AMBIGUOUS:
+        message = 'Há mais de uma conversa com esse nome; nada foi digitado. Peça ao Claude para propor de novo indicando qual (index).';
+        break;
+      case ErrorCode.DRAFT_INTERRUPTED:
+        message = 'A digitação foi interrompida: pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX;
+        break;
+      case ErrorCode.MESSAGE_NOT_FOUND:
+        message = quoting
+          ? 'A mensagem citada não está na tela da conversa; nada foi digitado. Role até ela no WhatsApp e aceite de novo.'
+          : error.message;
+        break;
+      default:
+        message = error.message;
+    }
+  }
+  if (outcome.quote === 'left' || outcome.quote === 'maybe_left') {
+    message += ' Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
+  }
+  return { code: error.code, message };
+}
+
+/** O aviso do painel depois de um aceite que deu certo. */
+export function acceptedNotice(last: LastAccept): string {
+  return last.verified === false
+    ? 'O rascunho está na caixa de "' + last.chat + '", mas a caixa não ficou igual ao pedido: confira o texto antes de enviar. Nada foi enviado.'
+    : 'O rascunho está na caixa de "' + last.chat + '". Revise e envie você mesmo no WhatsApp; nada foi enviado.';
+}
+
+export interface DraftQueue {
+  /** Põe um rascunho na fila (propose_draft). Um por conversa: substitui o pendente (ou que falhou) dessa conversa. */
+  propose(params: unknown): Promise<QueueResult<ProposeDraftResult>>;
+  /** A fila e o último aceite (com o texto: só para o painel). */
+  state(): Promise<DraftState>;
+  /** Sem o texto (list_drafts). */
+  summaries(): Promise<{ drafts: DraftSummary[]; lastAccept?: LastAccept }>;
+  edit(id: unknown, text: unknown): Promise<QueueResult<{ edited: true }>>;
+  discard(id: unknown): Promise<QueueResult<{ discarded: true }>>;
+  /**
+   * Começa o aceite (um por vez na fila inteira) e responde logo; done termina quando a bridge responder e a fila for atualizada.
+   * send manda o rascunho à bridge (Connection.sendAcceptDraft).
+   */
+  accept(id: unknown, send: (draft: DraftPayload) => Promise<AcceptReply>): Promise<QueueResult<{ started: true; done: Promise<void> }>>;
+}
+
+export function createDraftQueue(opts: { store: DraftStore; now?: () => number; newId?: () => string }): DraftQueue {
+  const now = opts.now ?? Date.now;
+  const newId = opts.newId ?? (() => crypto.randomUUID());
+  let state: DraftState | undefined;
+  /** O aceite que este service worker está rodando (um 'accepting' de outro, que morreu, não está aqui). */
+  let activeId: string | undefined;
+  // Uma operação por vez: as leituras e escritas da fila não se cruzam.
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: (s: DraftState) => Promise<T> | T): Promise<T> => {
+    const run = chain.then(async () => fn(await load()));
+    chain = run.catch(() => {});
+    return run;
+  };
+
+  async function load(): Promise<DraftState> {
+    if (!state) {
+      let raw: { drafts?: unknown; lastAccept?: unknown } = {};
+      try {
+        raw = (await opts.store.load()) ?? {};
+      } catch {
+        // Armazenamento indisponível: começa vazia.
+      }
+      state = parseDraftState(raw);
+    }
+    if (sweep(state)) await save(state);
+    return state;
+  }
+
+  /** Um 'accepting' velho que não é deste service worker: não dá para saber como terminou. */
+  function sweep(s: DraftState): boolean {
+    const t = now();
+    let changed = false;
+    for (const d of s.drafts) {
+      if (d.status === 'accepting' && d.id !== activeId && t - d.updatedAt > STALE_ACCEPT_MS) {
+        d.status = 'failed';
+        d.error = {
+          code: ACCEPT_LOST,
+          message: 'O aceite foi interrompido (a extensão reiniciou no meio) e não dá para saber como terminou. ' + CHECK_BOX,
+        };
+        d.updatedAt = t;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  async function save(s: DraftState): Promise<void> {
+    try {
+      await opts.store.save({ drafts: s.drafts.map((d) => ({ ...d })), ...(s.lastAccept ? { lastAccept: { ...s.lastAccept } } : {}) });
+    } catch {
+      // Falha ao guardar: a fila continua certa na memória deste service worker.
+    }
+  }
+
+  const find = (s: DraftState, id: unknown): DraftEntry | undefined =>
+    typeof id === 'string' ? s.drafts.find((d) => d.id === id) : undefined;
+
+  function finish(id: string, chat: string, quoting: boolean, reply: AcceptReply): Promise<void> {
+    return serial(async (s) => {
+      if (activeId === id) activeId = undefined;
+      const t = now();
+      if (reply.ok && reply.outcome.ok) {
+        s.drafts = s.drafts.filter((x) => x.id !== id);
+        s.lastAccept = { chat, ok: true, verified: reply.outcome.typed.verified, at: t };
+      } else {
+        const error = acceptFailure(reply, quoting);
+        const d = find(s, id);
+        if (d) {
+          d.status = 'failed';
+          d.error = error;
+          d.updatedAt = t;
+        }
+        s.lastAccept = { chat, ok: false, code: error.code, at: t };
+      }
+      await save(s);
+    });
+  }
+
+  return {
+    propose: (params) => serial(async (s) => {
+      const parsed = draftPayloadSchema.safeParse(params ?? {});
+      if (!parsed.success) {
+        // O texto nunca vai para a mensagem de erro.
+        return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages).');
+      }
+      const p = parsed.data;
+      const key = chatKey(p);
+      const old = s.drafts.find((d) => chatKey(d) === key);
+      if (old?.status === 'accepting') return fail(ErrorCode.BUSY, 'O rascunho dessa conversa está sendo digitado agora; proponha de novo depois que o aceite terminar.');
+      if (!old && s.drafts.length >= DRAFT_QUEUE_MAX) {
+        return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila do painel está cheia (' + DRAFT_QUEUE_MAX + ' rascunhos); peça ao usuário para aceitar ou descartar alguns.');
+      }
+      const t = now();
+      const entry: DraftEntry = { id: newId(), ...p, status: 'pending', createdAt: t, updatedAt: t };
+      s.drafts = [...s.drafts.filter((d) => d !== old), entry];
+      await save(s);
+      return { ok: true, value: { id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(old ? { replaced: true as const } : {}) } };
+    }),
+
+    state: () => serial((s) => ({ drafts: s.drafts.map((d) => ({ ...d })), ...(s.lastAccept ? { lastAccept: { ...s.lastAccept } } : {}) })),
+
+    summaries: () => serial((s) => ({ drafts: s.drafts.map(summarize), ...(s.lastAccept ? { lastAccept: { ...s.lastAccept } } : {}) })),
+
+    edit: (id, text) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (d.status === 'accepting') return busyEntry();
+      const parsed = draftTextSchema.safeParse(text);
+      if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, draftTextProblem(typeof text === 'string' ? text : '') ?? 'Texto inválido.');
+      d.text = parsed.data;
+      d.status = 'pending';
+      delete d.error;
+      d.updatedAt = now();
+      await save(s);
+      return { ok: true, value: { edited: true as const } };
+    }),
+
+    discard: (id) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (d.status === 'accepting') return busyEntry();
+      s.drafts = s.drafts.filter((x) => x !== d);
+      await save(s);
+      return { ok: true, value: { discarded: true as const } };
+    }),
+
+    accept: (id, send) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (activeId !== undefined || s.drafts.some((x) => x.status === 'accepting')) {
+        return fail(ErrorCode.BUSY, 'Outro rascunho está sendo digitado agora; espere ele terminar.');
+      }
+      d.status = 'accepting';
+      delete d.error;
+      d.updatedAt = now();
+      activeId = d.id;
+      await save(s);
+      const payload = payloadOf(d);
+      const { id: draftId, chat } = d;
+      const quoting = d.quote !== undefined;
+      // Roda fora da fila de operações: editar e descartar os outros continuam valendo enquanto digita.
+      const done = (async () => {
+        let reply: AcceptReply;
+        try {
+          reply = await send(payload);
+        } catch {
+          reply = { ok: false, code: 'DISCONNECTED' };
+        }
+        await finish(draftId, chat, quoting, reply);
+      })();
+      return { ok: true, value: { started: true as const, done } };
+    }),
+  };
+}

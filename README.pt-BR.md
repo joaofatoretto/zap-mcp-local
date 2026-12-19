@@ -161,6 +161,7 @@ pnpm --filter @zap/extension deploy:win   # copia para %USERPROFILE%\zap-extensi
 1. Abra `chrome://extensions`, ligue o **Modo do desenvolvedor** e use **Carregar sem compactação** na pasta `zap-extension`.
 2. Nas **opções** da extensão, cole o token (`cat ~/.config/zap/token`).
 3. Abra (ou recarregue) a aba do [WhatsApp Web](https://web.whatsapp.com).
+4. Clique no ícone do Zap na barra do Chrome para abrir o **painel lateral**: o status da conexão e a fila de rascunhos propostos pelo Claude (`propose_draft`).
 
 > [!TIP]
 > Sempre que recarregar a extensão, recarregue **depois** a aba do WhatsApp; senão o content script não responde.
@@ -189,6 +190,7 @@ Abra o Claude Code na pasta do projeto e peça: *"rode o ping do zap"*.
 | `read_messages` | Lê a conversa aberta (ou abre `chat` antes): autor, hora, data, texto, se é sua, respostas citadas, mídia como marcador (tipo, duração, nome do arquivo, enquete). Rola o histórico para cima em ritmo humano para ler as mais antigas (`before`); nunca rola para baixo até mensagens novas sem `allow_unread`. Se a leitura deixou como lida uma conversa não lida, no fim ela é marcada como não lida de novo, a não ser com `keep_read`. O conteúdo das mensagens volta delimitado e marcado como não confiável. Parâmetros: `chat`, `index`, `limit`, `before`, `allow_unread`, `keep_read` |
 | `mark_unread` | Marca uma conversa como não lida pelo menu dela na lista, como uma pessoa (passa o ponteiro pela linha, abre o menu, clica em "Marcar como não lida"); nunca abre a conversa e nunca clica em outro item do menu. Se a remarcação falhar depois de uma leitura, a resposta avisa no topo. Parâmetros: `chat`, `index` |
 | `draft_reply` | Abre a conversa (como o `open_chat`) e digita um rascunho na caixa de texto em ritmo humano, **sem enviar**: você revisa e aperta Enter. Quebras de linha viram quebras de linha na caixa (como Shift+Enter). Não mexe numa caixa que já tem texto seu (`DRAFT_EXISTS`) e recusa conversa com não lidas sem `allow_unread`. Textos longos são digitados em pedaços maiores para caber em ~20 s. Com `quote` (o id de uma mensagem do `read_messages`), o rascunho vira resposta a essa mensagem: a extensão abre o menu da mensagem como uma pessoa, clica em "Responder" e confere que a citação acima da caixa é a certa antes de digitar (a mensagem precisa estar na tela). Sem `quote`, uma resposta já pendente na caixa (provavelmente sua) nunca é tocada e nada é digitado (`QUOTE_PENDING`). O resultado sempre diz se o rascunho cita uma mensagem (`quoting`). Parâmetros: `chat`, `index`, `text`, `allow_unread`, `quote` |
+| `propose_draft` | Põe um rascunho na fila do **painel lateral** do Zap (clique no ícone do Zap na barra do Chrome) em vez de digitá-lo: nada é aberto, digitado nem enviado. No painel você **aceita** (o mesmo fluxo do `draft_reply`, em ritmo humano, com o mesmo limite de ritmo e o mesmo log de auditoria; o envio continua sendo seu), **edita** ou **descarta** cada um. Um rascunho por conversa (um novo substitui o pendente), até 20. O aceite nunca abre conversa com não lidas: leia-a você antes. Parâmetros: `chat`, `index`, `text`, `quote` |
 
 <a id="privacidade"></a>
 
@@ -198,6 +200,7 @@ Abra o Claude Code na pasta do projeto e peça: *"rode o ping do zap"*.
 - **A sonda do DOM mascara tudo:** letras viram `a`, dígitos viram `9`. Rótulos só saem em claro fora das zonas pessoais (lista de conversas, mensagens, cabeçalho, caixa de texto), ou quando são exatamente um texto fixo da interface ("Conversa fixada", "Entregue"). Endereços de mídia nunca saem.
 - **As fixtures de teste são inventadas** e imitam a estrutura real do WhatsApp Web (`packages/extension/test/fixtures`).
 - **Logs nunca incluem conteúdo de mensagens.**
+- **Fila de rascunhos, só na memória.** Os rascunhos propostos ao painel lateral ficam no `chrome.storage.session` da extensão: nunca vão para o disco e somem quando o Chrome fecha; só o painel mostra o texto deles, e eles nunca vão para logs.
 - **Log de auditoria, só na sua máquina.** A bridge escreve uma linha por ação em `~/.config/zap/audit.log` (modo 600, gira em 5 MB para `audit.log.1`): hora, tool, método, o nome da conversa, o código do resultado, a duração e algumas marcas (abriu, remarcou como não lida, conferiu...). Nunca guarda texto de mensagens, prévias, autores, rascunhos, conteúdo de citações, ids de mensagem, mensagens de erro nem o token. Como guarda os nomes das suas conversas, fica fora do repositório (`audit.log*` está no `.gitignore`) e nunca deve ser compartilhado.
 
 <a id="roadmap"></a>
