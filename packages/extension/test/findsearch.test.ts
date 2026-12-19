@@ -1152,3 +1152,51 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
     expect(input().value).toBe('');
   });
 });
+
+describe('check_new_chat com emoji no nome (sessão 4.5: só o FE0E/FE0F não conta)', () => {
+  const check = (name: string, pace = fakePace(), ed = fakeEditor(document)) => answerCheckNewChat(document, { name }, pace, ed);
+  const onlySearch = (log: string[]): void => expect(clicks(log)).toEqual(['click:search', 'search:0']);
+  const LIST = 'Lia Inventada \u{2764}\u{fe0f}';
+  const HEAD = 'Lia Inventada \u{2764}';
+  const row = (title: string, unread = false) => ({
+    spec: { title, time: '01/11/2026', preview: 'x', ...(unread ? { unreadLabel: '1 mensagem não lida', unreadText: '1' } : {}) },
+  });
+  const results = (...rows: ReturnType<typeof row>[]) => (): SearchSectionSpec[] => [{ label: 'Conversas', rows }, { label: 'Mensagens', rows: [] }];
+
+  it('a linha dos resultados não lida com o FE0F de um lado só: CHAT_UNREAD, pesquisa limpa', async () => {
+    for (const [title, asked] of [[LIST, HEAD], [HEAD, LIST]] as const) {
+      const log = installFakeWhatsApp({ results: results(row(title, true)), rowCountFromResults: true });
+      expect(await check(asked), asked).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } });
+      onlySearch(log);
+      cleared();
+    }
+  });
+
+  it('lida com o FE0F de um lado só: existing true; duas que só diferem pelo FE0F: homônimas (CHAT_AMBIGUOUS)', async () => {
+    let log = installFakeWhatsApp({ results: results(row(LIST)), rowCountFromResults: true });
+    expect(await check(HEAD)).toEqual({ existing: true });
+    onlySearch(log);
+    cleared();
+    log = installFakeWhatsApp({ results: results(row(LIST), row(HEAD)), rowCountFromResults: true });
+    expect(await check(HEAD)).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.homonyms(2) } });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('outro emoji ou outra letra continuam outro nome: a não lida não conta (existing false)', async () => {
+    for (const other of ['Lia Inventada \u{1f499}', 'Lia Inventadas \u{2764}\u{fe0f}', 'Lia Inventada']) {
+      const log = installFakeWhatsApp({ results: results(row(other, true)), rowCountFromResults: true });
+      expect(await check(LIST), other).toEqual({ existing: false });
+      onlySearch(log);
+      cleared();
+    }
+  });
+
+  it('uma linha montada da lista não lida com o FE0F e o pedido sem ele: CHAT_UNREAD sem digitar nada', async () => {
+    const log = installFakeWhatsApp({ extraRows: [{ index: 8, title: LIST, time: 'ontem', preview: 'x', unreadLabel: 'Não lidas' }] });
+    const ed = fakeEditor(document);
+    expect(await check(HEAD, fakePace(), ed)).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } });
+    expect(ed.inserted).toEqual([]);
+    expect(log).toEqual([]);
+  });
+});

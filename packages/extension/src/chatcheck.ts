@@ -91,6 +91,7 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
   const t0 = pace.now();
   const deadline = t0 + (opts.deadlineMs ?? CHECK_NEW_CHAT_DEADLINE_MS);
   if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, CHECK_MSG.searchNotEmpty);
+  // Sem maiúsculas nem acentos (foldName, que parte da chatNameKey: o FE0E/FE0F também não conta, sessão 4.5).
   const folded = foldName(opts.name);
   const same = (item: ChatRow['item']): boolean => foldName(item.name) === folded;
   if (page.rows().some((r) => same(r.item) && unreadItem(r.item))) return fail(ErrorCode.CHAT_UNREAD, CHECK_MSG.unread);

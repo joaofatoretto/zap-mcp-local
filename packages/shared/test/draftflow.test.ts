@@ -196,6 +196,28 @@ describe('runDraftFlow com newChat (sessões 4.2 e 4.6: conversa nova com um con
     }
   });
 
+  it('sessão 4.5: nome com emoji (FE0F de um lado só): o check_new_chat e o open_contact recebem o nome como veio, o type_draft o título devolvido', async () => {
+    for (const [asked, header] of [['Ana Exemplo \u{2764}\u{fe0f}', 'Ana Exemplo \u{2764}'], ['Ana Exemplo \u{2764}', 'Ana Exemplo \u{2764}\u{fe0f}']] as const) {
+      const f = fakeRpc({ check_new_chat: checked(true), open_contact: ok({ name: header, opened: true }) });
+      const o = await runDraftFlow(f.rpc, { ...newChat, chat: asked });
+      expect(f.seen).toEqual([
+        { method: 'check_new_chat', params: { name: asked } },
+        { method: 'open_contact', params: { name: asked } },
+        { method: 'type_draft', params: { chat: header, text: 'Oi, Ana!' } },
+      ]);
+      expect(o).toMatchObject({ ok: true, opened: { name: header, opened: true } });
+    }
+  });
+
+  it('sessão 4.5: uma não lida com o nome a menos do FE0F (o check_new_chat responde CHAT_UNREAD): para antes do open_contact', async () => {
+    for (const asked of ['Ana Exemplo \u{2764}', 'Ana Exemplo \u{2764}\u{fe0f}']) {
+      const f = fakeRpc({ check_new_chat: err('CHAT_UNREAD', 'Já existe uma conversa com esse nome com mensagens não lidas.'), open_contact: contact });
+      const o = await runDraftFlow(f.rpc, { ...newChat, chat: asked });
+      expect(f.methods()).toEqual(['check_new_chat']);
+      expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD' } });
+    }
+  });
+
   it('erros do check_new_chat (não lida além do trecho lido, homônimas, aba escondida, pesquisa com texto...): para antes do open_contact', async () => {
     for (const code of [
       'CHAT_UNREAD', 'CHAT_AMBIGUOUS', 'TAB_HIDDEN', 'SEARCH_NOT_EMPTY', 'SEARCH_NOT_FOUND', 'SEARCH_INTERRUPTED', 'CHAT_OPEN_FAILED',
