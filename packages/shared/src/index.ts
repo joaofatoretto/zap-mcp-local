@@ -47,10 +47,10 @@ export function flowSteps(tool?: string): number {
 export const MIN_RATE_LIMIT = FLOW_RESERVE;
 /** Limites padrão da bridge (mudam com ZAP_RATE_PER_MINUTE e ZAP_RATE_PER_HOUR). */
 export const BRIDGE_RATE_PER_MINUTE = 30;
-export const BRIDGE_RATE_PER_HOUR = 300;
+export const BRIDGE_RATE_PER_HOUR = 900;
 /** Maiores limites aceitos na bridge: a metade dos da trava da extensão. */
 export const BRIDGE_RATE_MAX_PER_MINUTE = 60;
-export const BRIDGE_RATE_MAX_PER_HOUR = 600;
+export const BRIDGE_RATE_MAX_PER_HOUR = 1800;
 /**
  * Limites da trava de segurança da extensão: o dobro do máximo da bridge, sem lógica de fluxo; só pegam o que passar da bridge.
  * O dobro porque as janelas da bridge ficam em memória e as da extensão persistem: depois de um reinício da bridge (que esquece o

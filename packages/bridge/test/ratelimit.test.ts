@@ -8,15 +8,15 @@ function clock(start = 1_000_000) {
 }
 
 describe('BridgeRateLimiter', () => {
-  it('padrões 30/min e 300/h; limites abaixo de FLOW_RESERVE (ou não inteiros) são recusados', () => {
-    expect(new BridgeRateLimiter().limits).toEqual({ perMinute: 30, perHour: 300 });
-    expect(normalizeLimits({ perMinute: 6 })).toEqual({ perMinute: 6, perHour: 300 });
+  it('padrões 30/min e 900/h; limites abaixo de FLOW_RESERVE (ou não inteiros) são recusados', () => {
+    expect(new BridgeRateLimiter().limits).toEqual({ perMinute: 30, perHour: 900 });
+    expect(normalizeLimits({ perMinute: 6 })).toEqual({ perMinute: 6, perHour: 900 });
     expect(() => new BridgeRateLimiter({ perMinute: 5 })).toThrow(/perMinute/);
     expect(() => new BridgeRateLimiter({ perHour: 7.5 })).toThrow(/perHour/);
-    // Nunca acima da trava da extensão (60/min, 600/h), que não conhece fluxos.
-    expect(normalizeLimits({ perMinute: 60, perHour: 600 })).toEqual({ perMinute: 60, perHour: 600 });
+    // Nunca acima dos máximos da bridge (60/min, 1800/h), a metade da trava da extensão, que não conhece fluxos.
+    expect(normalizeLimits({ perMinute: 60, perHour: 1800 })).toEqual({ perMinute: 60, perHour: 1800 });
     expect(() => new BridgeRateLimiter({ perMinute: 61 })).toThrow(/perMinute.*6 a 60/);
-    expect(() => new BridgeRateLimiter({ perHour: 601 })).toThrow(/perHour.*6 a 600/);
+    expect(() => new BridgeRateLimiter({ perHour: 1801 })).toThrow(/perHour.*6 a 1800/);
   });
 
   it('métodos não contados passam sempre e não gastam nada', () => {

@@ -108,7 +108,7 @@ Respostas viram **rascunho** na caixa de texto. Quem aperta Enter é você. Abri
 <td width="50%" valign="top">
 
 ### 🔒 Ponte só local
-Bridge só em `127.0.0.1`, token de 32 bytes (arquivo modo 600), checagem de `Origin` e de `Host` (contra DNS rebinding), comparação em tempo constante. Um **limite de ritmo** mantém as ações em ritmo de pessoa (padrão de 30 por minuto e 300 por hora, mais uma trava dentro da extensão com o dobro do máximo da bridge). A bridge reserva vaga para todos os passos de uma tool que deixou começar, então nunca a corta no meio, nem quando duas começam juntas; desfazer uma mudança nossa (cancelar uma citação, apagar nosso rascunho) nunca é recusado.
+Bridge só em `127.0.0.1`, token de 32 bytes (arquivo modo 600), checagem de `Origin` e de `Host` (contra DNS rebinding), comparação em tempo constante. Um **limite de ritmo** mantém as ações em ritmo de pessoa (padrão de 30 por minuto e 900 por hora, mais uma trava dentro da extensão com o dobro do máximo da bridge). A bridge reserva vaga para todos os passos de uma tool que deixou começar, então nunca a corta no meio, nem quando duas começam juntas; desfazer uma mudança nossa (cancelar uma citação, apagar nosso rascunho) nunca é recusado.
 
 ### 🧪 Conteúdo é não confiável
 Texto de mensagens é tratado como possível *prompt injection*: toda ferramenta que devolve conteúdo do WhatsApp (nomes de conversas, prévias, mensagens, citações) o põe num delimitador que o conteúdo não consegue forjar, com um aviso de que pedidos ali não autorizam nada, e as instruções do servidor MCP dizem o mesmo ao Claude. Ele nunca entra em log; o log de auditoria local guarda só o que foi feito, nunca o que foi dito.
@@ -144,7 +144,7 @@ pnpm build
 
 ```bash
 pnpm bridge            # escuta em 127.0.0.1:47821 (mude com ZAP_PORT)
-ZAP_RATE_PER_MINUTE=20 ZAP_RATE_PER_HOUR=200 pnpm bridge   # opcional: limite de ritmo (padrão 30 e 300; de 6 a 60 por minuto, de 6 a 600 por hora)
+ZAP_RATE_PER_MINUTE=20 ZAP_RATE_PER_HOUR=200 pnpm bridge   # opcional: limite de ritmo (padrão 30 e 900; de 6 a 60 por minuto, de 6 a 1800 por hora)
 curl -s http://127.0.0.1:47821/health
 ```
 

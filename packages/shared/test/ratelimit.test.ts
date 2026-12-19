@@ -10,10 +10,10 @@ describe('constantes do limite de ritmo', () => {
   it('têm os valores decididos', () => {
     expect(FLOW_RESERVE).toBe(6);
     expect(MIN_RATE_LIMIT).toBe(FLOW_RESERVE);
-    expect([BRIDGE_RATE_PER_MINUTE, BRIDGE_RATE_PER_HOUR]).toEqual([30, 300]);
-    expect([BRIDGE_RATE_MAX_PER_MINUTE, BRIDGE_RATE_MAX_PER_HOUR]).toEqual([60, 600]);
+    expect([BRIDGE_RATE_PER_MINUTE, BRIDGE_RATE_PER_HOUR]).toEqual([30, 900]);
+    expect([BRIDGE_RATE_MAX_PER_MINUTE, BRIDGE_RATE_MAX_PER_HOUR]).toEqual([60, 1800]);
     // A trava da extensão é o dobro do máximo da bridge.
-    expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([120, 1200]);
+    expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([120, 3600]);
     expect(ErrorCode.RATE_LIMITED).toBe('RATE_LIMITED');
   });
   it('só ping, dom_probe, reload_extension e a fila de rascunhos do painel não contam; todo o resto conta (inclusive um método desconhecido)', () => {
@@ -124,11 +124,11 @@ describe('mensagem do RATE_LIMITED', () => {
 
 describe('resolveRateLimits', () => {
   it('padrões sem as variáveis (ou vazias)', () => {
-    expect(resolveRateLimits({})).toEqual({ perMinute: 30, perHour: 300 });
-    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '', ZAP_RATE_PER_HOUR: ' ' })).toEqual({ perMinute: 30, perHour: 300 });
+    expect(resolveRateLimits({})).toEqual({ perMinute: 30, perHour: 900 });
+    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '', ZAP_RATE_PER_HOUR: ' ' })).toEqual({ perMinute: 30, perHour: 900 });
   });
-  it('lê inteiros de 6 até os limites da trava da extensão (60 e 600)', () => {
-    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '6', ZAP_RATE_PER_HOUR: ' 600 ' })).toEqual({ perMinute: 6, perHour: 600 });
+  it('lê inteiros de 6 até os máximos da bridge (60 e 1800)', () => {
+    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '6', ZAP_RATE_PER_HOUR: ' 1800 ' })).toEqual({ perMinute: 6, perHour: 1800 });
     expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '60', ZAP_RATE_PER_HOUR: '6' })).toEqual({ perMinute: 60, perHour: 6 });
   });
   it('valor inválido: erro claro com o nome da variável', () => {
@@ -137,6 +137,6 @@ describe('resolveRateLimits', () => {
     }
     expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: '61' })).toThrow(/ZAP_RATE_PER_MINUTE inválida.*de 6 a 60;.*trava da extensão/);
     expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '2' })).toThrow(/ZAP_RATE_PER_HOUR inválida/);
-    expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '601' })).toThrow(/ZAP_RATE_PER_HOUR inválida.*de 6 a 600/);
+    expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '1801' })).toThrow(/ZAP_RATE_PER_HOUR inválida.*de 6 a 1800/);
   });
 });

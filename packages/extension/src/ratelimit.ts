@@ -25,7 +25,7 @@ export function createExtensionLimiter(opts: { now?: () => number; store?: Stamp
     perHour: opts.limits?.perHour ?? EXTENSION_RATE_PER_HOUR,
   });
   const store = opts.store;
-  // Carrega uma vez só (no primeiro pedido). No máximo uns 600 números: cabe com folga no storage.session.
+  // Carrega uma vez só (no primeiro pedido). No máximo uns 3600 números: cabe com folga no storage.session.
   let loaded: Promise<void> | undefined;
   const ensureLoaded = (): Promise<void> =>
     (loaded ??= (async () => {

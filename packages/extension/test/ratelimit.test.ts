@@ -39,9 +39,9 @@ function memoryStore(initial?: unknown) {
 }
 
 describe('trava de segurança do limite de ritmo (extensão)', () => {
-  it('limites padrão: o dobro do máximo da bridge, 120 por minuto e 1200 por hora', async () => {
+  it('limites padrão: o dobro do máximo da bridge, 120 por minuto e 3600 por hora', async () => {
     expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([2 * BRIDGE_RATE_MAX_PER_MINUTE, 2 * BRIDGE_RATE_MAX_PER_HOUR]);
-    expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([120, 1200]);
+    expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([120, 3600]);
     const c = { t: 0 };
     const l = createExtensionLimiter({ now: () => c.t });
     for (let i = 0; i < 120; i++) expect((await l.take('list_chats')).ok, String(i)).toBe(true);

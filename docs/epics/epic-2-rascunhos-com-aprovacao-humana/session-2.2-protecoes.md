@@ -76,3 +76,7 @@ A extensão e a bridge limitam o ritmo de ações, registram tudo num log de aud
 - A bridge foi reiniciada com o código novo (a pedido do subcoordenador, parei a tarefa antiga do coordenador); a extensão segue conectada.
 - Ponto de atenção aceito como pendência: a reserva de um fluxo só é liberada depois de 60 s sem atividade, então no limite padrão cabem uns 5 `read_messages` por minuto. Para ritmo humano basta; um sinal de fim de tool vindo do MCP resolveria.
 - Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows, o usuário e tokens; só números inventados dos testes.
+
+### 2026-12-19 — Claude
+
+**Mudança pedida pelo usuário (2026-12-19): limite por hora triplicado.** O limite por minuto continua 30 (máximo 60); o padrão por hora passou de 300 para 900 e o máximo aceito em `ZAP_RATE_PER_HOUR` de 600 para 1800 (a trava da extensão segue o dobro do máximo: 120 por minuto e 3600 por hora). Constantes em `packages/shared/src/index.ts`, testes e docs (CLAUDE.md, README en e pt-BR, arquitetura.md) atualizados; `pnpm -r build`, `typecheck` e `test` verdes (shared 60, bridge 75, extension 549, mcp 125); bridge reiniciada (diz 30 por minuto e 900 por hora) e extensão reinstalada com `deploy:win`. Os números foram escolhidos de forma conservadora, sem dado publicado pelo WhatsApp. Pendência que continua: a reserva de um fluxo só solta depois de 60 s parada (um aviso de fim de tool vindo do MCP resolveria).

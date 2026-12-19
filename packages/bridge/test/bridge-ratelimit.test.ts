@@ -21,13 +21,13 @@ async function limited(perMinute = 7, perHour = 600) {
 }
 
 describe('limite de ritmo na bridge', () => {
-  it('os limites padrão são 30/min e 300/h; limite abaixo de 6 nem sobe', async () => {
+  it('os limites padrão são 30/min e 900/h; limite abaixo de 6 nem sobe', async () => {
     const s = await startBridge();
     bridge = s.bridge;
-    expect(s.bridge.rateLimits).toEqual({ perMinute: 30, perHour: 300 });
+    expect(s.bridge.rateLimits).toEqual({ perMinute: 30, perHour: 900 });
     await expect(startBridge({ rateLimit: { perMinute: 5 } })).rejects.toThrow(/inválido/);
     await expect(startBridge({ rateLimit: { perMinute: 61 } })).rejects.toThrow(/inválido.*6 a 60/);
-    await expect(startBridge({ rateLimit: { perHour: 601 } })).rejects.toThrow(/inválido.*6 a 600/);
+    await expect(startBridge({ rateLimit: { perHour: 1801 } })).rejects.toThrow(/inválido.*6 a 1800/);
   });
 
   it('começo sem folga: 429 RATE_LIMITED com janela, limite e segundos, Retry-After, e nada vai para a extensão', async () => {

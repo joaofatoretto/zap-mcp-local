@@ -23,7 +23,7 @@ export interface BridgeOptions {
   idleTimeoutMs?: number;
   /** Nunca recebe conteúdo de mensagens, só eventos. */
   logger?: (msg: string) => void;
-  /** Limite de ritmo (padrão 30 por minuto e 300 por hora; inteiros a partir de MIN_RATE_LIMIT). */
+  /** Limite de ritmo (padrão 30 por minuto e 900 por hora; inteiros a partir de MIN_RATE_LIMIT). */
   rateLimit?: Partial<RateLimits>;
   /** Relógio do limite de ritmo e do log de auditoria (testes). */
   clock?: () => number;

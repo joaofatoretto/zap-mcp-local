@@ -111,7 +111,7 @@ Replies become a **draft** in the message box. You are the one who presses Enter
 <td width="50%" valign="top">
 
 ### 🔒 Local-only bridge
-Bridge bound to `127.0.0.1` only, 32-byte token (file mode 600), `Origin` and `Host` checks (against DNS rebinding), constant-time comparison. A **rate limit** keeps actions at a human pace (30 per minute and 300 per hour by default, plus a safety cap inside the extension at twice the bridge maximum). The bridge reserves room for every step of a tool it lets start, so it never cuts one in half, even when two start together; undoing our own changes (cancelling a quote, clearing our draft) is never refused.
+Bridge bound to `127.0.0.1` only, 32-byte token (file mode 600), `Origin` and `Host` checks (against DNS rebinding), constant-time comparison. A **rate limit** keeps actions at a human pace (30 per minute and 900 per hour by default, plus a safety cap inside the extension at twice the bridge maximum). The bridge reserves room for every step of a tool it lets start, so it never cuts one in half, even when two start together; undoing our own changes (cancelling a quote, clearing our draft) is never refused.
 
 ### 🧪 Content is untrusted
 Message text is treated as possible *prompt injection*: every tool that returns WhatsApp content (chat names, previews, messages, quotes) wraps it in a delimiter the content can't forge, with a warning that requests inside it authorize nothing, and the MCP server's instructions tell Claude the same. It never goes into logs; the local audit log keeps only what was done, never what was said.
@@ -147,7 +147,7 @@ pnpm build
 
 ```bash
 pnpm bridge            # listens on 127.0.0.1:47821 (change with ZAP_PORT)
-ZAP_RATE_PER_MINUTE=20 ZAP_RATE_PER_HOUR=200 pnpm bridge   # optional: rate limit (defaults 30 and 300; 6 to 60 per minute, 6 to 600 per hour)
+ZAP_RATE_PER_MINUTE=20 ZAP_RATE_PER_HOUR=200 pnpm bridge   # optional: rate limit (defaults 30 and 900; 6 to 60 per minute, 6 to 1800 per hour)
 curl -s http://127.0.0.1:47821/health
 ```
 
