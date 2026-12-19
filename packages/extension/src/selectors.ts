@@ -204,7 +204,10 @@ export const CHAT_LIST_SELECTORS = {
    * Dentro da linha: onde o open_chat clica (o miolo da linha; o evento sobe até o gridcell, como num clique de verdade).
    * Sessão 1.2: estrutura vista em todas as linhas da sonda; o clique em si só é confirmado no teste manual.
    */
-  rowClickTarget: entry('[data-testid="cell-frame-container"]', ['[data-chatlist-index]', '[role="gridcell"]']),
+  rowClickTarget: entry('[data-testid="cell-frame-container"]', [
+    // Resultado da pesquisa que é a conversa consigo mesmo (sonda de 2026-12-19): não tem cell-frame-container nem menu da linha.
+    '[data-testid="message-yourself-row"]', '[data-chatlist-index]', '[role="gridcell"]',
+  ]),
 } as const;
 
 /**
@@ -399,6 +402,23 @@ export const SEARCH_SELECTORS = {
    */
   sidePanel: entry('#side', ['#pane-side']),
 } as const;
+
+/**
+ * Resultados da pesquisa (sonda ao vivo de 2026-12-19): aparecem no MESMO grid da lista ([data-testid=chat-list] [role=grid] >
+ * [role=row][data-testid=list-item-N]), sem data-chatlist-index (o N é a posição nos resultados, nunca a da lista). Entre eles há
+ * linhas de cabeçalho de seção (h2 > span com um texto fixo: "Conversas", "Mensagens", talvez "Contatos"). As mensagens achadas
+ * (seção "Mensagens") também são lidas pelo readChatRow, com o nome da conversa: só contam as linhas da seção "Conversas".
+ * Relativo a uma linha do grid.
+ */
+export const SEARCH_RESULT_SELECTORS = {
+  /** O cabeçalho de seção dentro de uma linha do grid. */
+  sectionHeader: entry('h2', ['[role="heading"]']),
+  /** Onde clicar numa linha de conversa dos resultados (sem cabeçalho de seção visto, só estas contam). */
+  chatTarget: entry('[data-testid="cell-frame-container"]', ['[data-testid="message-yourself-row"]']),
+} as const;
+/** Textos dos cabeçalhos de seção dos resultados: a de conversas (a única que conta) e a de mensagens. */
+export const SEARCH_CHATS_SECTION_LABELS: ReadonlySet<string> = new Set(['Conversas', 'Chats']);
+export const SEARCH_MESSAGES_SECTION_LABELS: ReadonlySet<string> = new Set(['Mensagens', 'Messages']);
 
 /**
  * Sonda da pesquisa (sessão 1.6): seletores genéricos, relativos ao painel lateral, só para CONTAR elementos com cara de linha ou de

@@ -160,4 +160,24 @@ export async function approach(el: Element, pace: Pace): Promise<{ pointer: Mous
     pointer.move({ x: Math.round(start.x + (target.x - start.x) * t), y: Math.round(start.y + (target.y - start.y) * t) });
   }
   return { pointer, at: target };
+
+/** Faixas de tempo do clique (ms): parar o olho na linha antes de clicar, e o tempo entre apertar e soltar o botão. */
+export const CLICK_PACE = {
+  hoverMs: [180, 520],
+  pressMs: [60, 140],
+  /** Depois de rolar para pôr a linha na tela. */
+  settleMs: [250, 600],
+} as const;
+
+/**
+ * Clique de mouse de pessoa, num ponto perto do meio do elemento: o ponteiro entra, anda alguns passos até o ponto, aperta e
+ * solta (a sequência e os campos de um clique de verdade no Chrome). Mora aqui (e não no openchat.ts) para a pesquisa (search.ts)
+ * poder clicar na caixa sem importar o openchat.ts, que usa a pesquisa (sessão 1.6).
+ */
+export async function humanClick(el: Element, pace: Pace): Promise<void> {
+  const { pointer, at } = await approach(el, pace);
+  pointer.down(at, 0);
+  await pace.sleep(between(pace, CLICK_PACE.pressMs));
+  pointer.up(at, 0);
+}
 }

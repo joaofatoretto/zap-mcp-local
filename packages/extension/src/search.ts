@@ -7,7 +7,7 @@ import { ErrorCode } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
 import { between, cleanText, readChatRow } from './chatlist';
 import type { Pace } from './chatlist';
-import { humanClick } from './openchat';
+import { humanClick } from './pointer';
 import { CHAT_LIST_SELECTORS, SEARCH_PROBE_CANDIDATES, SEARCH_SELECTORS, queryAllFirst, queryFirst } from './selectors';
 
 /** No máximo quantos grafemas vão para a pesquisa (ela casa trechos do nome; o filtro do nome exato é feito nos resultados). */
@@ -107,6 +107,8 @@ export type TypeInSearchResult =
       touched: boolean;
       /** A limpeza feita na hora da parada (se chegamos a tocar na caixa). */
       cleanup?: ClearSearchResult;
+      /** Por que a digitação parou (só quando chegamos a tocar na caixa): o foco saiu é o caso que dá para tentar de novo. */
+      reason?: 'focus' | 'changed' | 'deadline' | 'refused' | 'hidden';
     });
 
 /** Pôr o foco na caixa como uma pessoa: clique e, se o clique sintético não focou, focus(). Devolve se o foco ficou nela. */
@@ -144,23 +146,24 @@ export async function typeInSearch(page: SearchPage, pace: Pace, query: string, 
   let typed = '';
   let count = 0;
   /** Para: limpa o nosso texto (se a caixa ainda tem só ele) e falha. */
-  const stop = async (why: string): Promise<TypeInSearchResult> => {
+  const stop = async (why: string, reason: 'focus' | 'changed' | 'deadline' | 'refused' | 'hidden'): Promise<TypeInSearchResult> => {
     const cleanup = await clearSearch(page, pace, { ours: query });
     const tail = cleanup.empty ? ' A caixa de pesquisa ficou vazia.'
       : cleanup.ours ? ' Não consegui esvaziar a caixa de pesquisa (' + cleanup.valueLength + ' caracteres ficaram).'
         : ' O texto da caixa não é nosso: não mexi nele.';
-    return { ...fail(ErrorCode.SEARCH_INTERRUPTED, why + tail), typed: count, touched: true, cleanup };
+    return { ...fail(ErrorCode.SEARCH_INTERRUPTED, why + tail), typed: count, touched: true, cleanup, reason };
   };
 
   if (!(await focusSearch(page, pace))) {
-    return stop('Não consegui pôr o foco na caixa de pesquisa; nada foi digitado.');
+    return stop('Não consegui pôr o foco na caixa de pesquisa; nada foi digitado.', 'focus');
   }
   await pace.sleep(Math.max(0, Math.min(between(pace, SEARCH_TYPE_PACE.beforeTypeMs), opts.deadlineAt - pace.now())));
   for (const g of graphemes) {
-    if (pace.now() >= opts.deadlineAt) return stop('O tempo para digitar na pesquisa acabou (' + count + ' de ' + graphemes.length + ' caracteres).');
-    if (!page.isFocused()) return stop('O foco saiu da caixa de pesquisa enquanto eu digitava; parei.');
-    if (page.value() !== typed) return stop('O texto da caixa de pesquisa mudou enquanto eu digitava; parei.');
-    if (!page.insertText(g)) return stop('O navegador recusou a digitação na caixa de pesquisa; parei.');
+    if (pace.now() >= opts.deadlineAt) return stop('O tempo para digitar na pesquisa acabou (' + count + ' de ' + graphemes.length + ' caracteres).', 'deadline');
+    if (page.isHidden()) return stop('A aba do WhatsApp foi para segundo plano enquanto eu digitava na pesquisa; parei.', 'hidden');
+    if (!page.isFocused()) return stop('O foco saiu da caixa de pesquisa enquanto eu digitava; parei.', 'focus');
+    if (page.value() !== typed) return stop('O texto da caixa de pesquisa mudou enquanto eu digitava; parei.', 'changed');
+    if (!page.insertText(g)) return stop('O navegador recusou a digitação na caixa de pesquisa; parei.', 'refused');
     typed += g;
     count++;
     if (count < graphemes.length) {
@@ -169,7 +172,8 @@ export async function typeInSearch(page: SearchPage, pace: Pace, query: string, 
       await pace.sleep(Math.max(0, Math.min(wait, opts.deadlineAt - pace.now())));
     }
   }
-  if (!page.isFocused() || page.value() !== typed) return stop('A caixa de pesquisa não ficou com o texto digitado; parei.');
+  if (!page.isFocused()) return stop('O foco saiu da caixa de pesquisa logo depois da digitação; parei.', 'focus');
+  if (page.value() !== typed) return stop('A caixa de pesquisa não ficou com o texto digitado; parei.', 'changed');
   return { ok: true, graphemes: count, durationMs: pace.now() - t0 };
 }
 

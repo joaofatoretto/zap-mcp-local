@@ -1542,6 +1542,30 @@ describe('mark_unread e a devolução das não lidas (sessão 1.4)', () => {
     expect(remarkedChats.get('Grupo Inventado')).toBe(9);
   });
 
+  it('read_messages sem chat numa conversa remarcada sem index, com homônimas: o mark_unread ambíguo vira o aviso do topo', async () => {
+    const { port, client } = await start();
+    // Remarcada antes sem index (o nome era único na hora); agora há homônimas: o mark_unread pelo título devolve CHAT_AMBIGUOUS.
+    remarkedChats.set('Grupo Inventado', undefined);
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'read_messages' ? { ok: true, result: readResult }
+        : m.method === 'mark_unread' || m.method === 'mark_read'
+          ? { ok: false, error: { code: 'CHAT_AMBIGUOUS', message: '2 conversas com esse nome (index 3, 8); passe o index da certa.' } }
+          : { ok: false, error: { code: 'INTERNAL', message: 'inesperado' } });
+    const raw = textOf((await readMessagesHandler(client, {})) as any);
+    expect(methods(ext.seen)).toEqual(['read_messages', 'mark_unread']);
+    expect(ext.seen[1].params).toEqual({ name: 'Grupo Inventado' });
+    const first = raw.split('\n')[0]!;
+    expect(first.startsWith('ATENÇÃO: esta conversa estava NÃO LIDA e agora está como LIDA')).toBe(true);
+    expect(first).toContain('CHAT_AMBIGUOUS');
+    expect(unwrap(raw).inner).toMatchObject({ remarkedUnread: false });
+    // Com keep_read, a conferência pelo mark_read ambígua também vira aviso no topo (nada é escolhido por engano).
+    const ext2Seen = ext.seen.length;
+    remarkedChats.set('Grupo Inventado', undefined);
+    const raw2 = textOf((await readMessagesHandler(client, { keep_read: true })) as any);
+    expect(methods(ext.seen.slice(ext2Seen))).toEqual(['read_messages', 'mark_read']);
+    expect(raw2.split('\n')[0]).toMatch(/^ATENÇÃO: .*CHAT_AMBIGUOUS/);
+  });
+
   it('keep_read numa conversa já remarcada (sem wasUnread): passa pelo mark_read, com o chat e o index pedidos, e sai do mapa', async () => {
     const { port, client } = await start();
     remarkedChats.set('Grupo Inventado', 7);

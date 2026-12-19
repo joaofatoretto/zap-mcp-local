@@ -9,8 +9,9 @@ import type { DomNode, MarkUnreadResult, MenuProbeResult, ProtocolError } from '
 import { HUMAN_PACE, between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
 import { exclusive } from './lock';
-import { CLICK_PACE, domOpenChatPage, findChatRow, humanClick, readHeaderTitle } from './openchat';
+import { CLICK_PACE, FIND_SEARCH, domOpenChatPage, findChatRow, humanClick, readHeaderTitle } from './openchat';
 import type { ChatRowHandle, OpenChatPage } from './openchat';
+import type { SearchEditor } from './search';
 import { probeDom } from './probe';
 import { MousePointer, pickPoint } from './pointer';
 import { messageMenuProbe } from './quoteprobe';
@@ -211,7 +212,7 @@ export interface MenuItem<M> {
 }
 
 /** O que o mark_unread precisa da página. Fácil de imitar nos testes (E: linha; M: elementos do menu). */
-export interface MarkUnreadPage<E = unknown, M = unknown> extends Pick<OpenChatPage<E>, 'list' | 'rows' | 'reread' | 'isHidden' | 'bringIntoView'> {
+export interface MarkUnreadPage<E = unknown, M = unknown> extends Pick<OpenChatPage<E>, 'list' | 'rows' | 'reread' | 'isHidden' | 'bringIntoView' | 'search'> {
   /** Passa o ponteiro por cima do miolo da linha (sem apertar nada). false se não achou o miolo. */
   hover(row: ChatRowHandle<E>, pace: Pace): boolean;
   /** O ponteiro sai de cima do miolo em que o hover passou (pointerout/leave, mouseout/leave; nada mais). */
@@ -289,17 +290,26 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
   // Pior caso (aba visível): busca até 15 s (sem começar passo que passe disso), ajuste 0,6 s + olhar 0,52 s; só abre o menu com
   // pelo menos 7 s de prazo: seta 1,5 s + olhar 0,52 s + clique 0,14 s + menu 2 s + olhar 0,52 s; só clica no item com 1,5 s
   // de prazo; a conferência e o fechamento do menu são cortados ao prazo de 25 s; a volta da rolagem, 0,6 s. Abaixo dos 30 s da bridge.
+  // Pela pesquisa (sem index, conversa fora das linhas montadas; sessão 1.6): clique na caixa + pausa ~0,5 s, digitação até 8 s,
+  // resultados até 3 s (~11,5 s); o prazo do resto fica 1,5 s menor (FIND_SEARCH.clearReserveMs) para a limpeza da pesquisa no fim,
+  // e o menu ainda precisa de MIN_TIME_TO_OPEN_MENU_MS: sobram ~12 s, o bastante.
   const t0 = pace.now();
-  const deadline = t0 + (opts.deadlineMs ?? MARK_UNREAD_DEADLINE_MS);
+  let deadline = t0 + (opts.deadlineMs ?? MARK_UNREAD_DEADLINE_MS);
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));
   const hidden = page.isHidden();
   const startTop = page.list.getTop();
+  /** Limpa a pesquisa, se a busca usou (no fim de todo caminho, depois do clique no item e da conferência). */
+  let endSearch: () => Promise<void> = async () => {};
   const pause = async (range: readonly [number, number]): Promise<void> => {
     if (!page.isHidden()) await pace.sleep(between(pace, range));
   };
-  /** Tira o ponteiro de cima da linha (se passou por ela) e devolve a rolagem da lista para onde estava no começo. */
+  /**
+   * Tira o ponteiro de cima da linha (se passou por ela), limpa a pesquisa (se a busca usou) e devolve a rolagem da lista para onde
+   * estava no começo.
+   */
   const finish = async <T>(value: T): Promise<T> => {
     if (hovered) page.unhover(row, pace);
+    await endSearch();
     if (page.list.getTop() !== startTop) {
       await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
       page.list.setTop(startTop);
@@ -314,125 +324,135 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
 
   const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? MARK_UNREAD_BUDGET_MS });
   if ('ok' in found) return found;
+  endSearch = found.clearSearch;
+  if (found.viaSearch) deadline -= FIND_SEARCH.clearReserveMs;
   let row = found.row;
-  const done = (extra: { alreadyUnread?: true; unconfirmed?: true } = {}): MarkUnreadResult => ({
-    name: row.item.name,
-    ...(row.index !== null ? { index: row.index } : {}),
-    markedUnread: true,
-    ...(extra.alreadyUnread ? { alreadyUnread: true as const } : {}),
-    ...(hidden || page.isHidden() || extra.unconfirmed ? { tabHidden: true as const } : {}),
-    ...(extra.unconfirmed ? { confirmed: false as const, note: HIDDEN_UNCONFIRMED_UNREAD_NOTE } : {}),
-  });
-  /** Relê a linha: null se ela saiu da página, mudou de nome ou de posição. */
-  const same = (): ChatRow | null => {
-    const fresh = page.reread(row);
-    if (fresh === null || fresh.item.name !== row.item.name) return null;
-    return fresh.index !== null && row.index !== null && fresh.index !== row.index ? null : fresh;
-  };
+  try {
+    const done = (extra: { alreadyUnread?: true; unconfirmed?: true } = {}): MarkUnreadResult => ({
+      name: row.item.name,
+      ...(row.index !== null ? { index: row.index } : {}),
+      markedUnread: true,
+      ...(extra.alreadyUnread ? { alreadyUnread: true as const } : {}),
+      ...(hidden || page.isHidden() || extra.unconfirmed ? { tabHidden: true as const } : {}),
+      ...(extra.unconfirmed ? { confirmed: false as const, note: HIDDEN_UNCONFIRMED_UNREAD_NOTE } : {}),
+    });
+    /** Relê a linha: null se ela saiu da página, mudou de nome ou de posição. */
+    const same = (): ChatRow | null => {
+      const fresh = page.reread(row);
+      if (fresh === null || fresh.item.name !== row.item.name) return null;
+      return fresh.index !== null && row.index !== null && fresh.index !== row.index ? null : fresh;
+    };
 
-  if (isUnread(row.item)) return finish(done({ alreadyUnread: true }));
-  if (!page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
-  await pause(CLICK_PACE.hoverMs);
-  let fresh = same();
-  if (fresh === null) {
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'A linha da conversa mudou de lugar antes de abrir o menu; nada foi clicado. Tente de novo.'));
-  }
-  row = { ...row, item: fresh.item };
-  if (isUnread(row.item)) return finish(done({ alreadyUnread: true }));
-  if (deadline - pace.now() < MIN_TIME_TO_OPEN_MENU_MS) {
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O tempo acabou antes de abrir o menu (a busca demorou); nada foi clicado. Tente de novo.'));
-  }
+    if (isUnread(row.item)) return finish(done({ alreadyUnread: true }));
+    if (!page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
+    await pause(CLICK_PACE.hoverMs);
+    let fresh = same();
+    if (fresh === null) {
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'A linha da conversa mudou de lugar antes de abrir o menu; nada foi clicado. Tente de novo.'));
+    }
+    row = { ...row, item: fresh.item };
+    if (isUnread(row.item)) return finish(done({ alreadyUnread: true }));
+    if (deadline - pace.now() < MIN_TIME_TO_OPEN_MENU_MS) {
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O tempo acabou antes de abrir o menu (a busca demorou); nada foi clicado. Tente de novo.'));
+    }
 
-  // 3. Ponteiro por cima da linha; a seta do menu aparece. Sem ela, o botão direito na linha abre o mesmo menu.
-  hovered = page.hover(row, pace);
-  if (!hovered) {
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Não achei o miolo da linha para passar o ponteiro; nada foi clicado.'));
-  }
-  const button = await waitFor(() => page.menuButton(row), MENU_PACE.buttonWaitMs, pace);
-  if (button !== null) await pause(CLICK_PACE.hoverMs);
-  const before = new Set(page.menus());
-  if (button !== null) await page.click(button, pace);
-  else if (!(await page.rightClick(row, pace))) {
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'A seta do menu não apareceu e não achei onde clicar com o botão direito; nada foi clicado.'));
-  }
+    // 3. Ponteiro por cima da linha; a seta do menu aparece. Sem ela, o botão direito na linha abre o mesmo menu.
+    hovered = page.hover(row, pace);
+    if (!hovered) {
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Não achei o miolo da linha para passar o ponteiro; nada foi clicado.'));
+    }
+    const button = await waitFor(() => page.menuButton(row), MENU_PACE.buttonWaitMs, pace);
+    if (button !== null) await pause(CLICK_PACE.hoverMs);
+    const before = new Set(page.menus());
+    if (button !== null) await page.click(button, pace);
+    else if (!(await page.rightClick(row, pace))) {
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'A seta do menu não apareceu e não achei onde clicar com o botão direito; nada foi clicado.'));
+    }
 
-  // 4. Um menu novo (não o que já estivesse aberto antes do clique).
-  const opened = await waitFor(() => {
-    const fresh = page.menus().filter((m) => !before.has(m));
-    return fresh.length > 0 ? fresh : null;
-  }, MENU_PACE.menuWaitMs, pace);
-  if (opened === null) {
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O menu da conversa não abriu (' + (button !== null ? 'seta do menu' : 'botão direito') + '); nenhum item foi clicado.'));
-  }
-  if (opened.length > 1) {
-    for (const m of opened) await close(m);
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Mais de um menu abriu ao mesmo tempo; fechei-os sem clicar em nada.'));
-  }
-  const menu = opened[0]!;
+    // 4. Um menu novo (não o que já estivesse aberto antes do clique).
+    const opened = await waitFor(() => {
+      const fresh = page.menus().filter((m) => !before.has(m));
+      return fresh.length > 0 ? fresh : null;
+    }, MENU_PACE.menuWaitMs, pace);
+    if (opened === null) {
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O menu da conversa não abriu (' + (button !== null ? 'seta do menu' : 'botão direito') + '); nenhum item foi clicado.'));
+    }
+    if (opened.length > 1) {
+      for (const m of opened) await close(m);
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Mais de um menu abriu ao mesmo tempo; fechei-os sem clicar em nada.'));
+    }
+    const menu = opened[0]!;
 
-  // 5. O alvo: só o item "Marcar como não lida" deste menu.
-  const pick = pickMarkUnreadItem(page.menuItems(menu));
-  if ('already' in pick) {
-    await close(menu);
-    return finish(done({ alreadyUnread: true }));
-  }
-  if ('missing' in pick) {
-    await close(menu);
-    const why = pick.missing === 0 ? 'não tem o item "Marcar como não lida"' : 'tem mais de um item "Marcar como não lida"';
-    return finish(fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu da conversa abriu, mas ' + why + '; fechei o menu sem clicar em nada.'));
-  }
-  const target = pick.item;
+    // 5. O alvo: só o item "Marcar como não lida" deste menu.
+    const pick = pickMarkUnreadItem(page.menuItems(menu));
+    if ('already' in pick) {
+      await close(menu);
+      return finish(done({ alreadyUnread: true }));
+    }
+    if ('missing' in pick) {
+      await close(menu);
+      const why = pick.missing === 0 ? 'não tem o item "Marcar como não lida"' : 'tem mais de um item "Marcar como não lida"';
+      return finish(fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu da conversa abriu, mas ' + why + '; fechei o menu sem clicar em nada.'));
+    }
+    const target = pick.item;
 
-  // 6. Olha o item antes de clicar e confere tudo de novo: o menu, a linha e o item.
-  await pause(CLICK_PACE.hoverMs);
-  if (!page.isConnected(menu)) {
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O menu fechou antes do clique; nada foi clicado. Tente de novo.'));
-  }
-  fresh = same();
-  if (fresh === null) {
-    await close(menu);
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'A linha da conversa mudou antes do clique; fechei o menu sem clicar em nada. Tente de novo.'));
-  }
-  row = { ...row, item: fresh.item };
-  if (isUnread(row.item)) {
-    await close(menu);
-    return finish(done({ alreadyUnread: true }));
-  }
-  if (!page.menuItems(menu).some((i) => i.el === target.el && MARK_UNREAD_LABELS.has(i.label))) {
-    await close(menu);
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O item do menu mudou antes do clique; fechei o menu sem clicar em nada. Tente de novo.'));
-  }
-  if (deadline - pace.now() < MIN_TIME_TO_CLICK_ITEM_MS) {
-    await close(menu);
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O tempo acabou antes do clique no item; fechei o menu sem clicar em nada. Tente de novo.'));
-  }
+    // 6. Olha o item antes de clicar e confere tudo de novo: o menu, a linha e o item.
+    await pause(CLICK_PACE.hoverMs);
+    if (!page.isConnected(menu)) {
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O menu fechou antes do clique; nada foi clicado. Tente de novo.'));
+    }
+    fresh = same();
+    if (fresh === null) {
+      await close(menu);
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'A linha da conversa mudou antes do clique; fechei o menu sem clicar em nada. Tente de novo.'));
+    }
+    row = { ...row, item: fresh.item };
+    if (isUnread(row.item)) {
+      await close(menu);
+      return finish(done({ alreadyUnread: true }));
+    }
+    if (!page.menuItems(menu).some((i) => i.el === target.el && MARK_UNREAD_LABELS.has(i.label))) {
+      await close(menu);
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O item do menu mudou antes do clique; fechei o menu sem clicar em nada. Tente de novo.'));
+    }
+    if (deadline - pace.now() < MIN_TIME_TO_CLICK_ITEM_MS) {
+      await close(menu);
+      return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O tempo acabou antes do clique no item; fechei o menu sem clicar em nada. Tente de novo.'));
+    }
 
-  // 7. O clique (o único num item de menu).
-  const hiddenAtClick = page.isHidden();
-  await page.click(target.el, pace);
+    // 7. O clique (o único num item de menu).
+    const hiddenAtClick = page.isHidden();
+    await page.click(target.el, pace);
 
-  // 8. Confere na lista: a mesma linha (nome e posição) com o emblema de não lida.
-  const name = row.item.name;
-  const index = row.index;
-  const verifyMs = left(MENU_PACE.verifyWaitMs);
-  const marked = await waitFor(() => {
-    const hits = page.rows().filter((r) => r.item.name === name && (index === null || r.index === index));
-    return hits.length === 1 && isUnread(hits[0]!.item) ? hits[0]! : null;
-  }, verifyMs, pace);
-  // O menu some sozinho depois do clique (com uma animação). Depois do clique no item NUNCA sai Escape: um menu sumindo (ou
-  // travado) poderia deixar a tecla chegar ao WhatsApp e fechar a conversa aberta. Só espera; se ele continuar, fica.
-  await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
-  if (marked === null) {
-    // Aba em segundo plano: o WhatsApp não redesenha a lista até a aba vir para a frente. O clique foi feito; não dá para conferir.
-    // Nunca clica de novo (um segundo clique desfaria a marca quando a lista enfim se atualizasse).
-    if (hiddenAtClick || page.isHidden()) return finish(done({ unconfirmed: true }));
-    return finish(fail(
-      ErrorCode.MARK_UNREAD_FAILED,
-      'Cliquei em "Marcar como não lida", mas o emblema de não lida não apareceu na linha em ' + (verifyMs / 1000).toFixed(1) + ' s; confira a conversa na lista do WhatsApp.',
-    ));
+    // 8. Confere na lista: a mesma linha (nome e posição) com o emblema de não lida.
+    const name = row.item.name;
+    const index = row.index;
+    const verifyMs = left(MENU_PACE.verifyWaitMs);
+    const marked = await waitFor(() => {
+      // Na pesquisa, só as linhas de conversa dos resultados (as mensagens achadas também têm o nome da conversa).
+      const hits = (found.viaSearch && page.search ? page.search.results() : page.rows()).filter((r) => r.item.name === name && (index === null || r.index === index));
+      return hits.length === 1 && isUnread(hits[0]!.item) ? hits[0]! : null;
+    }, verifyMs, pace);
+    // O menu some sozinho depois do clique (com uma animação). Depois do clique no item NUNCA sai Escape: um menu sumindo (ou
+    // travado) poderia deixar a tecla chegar ao WhatsApp e fechar a conversa aberta. Só espera; se ele continuar, fica.
+    await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
+    if (marked === null) {
+      // Aba em segundo plano: o WhatsApp não redesenha a lista até a aba vir para a frente. O clique foi feito; não dá para conferir.
+      // Nunca clica de novo (um segundo clique desfaria a marca quando a lista enfim se atualizasse).
+      if (hiddenAtClick || page.isHidden()) return finish(done({ unconfirmed: true }));
+      return finish(fail(
+        ErrorCode.MARK_UNREAD_FAILED,
+        'Cliquei em "Marcar como não lida", mas o emblema de não lida não apareceu na linha em ' + (verifyMs / 1000).toFixed(1) + ' s; confira a conversa na lista do WhatsApp.',
+      ));
+    }
+    // Na pesquisa a linha vem sem index (A2): fica o index que já tínhamos (o mesmo da conferência, ou null).
+    row = { ...marked, index: row.index };
+    return finish(done());
+  } catch (e) {
+    // Exceção no meio: a pesquisa que a busca usou não pode ficar com o nosso texto.
+    await found.clearSearch().catch(() => {});
+    throw e;
   }
-  row = marked;
-  return finish(done());
 }
 
 /** Rótulo de um item de menu: aria-label limpo, ou o texto limpo quando não há aria-label. */
@@ -442,8 +462,8 @@ function itemLabel(el: Element): string {
 }
 
 /** A página de verdade do mark_unread. null se a lista de conversas não estiver na página. */
-export function domMarkUnreadPage(doc: Document): MarkUnreadPage<Element, Element> | null {
-  const base = domOpenChatPage(doc);
+export function domMarkUnreadPage(doc: Document, editor?: SearchEditor): MarkUnreadPage<Element, Element> | null {
+  const base = domOpenChatPage(doc, editor);
   if (!base) return null;
   const menuSelectors = selectorList(CHAT_MENU_SELECTORS.menu);
   const isOpenMenu = (el: Element): boolean => el.isConnected && menuSelectors.some((s) => el.matches(s));
@@ -452,6 +472,7 @@ export function domMarkUnreadPage(doc: Document): MarkUnreadPage<Element, Elemen
   /** O miolo em que o ponteiro passou (o unhover sai do mesmo elemento). */
   let hoveredEl: Element | null = null;
   return {
+    ...(base.search ? { search: base.search } : {}),
     list: base.list,
     rows: () => base.rows(),
     reread: (row) => base.reread(row),
@@ -492,10 +513,10 @@ export function domMarkUnreadPage(doc: Document): MarkUnreadPage<Element, Elemen
 }
 
 /** Resposta do content script ao mark_unread. Uma operação por aba de cada vez (BUSY). */
-export async function answerMarkUnread(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<MarkUnreadResult | Failure> {
+export async function answerMarkUnread(doc: Document, rawParams: unknown, pace: Pace = realPace, editor?: SearchEditor): Promise<MarkUnreadResult | Failure> {
   const parsed = markUnreadParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_unread (name com 1–200 caracteres; index opcional).');
-  const page = domMarkUnreadPage(doc);
+  const page = domMarkUnreadPage(doc, editor);
   if (!page) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).');
   return exclusive(() => markUnread(page, pace, parsed.data));
 }

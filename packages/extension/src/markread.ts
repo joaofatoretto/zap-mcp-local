@@ -14,7 +14,8 @@ import type { ChatRow, Pace } from './chatlist';
 import { HIDDEN_UNCONFIRMED_READ_NOTE, MENU_PACE, UNFOCUSED_UNCONFIRMED_READ_NOTE, MIN_TIME_TO_CLICK_ITEM_MS, MIN_TIME_TO_OPEN_MENU_MS, domMarkUnreadPage } from './chatmenu';
 import type { MarkUnreadPage, MenuItem } from './chatmenu';
 import { exclusive } from './lock';
-import { CLICK_PACE, findChatRow } from './openchat';
+import { CLICK_PACE, FIND_SEARCH, findChatRow } from './openchat';
+import type { SearchEditor } from './search';
 import { MARK_READ_LABELS, MARK_UNREAD_LABELS } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
@@ -42,7 +43,8 @@ async function waitFor<T>(probe: () => T | null, timeoutMs: number, pace: Pace):
 }
 
 export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opts: { name: string; index?: number | undefined }): Promise<MarkReadResult | Failure> {
-  const deadline = pace.now() + MARK_UNREAD_DEADLINE_MS;
+  // Pela pesquisa, como no mark_unread: o prazo do resto fica FIND_SEARCH.clearReserveMs menor, para a limpeza no fim.
+  let deadline = pace.now() + MARK_UNREAD_DEADLINE_MS;
   const hidden = page.isHidden();
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));
   const startTop = page.list.getTop();
@@ -50,117 +52,130 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
     if (!page.isHidden()) await pace.sleep(between(pace, range));
   };
   let hovered = false;
+  /** Limpa a pesquisa, se a busca usou (no fim de todo caminho). */
+  let endSearch: () => Promise<void> = async () => {};
   const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: MARK_UNREAD_BUDGET_MS });
   if ('ok' in found) return found;
+  endSearch = found.clearSearch;
+  if (found.viaSearch) deadline -= FIND_SEARCH.clearReserveMs;
   let row = found.row;
-  const finish = async <T>(value: T): Promise<T> => {
-    if (hovered) page.unhover(row, pace);
-    if (page.list.getTop() !== startTop) {
-      await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
-      page.list.setTop(startTop);
-    }
-    return value;
-  };
-  const close = async (menu: M): Promise<void> => {
-    if (page.isConnected(menu) && page.escape(menu)) await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
-  };
-  const same = (): ChatRow | null => {
-    const fresh = page.reread(row);
-    if (fresh === null || fresh.item.name !== row.item.name) return null;
-    return fresh.index !== null && row.index !== null && fresh.index !== row.index ? null : fresh;
-  };
-  /** Só a marca manual (sem contagem) pode ser tirada; com contagem chegou mensagem de verdade. */
-  const state = (item: ChatRow['item']): 'read' | 'marked' | 'count' =>
-    (item.unread ?? 0) > 0 ? 'count' : item.markedUnread === true ? 'marked' : 'read';
-  const focused = (): boolean => page.hasFocus?.() ?? true;
-  /** unconfirmed: 'hidden' (aba em segundo plano) ou 'unfocused' (aba visível, janela sem foco). */
-  const done = (alreadyRead: boolean, unconfirmed: 'hidden' | 'unfocused' | null = null): MarkReadResult => ({
-    name: row.item.name, ...(row.index !== null ? { index: row.index } : {}), read: true, ...(alreadyRead ? { alreadyRead: true as const } : {}),
-    ...(hidden || page.isHidden() || unconfirmed === 'hidden' ? { tabHidden: true as const } : {}),
-    ...(unconfirmed !== null
-      ? {
-        confirmed: false as const,
-        ...(unconfirmed === 'unfocused' || !focused() ? { windowUnfocused: true as const } : {}),
-        note: unconfirmed === 'hidden' ? HIDDEN_UNCONFIRMED_READ_NOTE : UNFOCUSED_UNCONFIRMED_READ_NOTE,
+  try {
+    const finish = async <T>(value: T): Promise<T> => {
+      if (hovered) page.unhover(row, pace);
+      await endSearch();
+      if (page.list.getTop() !== startTop) {
+        await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
+        page.list.setTop(startTop);
       }
-      : {}),
-  });
-  const countFail = (): Failure =>
-    fail(ErrorCode.CHAT_UNREAD, 'A linha tem contagem de não lidas (chegou mensagem de verdade): nada foi clicado.');
+      return value;
+    };
+    const close = async (menu: M): Promise<void> => {
+      if (page.isConnected(menu) && page.escape(menu)) await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
+    };
+    const same = (): ChatRow | null => {
+      const fresh = page.reread(row);
+      if (fresh === null || fresh.item.name !== row.item.name) return null;
+      return fresh.index !== null && row.index !== null && fresh.index !== row.index ? null : fresh;
+    };
+    /** Só a marca manual (sem contagem) pode ser tirada; com contagem chegou mensagem de verdade. */
+    const state = (item: ChatRow['item']): 'read' | 'marked' | 'count' =>
+      (item.unread ?? 0) > 0 ? 'count' : item.markedUnread === true ? 'marked' : 'read';
+    const focused = (): boolean => page.hasFocus?.() ?? true;
+    /** unconfirmed: 'hidden' (aba em segundo plano) ou 'unfocused' (aba visível, janela sem foco). */
+    const done = (alreadyRead: boolean, unconfirmed: 'hidden' | 'unfocused' | null = null): MarkReadResult => ({
+      name: row.item.name, ...(row.index !== null ? { index: row.index } : {}), read: true, ...(alreadyRead ? { alreadyRead: true as const } : {}),
+      ...(hidden || page.isHidden() || unconfirmed === 'hidden' ? { tabHidden: true as const } : {}),
+      ...(unconfirmed !== null
+        ? {
+          confirmed: false as const,
+          ...(unconfirmed === 'unfocused' || !focused() ? { windowUnfocused: true as const } : {}),
+          note: unconfirmed === 'hidden' ? HIDDEN_UNCONFIRMED_READ_NOTE : UNFOCUSED_UNCONFIRMED_READ_NOTE,
+        }
+        : {}),
+    });
+    const countFail = (): Failure =>
+      fail(ErrorCode.CHAT_UNREAD, 'A linha tem contagem de não lidas (chegou mensagem de verdade): nada foi clicado.');
 
-  if (state(row.item) === 'read') return finish(done(true));
-  if (state(row.item) === 'count') return finish(countFail());
-  if (!page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
-  await pause(CLICK_PACE.hoverMs);
-  let fresh = same();
-  if (fresh === null) return finish(fail(ErrorCode.MARK_READ_FAILED, 'A linha mudou antes de abrir o menu; nada foi clicado.'));
-  row = { ...row, item: fresh.item };
-  if (state(row.item) !== 'marked') return state(row.item) === 'read' ? finish(done(true)) : finish(countFail());
-  if (deadline - pace.now() < MIN_TIME_TO_OPEN_MENU_MS) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Sem tempo para abrir o menu; nada foi clicado.'));
-  if (!page.hover(row, pace)) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Não achei o miolo da linha; nada foi clicado.'));
-  hovered = true;
-  const button = await waitFor(() => page.menuButton(row), MENU_PACE.buttonWaitMs, pace);
-  if (button !== null) await pause(CLICK_PACE.hoverMs);
-  const before = new Set(page.menus());
-  if (button !== null) await page.click(button, pace);
-  else if (!(await page.rightClick(row, pace))) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Sem a seta e sem onde clicar com o botão direito; nada foi clicado.'));
-  const opened = await waitFor(() => {
-    const f = page.menus().filter((m) => !before.has(m));
-    return f.length > 0 ? f : null;
-  }, MENU_PACE.menuWaitMs, pace);
-  if (opened === null) return finish(fail(ErrorCode.MARK_READ_FAILED, 'O menu da conversa não abriu; nenhum item foi clicado.'));
-  if (opened.length > 1) {
-    for (const m of opened) await close(m);
-    return finish(fail(ErrorCode.MARK_READ_FAILED, 'Mais de um menu abriu; fechei-os sem clicar em nada.'));
+    if (state(row.item) === 'read') return finish(done(true));
+    if (state(row.item) === 'count') return finish(countFail());
+    if (!page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
+    await pause(CLICK_PACE.hoverMs);
+    let fresh = same();
+    if (fresh === null) return finish(fail(ErrorCode.MARK_READ_FAILED, 'A linha mudou antes de abrir o menu; nada foi clicado.'));
+    row = { ...row, item: fresh.item };
+    if (state(row.item) !== 'marked') return state(row.item) === 'read' ? finish(done(true)) : finish(countFail());
+    if (deadline - pace.now() < MIN_TIME_TO_OPEN_MENU_MS) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Sem tempo para abrir o menu; nada foi clicado.'));
+    if (!page.hover(row, pace)) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Não achei o miolo da linha; nada foi clicado.'));
+    hovered = true;
+    const button = await waitFor(() => page.menuButton(row), MENU_PACE.buttonWaitMs, pace);
+    if (button !== null) await pause(CLICK_PACE.hoverMs);
+    const before = new Set(page.menus());
+    if (button !== null) await page.click(button, pace);
+    else if (!(await page.rightClick(row, pace))) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Sem a seta e sem onde clicar com o botão direito; nada foi clicado.'));
+    const opened = await waitFor(() => {
+      const f = page.menus().filter((m) => !before.has(m));
+      return f.length > 0 ? f : null;
+    }, MENU_PACE.menuWaitMs, pace);
+    if (opened === null) return finish(fail(ErrorCode.MARK_READ_FAILED, 'O menu da conversa não abriu; nenhum item foi clicado.'));
+    if (opened.length > 1) {
+      for (const m of opened) await close(m);
+      return finish(fail(ErrorCode.MARK_READ_FAILED, 'Mais de um menu abriu; fechei-os sem clicar em nada.'));
+    }
+    const menu = opened[0]!;
+    // O menu é a fonte da verdade: só "Marcar como não lida" quer dizer que a conversa já está lida (a lista pode estar velha, com a
+    // aba em segundo plano). Fecha o menu sem clicar em nada.
+    if (menuSaysRead(page.menuItems(menu))) {
+      await close(menu);
+      return finish(done(true));
+    }
+    const target = pickMarkReadItem(page.menuItems(menu));
+    if (target === null) {
+      await close(menu);
+      return finish(fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu não tem um único item "Marcar como lida"; fechei o menu sem clicar em nada.'));
+    }
+    await pause(CLICK_PACE.hoverMs);
+    if (!page.isConnected(menu)) return finish(fail(ErrorCode.MARK_READ_FAILED, 'O menu fechou antes do clique; nada foi clicado.'));
+    fresh = same();
+    if (fresh === null || state(fresh.item) !== 'marked' || !page.menuItems(menu).some((i) => i.el === target.el && MARK_READ_LABELS.has(i.label))
+      || deadline - pace.now() < MIN_TIME_TO_CLICK_ITEM_MS) {
+      await close(menu);
+      return finish(fresh !== null && state(fresh.item) === 'count' ? countFail() : fail(ErrorCode.MARK_READ_FAILED, 'A linha, o item ou o prazo mudou antes do clique; fechei o menu sem clicar em nada.'));
+    }
+    // O único clique num item de menu. Depois dele, nenhum Escape (o menu some sozinho).
+    const hiddenAtClick = page.isHidden();
+    const unfocusedAtClick = !focused();
+    await page.click(target.el, pace);
+    const name = row.item.name;
+    const index = row.index;
+    const verifyMs = left(MENU_PACE.verifyWaitMs);
+    const ok = await waitFor(() => {
+      // Na pesquisa, só as linhas de conversa dos resultados (as mensagens achadas também têm o nome da conversa).
+      const hits = (found.viaSearch && page.search ? page.search.results() : page.rows()).filter((r) => r.item.name === name && (index === null || r.index === index));
+      return hits.length === 1 && !isUnread(hits[0]!.item) ? hits[0]! : null;
+    }, verifyMs, pace);
+    await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
+    if (ok === null) {
+      // Aba em segundo plano: a lista só se redesenha com a aba na frente. O clique foi feito; nunca clica de novo.
+      if (hiddenAtClick || page.isHidden()) return finish(done(false, 'hidden'));
+      // Aba visível, janela sem foco: o WhatsApp só aplica "Marcar como lida" quando a janela recebe o foco. Nunca clica de novo.
+      if (unfocusedAtClick || !focused()) return finish(done(false, 'unfocused'));
+      return finish(fail(ErrorCode.MARK_READ_FAILED, 'Cliquei em "Marcar como lida", mas a linha não ficou lida em ' + (verifyMs / 1000).toFixed(1) + ' s.'));
+    }
+    // Na pesquisa a linha vem sem index (A2): fica o index que já tínhamos.
+    row = { ...ok, index: row.index };
+    return finish(done(false));
+  } catch (e) {
+    // Exceção no meio: a pesquisa que a busca usou não pode ficar com o nosso texto.
+    await found.clearSearch().catch(() => {});
+    throw e;
   }
-  const menu = opened[0]!;
-  // O menu é a fonte da verdade: só "Marcar como não lida" quer dizer que a conversa já está lida (a lista pode estar velha, com a
-  // aba em segundo plano). Fecha o menu sem clicar em nada.
-  if (menuSaysRead(page.menuItems(menu))) {
-    await close(menu);
-    return finish(done(true));
-  }
-  const target = pickMarkReadItem(page.menuItems(menu));
-  if (target === null) {
-    await close(menu);
-    return finish(fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu não tem um único item "Marcar como lida"; fechei o menu sem clicar em nada.'));
-  }
-  await pause(CLICK_PACE.hoverMs);
-  if (!page.isConnected(menu)) return finish(fail(ErrorCode.MARK_READ_FAILED, 'O menu fechou antes do clique; nada foi clicado.'));
-  fresh = same();
-  if (fresh === null || state(fresh.item) !== 'marked' || !page.menuItems(menu).some((i) => i.el === target.el && MARK_READ_LABELS.has(i.label))
-    || deadline - pace.now() < MIN_TIME_TO_CLICK_ITEM_MS) {
-    await close(menu);
-    return finish(fresh !== null && state(fresh.item) === 'count' ? countFail() : fail(ErrorCode.MARK_READ_FAILED, 'A linha, o item ou o prazo mudou antes do clique; fechei o menu sem clicar em nada.'));
-  }
-  // O único clique num item de menu. Depois dele, nenhum Escape (o menu some sozinho).
-  const hiddenAtClick = page.isHidden();
-  const unfocusedAtClick = !focused();
-  await page.click(target.el, pace);
-  const name = row.item.name;
-  const index = row.index;
-  const verifyMs = left(MENU_PACE.verifyWaitMs);
-  const ok = await waitFor(() => {
-    const hits = page.rows().filter((r) => r.item.name === name && (index === null || r.index === index));
-    return hits.length === 1 && !isUnread(hits[0]!.item) ? hits[0]! : null;
-  }, verifyMs, pace);
-  await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
-  if (ok === null) {
-    // Aba em segundo plano: a lista só se redesenha com a aba na frente. O clique foi feito; nunca clica de novo.
-    if (hiddenAtClick || page.isHidden()) return finish(done(false, 'hidden'));
-    // Aba visível, janela sem foco: o WhatsApp só aplica "Marcar como lida" quando a janela recebe o foco. Nunca clica de novo.
-    if (unfocusedAtClick || !focused()) return finish(done(false, 'unfocused'));
-    return finish(fail(ErrorCode.MARK_READ_FAILED, 'Cliquei em "Marcar como lida", mas a linha não ficou lida em ' + (verifyMs / 1000).toFixed(1) + ' s.'));
-  }
-  row = ok;
-  return finish(done(false));
 }
 
 /** Resposta do content script ao mark_read (só da bridge, teste manual). Uma operação por aba de cada vez (BUSY). */
-export async function answerMarkRead(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<MarkReadResult | Failure> {
+export async function answerMarkRead(doc: Document, rawParams: unknown, pace: Pace = realPace, editor?: SearchEditor): Promise<MarkReadResult | Failure> {
   const parsed = markReadParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_read.');
-  const page = domMarkUnreadPage(doc);
+  const page = domMarkUnreadPage(doc, editor);
   if (!page) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página.');
   return exclusive(() => markRead(page, pace, parsed.data));
 }

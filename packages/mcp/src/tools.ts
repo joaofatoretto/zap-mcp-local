@@ -28,6 +28,11 @@ const HINTS: Record<string, string> = {
     'A conversa tem não lidas e não foi aberta (abrir marcaria como lidas). Use a prévia do list_chats; só repita com allow_unread: true se o usuário autorizou explicitamente abrir esta conversa.',
   [ErrorCode.CHAT_NOT_FOUND]: 'Confira o nome exato com list_chats (conversas arquivadas não são procuradas); se a aba estiver em segundo plano, deixe-a visível.',
   [ErrorCode.CHAT_AMBIGUOUS]: 'Há mais de uma conversa com esse nome: rode list_chats e passe o index da conversa certa.',
+  [ErrorCode.SEARCH_NOT_EMPTY]:
+    'A caixa de pesquisa da lista de conversas tem texto (o usuário pode estar usando) e nada foi mexido: peça ao usuário para limpá-la, ou use list_chats e passe o index.',
+  [ErrorCode.SEARCH_INTERRUPTED]:
+    'A digitação na pesquisa da lista parou (o foco ou o texto da caixa mudou, ou o tempo acabou); nada foi aberto. A mensagem diz se a pesquisa ficou vazia; se não ficou, avise o usuário. Tente de novo com o WhatsApp visível e sem mexer nele.',
+  [ErrorCode.TAB_HIDDEN]: 'Deixe a janela do Chrome visível com a aba do WhatsApp na frente e tente de novo.',
   [ErrorCode.CHAT_NOT_OPEN]: 'Nenhuma conversa aberta: passe chat (ou use open_chat antes).',
   [ErrorCode.CHAT_OPEN_FAILED]: 'O WhatsApp Web não mostrou a conversa a tempo; tente de novo em alguns segundos.',
   [ErrorCode.MESSAGE_NOT_FOUND]:
