@@ -91,6 +91,8 @@ const throwingStore: MessageStore = {
   listContacts: () => { throw new Error('x'); },
   waitingForReply: () => { throw new Error('x'); },
   setNote: () => { throw new Error('x'); },
+  newChats: () => { throw new Error('x'); },
+  recentNotes: () => { throw new Error('x'); },
   counts: () => ({ chats: 0, contacts: 0, messages: 0 }),
   close: () => {},
 };

@@ -210,6 +210,52 @@ export interface WaitingResult {
   undated: number;
 }
 
+/** Conversas que o Zap viu pela primeira vez desde um instante (relatório, sessão 3.3). */
+export interface NewChatsQuery {
+  /** Instante ISO (UTC): conversas com first_seen_at igual ou depois. */
+  sinceIso: string;
+  limit?: number;
+}
+
+export interface NewChatItem {
+  chat: string;
+  /** Quando o Zap viu a conversa pela primeira vez (ISO, UTC). */
+  firstSeenAt: string;
+  /** Não lidas no último retrato da lista. */
+  unread?: number;
+  muted?: true;
+  tags: string[];
+}
+
+export interface NewChatsResult {
+  chats: NewChatItem[];
+  /** Quantas conversas novas há (antes do limit). */
+  total: number;
+}
+
+/** Notas gravadas ou mudadas desde um instante (relatório, sessão 3.3). */
+export interface RecentNotesQuery {
+  sinceIso: string;
+  limit?: number;
+}
+
+export interface RecentNoteItem {
+  /** O nome do contato como está no banco. */
+  contact: string;
+  note: string;
+  /** A nota foi cortada em NOTE_LIST_MAX caracteres. */
+  noteCut?: true;
+  /** Quando a nota foi gravada ou mudada (ISO, UTC). */
+  updatedAt: string;
+  tags: string[];
+}
+
+export interface RecentNotesResult {
+  notes: RecentNoteItem[];
+  /** Quantas notas mudaram no período (antes do limit). */
+  total: number;
+}
+
 export type ContactErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'AMBIGUOUS' | 'TOO_MANY_TAGS';
 
 /** Detalhes de um ContactError: só posições e contagens, nunca nomes, etiquetas ou notas. */
@@ -341,6 +387,10 @@ export interface MessageStore {
    * AMBIGUOUS) sem mudar nada.
    */
   setNote(contact: string, note: string): NoteResult;
+  /** As conversas vistas pela primeira vez desde sinceIso (a mais nova primeiro), com etiquetas; só leitura do banco. */
+  newChats(query: NewChatsQuery): NewChatsResult;
+  /** As notas gravadas ou mudadas desde sinceIso (a mais nova primeiro), com as etiquetas do contato; só leitura do banco. */
+  recentNotes(query: RecentNotesQuery): RecentNotesResult;
   counts(): StoreCounts;
   close(): void;
 }
@@ -975,6 +1025,40 @@ class SqliteMessageStore implements MessageStore {
       return { ...rest, tags, ...(itemNote === undefined ? {} : { note: itemNote }), ...(noteCut ? { noteCut } : {}) };
     });
     return { chats: items, total: waiting.length, mutedSkipped, undated };
+  }
+
+  newChats(query: NewChatsQuery): NewChatsResult {
+    const limit = Math.min(Math.max(Math.trunc(query.limit ?? WAIT_DEFAULT_LIMIT), 1), WAIT_MAX_LIMIT);
+    const total = (this.stmt('SELECT count(*) AS n FROM chats WHERE first_seen_at >= ?').get(query.sinceIso) as { n: number }).n;
+    const rows = this.stmt(
+      'SELECT name, first_seen_at, list_unread, list_muted FROM chats WHERE first_seen_at >= ? ORDER BY first_seen_at DESC, name_norm, name LIMIT ?',
+    ).all(query.sinceIso, limit) as { name: string; first_seen_at: string; list_unread: number | null; list_muted: number | null }[];
+    const chats = rows.map((row): NewChatItem => ({
+      chat: row.name,
+      firstSeenAt: row.first_seen_at,
+      ...(row.list_unread !== null && row.list_unread > 0 ? { unread: row.list_unread } : {}),
+      ...(row.list_muted === 1 ? { muted: true as const } : {}),
+      tags: this.tagsOf(row.name),
+    }));
+    return { chats, total };
+  }
+
+  recentNotes(query: RecentNotesQuery): RecentNotesResult {
+    const limit = Math.min(Math.max(Math.trunc(query.limit ?? WAIT_DEFAULT_LIMIT), 1), WAIT_MAX_LIMIT);
+    const total = (this.stmt('SELECT count(*) AS n FROM contact_notes WHERE updated_at >= ?').get(query.sinceIso) as { n: number }).n;
+    const rows = this.stmt('SELECT name, note, updated_at FROM contact_notes WHERE updated_at >= ? ORDER BY updated_at DESC, name LIMIT ?')
+      .all(query.sinceIso, limit) as { name: string; note: string; updated_at: string }[];
+    const notes = rows.map((row): RecentNoteItem => {
+      const cut = row.note.length > NOTE_LIST_MAX;
+      return {
+        contact: row.name,
+        note: cut ? cutText(row.note, NOTE_LIST_MAX) : row.note,
+        ...(cut ? { noteCut: true as const } : {}),
+        updatedAt: row.updated_at,
+        tags: this.tagsOf(row.name),
+      };
+    });
+    return { notes, total };
   }
 
   counts(): StoreCounts {

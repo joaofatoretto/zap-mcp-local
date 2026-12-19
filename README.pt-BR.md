@@ -202,6 +202,10 @@ O servidor MCP guarda o que lê (`list_chats`, `triage_unread`, `read_messages`)
 | `waiting_for_reply` | Lista as conversas cuja última mensagem conhecida veio da outra pessoa há `days` dias ou mais, de quem espera há mais tempo para quem espera há menos, a partir do que o `list_chats`, o `triage_unread` e o `read_messages` já viram (por isso deixa de fora conversas nunca listadas nem lidas e respostas dadas depois). Usa só o banco local: nunca abre nem lê uma conversa. Parâmetros: `days`, `tag`, `include_muted`, `limit` |
 | `set_contact_note` | Grava uma nota livre por contato (o que ficou combinado, por exemplo), com as suas palavras e só quando você pede; nota vazia apaga. Usa só o banco local: nada muda no WhatsApp. Parâmetros: `contact`, `note` |
 
+### 📋 Relatório
+
+`pnpm report` (depois de `pnpm build`) gera um resumo em markdown das conversas que esperam resposta sua (agrupadas por etiqueta), das conversas que o Zap viu pela primeira vez no período e das notas que você gravou ou mudou (o que ficou combinado), usando **só o banco local**: nunca chama a bridge e nunca abre nem lê nada no WhatsApp, então é incompleto por construção (o relatório diz isso no topo). Opções: `--days N` (período, padrão 7), `--wait-days N` (padrão 3), `--include-muted`, `--out ARQUIVO`. Sai no stdout por padrão; `--out` grava um arquivo com modo 600 dentro de `~/.config/zap` (ou no caminho que você der) e recusa qualquer caminho dentro de um repositório git, porque o relatório tem nomes de conversas, prévias e notas suas: nunca o compartilhe. Tudo o que vem do WhatsApp ou de você sai dentro de código em linha, então uma mensagem não muda a estrutura do relatório. Para rodar por dia ou por semana, veja [Relatório (sessão 3.3)](docs/arquitetura.md#relatório-sessão-33) (cron no WSL ou Agendador de Tarefas do Windows; nada é agendado por você).
+
 <a id="privacidade"></a>
 
 ## 🔐 Privacidade

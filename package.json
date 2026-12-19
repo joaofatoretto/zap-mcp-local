@@ -10,7 +10,8 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "bridge": "node packages/bridge/dist/cli.js"
+    "bridge": "node packages/bridge/dist/cli.js",
+    "report": "node --disable-warning=ExperimentalWarning packages/mcp/dist/report.js"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

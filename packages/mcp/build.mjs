@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 
 await build({
-  entryPoints: { index: 'src/index.ts' },
+  entryPoints: { index: 'src/index.ts', report: 'src/report-main.ts' },
   outdir: 'dist',
   bundle: true,
   platform: 'node',

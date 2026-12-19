@@ -33,6 +33,7 @@ exports/
 # Banco local e relatórios (épico 3)
 data/
 reports/
+relatorio*.md
 *.db
 *.db-journal
 *.db-wal

@@ -205,6 +205,10 @@ The MCP server keeps what it reads (`list_chats`, `triage_unread`, `read_message
 | `waiting_for_reply` | Lists the chats whose last known message came from the other person `days` or more days ago, the longest waiting first, from what `list_chats`, `triage_unread` and `read_messages` have already seen (so it misses chats never listed or read, and replies sent since). Uses only the local database: never opens or reads a chat. Parameters: `days`, `tag`, `include_muted`, `limit` |
 | `set_contact_note` | Saves one free-text note per contact (what was agreed, for example), in your words and only when you ask; an empty note deletes it. Uses only the local database: nothing changes in WhatsApp. Parameters: `contact`, `note` |
 
+### 📋 Report
+
+`pnpm report` (after `pnpm build`) writes a markdown summary of the chats waiting for your reply (grouped by label), the chats Zap saw for the first time in the period and the notes you saved or changed (what was agreed), using **only the local database**: it never calls the bridge and never opens or reads anything in WhatsApp, so it is incomplete by construction (it says so at the top). Options: `--days N` (period, default 7), `--wait-days N` (default 3), `--include-muted`, `--out FILE`. It goes to stdout by default; `--out` writes a mode 600 file inside `~/.config/zap` (or the path you give) and refuses any path inside a git repository, because the report holds your chat names, previews and notes: never share it. Everything that comes from WhatsApp or from you is printed inside inline code, so a message can't change the report's structure. To run it daily or weekly, see [Report (session 3.3)](docs/arquitetura.md#relatório-sessão-33) (cron in WSL or the Windows Task Scheduler; nothing is scheduled for you).
+
 <a id="privacy"></a>
 
 ## 🔐 Privacy
