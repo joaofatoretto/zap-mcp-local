@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { draftFlowOutcomeSchema, runDraftFlow, thrownError } from '../src/index';
+import { CHECK_UNKNOWN_SENTENCE, draftFlowOutcomeSchema, runDraftFlow, thrownError } from '../src/index';
 import type { DraftFlowArgs, RpcResponse } from '../src/index';
 
 // Dados inventados.
@@ -204,11 +204,13 @@ describe('runDraftFlow com newChat (sessões 4.2 e 4.6: conversa nova com um con
       const f = fakeRpc({ check_new_chat: err(code), open_contact: contact });
       const o = await runDraftFlow(f.rpc, newChat);
       expect(f.methods(), code).toEqual(['check_new_chat']);
-      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: 'x' }, quote: 'none' });
+      // Sem resposta (TIMEOUT), a mensagem diz que nada foi aberto e pede para conferir a pesquisa da lista.
+      const message = code === 'TIMEOUT' ? 'x ' + CHECK_UNKNOWN_SENTENCE : 'x';
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message }, quote: 'none' });
       expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
     }
     const g = fakeRpc({ check_new_chat: coded('BRIDGE_DOWN', 'caiu'), open_contact: contact });
-    expect(await runDraftFlow(g.rpc, newChat)).toEqual({ ok: false, stage: 'open', error: { code: 'BRIDGE_DOWN', message: 'caiu' }, thrown: true, quote: 'none' });
+    expect(await runDraftFlow(g.rpc, newChat)).toEqual({ ok: false, stage: 'open', error: { code: 'BRIDGE_DOWN', message: 'caiu ' + CHECK_UNKNOWN_SENTENCE }, thrown: true, quote: 'none' });
     expect(g.methods()).toEqual(['check_new_chat']);
   });
 

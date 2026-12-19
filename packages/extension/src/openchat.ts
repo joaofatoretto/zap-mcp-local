@@ -129,12 +129,25 @@ export interface ChatSearchAccess<E = unknown> {
    * linhas desenhadas, e uma candidata única não prova nada.
    */
   complete(): boolean;
+  /** Sessão 4.6 (check_new_chat): o resto do que os resultados mostram (veja SearchInspection). Sem isto (páginas de teste), só as conversas. */
+  inspect?(): SearchInspection;
+}
+
+/** O que o check_new_chat (sessão 4.6) lê dos resultados da pesquisa além das conversas. Só na memória. */
+export interface SearchInspection {
   /**
-   * Sessão 4.6 (check_new_chat): o que se lê de todas as linhas de resultado fora da seção "Mensagens" (as conversas, as de outras
-   * seções e as sem cabeçalho), para nenhuma não lida com o nome passar só por estar numa seção de rótulo desconhecido. Sem isto
-   * (páginas de teste antigas), só as conversas.
+   * O que se lê de todas as linhas de resultado fora da seção "Mensagens" (as conversas, as de outras seções e as sem cabeçalho),
+   * para nenhuma não lida com o nome passar só por estar numa seção de rótulo desconhecido.
    */
-  nonMessageItems?(): ChatRow['item'][];
+  items: ChatRow['item'][];
+  /** Linhas de resultado fora de "Mensagens" (sem contar a conversa consigo mesmo) que o readChatRow não leu: podem ser a conversa. */
+  unreadable: number;
+  /** Linhas montadas no grid durante a pesquisa (cabeçalhos inclusive). */
+  rows: number;
+  /** O aria-rowcount do grid (durante a pesquisa, o total de resultados sem os cabeçalhos), ou null. */
+  total: number | null;
+  /** Um cabeçalho da seção "Conversas" está montado. */
+  chatsHeader: boolean;
 }
 
 /** Orçamento da busca pela pesquisa (ms), dentro dos 25 s do open_chat e do mark_unread. */
@@ -787,7 +800,17 @@ function domChatSearch(doc: Document, editor?: SearchEditor): ChatSearchAccess<E
     // A2: o list-item-N dos resultados não é a posição na lista; sai como null (nunca casa com o index pedido).
     results: () => readSearchResults(doc).chats,
     complete: () => readSearchResults(doc).complete,
-    nonMessageItems: () => readSearchResults(doc).rows.flatMap((r) => (r.header || r.section === 'messages' || r.read === null ? [] : [r.read.item])),
+    inspect: () => {
+      const rows = readSearchResults(doc).rows;
+      const others = rows.filter((r) => !r.header && r.section !== 'messages');
+      return {
+        items: others.flatMap((r) => (r.read === null ? [] : [r.read.item])),
+        unreadable: others.filter((r) => r.read === null && !r.selfRow).length,
+        rows: rows.length,
+        total: readChatTotal(doc),
+        chatsHeader: rows.some((r) => r.header && r.section === 'chats'),
+      };
+    },
   };
 }
 

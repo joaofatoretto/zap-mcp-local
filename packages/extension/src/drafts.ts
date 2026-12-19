@@ -164,7 +164,10 @@ export const CONTACT_FAILURES: Readonly<Record<string, string>> = {
  * com esse nome ou resultados que não deu para conferir inteiros (sem index: uma conversa nova não tem).
  */
 export const NEW_CHAT_AMBIGUOUS =
-  'Conversa nova: a pesquisa da lista do WhatsApp mostrou mais de uma conversa com esse nome (ou resultados demais para conferir), e o Zap não sabe se uma delas tem mensagens não lidas; nada foi aberto.';
+  'Conversa nova: a pesquisa da lista do WhatsApp mostrou mais de uma conversa com esse nome, ou resultados que não deu para conferir todos (demais, ou sem nome legível); nada foi aberto.';
+/** O que fazer depois do CHAT_AMBIGUOUS de uma conversa nova (sessão 4.6). */
+export const NEW_CHAT_AMBIGUOUS_WHAT_TO_DO =
+  'Se a conversa com o contato já existe, abra-a você mesmo no WhatsApp; se o nome é curto ou comum, peça ao Claude uma proposta nova com o nome completo do contato como está salvo.';
 /** O que fazer depois de CONTACT_NOT_FOUND ou CONTACT_AMBIGUOUS. */
 export const CONTACT_WHAT_TO_DO =
   'Confira como o contato está salvo no celular e peça ao Claude uma proposta nova com o nome exato (número não salvo não vale aqui).';
@@ -236,7 +239,7 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
         message = 'A conversa não está na lista do WhatsApp (o nome mudou?); nada foi digitado.';
         break;
       case ErrorCode.CHAT_AMBIGUOUS:
-        message = newChat ? NEW_CHAT_AMBIGUOUS + ' Nada foi digitado. ' + CONTACT_WHAT_TO_DO
+        message = newChat ? NEW_CHAT_AMBIGUOUS + ' Nada foi digitado. ' + NEW_CHAT_AMBIGUOUS_WHAT_TO_DO
           : 'Há mais de uma conversa com esse nome; nada foi digitado. Peça ao Claude para propor de novo indicando qual (index).';
         break;
       case ErrorCode.DRAFT_INTERRUPTED:

@@ -380,7 +380,7 @@ describe('acceptFailure', () => {
     expect(acceptFailure(out('CHAT_AMBIGUOUS'), false).message).toMatch(/mais de uma conversa/);
     // Sessão 4.6: numa conversa nova não há index a pedir; a mensagem é a da conferência pela pesquisa.
     const amb = acceptFailure(out('CHAT_AMBIGUOUS'), false, true).message;
-    expect(amb).toMatch(/^Conversa nova: a pesquisa da lista do WhatsApp mostrou mais de uma conversa com esse nome.*nada foi aberto\. Nada foi digitado\. Confira como o contato/);
+    expect(amb).toMatch(/^Conversa nova: a pesquisa da lista do WhatsApp mostrou mais de uma conversa com esse nome.*nada foi aberto\. Nada foi digitado\. Se a conversa com o contato já existe, abra-a você mesmo/);
     expect(amb).not.toContain('index');
     expect(acceptFailure(out('TAB_HIDDEN'), false, true)).toEqual({ code: 'TAB_HIDDEN', message: 'mensagem da bridge' });
     expect(acceptFailure(out('DRAFT_INTERRUPTED', { stage: 'type' }), false).message).toMatch(/parte do texto/);

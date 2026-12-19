@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VERIFY_ROW_UNREAD_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, runSendFlow, sendFlowOutcomeSchema } from '../src/index';
+import { CHECK_UNKNOWN_SENTENCE, VERIFY_ROW_UNREAD_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, runSendFlow, sendFlowOutcomeSchema } from '../src/index';
 import type { RpcResponse, SendFlowArgs } from '../src/index';
 
 // Fluxo do envio aprovado no painel (sessão 4.1). Dados inventados.
@@ -250,7 +250,7 @@ describe('runSendFlow com newChat (sessões 4.2 e 4.6: conversa nova com um cont
       const f = fakeRpc({ check_new_chat: err(code), open_contact: contact });
       const o = await runSendFlow(f.rpc, newChat);
       expect(f.methods(), code).toEqual(['check_new_chat']);
-      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: 'x' }, quote: 'none' });
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: code === 'TIMEOUT' ? 'x ' + CHECK_UNKNOWN_SENTENCE : 'x' }, quote: 'none' });
       expect(o).not.toHaveProperty('typedLeft');
       checked(o, f);
     }
@@ -262,7 +262,7 @@ describe('runSendFlow com newChat (sessões 4.2 e 4.6: conversa nova com um cont
     expect(f.methods()).toEqual(['check_new_chat']);
     const g = fakeRpc({ check_new_chat: coded('BRIDGE_DOWN', 'caiu'), open_contact: contact });
     const o = await runSendFlow(g.rpc, newChat);
-    expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'BRIDGE_DOWN', message: 'caiu' }, thrown: true, quote: 'none' });
+    expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'BRIDGE_DOWN', message: 'caiu ' + CHECK_UNKNOWN_SENTENCE }, thrown: true, quote: 'none' });
     expect(g.methods()).toEqual(['check_new_chat']);
     checked(o, g);
   });

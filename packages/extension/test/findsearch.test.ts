@@ -1058,7 +1058,7 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
       .rejects.toThrow('falha inventada');
     cleared();
     installFakeWhatsApp();
-    const page = domOpenChatPage(document, fakeEditor(document))!;
+    const page = { ...domOpenChatPage(document, fakeEditor(document))!, activeFilter: () => 'all' as const };
     page.search!.results = () => { throw new Error('leitura falhou'); };
     await expect(checkNewChat(page, fakePace(), { name: 'Zeca Distante' })).rejects.toThrow('leitura falhou');
     cleared();
@@ -1072,6 +1072,65 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
       noName(r, '9999');
     }
     expect(log).toEqual([]);
+  });
+
+  it('filtro da lista que não é "Tudo" nem "Não lidas" (ou sem saber qual): CHAT_OPEN_FAILED antes de digitar, sem mexer no filtro', async () => {
+    const press = (id: string | null): void => {
+      for (const b of document.querySelectorAll('[data-testid="chat_list_filters_row"] button')) b.setAttribute('aria-pressed', String(b.id === id));
+    };
+    for (const id of ['label_item_9', null]) {
+      const log = installFakeWhatsApp();
+      press(id);
+      const ed = fakeEditor(document);
+      expect(await check('Zeca Distante', fakePace(), ed), String(id)).toEqual({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: CHECK_MSG.filter } });
+      expect(ed.inserted).toEqual([]);
+      expect(log).toEqual([]);
+    }
+    // Sem a fileira de filtros: também não dá para saber.
+    let log = installFakeWhatsApp();
+    document.querySelector('[data-testid="chat_list_filters_row"]')!.remove();
+    expect(await check('Zeca Distante')).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(log).toEqual([]);
+    // "Não lidas" ligado: a conferência segue (as não lidas continuam nos resultados).
+    log = installFakeWhatsApp();
+    press('label_item_1');
+    expect(await check('Zeca Distante')).toEqual({ existing: true });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('uma linha dos resultados sem nome legível (fora de "Mensagens"): CHAT_AMBIGUOUS, só a contagem, pesquisa limpa', async () => {
+    const log = installFakeWhatsApp({
+      results: () => [
+        { label: 'Conversas', rows: [{ spec: { title: '', time: '01/11/2026', preview: 'x', unreadLabel: '1 mensagem não lida', unreadText: '1' } }] },
+        { label: 'Mensagens', rows: [] },
+      ],
+    });
+    expect(await check('Zeca Distante')).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.unreadable(1) } });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('sem o cabeçalho "Conversas" (rótulo desconhecido), homônimas em outra seção também dão CHAT_AMBIGUOUS', async () => {
+    const twin = { title: 'Rui Duplo', time: '01/11/2026', preview: 'x' };
+    const log = installFakeWhatsApp({
+      results: () => [{ label: 'Rótulo Inventado', rows: [{ spec: twin }, { spec: { ...twin, preview: 'y' } }] }, { label: 'Mensagens', rows: [] }],
+      rowCountFromResults: true,
+    });
+    expect(await check('Rui Duplo')).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.homonyms(2) } });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('grid vazio depois da pesquisa: sem a contagem 0, SEARCH_INTERRUPTED (pode estar carregando); com a contagem 0, nenhuma conversa', async () => {
+    let log = installFakeWhatsApp({ results: () => [] });
+    expect(await check('Ninguém Inventado')).toEqual({ ok: false, error: { code: 'SEARCH_INTERRUPTED', message: CHECK_MSG.noResults } });
+    onlySearch(log);
+    cleared();
+    log = installFakeWhatsApp({ results: () => [], rowCountFromResults: true });
+    expect(await check('Ninguém Inventado')).toEqual({ existing: false });
+    onlySearch(log);
+    cleared();
   });
 
   it('prazo com timers lentos (o dobro), com o nome mais longo da pesquisa e a nova tentativa: cabe no prazo, com a limpeza', async () => {

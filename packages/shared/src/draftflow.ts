@@ -39,6 +39,10 @@ export interface DraftFlowArgs {
   verifyRow?: true | undefined;
 }
 
+/** Conversa nova: a conferência pela pesquisa (check_new_chat) ficou sem resposta. */
+export const CHECK_UNKNOWN_SENTENCE =
+  'Nenhuma conversa foi aberta nem digitada; confira se a caixa de pesquisa da lista do WhatsApp ficou vazia.';
+
 /** O fluxo com verifyRow abriu (ou achou aberta) uma conversa com não lidas: para antes de citar e digitar. */
 export const VERIFY_ROW_UNREAD_MESSAGE =
   'A conversa tem mensagens não lidas (a linha dela na lista mostra não lida): o fluxo parou antes de citar e digitar; nada foi digitado nem enviado.';
@@ -108,7 +112,11 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
     // CHAT_AMBIGUOUS; aba em segundo plano, pesquisa com texto do usuário ou sem resultados a tempo, com o erro dele. Falha fechada:
     // sem a resposta certa, nada é aberto. Lida ou nenhuma: segue para o open_contact.
     const c = await step('check_new_chat', { name: args.chat });
-    if (!c.ok) return fail('open', c.error, thrown(c));
+    if (!c.ok) {
+      // Sem resposta, a conferência pode ter ficado no meio: o que pode ter sobrado é o nome na pesquisa da lista (nada foi aberto).
+      const unknown = c.thrown === true || UNKNOWN_CODES.has(c.error.code);
+      return fail('open', unknown ? { ...c.error, message: c.error.message + ' ' + CHECK_UNKNOWN_SENTENCE } : c.error, thrown(c));
+    }
     if (!checkNewChatResultSchema.safeParse(c.result).success) {
       return fail('open', {
         code: 'INVALID_RESPONSE',

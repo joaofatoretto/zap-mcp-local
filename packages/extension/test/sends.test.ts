@@ -439,7 +439,7 @@ describe('sendFailure', () => {
     expect(sendFailure(out('CHAT_AMBIGUOUS'), false).message).toMatch(/mais de uma conversa/);
     // Sessão 4.6: conversa nova, sem index a pedir.
     const amb = sendFailure(out('CHAT_AMBIGUOUS'), false, true).message;
-    expect(amb).toMatch(/^Conversa nova: a pesquisa da lista do WhatsApp.*Nada foi digitado nem enviado\. Confira como o contato/);
+    expect(amb).toMatch(/^Conversa nova: a pesquisa da lista do WhatsApp.*Nada foi digitado nem enviado\. Se a conversa com o contato já existe, abra-a você mesmo/);
     expect(amb).not.toContain('index');
     expect(sendFailure(out('TAB_HIDDEN'), false, true).message).toBe('mensagem da bridge Nada foi enviado.');
     expect(sendFailure(out('SEND_MISMATCH', { stage: 'send', typedLeft: true }), false).message)
