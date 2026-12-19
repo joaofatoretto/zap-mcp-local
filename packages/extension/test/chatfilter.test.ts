@@ -151,9 +151,7 @@ describe('collectWithUnreadFilter', () => {
     expect(w.elapsed()).toBeLessThan(28_000);
   });
 
-  // PENDENTE (sessão 1.5, depois das correções da revisão): a segunda passagem não alcança o startIndex neste WhatsApp falso (nextIndex
-  // some e a passagem seguinte recomeça do topo). Passava antes das correções e a continuação passou ao vivo (140 de 140). Investigar.
-  it.skip('lista filtrada maior que uma leitura: nextIndex; a continuação (startIndex) rola depressa até lá e junta o resto, sem repetir', async () => {
+  it('lista filtrada maior que uma leitura: nextIndex; a continuação (startIndex) rola depressa até lá e junta o resto, sem repetir', async () => {
     const w = fakeWhatsApp({ n: 400, unread: (i) => i % 2 === 0 });
     const first = await run(w);
     expect(first.stop).toBe('time');
@@ -170,6 +168,17 @@ describe('collectWithUnreadFilter', () => {
     expect(next.stop, JSON.stringify(steps) + ' clicks ' + JSON.stringify(w.clicks.slice(0, 12))).toBe('end');
     expect(next).not.toHaveProperty('nextIndex');
     expect(got.size).toBe(200);
+  });
+
+  it('continuação que não alcança o startIndex no tempo: segue lendo no passo de sempre, sem parar como lista parada, e devolve nextIndex = startIndex', async () => {
+    const w = fakeWhatsApp({ n: 3000, unread: (i) => i % 2 === 0 });
+    const r = await collectWithUnreadFilter(w.view, w.page, w.pace, { limit: 200, isHidden: () => false, startIndex: 150, budgetMs: 2_000 });
+    expect(r).toMatchObject({ filtered: true, stop: 'time', nextIndex: 150 });
+    expect(r.chats).toEqual([]);
+    expect(w.pressed()).toBe('Tudo');
+    // A passagem seguinte, de onde a anterior disse, continua de lá (nada pulado).
+    const again = await collectWithUnreadFilter(w.view, w.page, w.pace, { limit: 200, isHidden: () => false, startIndex: r.nextIndex! });
+    expect(again.chats[0]?.name).toBe('Conversa 300');
   });
 
   it('já estava no "Não lidas": não clica nada e não desfaz nada', async () => {

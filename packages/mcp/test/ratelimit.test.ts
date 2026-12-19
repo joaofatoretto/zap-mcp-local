@@ -287,11 +287,12 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
 
   it('o pior caso de cada tool, contado de verdade, cabe nos passos dela', async () => {
     const base = happy();
+    let listCalls = 0;
     // A marca nunca fica (a conferência remarca até desistir) e o type_draft falha sem digitar (a limpeza roda).
     const { client, seen } = await fakeBridge((m) =>
       m === 'mark_unread' ? ok({ name: 'Ana Exemplo', markedUnread: true })
-        // A triagem com a lista filtrada maior que uma leitura: continua até o máximo de passagens.
-        : m === 'list_chats' ? ok({ chats: [], total: 300, scanned: 90, stop: 'time', filtered: true, nextIndex: 90 })
+        // A triagem com a lista filtrada maior que uma leitura: cada passagem avança e ela continua até o máximo de passagens.
+        : m === 'list_chats' ? ok({ chats: [], total: 3000, scanned: 90, stop: 'time', filtered: true, nextIndex: 90 * ++listCalls })
         : m === 'type_draft' ? { body: { ok: false, error: { code: 'COMPOSER_NOT_FOUND', message: 'x' } } }
           : base(m));
     const tools = (createMcpServer(client) as any)._registeredTools;

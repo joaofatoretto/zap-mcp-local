@@ -541,6 +541,19 @@ describe('triage_unread', () => {
     expect(r.before).toContain('lida em 3 passagens');
   });
 
+  it('continuação que não avançou (nextIndex = startIndex): não repete a mesma passagem', async () => {
+    const { port, client } = await start();
+    const mk = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ name: 'Conversa ' + (from + i), time: 'ontem', preview: 'oi ' + (from + i), unread: 1 }));
+    const ext = await probeExtension(port, bridge!.token, (m) => {
+      const s = m.params.startIndex ?? 0;
+      if (s === 0) return { ok: true, result: { chats: mk(0, 80), total: 900, scanned: 80, stop: 'time', filtered: true, nextIndex: 80 } };
+      return { ok: true, result: { chats: [], total: 900, scanned: 0, stop: 'time', filtered: true, nextIndex: s } };
+    });
+    const r = unwrap(textOf((await triageUnreadHandler(client, { max_chats: 200, max_chars: 100000 })) as any));
+    expect(ext.seen.map((s) => s.params.startIndex ?? 0)).toEqual([0, 75]);
+    expect(r.inner).toMatchObject({ unreadChats: 80, complete: false, passes: 2 });
+  });
+
   it('continuação que falha ou cai fora do filtro: fica com o que já leu, com nota', async () => {
     const { port, client } = await start();
     let second: unknown = { ok: false, error: { code: 'BUSY', message: 'ocupado' } };

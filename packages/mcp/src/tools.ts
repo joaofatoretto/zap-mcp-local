@@ -251,9 +251,12 @@ export async function triageUnreadHandler(client: BridgeClient, args: TriageUnre
     // A lista filtrada não coube no tempo de uma leitura: continua de onde parou (cada leitura liga o filtro e o devolve no fim).
     let passes = 1;
     let passNote: string | undefined;
-    while (passes < TRIAGE_MAX_PASSES && canContinue(list) && list.chats.length < 2 * LIST_CHATS_MAX_LIMIT) {
-      // canContinue garante nextIndex (> folga): a continuação nunca recomeça do topo.
-      const more = await client.rpc('list_chats', { ...params, startIndex: Math.max(0, list.nextIndex! - TRIAGE_PASS_OVERLAP) });
+    let lastStart = 0;
+    // canContinue garante nextIndex (> folga): a continuação nunca recomeça do topo. Uma passagem que não avançou (nextIndex de volta
+    // em startIndex: a rolagem rápida não chegou lá a tempo) não é repetida: a seguinte pararia no mesmo lugar.
+    while (passes < TRIAGE_MAX_PASSES && canContinue(list) && list.nextIndex! - TRIAGE_PASS_OVERLAP > lastStart && list.chats.length < 2 * LIST_CHATS_MAX_LIMIT) {
+      lastStart = list.nextIndex! - TRIAGE_PASS_OVERLAP;
+      const more = await client.rpc('list_chats', { ...params, startIndex: lastStart });
       if (!more.ok) {
         passNote = 'Nota: a continuação da leitura da lista falhou (' + more.error.code + '); a triagem ficou com o que já tinha lido.';
         break;

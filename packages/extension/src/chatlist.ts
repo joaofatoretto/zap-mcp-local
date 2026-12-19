@@ -211,8 +211,6 @@ export interface ScanOptions {
   isHidden?: () => boolean;
   /** Continuação: antes de começar a ler, rola depressa até esta posição da lista (veja HUMAN_PACE.skim*). */
   startIndex?: number;
-  /** Depois da rolagem rápida: se a posição pedida foi alcançada. */
-  onSkimmed?: (reached: boolean) => void;
 }
 
 export interface ScanOutcome {
@@ -244,7 +242,9 @@ export async function scanChatList(view: ChatListView, pace: Pace, o: ScanOption
       view.setTop(0);
       await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
     }
-    if ((o.startIndex ?? 0) > 0 && !o.isHidden?.()) o.onSkimmed?.(await skimTo(view, pace, o.startIndex!, t0, o.budgetMs));
+    // Continuação. Se a rolagem rápida não alcançar a posição (tempo), a leitura segue dali no passo de sempre: as linhas de antes
+    // contam como linhas desenhadas (a lista não parou), mas não entram no resultado.
+    if ((o.startIndex ?? 0) > 0 && !o.isHidden?.()) await skimTo(view, pace, o.startIndex!, t0, o.budgetMs);
     o.take();
     for (;;) {
       const total = view.total();
@@ -282,8 +282,7 @@ export async function scanChatList(view: ChatListView, pace: Pace, o: ScanOption
  * sem ler nada: é a continuação de uma leitura anterior. Para no meio se o tempo passar da metade do orçamento.
  */
 async function skimTo(view: ChatListView, pace: Pace, target: number, t0: number, budgetMs: number): Promise<boolean> {
-  const reached = (): boolean => view.read().some((r) => r.index !== null && r.index >= target);
-  for (let i = 0; i < HUMAN_PACE.skimMaxSteps && !reached(); i++) {
+  const reached = (): boolean => view.read().some((r) => r.index !== null && r.index >= target);  for (let i = 0; i < HUMAN_PACE.skimMaxSteps && !reached(); i++) {
     if (pace.now() - t0 >= budgetMs / 2) return false;
     const before = view.getTop();
     const [minF, maxF] = HUMAN_PACE.skimFraction;
@@ -319,14 +318,21 @@ export async function collectChats(view: ChatListView, pace: Pace, opts: Collect
   const chats: ChatListItem[] = [];
   const trace: TraceEntry[] = [];
   const start = opts.startIndex ?? 0;
+  /** Linhas antes de startIndex (continuação) vistas nesta leitura: só para saber que a lista continua desenhando. */
+  const passed = new Set<string>();
   let maxIndex = -1;
   /** Lê as linhas montadas; devolve quantas conversas novas apareceram. */
   const take = (): number => {
     let fresh = 0;
     const rows = view.read();
     for (const row of rows) {
-      // Continuação: as linhas antes de startIndex já foram lidas na leitura anterior.
-      if (row.index !== null && row.index < start) continue;
+      // Continuação: as linhas antes de startIndex já foram lidas na leitura anterior. Uma linha nova delas conta como desenhada
+      // (fresh), senão a rolagem até startIndex pareceria uma lista parada (stalled).
+      if (row.index !== null && row.index < start) {
+        const k = keyOf(row);
+        if (!passed.has(k)) { passed.add(k); fresh++; }
+        continue;
+      }
       if (row.index !== null && row.index > maxIndex) maxIndex = row.index;
       const key = keyOf(row);
       if (seen.has(key)) continue;
@@ -355,7 +361,9 @@ export async function collectChats(view: ChatListView, pace: Pace, opts: Collect
   await scan.restore();
   return {
     chats, total: view.total(), scanned: seen.size, stop: scan.stop,
-    ...(scan.stop !== 'end' && maxIndex >= 0 ? { nextIndex: maxIndex + 1 } : {}),
+    // Parou antes do fim: continuar logo depois da última linha lida; numa continuação que nem chegou a startIndex, de startIndex
+    // (nada dali em diante foi lido, então nada é pulado).
+    ...(scan.stop !== 'end' && (maxIndex >= 0 || start > 0) ? { nextIndex: Math.max(maxIndex + 1, start) } : {}),
     ...(opts.debug ? { trace } : {}),
   };
 }
