@@ -3,7 +3,7 @@
 // uma vez por operação, sem conteúdo) e a resposta volta intacta (o mesmo objeto).
 import { randomUUID } from 'node:crypto';
 import type { RpcResponse } from '@zap/shared';
-import { listChatsResultSchema, readMessagesResultSchema } from '@zap/shared';
+import { chatNameKey, listChatsResultSchema, readMessagesResultSchema } from '@zap/shared';
 import { BridgeClient } from './client';
 import type { BridgeClientOptions, CallScope } from './client';
 import type { StoreProvider } from './store';
@@ -40,6 +40,8 @@ export class RecordingBridgeClient extends BridgeClient {
       } else {
         const parsed = readMessagesResultSchema.safeParse(result);
         if (!parsed.success) return this.store.warn('gravar read_messages', { code: 'FORMATO_INESPERADO' });
+        // Sessão 4.5: cabeçalho ilegível (o read_messages devolve chat ''): não grava nada, nem uma conversa sem nome.
+        if (chatNameKey(parsed.data.chat) === '') return this.store.warn('gravar read_messages', { code: 'SEM_CONVERSA' });
         // Com before, a leitura subiu no histórico: a última mensagem dela não é a mais nova da conversa.
         const before = typeof (params as { before?: unknown } | null | undefined)?.before === 'string';
         store.recordMessages(parsed.data, { before });

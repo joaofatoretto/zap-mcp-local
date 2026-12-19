@@ -725,6 +725,8 @@ class SqliteMessageStore implements MessageStore {
   }
 
   recordMessages(result: ReadMessagesResult, read: ReadInfo = {}): void {
+    // Sessão 4.5: sem o nome da conversa (cabeçalho ilegível) não grava nada; quem chama (recording.ts) avisa.
+    if (chatNameKey(result.chat) === '') return;
     const now = this.now().toISOString();
     this.transaction(() => {
       const name = this.storedName(result.chat, 'chats');

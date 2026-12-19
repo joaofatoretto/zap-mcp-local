@@ -695,8 +695,8 @@ function mountedRows(doc: Document): ChatRowHandle<Element>[] {
  * open_contact, read_messages...). O atributo title, se houver; senão o texto com os emojis (plainText: o alt ou o data-plain-text
  * das img). Ao vivo (2026-12-19) o span do título não tem title e o emoji vem como <img alt="❤"> dentro dele: o textContent o
  * perderia. O alt não traz o FE0F que o title da linha da lista traz: compare com chatNameKey/sameChatName.
- * Sem title, uma img do título sem o texto que o plainText leria (data-plain-text, senão o alt: ausente, vazio ou só espaços e
- * invisíveis) dá null: o nome
+ * Sem title, uma img do título sem o texto que o plainText leria (data-plain-text, senão o alt: ausente, vazio ou só espaços,
+ * invisíveis e seletores de variação, pela chatNameKey) dá null: o nome
  * lido sem ela ("Alvo" no lugar de "Alvo" + emoji) poderia casar com outra conversa (falha fechada).
  */
 export function readHeaderTitle(doc: ParentNode): string | null {
@@ -704,7 +704,7 @@ export function readHeaderTitle(doc: ParentNode): string | null {
   const el = root ? queryFirst(root, CONVERSATION_SELECTORS.headerTitle) : null;
   if (!el) return null;
   const title = el.getAttribute('title');
-  if (!title && Array.from(el.querySelectorAll('img')).some((img) => cleanText(img.getAttribute('data-plain-text') ?? img.getAttribute('alt') ?? '') === '')) {
+  if (!title && Array.from(el.querySelectorAll('img')).some((img) => chatNameKey(img.getAttribute('data-plain-text') ?? img.getAttribute('alt') ?? '') === '')) {
     return null;
   }
   const t = cleanText(title || plainText(el));

@@ -185,6 +185,18 @@ describe('RecordingBridgeClient', () => {
     ]);
   });
 
+  it('sessão 4.5: read_messages com o cabeçalho ilegível (chat vazio ou só invisíveis): não grava nada e avisa uma vez, sem conteúdo', async () => {
+    const { port, dir } = await start({ read_messages: { ...READ, chat: '' } });
+    const warnings: string[] = [];
+    const p = provider(join(dir, 'zap.db'), { log: (l) => warnings.push(l) });
+    const client = new RecordingBridgeClient({ port, configDir: dir }, p).forCall('read_messages');
+    const r = await client.rpc('read_messages', {});
+    expect(r).toEqual({ ok: true, result: { ...READ, chat: '' } });
+    await client.rpc('read_messages', {});
+    expect((await p.get())!.counts()).toEqual({ chats: 0, contacts: 0, messages: 0 });
+    expect(warnings).toEqual(['zap: banco local: falha ao gravar read_messages (SEM_CONVERSA)']);
+  });
+
   it('devolve o mesmo objeto da bridge; erros da bridge passam sem gravar', async () => {
     const { port, dir } = await start({});
     const p = provider(join(dir, 'zap.db'));

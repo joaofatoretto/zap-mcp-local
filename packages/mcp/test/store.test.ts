@@ -339,6 +339,14 @@ describe('recordChatList', () => {
       expect(s.counts().chats).toBe(5);
     });
 
+    it('sem o nome da conversa (vazio, só espaços, invisíveis ou seletores de variação): recordMessages não grava nada', async () => {
+      const s = await open();
+      for (const [i, chat] of ['', '   ', '\u{202a}\u{202c}', '\u{fe0f}'].entries()) {
+        s.recordMessages(read(chat, [{ id: 'v' + i, fromMe: false, author: 'Ana Exemplo', text: 'Oi' }]));
+      }
+      expect(s.counts()).toEqual({ chats: 0, contacts: 0, messages: 0 });
+    });
+
     it('duplicatas gravadas antes ficam como estão: o nome igual continua indo para a linha dele', async () => {
       const s = await open();
       s.recordChatList(list([{ name: LIST, index: 0, time: '10:42', preview: 'Oi' }]));

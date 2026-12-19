@@ -632,7 +632,11 @@ describe('readHeaderTitle (sessão 4.5)', () => {
   });
 
   it('sem title, uma img sem o texto que o plainText leria (sem alt, alt vazio ou só espaço, data-plain-text vazio): null, nunca o nome sem ela', () => {
-    for (const img of ['<img>', '<img alt="">', '<img data-plain-text="" alt="' + HEADER_EMOJI_ALT + '">', '<img alt="   ">']) {
+    for (const img of [
+      '<img>', '<img alt="">', '<img data-plain-text="" alt="' + HEADER_EMOJI_ALT + '">', '<img alt="   ">',
+      // Só o seletor de variação (a chatNameKey o tira): o nome sem o emoji casaria com outra conversa.
+      '<img alt="\u{fe0f}">', '<img data-plain-text="\u{fe0e}" alt="' + HEADER_EMOJI_ALT + '">', '<img alt="\u{202a}\u{fe0f}\u{202c}">',
+    ]) {
       header('<span data-testid="conversation-info-header-chat-title" dir="auto">Alvo ' + img + '</span>');
       expect(readHeaderTitle(document), img).toBeNull();
     }
