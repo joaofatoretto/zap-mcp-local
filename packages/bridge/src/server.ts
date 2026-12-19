@@ -232,8 +232,9 @@ export function createBridge(options: BridgeOptions): Bridge {
         body: fail(ErrorCode.FORBIDDEN, 'send_draft não é aceito pelo /rpc: só o usuário, no painel do Zap, aprova o envio de um rascunho. Nada foi enviado.'),
       };
     }
-    // allowMarked (abrir uma conversa só marcada como não lida, sessão 2.5) é só do aceite do painel, que a própria bridge roda
-    // depois do clique do usuário: pelo /rpc, nunca (o MCP abre não lidas só com allowUnread, com autorização explícita).
+    // allowMarked (abrir uma conversa só marcada como não lida, sessão 2.5) é só do aceite, que a própria bridge roda: pelo /rpc,
+    // nunca (o MCP abre não lidas só com allowUnread, com autorização explícita). Defesa em profundidade, não trava: quem tem o token
+    // pode pedir um aceite (accept_draft) ou passar allowUnread; as tools do MCP não expõem nenhum dos dois.
     if (parsed.data.method === Method.open_chat && hasAllowMarked(parsed.data.params)) {
       log('/rpc: open_chat com allowMarked recusado');
       return {

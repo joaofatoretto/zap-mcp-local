@@ -164,6 +164,18 @@ export const CONTACT_WHAT_TO_DO =
   'Confira como o contato está salvo no celular e peça ao Claude uma proposta nova com o nome exato (número não salvo não vale aqui).';
 
 const CHECK_BOX = 'Confira a caixa de texto da conversa no WhatsApp antes de aceitar de novo.';
+const QUOTE_LEFT_SENTENCE = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
+/** Aceite sem resposta na hora de abrir uma conversa da lista (sessão 2.5: o aceite abre uma só marcada como não lida). */
+const OPEN_UNKNOWN_MARK = 'Se a conversa estava marcada como não lida (a bolinha), confira se a marca continua.';
+
+/**
+ * O erro de um aceite que falhou pede para conferir a caixa do WhatsApp (pode ter ficado texto ou uma citação nossa lá)? Esse aviso
+ * fica até o usuário dispensá-lo, mesmo editando ou com uma proposta nova (sessão 2.5); os outros (CHAT_UNREAD, CHAT_NOT_FOUND,
+ * RATE_LIMITED...) não mexeram na caixa e saem com a edição ou a proposta nova.
+ */
+export function boxWarning(error: ProtocolError | undefined): boolean {
+  return error !== undefined && (error.message.includes(CHECK_BOX) || error.message.includes(QUOTE_LEFT_SENTENCE));
+}
 
 /**
  * Mensagem para o usuário (pt-BR) de um aceite que não deu certo. Nunca traz o texto do rascunho. newChat: o rascunho é de uma
@@ -190,7 +202,7 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
   if (outcome.unknown) {
     message = stage === 'type'
       ? 'Não deu para saber como a digitação terminou: pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX
-      : 'Não deu para saber como terminou (' + error.message + '). ' + CHECK_BOX;
+      : 'Não deu para saber como terminou (' + error.message + '). ' + CHECK_BOX + (stage === 'open' && !newChat ? ' ' + OPEN_UNKNOWN_MARK : '');
   } else {
     switch (error.code) {
       case ErrorCode.CHAT_UNREAD:
@@ -233,7 +245,7 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
     }
   }
   if (outcome.quote === 'left' || outcome.quote === 'maybe_left') {
-    message += ' Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
+    message += ' ' + QUOTE_LEFT_SENTENCE;
   }
   const remark = remarkState(reply.remark);
   if (remark) message += ' ' + REMARK_SENTENCES[remark];
@@ -251,7 +263,8 @@ export function acceptedNotice(last: LastAccept): string {
 export interface DraftQueue {
   /**
    * Põe um rascunho na fila (propose_draft). Um por conversa (nome + index): substitui o pendente (ou que falhou) dessa conversa; o
-   * aviso de um que falhou passa para o novo (keptWarning) até o usuário dispensá-lo, como na edição (sessão 2.5). Uma
+   * aviso de um que falhou pedindo para conferir a caixa (boxWarning) passa para o novo (keptWarning) até o usuário dispensá-lo, como
+   * na edição (sessão 2.5). Uma
    * proposta de conversa nova (newChat, sessão 4.2) tem a mesma chave de um rascunho sem newChat e sem index para o mesmo nome: uma
    * substitui a outra, como qualquer proposta nova da mesma conversa (o cartão mostra o modo).
    */
@@ -383,7 +396,7 @@ export function createDraftQueue(opts: {
       const t = now();
       // Uma proposta nova não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou passa para o rascunho novo e
       // fica até o usuário dispensá-lo ou aceitar de novo, como na edição (sessão 2.5).
-      const warning = old?.status === 'failed' && old.error ? old.error : undefined;
+      const warning = old?.status === 'failed' && boxWarning(old.error) ? old.error : undefined;
       const entry: DraftEntry = warning
         ? { id: newId(), ...p, status: 'failed', error: { ...warning }, createdAt: t, updatedAt: t }
         : { id: newId(), ...p, status: 'pending', createdAt: t, updatedAt: t };
@@ -409,9 +422,9 @@ export function createDraftQueue(opts: {
       const parsed = draftTextSchema.safeParse(text);
       if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, draftTextProblem(typeof text === 'string' ? text : '') ?? 'Texto inválido.');
       d.text = parsed.data;
-      // Mexer no texto não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou (conferir a caixa, citação que
-      // sobrou) fica até o usuário dispensá-lo (dismiss) ou aceitar de novo.
-      if (!(d.status === 'failed' && d.error)) {
+      // Mexer no texto não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou que pede para conferir a caixa
+      // (texto ou citação que pode ter sobrado) fica até o usuário dispensá-lo (dismiss) ou aceitar de novo; os outros saem.
+      if (!(d.status === 'failed' && boxWarning(d.error))) {
         d.status = 'pending';
         delete d.error;
       }

@@ -415,8 +415,9 @@ async function keepReadRow(client: BridgeClient, name: string, index: number | u
 }
 
 /**
- * Conversas que este processo do MCP marcou como não lidas de novo: título do cabeçalho (o que o open_chat ou o read_messages
- * devolveu) -> index usado no mark_unread (se houve). Ler de novo a conversa aberta pode tirar a marca no WhatsApp, então todo
+ * Conversas que este processo do MCP marcou como não lidas de novo (ou que um open_chat achou já abertas com a linha não lida,
+ * unreadRow, sessão 2.5): título do cabeçalho (o que o open_chat ou o read_messages devolveu) -> index usado no mark_unread (se
+ * houve). Saem com keep_read e quando um open_chat clica na linha e ela está lida (forgetIfRead). Ler de novo a conversa aberta pode tirar a marca no WhatsApp, então todo
  * read_messages numa conversa daqui remarca (um alreadyUnread não clica em nada). keep_read tira a conversa daqui.
  */
 export const remarkedChats = new Map<string, number | undefined>();
@@ -448,6 +449,15 @@ function oneSearchWarning(lines: string[]): string[] {
 /** Põe avisos na primeira linha de um resultado de texto (sem eles, o mesmo resultado). */
 function withTop(r: CallToolResult, top: string[]): CallToolResult {
   return top.length === 0 ? r : text([...top, textOf(r)].join('\n'), r.isError === true);
+}
+
+/**
+ * O open_chat clicou numa linha que estava lida (opened sem wasUnread, com a aba visível): a marca de não lida já tinha saído antes de
+ * nós (o usuário leu a conversa), então ela sai de remarkedChats e nada a remarca depois (sessão 2.5). Com a aba em segundo plano a
+ * lista pode estar velha: não conclui nada.
+ */
+function forgetIfRead(o: OpenChatResult): void {
+  if (o.opened === true && o.wasUnread !== true && o.tabHidden !== true) remarkedChats.delete(o.name);
 }
 
 /**
@@ -521,6 +531,7 @@ export async function openChatHandler(client: BridgeClient, args: OpenChatToolIn
     const r = await client.rpc('open_chat', openParams(args.chat, args.index, args.allow_unread));
     if (!r.ok) return errorText(r.error);
     const result = r.result as OpenChatResult;
+    forgetIfRead(result);
     const known = remarkedChats.has(result.name);
     if (args.keep_read === true) remarkedChats.delete(result.name);
     // O mark_unread procura a linha pelo nome pedido (o da lista) e pelo index pedido, não pelo título do cabeçalho. Com keep_read,
@@ -533,7 +544,8 @@ export async function openChatHandler(client: BridgeClient, args: OpenChatToolIn
     const back = result.wasUnread === true || (args.keep_read === true && (known || result.unreadRow === true))
       ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, [result.name])
       : NO_REMARK;
-    if (rowOnly) remarkedChats.set(result.name, args.index);
+    // Não troca o index de uma entrada que já existe (o atalho "já aberta" só roda sem index; com homônimas, o de antes vale).
+    if (rowOnly && !remarkedChats.has(result.name)) remarkedChats.set(result.name, args.index);
     // O nome vem da tela (o de grupos é escolhido por terceiros): vai delimitado como o resto. O aviso de falha vai no topo.
     return untrusted(
       { ...result, ...back.field },
@@ -560,6 +572,7 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
       const o = await client.rpc('open_chat', openParams(args.chat, args.index, args.allow_unread));
       if (!o.ok) return errorText(o.error);
       opened = o.result as OpenChatResult;
+      forgetIfRead(opened);
     }
     const r = await client.rpc('read_messages', {
       ...(args.limit === undefined ? {} : { limit: args.limit }),
@@ -752,6 +765,7 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
     // menu da linha na lista (o mark_unread passa o ponteiro na linha e clica só no item do menu; nunca clica na linha, nunca toca a
     // caixa de texto, nunca aperta Escape depois do clique): o rascunho fica na caixa.
     const at = outcome.opened;
+    if (at) forgetIfRead(at);
     const titles = at ? [...new Set([at.name, ...(outcome.ok ? [outcome.typed.chat] : [])])] : [];
     const known = titles.some((t) => remarkedChats.has(t));
     if (args.keep_read === true) for (const t of titles) remarkedChats.delete(t);

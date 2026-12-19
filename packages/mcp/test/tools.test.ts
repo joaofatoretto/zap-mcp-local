@@ -1855,6 +1855,31 @@ describe('draft_reply devolve a marca de não lida; unreadRow no open_chat e no 
     expect(remarkedChats.has('Ana Exemplo')).toBe(false);
   });
 
+  it('open_chat com unreadRow não troca o index de uma conversa que já está no mapa', async () => {
+    const { port, client } = await start();
+    remarkedChats.set('Ana Exemplo', 4);
+    await scriptedExtension(port, bridge!.token, byMethod({ open_chat: rowOpen }));
+    await openChatHandler(client, { chat: 'Ana Exemplo' });
+    expect(remarkedChats.get('Ana Exemplo')).toBe(4);
+  });
+
+  it('open_chat que clica numa linha lida (opened sem wasUnread, aba visível) tira a conversa do mapa: nada a remarcar depois', async () => {
+    const { port, client } = await start();
+    remarkedChats.set('Ana Exemplo', undefined);
+    const ext = await scriptedExtension(port, bridge!.token, byMethod({ open_chat: { ok: true, result: { name: 'Ana Exemplo', opened: true } } }));
+    await draftReplyHandler(client, { chat: 'Ana Exemplo', text: 'Oi' });
+    expect(methods(ext.seen)).toEqual(['open_chat', 'type_draft']);
+    expect(remarkedChats.has('Ana Exemplo')).toBe(false);
+    // Com a aba em segundo plano a lista pode estar velha: não conclui nada.
+    remarkedChats.set('Ana Exemplo', undefined);
+    await bridge?.close();
+    bridge = undefined;
+    const s2 = await start();
+    const ext2 = await scriptedExtension(s2.port, bridge!.token, byMethod({ open_chat: { ok: true, result: { name: 'Ana Exemplo', opened: true, tabHidden: true } } }));
+    await draftReplyHandler(s2.client, { chat: 'Ana Exemplo', text: 'Oi' });
+    expect(methods(ext2.seen)).toEqual(['open_chat', 'type_draft', 'mark_unread', 'mark_unread']);
+  });
+
   it('read_messages com chat e unreadRow: remarca depois de ler (e também quando a leitura falha)', async () => {
     const { port, client } = await start();
     let readReply: unknown = { ok: true, result: { chat: 'Ana Exemplo', messages: [], stop: 'limit' } };

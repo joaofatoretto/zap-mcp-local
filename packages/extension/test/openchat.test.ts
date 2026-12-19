@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { answerListChats } from '../src/chatlist';
 import type { ChatListView, ChatRow, Pace } from '../src/chatlist';
 import { OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
-import { CLICK_PACE, answerOpenChat, foldName, mayOpen, openChat, pickChat } from '../src/openchat';
+import { CLICK_PACE, OPEN_UNREAD_CLICKED, answerOpenChat, foldName, mayOpen, openChat, pickChat } from '../src/openchat';
 import type { ChatRowHandle, OpenChatPage } from '../src/openchat';
 import { WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
 
@@ -162,6 +162,24 @@ describe('openChat', () => {
     expect(await openChat(h.page, fakePace(), { name: 'Alvo', allowUnread: false, allowMarked: true })).toEqual({ name: 'Alvo', opened: true });
   });
 
+  it('allowMarked: a bolinha com menção (@, mensagem não lida) não passa: CHAT_UNREAD sem clicar', async () => {
+    const f = fakePage(names(30, { 5: { name: 'Alvo', marked: true } }));
+    const rows = f.page.rows;
+    f.page.rows = () => rows().map((r) => (r.el === 5 ? { ...r, item: { ...r.item, mention: true as const } } : r));
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false, allowMarked: true })).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('não lida clicada que não carrega a tempo: CHAT_OPEN_FAILED avisa que a marca pode ter saído (lida: não)', async () => {
+    const f = fakePage(names(30, { 5: { name: 'Alvo', marked: true } }), { failOpen: true });
+    const r = await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false, allowMarked: true });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect((r as { error: { message: string } }).error.message).toContain(OPEN_UNREAD_CLICKED);
+    const g = fakePage(names(30, { 5: { name: 'Alvo' } }), { failOpen: true });
+    const s = await openChat(g.page, fakePace(), { name: 'Alvo', allowUnread: false });
+    expect((s as { error: { message: string } }).error.message).not.toContain(OPEN_UNREAD_CLICKED);
+  });
+
   it('allowMarked: a bolinha vira contagem (mensagem nova) entre a busca e o clique: a releitura pega e não clica', async () => {
     const specs = names(30, { 5: { name: 'Alvo', marked: true } });
     const f = fakePage(specs);
@@ -179,6 +197,7 @@ describe('openChat', () => {
     expect([read, count, dot].map((i) => mayOpen(i, { allowUnread: false }))).toEqual([true, false, false]);
     expect([read, count, dot].map((i) => mayOpen(i, { allowUnread: false, allowMarked: true }))).toEqual([true, false, true]);
     expect([read, count, dot].map((i) => mayOpen(i, { allowUnread: true }))).toEqual([true, true, true]);
+    expect(mayOpen({ ...dot, mention: true as const }, { allowUnread: false, allowMarked: true })).toBe(false);
   });
 
   it('mensagem nova chega entre a busca e o clique: a releitura pega e não clica', async () => {

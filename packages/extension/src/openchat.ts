@@ -83,8 +83,13 @@ export interface OpenChatOptions {
  */
 export function mayOpen(item: ChatRow['item'], opts: Pick<OpenChatOptions, 'allowUnread' | 'allowMarked'>): boolean {
   if (!isUnread(item) || opts.allowUnread) return true;
-  return opts.allowMarked === true && item.markedUnread === true && !((item.unread ?? 0) > 0);
+  // Uma menção (@) na linha é de uma mensagem não lida: com ela, a bolinha não é só a marca do usuário.
+  return opts.allowMarked === true && item.markedUnread === true && !((item.unread ?? 0) > 0) && item.mention !== true;
 }
+
+/** Depois do clique numa conversa não lida que não carregou a tempo: a marca de não lida pode ter saído. */
+export const OPEN_UNREAD_CLICKED =
+  'Ela estava marcada como não lida: se abriu depois, a marca pode ter saído; confira a conversa na lista e marque-a como não lida de novo, se precisar.';
 
 /** Abaixo disto de prazo restante, não clica: a conversa não teria tempo de carregar antes do timeout da bridge. */
 export const MIN_WAIT_AFTER_CLICK_MS = 1_500;
@@ -557,7 +562,11 @@ async function clickFound<E>(
   const rowName = row.item.name;
   const opened = await page.waitOpen((t) => ctx.titleMatches(t) || cleanText(t) === rowName, waitMs, pace);
   if (opened === null) {
-    return fail(ErrorCode.CHAT_OPEN_FAILED, 'Cliquei na conversa, mas ela não carregou em ' + (waitMs / 1000).toFixed(1) + ' s.');
+    // Ela pode terminar de abrir depois do prazo: se estava não lida, quem chama não sabe se a marca saiu (não há opened para remarcar).
+    return fail(
+      ErrorCode.CHAT_OPEN_FAILED,
+      'Cliquei na conversa, mas ela não carregou em ' + (waitMs / 1000).toFixed(1) + ' s.' + (wasUnread ? ' ' + OPEN_UNREAD_CLICKED : ''),
+    );
   }
   return {
     name: cleanText(opened), opened: true,

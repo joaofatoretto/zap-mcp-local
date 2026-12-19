@@ -1,7 +1,7 @@
 import { DRAFT_QUEUE_MAX } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { AcceptReply } from '../src/connection';
-import { ACCEPT_LOST, REMARK_SENTENCES, STALE_ACCEPT_MS, acceptFailure, acceptedNotice, createDraftQueue, draftTextProblem, parseDraftState } from '../src/drafts';
+import { ACCEPT_LOST, REMARK_SENTENCES, STALE_ACCEPT_MS, acceptFailure, boxWarning, acceptedNotice, createDraftQueue, draftTextProblem, parseDraftState } from '../src/drafts';
 import type { DraftState } from '../src/drafts';
 
 // Dados inventados.
@@ -75,6 +75,39 @@ describe('fila de rascunhos: propose', () => {
     expect((await queue.state()).drafts[0]!.error).toBeUndefined();
   });
 
+  it('substituir um que falhou sem mexer na caixa (CHAT_NOT_FOUND) não leva o aviso: o novo é pendente, sem keptWarning', async () => {
+    const { queue } = setup();
+    await queue.propose(fulana);
+    const r = await queue.accept('id-1', async () => ({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'CHAT_NOT_FOUND', message: 'x' }, quote: 'none' } }));
+    if (r.ok) await r.value.done;
+    expect((await queue.state()).drafts[0]).toMatchObject({ status: 'failed', error: { code: 'CHAT_NOT_FOUND' } });
+    expect(await queue.propose({ ...fulana, text: 'versão nova' })).toEqual({ ok: true, value: { id: 'id-2', chat: 'Fulana Teste', queued: 1, replaced: true } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ id: 'id-2', status: 'pending' });
+  });
+
+  it('boxWarning: só os avisos de conferir a caixa (sem resposta, digitação interrompida, citação que sobrou, aceite perdido)', () => {
+    const quoting = true;
+    const reply = (code: string, extra: object = {}): AcceptReply =>
+      ({ ok: true, outcome: { ok: false, stage: 'type', error: { code, message: 'x' }, quote: 'none', ...extra } }) as AcceptReply;
+    expect(boxWarning(acceptFailure({ ok: false, code: 'TIMEOUT' }, quoting))).toBe(true);
+    expect(boxWarning(acceptFailure({ ok: false, code: 'DISCONNECTED' }, quoting))).toBe(true);
+    expect(boxWarning(acceptFailure(reply('DRAFT_INTERRUPTED'), quoting))).toBe(true);
+    expect(boxWarning(acceptFailure(reply('TIMEOUT', { unknown: true }), quoting))).toBe(true);
+    expect(boxWarning(acceptFailure(reply('COMPOSER_NOT_FOUND', { quote: 'left' }), quoting))).toBe(true);
+    expect(boxWarning(acceptFailure(reply('CHAT_UNREAD'), quoting))).toBe(false);
+    expect(boxWarning(acceptFailure(reply('RATE_LIMITED'), quoting))).toBe(false);
+    expect(boxWarning(acceptFailure(reply('DRAFT_EXISTS'), quoting))).toBe(false);
+    expect(boxWarning(undefined)).toBe(false);
+  });
+
+  it('aceite sem resposta ao abrir uma conversa da lista: a mensagem lembra de conferir a marca de não lida (não numa conversa nova)', () => {
+    const open = (newChat: boolean) => acceptFailure(
+      { ok: true, outcome: { ok: false, stage: 'open', error: { code: 'TIMEOUT', message: 'x' }, quote: 'none', unknown: true } } as AcceptReply, false, newChat,
+    ).message;
+    expect(open(false)).toContain('confira se a marca continua');
+    expect(open(true)).not.toContain('confira se a marca continua');
+  });
+
   it('conversa em aceite: BUSY', async () => {
     const { queue } = setup();
     await queue.propose(fulana);
@@ -93,7 +126,7 @@ describe('fila de rascunhos: propose', () => {
 });
 
 describe('fila de rascunhos: editar, descartar e resumo', () => {
-  it('edita: valida o texto; um pendente continua pendente e um failed mantém o aviso (sessão 2.5)', async () => {
+  it('edita: valida o texto; um pendente continua pendente; um failed que não mexeu na caixa (CHAT_UNREAD) volta a pendente (sessão 2.5)', async () => {
     const { queue } = setup();
     await queue.propose(fulana);
     expect(await queue.edit('id-1', 'texto pendente')).toEqual({ ok: true, value: { edited: true } });
@@ -105,7 +138,8 @@ describe('fila de rascunhos: editar, descartar e resumo', () => {
     expect(await queue.edit('id-1', 'x'.repeat(4001))).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await queue.edit('id-1', 'texto novo')).toEqual({ ok: true, value: { edited: true } });
     const d = (await queue.state()).drafts[0]!;
-    expect(d).toMatchObject({ text: 'texto novo', status: 'failed', error: { code: 'CHAT_UNREAD' } });
+    expect(d).toMatchObject({ text: 'texto novo', status: 'pending' });
+    expect(d.error).toBeUndefined();
     expect(await queue.edit('nao-existe', 'oi')).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
   });
 
