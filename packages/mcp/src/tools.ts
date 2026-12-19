@@ -1,7 +1,7 @@
-import { ErrorCode, LIST_CHATS_MAX_LIMIT, draftTextSchema } from '@zap/shared';
+import { ErrorCode, LIST_CHATS_MAX_LIMIT, draftTextSchema, messageIdSchema } from '@zap/shared';
 import type {
-  DomProbeParams, DraftReplyToolInput, ListChatsResult, ListChatsToolInput, MarkUnreadResult, MarkUnreadToolInput, OpenChatResult, OpenChatToolInput,
-  ReadMessagesResult, ReadMessagesToolInput, TriageUnreadToolInput, TypeDraftResult,
+  DomProbeParams, DraftReplyToolInput, ListChatsResult, ListChatsToolInput, MarkReadResult, MarkUnreadResult, MarkUnreadToolInput, OpenChatResult,
+  OpenChatToolInput, QuoteFingerprint, QuoteMessageResult, ReadMessagesResult, ReadMessagesToolInput, TriageUnreadToolInput, TypeDraftResult,
 } from '@zap/shared';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BridgeError } from './client';
@@ -27,7 +27,8 @@ const HINTS: Record<string, string> = {
   [ErrorCode.CHAT_NOT_OPEN]: 'Nenhuma conversa aberta: passe chat (ou use open_chat antes).',
   [ErrorCode.CHAT_OPEN_FAILED]: 'O WhatsApp Web não mostrou a conversa a tempo; tente de novo em alguns segundos.',
   [ErrorCode.MESSAGE_NOT_FOUND]:
-    'Use como before o id da mensagem mais antiga devolvida pela leitura anterior; se ela estiver muito longe do fim, a rolagem não chega a tempo.',
+    'No read_messages: use como before o id da mensagem mais antiga devolvida pela leitura anterior; se ela estiver muito longe do fim, a rolagem não chega a tempo. ' +
+    'No draft_reply com quote: a mensagem precisa estar na tela da conversa; rode read_messages nessa conversa e use um id que ele acabou de devolver (as mais recentes ficam na tela).',
   [ErrorCode.COMPOSER_NOT_FOUND]:
     'A conversa não tem a caixa de texto ou ela não aceitou o foco/o texto; nada foi enviado. Confira a tela do WhatsApp e tente de novo.',
   [ErrorCode.CHAT_MISMATCH]:
@@ -41,11 +42,23 @@ const HINTS: Record<string, string> = {
   [ErrorCode.DRAFT_NOT_STARTED]:
     'Nada foi digitado: o WhatsApp Web estava lento demais (aba em segundo plano?). Pode tentar de novo; se repetir, peça ao usuário para deixar a aba visível.',
   [ErrorCode.MENU_ITEM_NOT_FOUND]:
-    'O menu da conversa abriu, mas sem o item "Marcar como não lida" (interface em outro idioma ou layout novo?); nenhum item foi clicado. ' +
-    'Avise o usuário para marcar a conversa como não lida à mão, se ele quiser.',
+    'O menu abriu, mas sem o item esperado ("Marcar como não lida" no mark_unread, "Responder" na citação do draft_reply; interface em outro idioma ou layout novo?); ' +
+    'nenhum item foi clicado. No mark_unread, avise o usuário para marcar a conversa como não lida à mão, se ele quiser; no draft_reply, faça o rascunho sem quote e avise o usuário.',
   [ErrorCode.MARK_UNREAD_FAILED]:
     'O WhatsApp Web não mostrou o menu ou o emblema de não lida a tempo (ou a tela mudou no meio). Confira a linha da conversa com list_chats e, ' +
     'se ela não estiver não lida, tente mark_unread de novo; se continuar falhando, avise o usuário.',
+  [ErrorCode.QUOTE_PENDING]:
+    'Há uma resposta pendente na caixa de texto dessa conversa (a faixa de uma mensagem citada, acima da caixa), provavelmente do usuário; nada foi digitado. ' +
+    'Peça ao usuário para cancelar essa resposta (o X da faixa) ou, se o rascunho deve mesmo responder a essa mensagem, passe quote com o id dela; nunca tente cancelá-la por conta própria.',
+  [ErrorCode.QUOTE_MISMATCH]:
+    'A resposta citada na caixa não é a da mensagem pedida (ou não deu para conferir); nada foi digitado. Confira o id com read_messages e tente de novo; ' +
+    'se persistir, avise o usuário e peça para ele conferir a caixa de texto.',
+  [ErrorCode.QUOTE_LEFT_PENDING]:
+    'Cliquei em "Responder" e pode ter ficado uma resposta (citação) na caixa de texto; nada foi digitado. Avise o usuário para conferir a caixa e cancelar a ' +
+    'faixa de citação, se houver, antes de tentar de novo.',
+  [ErrorCode.QUOTE_FAILED]:
+    'Não deu para citar a mensagem pelo menu dela (o menu não abriu, a tela mudou ou o tempo acabou antes do clique em "Responder"); nada foi digitado. ' +
+    'Pode tentar de novo; se continuar falhando, faça o rascunho sem quote e avise o usuário.',
   [ErrorCode.UNAUTHORIZED]: 'O token do arquivo ~/.config/zap/token não bate com o da bridge; reinicie a bridge (pnpm bridge).',
 };
 
@@ -190,8 +203,31 @@ function openParams(chat: string, index: number | undefined, allowUnread: boolea
 /** Nota quando a remarcação deu certo. */
 export const REMARK_OK_NOTE =
   'Nota: a conversa estava não lida e foi marcada como não lida de novo (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.';
-/** Nota quando o usuário pediu para deixar como lida (keep_read). */
+/** Nota quando o usuário pediu para deixar como lida (keep_read) e a linha está mesmo lida. */
 export const KEEP_READ_NOTE = 'Nota: a conversa estava não lida e ficou como lida, a pedido do usuário (keep_read).';
+/** keep_read numa linha que continuava marcada (por uma remarcação anterior): tiramos a marca pelo menu. */
+export const KEEP_READ_UNMARKED_NOTE =
+  'Nota: a conversa continuava marcada como não lida (por uma remarcação anterior); a pedido do usuário (keep_read), ela foi marcada como lida pelo menu dela e agora está lida.';
+/** keep_read, mas a linha mostra contagem de não lidas: chegaram mensagens novas. */
+export const KEEP_READ_COUNT_NOTE =
+  'ATENÇÃO: o usuário pediu para deixar a conversa como lida, mas a linha dela na lista mostra mensagens não lidas (chegaram mensagens novas depois da leitura); nada foi mudado. Avise o usuário.';
+/** keep_read, mas não deu para conferir ou tirar a marca. */
+export function keepReadFailedNote(code: string, message: string): string {
+  return 'ATENÇÃO: o usuário pediu para deixar a conversa como lida, mas não consegui confirmar que ela está lida (' + code + ': ' + message + '); ela pode continuar marcada como não lida na lista. Avise o usuário.';
+}
+
+/**
+ * Remarcação com conferência. Medido no WhatsApp real (2026-12-18): logo depois de abrir uma conversa não lida e descer até o fim,
+ * o WhatsApp ainda pode tirar a marca que acabamos de pôr (o mark_unread viu o emblema e, 1,5 s depois, ele tinha sumido); remarcada
+ * 2 a 8 s depois de abrir, ela ficou por pelo menos 10 s em 3 de 3 tentativas. Por isso, depois de remarcar, espera settleMs e
+ * chama o mark_unread de novo: alreadyUnread confirma a marca (nada é clicado); se ela sumiu, essa chamada remarca e a conferência
+ * se repete, até extraAttempts remarcações a mais. sleep é trocável nos testes.
+ */
+export const remarkTiming = {
+  settleMs: 3_000,
+  extraAttempts: 2,
+  sleep: (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)),
+};
 
 /** Aviso em destaque, no topo da resposta, quando a remarcação falhou. */
 export function remarkFailedWarning(code: string, message: string): string {
@@ -214,6 +250,37 @@ async function remarkUnread(client: BridgeClient, name: string, index: number | 
   }
 }
 
+/** Remarca e confere depois de assentar (veja remarkTiming). Só devolve ok com a marca vista na conferência. */
+async function remarkConfirmed(client: BridgeClient, name: string, index: number | undefined): Promise<Remark> {
+  const first = await remarkUnread(client, name, index);
+  if (!first.ok) return first;
+  let remarks = first.result.alreadyUnread ? 0 : 1;
+  for (let check = 0; check <= remarkTiming.extraAttempts; check++) {
+    await remarkTiming.sleep(remarkTiming.settleMs);
+    const c = await remarkUnread(client, name, index);
+    if (!c.ok) return c;
+    if (c.result.alreadyUnread) return c;
+    remarks++;
+  }
+  return {
+    ok: false, code: ErrorCode.MARK_UNREAD_FAILED,
+    message: 'o WhatsApp tirou a marca de não lida de novo depois de ' + remarks + ' remarcações; não consegui confirmar que ela ficou',
+  };
+}
+
+type KeepRead = { ok: true; result: MarkReadResult } | { ok: false; code: string; message: string };
+
+/** keep_read: confere a linha e, se ela continuar marcada (sem contagem), tira a marca pelo menu (método mark_read da bridge). */
+async function keepReadRow(client: BridgeClient, name: string, index: number | undefined): Promise<KeepRead> {
+  try {
+    const r = await client.rpc('mark_read', { name, ...(index === undefined ? {} : { index }) });
+    return r.ok ? { ok: true, result: r.result as MarkReadResult } : { ok: false, code: r.error.code, message: r.error.message };
+  } catch (err) {
+    if (err instanceof BridgeError) return { ok: false, code: err.code, message: err.message };
+    return { ok: false, code: ErrorCode.INTERNAL, message: 'Erro inesperado: ' + (err as Error).message };
+  }
+}
+
 /**
  * Conversas que este processo do MCP marcou como não lidas de novo: título do cabeçalho (o que o open_chat ou o read_messages
  * devolveu) -> index usado no mark_unread (se houve). Ler de novo a conversa aberta pode tirar a marca no WhatsApp, então todo
@@ -230,12 +297,16 @@ const NO_REMARK = { field: {}, top: [] as string[], notes: [] as string[] };
  */
 async function giveBackUnread(
   client: BridgeClient, target: { name: string; index: number | undefined }, keepRead: boolean | undefined, titles: string[],
-): Promise<{ field: { remarkedUnread?: boolean }; top: string[]; notes: string[] }> {
+): Promise<{ field: { remarkedUnread?: boolean; keptRead?: boolean }; top: string[]; notes: string[] }> {
   if (keepRead === true) {
     for (const t of titles) remarkedChats.delete(t);
-    return { field: {}, top: [], notes: [KEEP_READ_NOTE] };
+    // Só diz que ficou lida se a linha estiver lida: uma marca nossa de antes pode continuar lá (abrir a conversa já aberta não a tira).
+    const k = await keepReadRow(client, target.name, target.index);
+    if (k.ok) return { field: { keptRead: true }, top: [], notes: [k.result.alreadyRead ? KEEP_READ_NOTE : KEEP_READ_UNMARKED_NOTE] };
+    if (k.code === ErrorCode.CHAT_UNREAD) return { field: { keptRead: false }, top: [KEEP_READ_COUNT_NOTE], notes: [] };
+    return { field: { keptRead: false }, top: [keepReadFailedNote(k.code, k.message)], notes: [] };
   }
-  const r = await remarkUnread(client, target.name, target.index);
+  const r = await remarkConfirmed(client, target.name, target.index);
   if (r.ok) {
     for (const t of titles) remarkedChats.set(t, target.index);
     return { field: { remarkedUnread: true }, top: [], notes: [REMARK_OK_NOTE] };
@@ -263,9 +334,11 @@ export async function openChatHandler(client: BridgeClient, args: OpenChatToolIn
     const r = await client.rpc('open_chat', openParams(args.chat, args.index, args.allow_unread));
     if (!r.ok) return errorText(r.error);
     const result = r.result as OpenChatResult;
+    const known = remarkedChats.has(result.name);
     if (args.keep_read === true) remarkedChats.delete(result.name);
-    // O mark_unread procura a linha pelo nome pedido (o da lista) e pelo index pedido, não pelo título do cabeçalho.
-    const back = result.wasUnread
+    // O mark_unread procura a linha pelo nome pedido (o da lista) e pelo index pedido, não pelo título do cabeçalho. Com keep_read,
+    // uma conversa que remarcamos antes também passa pelo keep_read (a marca pode continuar lá).
+    const back = result.wasUnread === true || (args.keep_read === true && known)
       ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, [result.name])
       : NO_REMARK;
     // O nome vem da tela (o de grupos é escolhido por terceiros): vai delimitado como o resto. O aviso de falha vai no topo.
@@ -301,15 +374,16 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
     }
     const result = r.result as ReadMessagesResult;
     const titles = [...new Set([result.chat, ...(opened ? [opened.name] : [])])];
-    if (args.keep_read === true) for (const t of titles) remarkedChats.delete(t);
     // Remarca se a leitura deixou como lida uma conversa não lida, ou se a conversa é uma que já remarcamos (ler a conversa
-    // aberta pode ter tirado a marca).
+    // aberta pode ter tirado a marca). Com keep_read, uma conversa remarcada antes passa pelo keep_read (a marca pode continuar lá).
     const known = titles.find((t) => remarkedChats.has(t));
+    const knownIndex = known !== undefined ? remarkedChats.get(known) : undefined;
+    if (args.keep_read === true) for (const t of titles) remarkedChats.delete(t);
     const wasUnread = opened?.wasUnread === true || (args.allow_unread === true && (result.unreadBelow ?? 0) > 0) || known !== undefined;
     // Com chat, o nome e o index pedidos (os da lista); sem chat, o título do cabeçalho e o index da última remarcação, se houver.
     const target = args.chat !== undefined
       ? { name: args.chat, index: args.index }
-      : { name: result.chat, index: known !== undefined ? remarkedChats.get(known) : undefined };
+      : { name: result.chat, index: knownIndex };
     const back = wasUnread ? await giveBackUnread(client, target, args.keep_read, titles) : NO_REMARK;
     const note = result.tabHidden ? READ_NOTES.hidden : result.stop === 'limit' ? undefined : READ_NOTES[result.stop];
     const notes = [
@@ -368,9 +442,67 @@ const DRAFT_UNKNOWN_CODES: ReadonlySet<string> = new Set([ErrorCode.TIMEOUT, Err
 const DRAFT_HIDDEN =
   'Nota: a aba do WhatsApp Web estava em segundo plano, então o texto foi digitado em pedaços maiores (os timers da aba ficam lentos).';
 
+/** Nota sobre a citação, sempre fora do delimitador: o rascunho responde a uma mensagem (quoting no resultado) ou não. */
+export const DRAFT_QUOTING_NOTE =
+  'Nota: o rascunho é uma RESPOSTA à mensagem citada (a faixa acima da caixa de texto; veja quoting no resultado): ao enviar, ela vai junto como citação.';
+export const DRAFT_NOT_QUOTING_NOTE = 'Nota: o rascunho NÃO cita nenhuma mensagem (não é resposta a uma mensagem específica).';
+/** A citação que o draft_reply criou foi cancelada depois de o type_draft falhar sem digitar nada. */
+export const QUOTE_CANCELLED_NOTE =
+  'Nota: a resposta (citação da mensagem) que eu tinha posto na caixa foi cancelada, e a caixa ficou como estava. Nada foi digitado nem enviado.';
+
+/** Aviso em destaque, no topo da resposta, quando a citação que criamos não pôde ser cancelada. */
+export function quoteLeftWarning(code: string, message: string): string {
+  return (
+    'ATENÇÃO: eu pus na caixa de texto desta conversa uma resposta (citação) à mensagem pedida e não consegui tirá-la depois que a digitação falhou (' +
+    code + ': ' + message + '). Avise o usuário agora: a próxima mensagem que ele enviar nessa conversa vai como resposta a essa mensagem, a não ser que ele ' +
+    'cancele a citação (o X da faixa acima da caixa). Nada foi enviado.'
+  );
+}
+
+/**
+ * Aviso em destaque, no topo da resposta, quando o próprio quote_message pode ter deixado uma citação nossa na caixa
+ * (QUOTE_LEFT_PENDING: clicou em "Responder" e a citação não apareceu a tempo, ou apareceu errada e o cancelar falhou).
+ */
+export function quoteMayBeLeftWarning(message: string): string {
+  return (
+    'ATENÇÃO: eu cliquei em "Responder" na mensagem pedida e pode ter ficado uma resposta (citação) na caixa de texto desta conversa (' +
+    ErrorCode.QUOTE_LEFT_PENDING + ': ' + message + '). Avise o usuário agora para conferir a caixa: se houver uma faixa de citação acima dela, a ' +
+    'próxima mensagem que ele enviar vai como resposta a essa mensagem, a não ser que ele a cancele (o X da faixa). Nada foi digitado nem enviado.'
+  );
+}
+
+/** Códigos do type_draft em que algo pode ter sido digitado (a citação não pode ser cancelada sem olhar). */
+const DRAFT_MAYBE_TYPED_CODES: ReadonlySet<string> = new Set([ErrorCode.DRAFT_INTERRUPTED, ...DRAFT_UNKNOWN_CODES]);
+
+/** Chama o cancel_quote. Nunca lança: qualquer falha vira { ok: false }. */
+async function cancelOurQuote(
+  client: BridgeClient, chat: string, id: string, quoting: QuoteFingerprint,
+): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+  try {
+    // A impressão digital (quoting sem o id) deixa a limpeza funcionar mesmo se a mensagem saiu da tela.
+    const r = await client.rpc('cancel_quote', { chat, id, quoting });
+    if (!r.ok) return { ok: false, code: r.error.code, message: r.error.message };
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof BridgeError) return { ok: false, code: err.code, message: err.message };
+    return { ok: false, code: ErrorCode.INTERNAL, message: 'Erro inesperado: ' + (err as Error).message };
+  }
+}
+
+/** A digitação pode ter deixado texto na caixa: a citação que criamos fica (o texto pode estar com ela); o usuário confere. */
+export const QUOTE_KEPT_NOTE =
+  'A resposta (citação da mensagem) que eu pus na caixa também ficou lá: o usuário pode cancelá-la (o X da faixa acima da caixa) se não quiser responder a essa mensagem.';
+
+/** quote_message sem resposta: a citação pode ter ficado na caixa. */
+export const QUOTE_UNKNOWN_NOTE =
+  'Nota: não deu para saber como terminou a citação da mensagem: pode ter ficado uma resposta pendente na caixa de texto dessa conversa. Nada foi digitado nem enviado. ' +
+  'Peça ao usuário para conferir a caixa antes de tentar de novo.';
+
 /**
  * Abre a conversa (como o open_chat) e digita o rascunho na caixa de texto, em ritmo humano, sem nunca enviar. O type_draft
- * confere que a conversa aberta é a que o open_chat abriu (pelo nome do cabeçalho) e recusa a caixa que já tem texto.
+ * confere que a conversa aberta é a que o open_chat abriu (pelo nome do cabeçalho), recusa a caixa que já tem texto e a que tem uma
+ * resposta pendente não pedida. Com quote, antes de digitar cita a mensagem (quote_message: menu da mensagem → "Responder") e o
+ * type_draft confere que a citação na caixa é dela; se a digitação falhar sem ter digitado nada, cancela a citação que criou.
  */
 export async function draftReplyHandler(client: BridgeClient, args: DraftReplyToolInput): Promise<CallToolResult> {
   try {
@@ -378,27 +510,68 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
     if (!draftTextSchema.safeParse(args.text).success) {
       return text(ErrorCode.BAD_REQUEST + ': texto inválido para o rascunho (1 a 4000 caracteres, não vazio, sem caracteres de controle como tab). Nada foi aberto nem digitado.', true);
     }
+    if (args.quote !== undefined && !messageIdSchema.safeParse(args.quote).success) {
+      return text(ErrorCode.BAD_REQUEST + ': quote inválido (use o id de uma mensagem como o read_messages devolve). Nada foi aberto nem digitado.', true);
+    }
+    const allow = args.allow_unread === undefined ? {} : { allowUnread: args.allow_unread };
     const o = await client.rpc('open_chat', openParams(args.chat, args.index, args.allow_unread));
     if (!o.ok) return errorText(o.error);
     const opened = o.result as OpenChatResult;
+
+    // Com quote: cita a mensagem antes de digitar. created: fomos nós que pusemos a citação na caixa (não alreadyQuoted).
+    let created = false;
+    let fingerprint: QuoteFingerprint = {};
+    if (args.quote !== undefined) {
+      let q: Awaited<ReturnType<BridgeClient['rpc']>>;
+      try {
+        q = await client.rpc('quote_message', { chat: opened.name, id: args.quote, ...allow });
+      } catch (err) {
+        return text(textOf(failure(err)) + '\n' + QUOTE_UNKNOWN_NOTE, true);
+      }
+      if (!q.ok) {
+        const e = errorText(q.error);
+        // Uma citação nossa pode ter ficado na caixa: aviso em destaque na primeira linha, fora de qualquer delimitador.
+        if (q.error.code === ErrorCode.QUOTE_LEFT_PENDING) return text(quoteMayBeLeftWarning(q.error.message) + '\n' + textOf(e), true);
+        return DRAFT_UNKNOWN_CODES.has(q.error.code) ? text(textOf(e) + '\n' + QUOTE_UNKNOWN_NOTE, true) : e;
+      }
+      const quoted = q.result as QuoteMessageResult;
+      created = quoted.alreadyQuoted !== true;
+      const { id: _id, ...rest } = quoted.quoting;
+      fingerprint = rest;
+    }
+
+    /** O type_draft falhou sem digitar nada: tira a citação que nós criamos. Devolve o aviso do topo e as notas. */
+    const cleanup = async (): Promise<{ top: string[]; notes: string[] }> => {
+      if (!created || args.quote === undefined) return { top: [], notes: [] };
+      const c = await cancelOurQuote(client, opened.name, args.quote, fingerprint);
+      return c.ok ? { top: [], notes: [QUOTE_CANCELLED_NOTE] } : { top: [quoteLeftWarning(c.code, c.message)], notes: [] };
+    };
+
     let r: Awaited<ReturnType<BridgeClient['rpc']>>;
     try {
       r = await client.rpc('type_draft', {
         chat: opened.name,
         text: args.text,
-        ...(args.allow_unread === undefined ? {} : { allowUnread: args.allow_unread }),
+        ...allow,
+        ...(args.quote === undefined ? {} : { quote: args.quote }),
       });
     } catch (err) {
-      // A bridge caiu ou não respondeu no meio: a extensão pode ter digitado.
+      // A bridge caiu ou não respondeu no meio: a extensão pode ter digitado (a citação, se houver, fica: o texto pode estar com ela).
       const f = failure(err);
-      return text(textOf(f) + '\n' + DRAFT_UNKNOWN_NOTE, true);
+      return text(textOf(f) + '\n' + DRAFT_UNKNOWN_NOTE + (created ? ' ' + QUOTE_KEPT_NOTE : ''), true);
     }
     if (!r.ok) {
       const e = errorText(r.error);
-      return DRAFT_UNKNOWN_CODES.has(r.error.code) ? text(textOf(e) + '\n' + DRAFT_UNKNOWN_NOTE, true) : e;
+      if (DRAFT_UNKNOWN_CODES.has(r.error.code)) return text(textOf(e) + '\n' + DRAFT_UNKNOWN_NOTE + (created ? ' ' + QUOTE_KEPT_NOTE : ''), true);
+      if (created && r.error.code === ErrorCode.DRAFT_INTERRUPTED) return text(textOf(e) + '\n' + 'Nota: ' + QUOTE_KEPT_NOTE, true);
+      if (DRAFT_MAYBE_TYPED_CODES.has(r.error.code)) return e;
+      const back = await cleanup();
+      if (back.top.length === 0 && back.notes.length === 0) return e;
+      return text([...back.top, textOf(e), ...back.notes].join('\n'), true);
     }
     const result = r.result as TypeDraftResult;
     const tabHidden = result.tabHidden === true || opened.tabHidden === true;
+    const quoting = result.quoting ?? false;
     const body = {
       chat: result.chat,
       opened: opened.opened,
@@ -406,10 +579,16 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
       typed: result.typed,
       lines: result.lines,
       verified: result.verified,
+      quoting,
       ...(tabHidden ? { tabHidden: true } : {}),
     };
-    const notes = [DRAFT_NOTE, ...(result.verified ? [] : [DRAFT_NOT_VERIFIED]), ...(tabHidden ? [DRAFT_HIDDEN] : [])];
-    // O nome da conversa vem da tela (o de grupos é escolhido por terceiros): delimitado; as notas, nossas, ficam fora.
+    const notes = [
+      DRAFT_NOTE,
+      quoting === false ? DRAFT_NOT_QUOTING_NOTE : DRAFT_QUOTING_NOTE,
+      ...(result.verified ? [] : [DRAFT_NOT_VERIFIED]),
+      ...(tabHidden ? [DRAFT_HIDDEN] : []),
+    ];
+    // O nome da conversa e a mensagem citada vêm da tela (texto de terceiros): delimitados; as notas, nossas, ficam fora.
     return untrusted(body, notes);
   } catch (err) {
     return failure(err);

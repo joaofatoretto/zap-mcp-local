@@ -8,12 +8,14 @@
 // NÃO servem: o primeiro corrompe o estado do Lexical, o segundo não apaga nada. Conferido com o lexical 0.54 no Chromium;
 // ainda não no WhatsApp real.
 import { ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, typeDraftParamsSchema } from '@zap/shared';
-import type { ClearDraftResult, ProtocolError, TypeDraftResult } from '@zap/shared';
+import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { exclusive } from './lock';
 import { readUnreadBelow } from './messages';
+import type { Quoted, RawMessage } from './messages';
 import { humanClick, readHeaderTitle } from './openchat';
+import { matchQuote, quoteKey, quotingOf, readMessageById, readPendingQuote } from './quote';
 import { COMPOSER_SELECTORS, CONVERSATION_SELECTORS, queryFirst, readComposerText } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
@@ -30,6 +32,10 @@ export interface ComposerPage {
   hasComposer(): boolean;
   /** Texto da caixa como o usuário vê ('' quando vazia). */
   text(): string;
+  /** A citação (resposta) pendente acima da caixa, lida como os blocos citados dos balões, ou null. */
+  pendingQuote(): Quoted | null;
+  /** A mensagem montada (com balão) da conversa aberta com esse data-id, lida; null se não estiver montada. */
+  message(id: string): RawMessage | null;
   /** Clique de pessoa na caixa, foco e cursor no fim. true só se o foco ficou na caixa. */
   focus(pace: Pace): Promise<boolean>;
   /** Insere texto onde está o cursor (um execCommand insertText). false se a caixa não está com o foco ou recusou. */
@@ -157,6 +163,8 @@ export interface TypeDraftOptions {
   chat: string;
   text: string;
   allowUnread: boolean;
+  /** id da mensagem que o rascunho deve citar (a citação pendente tem que ser dela). Sem quote, nenhuma citação pode estar pendente. */
+  quote?: string | undefined;
   /** Prazo do type_draft inteiro, contado do começo (padrão TYPE_DRAFT_DEADLINE_MS). */
   deadlineMs?: number;
   /** Tempo máximo digitando (padrão TYPE_DRAFT_BUDGET_MS). */
@@ -182,15 +190,22 @@ const MSG = {
     'O prazo do type_draft acabou no meio da digitação (a página ficou lenta, aba em segundo plano?): parei. Parte do rascunho pode estar na caixa; nada foi enviado.',
   lostFocus:
     'A caixa de texto parou de aceitar o texto (perdeu o foco?): parei na hora. Parte do rascunho pode estar na caixa; nada foi enviado.',
+  quotePending:
+    'Há uma resposta pendente na caixa de texto (a faixa de uma mensagem citada, acima da caixa), provavelmente do usuário: o rascunho ' +
+    'viraria resposta a ela, então nada foi digitado nem tocado.',
+  quoteMissing: 'A resposta à mensagem pedida não está na caixa de texto (nenhuma citação pendente): nada foi digitado.',
 } as const;
 
 /**
  * Digita o rascunho na caixa da conversa aberta, sem enviar. Antes de tocar em qualquer coisa: a conversa tem que ser `chat`
  * (CHAT_MISMATCH), sem não lidas abaixo da tela a não ser com allowUnread (CHAT_UNREAD), com caixa de texto (COMPOSER_NOT_FOUND)
- * e com a caixa VAZIA (DRAFT_EXISTS: nunca sobrescreve nem completa o que o usuário escreveu). Digita um caractere por vez com
+ * e com a caixa VAZIA (DRAFT_EXISTS: nunca sobrescreve nem completa o que o usuário escreveu). Citação (resposta) pendente acima da
+ * caixa: sem quote, nenhuma (QUOTE_PENDING); com quote, a da mensagem pedida (QUOTE_MISMATCH). Essas conferências se repetem
+ * depois da pausa de olhar e depois do foco. Digita um caractere por vez com
  * pausas humanas; quando o tempo não dá (texto longo, aba escondida com timers lentos), junta mais caracteres por inserção,
- * cortando em fim de palavra. Entre as inserções confere se a conversa e a caixa continuam como deixamos (DRAFT_INTERRUPTED).
- * No fim, verified diz se a caixa tem exatamente o texto pedido; nada é corrigido sozinho.
+ * cortando em fim de palavra. Entre as inserções confere se a conversa, a caixa e a citação continuam como deixamos
+ * (DRAFT_INTERRUPTED). No fim, verified diz se a caixa tem exatamente o texto pedido e a citação continua a mesma; nada é
+ * corrigido sozinho. quoting diz sempre se o rascunho cita uma mensagem.
  */
 export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftOptions): Promise<TypeDraftResult | Failure> {
   const t0 = pace.now();
@@ -203,12 +218,27 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     return title !== null && cleanText(title) === target;
   };
 
+  /**
+   * A citação pendente é a esperada? Sem quote, nenhuma (QUOTE_PENDING); com quote, a da mensagem pedida (QUOTE_MISMATCH). Devolve
+   * o que vai em quoting e a chave da faixa (para saber se ela mudou durante a digitação).
+   */
+  const checkQuote = (): Failure | { quoting: Quoting | false; key: string } => {
+    const strip = page.pendingQuote();
+    if (opts.quote === undefined) return strip === null ? { quoting: false, key: '' } : fail(ErrorCode.QUOTE_PENDING, MSG.quotePending);
+    if (strip === null) return fail(ErrorCode.QUOTE_MISMATCH, MSG.quoteMissing);
+    const match = matchQuote(strip, page.message(opts.quote));
+    if (!match.ok) return fail(ErrorCode.QUOTE_MISMATCH, 'A resposta pendente na caixa não confere com a mensagem pedida (' + match.why + '): nada foi digitado.');
+    return { quoting: quotingOf(opts.quote, strip), key: quoteKey(strip) };
+  };
+
   // (a)-(d): conferências, sem tocar em nada.
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, MSG.mismatch);
   const below = page.unreadBelow();
   if (below !== null && below > 0 && !opts.allowUnread) return fail(ErrorCode.CHAT_UNREAD, MSG.unread);
   if (!page.hasComposer()) return fail(ErrorCode.COMPOSER_NOT_FOUND, MSG.noComposer);
   if (page.text() !== '') return fail(ErrorCode.DRAFT_EXISTS, MSG.exists);
+  let quote = checkQuote();
+  if ('ok' in quote) return quote;
 
   // Pausas de digitação: mede quanto cada uma levou de verdade (numa aba escondida, 1 s ou mais) para ajustar o ritmo.
   let charSleeps = 0;
@@ -225,10 +255,17 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, MSG.mismatch);
   if (!page.hasComposer()) return fail(ErrorCode.COMPOSER_NOT_FOUND, MSG.noComposer);
   if (page.text() !== '') return fail(ErrorCode.DRAFT_EXISTS, MSG.exists);
+  quote = checkQuote();
+  if ('ok' in quote) return quote;
   if (!(await page.focus(pace))) return fail(ErrorCode.COMPOSER_NOT_FOUND, MSG.noFocus);
   if (!page.isHidden()) await pace.sleep(between(pace, TYPING_PACE.startMs));
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, MSG.mismatch);
   if (page.text() !== '') return fail(ErrorCode.DRAFT_EXISTS, MSG.existsAfterFocus);
+  quote = checkQuote();
+  if ('ok' in quote) return quote;
+  const { quoting, key: quoteKey0 } = quote;
+  /** A faixa de citação continua como estava antes de digitar (nenhuma apareceu, sumiu ou mudou). */
+  const sameQuote = (): boolean => quoteKey(page.pendingQuote()) === quoteKey0;
 
   // Sem tempo para digitar e conferir antes do prazo (timers muito lentos): melhor não começar do que digitar depois de a
   // bridge desistir de esperar.
@@ -258,9 +295,9 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     typingEnd - TYPING_RUSH_RESERVE_MS - pace.now() - remainingChars * sleepCost() - remainingBreaks * breakCost();
   const shouldRush = (): boolean => rushing || typingEnd - pace.now() < TYPING_RUSH_RESERVE_MS;
 
-  /** (g) A conversa e a caixa continuam como deixamos? Uma segunda olhada depois de uma pausa curta antes de desistir. */
+  /** (g) A conversa, a caixa e a citação continuam como deixamos? Uma segunda olhada depois de uma pausa curta antes de desistir. */
   const consistent = async (): Promise<boolean> => {
-    const ok = (): boolean => sameChat() && comparableDraft(page.text()) === comparableDraft(typed);
+    const ok = (): boolean => sameChat() && comparableDraft(page.text()) === comparableDraft(typed) && sameQuote();
     if (ok()) return true;
     await pace.sleep(between(pace, TYPING_PACE.settleMs));
     return ok();
@@ -333,7 +370,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
 
   // (h) Conferência final: nunca "conserta" uma diferença digitando de novo; só avisa.
   await pace.sleep(between(pace, TYPING_PACE.settleMs));
-  const verified = sameChat() && comparableDraft(page.text()) === comparableDraft(text);
+  const verified = sameChat() && comparableDraft(page.text()) === comparableDraft(text) && sameQuote();
   return {
     chat: target,
     // Caracteres como o usuário os vê (um emoji composto conta 1), mais as quebras de linha.
@@ -343,6 +380,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     verified,
     durationMs: Math.max(0, Math.round(pace.now() - t0)),
     ...(hidden0 || page.isHidden() ? { tabHidden: true as const } : {}),
+    quoting,
   };
 }
 
@@ -429,6 +467,8 @@ export function domComposerPage(doc: Document): ComposerPage | null {
     isHidden: () => doc.visibilityState === 'hidden',
     unreadBelow: () => readUnreadBelow(doc),
     hasComposer: () => input() !== null,
+    pendingQuote: () => readPendingQuote(doc),
+    message: (id) => readMessageById(doc, id),
     text() {
       const el = input();
       return el ? readComposerText(el) : '';
@@ -474,7 +514,7 @@ const NO_CHAT = 'Nenhuma conversa aberta: abra a conversa (open_chat) antes de e
 export async function answerTypeDraft(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<TypeDraftResult | Failure> {
   const parsed = typeDraftParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) {
-    return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para type_draft (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle).');
+    return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para type_draft (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle; quote opcional, um id de mensagem).');
   }
   const page = domComposerPage(doc);
   if (!page) return fail(ErrorCode.CHAT_NOT_OPEN, NO_CHAT);

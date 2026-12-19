@@ -12,6 +12,7 @@ import { exclusive } from './lock';
 import { CLICK_PACE, domOpenChatPage, findChatRow, humanClick, readHeaderTitle } from './openchat';
 import type { ChatRowHandle, OpenChatPage } from './openchat';
 import { probeDom } from './probe';
+import { messageMenuProbe } from './quoteprobe';
 import {
   CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, MARK_READ_LABELS, MARK_UNREAD_LABELS, MENU_ITEM_LABELS, SELECTORS, queryAllFirst, queryFirst, selectorList,
 } from './selectors';
@@ -106,7 +107,10 @@ function knownLabels(root: Element): MenuProbeResult['known'] {
   return out;
 }
 
-export async function menuProbe(doc: Document, params: { target: 'row' | 'header'; name?: string | undefined; index?: number | undefined; hoverOnly: boolean; via?: 'button' | 'contextmenu' | undefined }, pace: Pace): Promise<MenuProbeResult | Failure> {
+export async function menuProbe(doc: Document, params: { target: 'row' | 'header' | 'message'; name?: string | undefined; index?: number | undefined; hoverOnly: boolean; via?: 'button' | 'contextmenu' | undefined; chat?: string | undefined; messageId?: string | undefined; reply?: boolean; cancelQuote?: boolean }, pace: Pace): Promise<MenuProbeResult | Failure> {
+  if (params.target === 'message') {
+    return messageMenuProbe(doc, { chat: params.chat, messageId: params.messageId, hoverOnly: params.hoverOnly, via: params.via, reply: params.reply ?? false, cancelQuote: params.cancelQuote ?? false }, pace);
+  }
   const header0 = readHeaderTitle(doc);
   let anchor: Element;
   let rowEl: Element | null = null;

@@ -191,7 +191,43 @@ Sondas de 2026-12-18 com o `menu_probe` (método só da bridge; abre o menu, dev
 |---|---|---|---|---|
 | `rowMenuButton` | `[data-testid="context-btn"]` (na linha) | Seta do menu da linha, que só existe com o ponteiro por cima | sonda com o ponteiro por cima de uma linha lida | alta |
 | `headerMenuButton` | `#main header button[aria-haspopup="menu"]` | "Mais opções" do cabeçalho (só para a sonda; não tem o item) | sonda do `main` e do menu do cabeçalho | alta |
-| (item) | `[role="menu"] [role="menuitem"]` com `aria-label` **exatamente** "Marcar como não lida" (ou "Mark as unread") | O único item que o código clica | sonda do menu da linha: 9 itens, 1 com esse rótulo | alta (depende do idioma da interface) |
+| (item) | `[role="menu"] [role="menuitem"]` com `aria-label` **exatamente** "Marcar como não lida" (ou "Mark as unread") | O único item que o `mark_unread` clica | sonda do menu da linha: 9 itens, 1 com esse rótulo; teste real de 2026-12-18 (abaixo) | alta (depende do idioma da interface) |
+
+Teste real de 2026-12-18 (aba visível, uma conversa 1 a 1 já lida entre as 5 primeiras linhas, autorizado pelo usuário): o `mark_unread` marcou pela seta e pelo item e a linha passou a mostrar o emblema **sem contagem** (o `readChatRow` lê `markedUnread: true`, sem `unread`); o `mark_read` (só da bridge) desfez pelo item "Marcar como lida" do mesmo menu, que aparece no lugar de "Marcar como não lida" numa linha não lida. Cabeçalho da conversa aberta e as outras linhas do topo iguais antes, no meio e depois.
+
+## Menu da mensagem e citação pendente (sessão 2.4, `MESSAGE_MENU_SELECTORS`)
+
+Sondas de 2026-12-18 com o `menu_probe` com `target: "message"` (método só da bridge, não é tool do MCP; roda só na conversa cujo título do cabeçalho é exatamente o `chat` pedido), todas na conversa consigo mesmo, aba visível. Saídas mascaradas só no scratchpad.
+
+- **Ponteiro por cima do balão** (pointerover/enter, mouseover/enter, pointermove, mousemove no `msg-container`): aparecem dentro do balão o botão do menu `div[role=button][data-testid=icon-down-context]` (com um `aria-label` de 4 palavras, mascarado na sonda porque a linha é zona pessoal) e o botão de reação `div[role=button][data-testid=reaction-entry-point]` (nunca tocado). Sem o ponteiro por cima, nenhum dos dois existe.
+- **O menu**: o clique de pessoa no `icon-down-context` abre **dois** `[role=menu]` montados sob `#app`, fora da conversa: um sem itens dentro de um `div[role=dialog]` (a barra de reações) e o menu de itens, `div[role=menu]` com um `button[role=menuitem]` por item e `aria-label` igual ao texto. Itens numa mensagem minha de texto: "Responder", "Copiar", "Reagir", "Encaminhar", "Fixar", um item com rótulo fora da lista conhecida (mascarado), "Favoritar", "Apagar". O foco vai para o menu de itens.
+- **Fechar sem escolher nada:** um Escape (keydown/keyup sintéticos no item com foco) fecha só o primeiro deles (a barra de reações); o menu de itens continua aberto e visível até um **segundo** Escape. Por isso, para fechar sem escolher, Escape de novo enquanto um menu que nós abrimos continuar na página (até 3 vezes, sempre dentro dele).
+- **"Responder"**: o clique no item fecha o menu e monta, no `footer`, acima da caixa de texto, a citação pendente:
+
+```
+footer … span > div[data-testid=popup_panel]
+  div
+    div > [data-testid=quoted-message] > div[role=button][aria-label="Mensagem citada"][tabindex=0][data-tab=9]
+            span[data-testid=quoted-message-color-bar]
+            div > div > ( div > span[dir=auto] "autor" ) ( div ) ( div[dir=ltr] > span[data-testid=selectable-text] "texto" )
+    div > span[data-testid=compose-quoted-message-cancel] > button[aria-label="Cancelar"][type=button][data-tab=10]  (ícone svg)
+```
+
+  É o mesmo bloco `quoted-message` dos balões: numa citação de mensagem minha o autor é um `span[dir=auto]` "Você" sem `data-testid=author` (como nos balões). A caixa de texto continua vazia e o foco **não** foi para ela (na sonda). Uma citação de mensagem de outra pessoa ainda não foi vista (a conversa consigo mesmo só tem mensagens minhas): espera-se o `data-testid=author` como nos balões.
+- **"Cancelar"**: o clique de pessoa no `button[aria-label=Cancelar]` desmonta o `popup_panel` em menos de 1,2 s; a caixa continua vazia.
+- **Botão direito** no balão (pointerdown/mousedown com o botão 2, pointerup/mouseup, `contextmenu`): abre os mesmos dois menus, com os mesmos 8 itens; dois Escape fecham os dois (sonda com `via: "contextmenu"`). É a alternativa do `quote_message` quando a seta não aparece.
+- **Depois do clique em "Responder"** os dois menus somem sozinhos (nenhum `[role=menu]` na página logo depois, conferido no teste do `quote_message`).
+- Conversa aberta, não lidas do topo da lista e caixa de texto iguais antes e depois de cada sonda.
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `menuButton` | `[data-testid="icon-down-context"]` (na linha da mensagem) | Botão do menu da mensagem, que só existe com o ponteiro por cima do balão (alternativa: o ícone `[data-icon="down-context"]`; o clique vai no `button`/`[role=button]` em volta dele, dentro da linha) | 5 sondas, sempre 1 por linha com o ponteiro por cima | alta |
+| `menuItem` | `[role="menuitem"]` (no menu; o menu é o `[role="menu"]` de `CHAT_MENU_SELECTORS`) | Os itens do menu da mensagem. Sem a alternativa `button` do menu da conversa: com ela, a barra de reações (um `[role=menu]` sem `menuitem`) poderia parecer um menu de itens se tiver botões dentro | 7 sondas, 8 itens | alta |
+| (item) | `aria-label` **exatamente** "Responder" (ou "Reply"), em `REPLY_LABELS` | O único item que o código clica ("Responder em particular", nos grupos, não casa) | 1 por menu | alta (depende do idioma) |
+| `quoteStrip` | `footer [data-testid="popup_panel"] [data-testid="quoted-message"]` | A citação pendente acima da caixa de texto (alternativa: `footer [data-testid="quoted-message"]`) | 1 sonda com a citação | alta |
+| `quoteCancel` | `footer [data-testid="compose-quoted-message-cancel"] button` | O botão "Cancelar" da citação pendente | 1 sonda; o clique desmontou a citação | alta |
+
+O `popup_panel` e o `quoted-message` do `footer` viraram zonas pessoais (autor e texto da mensagem citada).
 
 ## Zonas pessoais da sonda
 

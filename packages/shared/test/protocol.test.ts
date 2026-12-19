@@ -8,6 +8,7 @@ import {
   clearDraftResultSchema, draftReplyToolInputSchema, draftTextSchema, normalizeDraftText, typeDraftParamsSchema, typeDraftResultSchema,
   openSelfChatParamsSchema, openSelfChatResultSchema, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markUnreadParamsSchema,
   markUnreadResultSchema, markUnreadToolInputSchema,
+  QUOTE_MESSAGE_DEADLINE_MS, cancelQuoteParamsSchema, cancelQuoteResultSchema, quoteMessageParamsSchema, quoteMessageResultSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -204,8 +205,19 @@ describe('type_draft, clear_draft e draft_reply', () => {
     expect(typeDraftParamsSchema.parse({ chat: 'Ana', text: 'Oi' })).toEqual({ chat: 'Ana', text: 'Oi', allowUnread: false });
     expect(typeDraftParamsSchema.safeParse({ text: 'Oi' }).success).toBe(false);
     expect(typeDraftParamsSchema.safeParse({ chat: 'x'.repeat(201), text: 'Oi' }).success).toBe(false);
-    const ok = { chat: 'Ana', typed: 2, lines: 1, bursts: 2, verified: true, durationMs: 900 };
+    const ok = { chat: 'Ana', typed: 2, lines: 1, bursts: 2, verified: true, durationMs: 900, quoting: false as const };
     expect(typeDraftResultSchema.parse({ ...ok, html: '<b>' })).toEqual(ok);
+    // quoting é obrigatório: false, ou a mensagem citada (só as chaves conhecidas).
+    const { quoting: _q, ...noQuoting } = ok;
+    expect(typeDraftResultSchema.safeParse(noQuoting).success).toBe(false);
+    expect(typeDraftResultSchema.safeParse({ ...ok, quoting: true }).success).toBe(false);
+    expect(typeDraftResultSchema.parse({ ...ok, quoting: { id: 'A1', fromMe: true, text: 'oi', html: 'x' } }).quoting).toEqual({ id: 'A1', fromMe: true, text: 'oi' });
+    expect(typeDraftResultSchema.safeParse({ ...ok, quoting: { id: 'A1', fromMe: false } }).success).toBe(false);
+    // quote: id de mensagem (como o read_messages devolve), opcional.
+    expect(typeDraftParamsSchema.parse({ chat: 'Ana', text: 'Oi', quote: 'false_5511900000000@c.us_3EB0AA' }).quote).toBe('false_5511900000000@c.us_3EB0AA');
+    for (const quote of ['', 'a b', 'x'.repeat(201), '<script>', 'a/b']) {
+      expect(typeDraftParamsSchema.safeParse({ chat: 'Ana', text: 'Oi', quote }).success, quote).toBe(false);
+    }
     expect(typeDraftResultSchema.safeParse({ ...ok, tabHidden: true }).success).toBe(true);
     expect(typeDraftResultSchema.safeParse({ ...ok, tabHidden: false }).success).toBe(false);
     expect(typeDraftResultSchema.safeParse({ ...ok, lines: 0 }).success).toBe(false);
@@ -263,5 +275,46 @@ describe('mark_unread (sessão 1.4)', () => {
       expect(schema.safeParse({ chat: 'Ana', keep_read: 'sim' }).success).toBe(false);
       expect(schema.shape.keep_read.description).toContain('usuário pediu');
     }
+  });
+});
+
+describe('quote_message e cancel_quote (sessão 2.4)', () => {
+  it('métodos, códigos de erro e prazo', () => {
+    expect(Method.quote_message).toBe('quote_message');
+    expect(Method.cancel_quote).toBe('cancel_quote');
+    for (const c of ['QUOTE_PENDING', 'QUOTE_MISMATCH', 'QUOTE_FAILED', 'QUOTE_LEFT_PENDING']) expect((ErrorCode as Record<string, string>)[c]).toBe(c);
+    expect(QUOTE_MESSAGE_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
+  });
+
+  it('quote_message: estrito; allowUnread false por padrão; id com o formato do read_messages', () => {
+    expect(quoteMessageParamsSchema.parse({ chat: 'Ana', id: 'A1' })).toEqual({ chat: 'Ana', id: 'A1', allowUnread: false });
+    for (const bad of [{ chat: 'Ana' }, { id: 'A1' }, { chat: 'Ana', id: '' }, { chat: 'Ana', id: 'a b' }, { chat: 'Ana', id: 'A1', extra: 1 }, { chat: '', id: 'A1' }]) {
+      expect(quoteMessageParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    const ok = { chat: 'Ana', id: 'A1', quoting: { id: 'A1', author: 'Ana', text: 'oi' } };
+    expect(quoteMessageResultSchema.parse({ ...ok, extra: 1 })).toEqual(ok);
+    expect(quoteMessageResultSchema.safeParse({ ...ok, alreadyQuoted: true, via: 'button', menuLeftOpen: true, tabHidden: true }).success).toBe(true);
+    for (const bad of [{ ...ok, alreadyQuoted: false }, { ...ok, via: 'teclado' }, { ...ok, quoting: false }, { chat: 'Ana', id: 'A1' }]) {
+      expect(quoteMessageResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('cancel_quote: estrito, id opcional; resultado {cancelled}', () => {
+    expect(cancelQuoteParamsSchema.parse({ chat: 'Ana' })).toEqual({ chat: 'Ana' });
+    expect(cancelQuoteParamsSchema.parse({ chat: 'Ana', id: 'A1' })).toEqual({ chat: 'Ana', id: 'A1' });
+    expect(cancelQuoteParamsSchema.safeParse({ chat: 'Ana', text: 'x' }).success).toBe(false);
+    // quoting: a impressão digital da citação (sem o id), estrita.
+    expect(cancelQuoteParamsSchema.parse({ chat: 'Ana', id: 'A1', quoting: { fromMe: true, text: 'oi' } })).toEqual({ chat: 'Ana', id: 'A1', quoting: { fromMe: true, text: 'oi' } });
+    for (const quoting of [{ id: 'A1', text: 'oi' }, { fromMe: false }, { text: 'x'.repeat(301) }]) {
+      expect(cancelQuoteParamsSchema.safeParse({ chat: 'Ana', quoting }).success, JSON.stringify(quoting)).toBe(false);
+    }
+    expect(cancelQuoteParamsSchema.safeParse({}).success).toBe(false);
+    expect(cancelQuoteResultSchema.safeParse({ cancelled: false }).success).toBe(true);
+    expect(cancelQuoteResultSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('draft_reply (MCP): quote opcional, com o formato de id', () => {
+    expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', quote: 'A1' }).success).toBe(true);
+    expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', quote: 'a b' }).success).toBe(false);
   });
 });

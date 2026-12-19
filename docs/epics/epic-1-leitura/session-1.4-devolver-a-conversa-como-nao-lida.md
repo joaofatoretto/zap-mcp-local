@@ -18,7 +18,7 @@ Depois de ler uma conversa não lida com autorização (allow_unread), a extens�
 - [x] **T2 — Ação de marcar como não lida.** Na extensão: abrir o menu da linha certa (nome + index), clicar em Marcar como não lida em ritmo humano e conferir que a linha voltou a mostrar o emblema de não lida; nunca clicar em outro item do menu.
 - [x] **T3 — Tool mark_unread.** Método na bridge e tool no MCP (chat, index), com erros claros quando a conversa não é achada ou o menu não tem o item.
 - [x] **T4 — Devolver como não lida depois da leitura.** open_chat e read_messages com allow_unread marcam a conversa como não lida de novo ao terminar (wasUnread), por padrão; o Claude só deixa como lida se o usuário pedir (keep_read: true). Se a remarcação falhar, a resposta avisa em destaque.
-- [ ] **T5 — Testes e teste real com o usuário.** Fixtures do menu e testes da ordem dos cliques; teste manual numa conversa não lida escolhida e autorizada pelo usuário, com ele presente.
+- [x] **T5 — Testes e teste real com o usuário.** Fixtures do menu e testes da ordem dos cliques; teste manual numa conversa não lida escolhida e autorizada pelo usuário, com ele presente.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
@@ -78,3 +78,55 @@ Depois de ler uma conversa não lida com autorização (allow_unread), a extens�
 - Li `chatmenu.ts` e o diff de `tools.ts` no MCP: o único item de menu clicado é o de `MARK_UNREAD_LABELS`, depois de conferir de novo o menu, a linha e o item; a linha nunca é clicada; Escape só num menu nosso e nunca depois do clique no item; conversa já não lida não abre menu. No MCP, a remarcação só roda quando a conversa estava não lida (ou já foi remarcada por este processo), `keep_read` deixa como lida e a falha vai em destaque no topo, fora do delimitador.
 - **O clique real em "Marcar como não lida" não foi exercitado.** Propus um teste controlado numa conversa lida do topo da lista, desfeito logo depois, mas a execução autônoma não permitiu mudar o estado do WhatsApp do usuário sem ele. Então a confirmação do emblema depois do clique (parte da T2) só está coberta pelos testes com fixture; o primeiro clique real fica para a T5.
 - Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows, o usuário e tokens; só constantes numéricas do código e datas.
+
+### 2026-12-18 — Claude
+
+**Teste real do mark_unread (pedido explícito do usuário, pelo coordenador; subcoordenador da sessão):**
+- Método novo só da bridge `mark_read` (`packages/extension/src/markread.ts`, não é tool do MCP) para desfazer o teste sem abrir a conversa: mesmo menu e mesmo cuidado do `mark_unread` (ponteiro, seta ou botão direito, clica só no item "Marcar como lida", confere a linha lida, nenhum Escape depois do clique); só age numa linha marcada sem contagem (com contagem: `CHAT_UNREAD`, nada clicado). Testes em `test/markread.test.ts` (6). Documentado em `arquitetura.md` e `dom-map.md`.
+- Extensão reinstalada com `deploy:win` (o build incluiu o trabalho em andamento da sessão 2.4, que passava em typecheck e testes naquele momento).
+- WhatsApp real, aba visível, 1 conversa 1 a 1 já lida entre as 5 primeiras linhas da lista (não era a aberta; era fixada, não silenciada):
+  - `mark_unread` (nome + index): `markedUnread: true`; a linha passou a mostrar a marca **sem contagem** (o `readChatRow` lê `markedUnread: true`, sem `unread`).
+  - `mark_read` logo depois: `read: true`; a linha voltou exatamente ao estado de antes.
+  - Título da conversa aberta (hash) igual antes, no meio e depois; as outras 7 linhas do topo iguais (contagens e marcas) nas três leituras. Nenhum BUSY.
+- Ainda **não** testado ao vivo: a remarcação automática da T4 depois de uma leitura (abriria a conversa; fica para depois). Por isso a T5 continua aberta.
+- `pnpm -r build` passa; `pnpm -r typecheck` e `pnpm -r test` agora falham só em `draft.ts` e nos testes do `type_draft` (`protocol.test.ts`, `logic.test.ts`), arquivos que a sessão 2.4 está mudando agora; os testes desta sessão (`markread`, `chatmenu`) passam (extensão: 419 de 419 no momento do deploy).
+
+### Para o usuário
+- Falta o teste real da remarcação depois de uma leitura autorizada (`read_messages` com `chat` e `allow_unread`), que muda a conversa aberta.
+
+### 2026-12-18 — Claude
+
+**Teste real da remarcação automática (T4), pedido explícito do usuário, pelo coordenador; a sessão 2.4 ficou em pausa):**
+- Primeira tentativa parada antes de qualquer ação: a conversa do teste anterior (1 a 1, fixada) tinha agora contagem real de 2 não lidas (mensagem de verdade chegou); nada foi clicado nem lido.
+- No lugar da conversa não lida real escolhida pelo usuário, uma conversa 1 a 1 já lida entre as 5 primeiras linhas (sem contagem, sem marca, não era a aberta), marcada como não lida por nós antes (pedido do usuário). Antes: nenhum BUSY, conversa aberta = a consigo mesmo, caixa de texto vazia. MCP de verdade (stdio) do `dist/` recém-compilado, um processo só. Conferido sem contagem real antes de cada leitura. Só contagens:
+  1. `mark_unread` (bridge): linha com a marca, sem contagem.
+  2. `read_messages` com `chat`, `index`, `allow_unread`, `limit` 3: 3 mensagens, `wasUnread`, `opened`, `remarkedUnread: true`, nota fora do delimitador, sem aviso. **Mas 1,5 s depois a linha estava sem a marca**: o WhatsApp tira a marca da conversa que acabou de abrir (o `mark_unread` viu o emblema e devolveu sucesso; logo depois ele sumiu).
+  3. `read_messages` sem `chat` no mesmo processo: `remarkedUnread: true` (pelo mapa do MCP), e desta vez a marca ficou (conferida 1,5 s depois).
+  4. `read_messages` com `chat` e `keep_read: true`: nota de "ficou como lida" fora do delimitador, sem remarcar; mas a linha **continuou marcada** (clicar na linha da conversa já aberta não a deixa lida), ou seja, a nota não bate com a tela nesse caso.
+  5. Restauração: `mark_read` deixou a linha lida, sem contagem; `open_self_chat` reabriu a conversa consigo mesmo (hash igual ao do começo). As outras 7 linhas do topo iguais em todas as leituras.
+- **Defeito achado (T4):** a remarcação logo depois de abrir não é confiável; o MCP diz `remarkedUnread: true` e a marca some em seguida. Correção sugerida: depois de remarcar, esperar uns segundos e conferir de novo, remarcando se sumiu (no passo 3, mais tarde, ela ficou); e no `keep_read` só dizer "ficou como lida" se a linha estiver lida. A T5 continua aberta até isso ser corrigido e testado de novo.
+- Código não mudou nesta etapa (só o build do `dist/`). Nada foi commitado.
+
+### 2026-12-18 — Claude
+
+**Correção da T4 e novo teste real (pedido do usuário, pelo coordenador; a sessão 2.4 em pausa):**
+- **Medição no WhatsApp real** (conversa 1 a 1 já lida da linha 4, marcada por nós): `mark_unread` logo depois do `open_chat` com `allowUnread` falhou sem clicar ("o menu fechou antes do clique": a tela ainda se redesenhava) e a linha ficou lida por 15 s; remarcada 3,9 s, 4,5 s e 8,1 s depois de abrir, a marca ficou nas 3 tentativas, conferida por cerca de 10 s cada. No teste anterior a marca sumiu 1,5 s depois de remarcar, com a leitura descendo até o fim no meio.
+- **Correção** (`packages/mcp/src/tools.ts`): depois de remarcar, o MCP espera 3 s e chama o `mark_unread` de novo como conferência (`alreadyUnread` confirma sem clicar; se a marca sumiu, essa chamada remarca e a conferência se repete, até 2 remarcações a mais); só diz `remarkedUnread: true` com a marca confirmada, senão o aviso no topo. `keep_read`: o MCP confere a linha com o `mark_read` da bridge (também numa conversa que ele remarcou antes, mesmo sem `wasUnread`, com o index guardado) e só diz que ficou lida se estiver lida; ainda marcada por uma remarcação nossa, tira a marca pelo menu e diz isso; com contagem, aviso no topo; falha, aviso no topo; campo `keptRead`. Testes do MCP: 100 de 100 (subagente atualizou os 9 que mudaram e acrescentou os caminhos novos); extensão (`markread`, `chatmenu`): 44 de 44; `tsc` do MCP limpo; `pnpm -r build` passa. Doc em `arquitetura.md`.
+- **Teste real de novo** (aba visível, MCP de verdade por stdio do `dist/` recém-compilado, um processo; sem contagem real antes de cada passo):
+  1. `mark_unread` (bridge): marca, sem contagem.
+  2. `read_messages` com `chat`, `index`, `allow_unread`, `limit` 3: 3 mensagens, `wasUnread`, `remarkedUnread: true`, nota fora do delimitador, sem aviso; a linha **continuava marcada** 1,5 s e 6,5 s depois.
+  3. `read_messages` sem `chat`: `remarkedUnread: true`; marcada 1,5 s e 6,5 s depois.
+  4. `read_messages` com `chat` e `keep_read: true`: `keptRead: true`, nota de que a marca anterior foi tirada pelo menu; a linha **lida** 1,5 s e 6,5 s depois.
+  5. Restauração: linha já lida, sem contagem; `open_self_chat` reabriu a conversa consigo mesmo (hash igual ao do começo). As outras 7 linhas do topo iguais em todas as leituras; nenhum BUSY.
+- **T5 fechada:** fixtures e testes da ordem dos cliques já feitos; o teste real foi feito com o usuário pedindo pelo coordenador, numa conversa já lida que nós marcamos como não lida (em vez de uma conversa não lida de verdade escolhida por ele; a primeira candidata tinha recebido mensagens e foi deixada de lado sem nenhuma ação).
+- Nada foi commitado.
+
+### 2026-12-18 — Claude
+
+**Revisão do coordenador, depois dos testes ao vivo pedidos pelo usuário: T5 aceita; sessão em review.**
+
+- O usuário pediu os testes ao vivo durante a execução. O primeiro (marcar uma conversa lida do topo como não lida e desfazer pelo menu, sem abri-la) passou: marca sem contagem, `mark_read` devolveu a linha igual, conversa aberta e outras linhas do topo iguais.
+- O teste da remarcação automática achou um defeito real: logo depois da leitura, o WhatsApp tirou a marca 1,5 s depois de o MCP dizer `remarkedUnread: true`; e o `keep_read` dizia "ficou lida" com a linha ainda marcada. Corrigido em `packages/mcp/src/tools.ts` (remarca, espera 3 s, confere com um `mark_unread` que não clica se já estiver marcada, até 2 remarcações a mais; `keep_read` confere a linha com o `mark_read` e só diz que ficou lida quando está) e repetido ao vivo: a marca ficou e o `keep_read` disse a verdade. A conversa usada foi uma lida que nós mesmos marcamos, a pedido do usuário, em vez de uma não lida de verdade; a primeira escolhida recebeu 2 mensagens reais no meio e o teste parou nela sem ler nada.
+- Li `markread.ts` (só clica em "Marcar como lida", recusa linha com contagem, nenhum Escape depois do clique) e o código da remarcação conferida. Reexecutei `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` na raiz: shared 33, bridge 26, extension 492, mcp 100 testes, todos passando.
+- Pior caso da remarcação: até quatro chamadas ao `mark_unread` (30 s cada no limite) mais as esperas de 3 s; fica como ponto de atenção.
+- Commit junto com a sessão 2.4 (as duas mexeram nas mesmas linhas ao mesmo tempo).

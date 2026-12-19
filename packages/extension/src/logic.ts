@@ -3,7 +3,8 @@ import {
   contentErrorSchema, domProbeResultSchema, listChatsParamsSchema, listChatsResultSchema, openChatParamsSchema, openChatResultSchema,
   pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema, typeDraftParamsSchema, typeDraftResultSchema,
   clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema,
-  menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema,
+  menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
+  quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema,
 } from '@zap/shared';
 import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
@@ -29,6 +30,12 @@ export const CONTENT_OPEN_SELF_CHAT = 'zap:openSelfChat';
 export const CONTENT_MENU_PROBE = 'zap:menuProbe';
 /** Mensagem interna service worker -> content script: marca uma conversa como não lida pelo menu da linha (como uma pessoa). */
 export const CONTENT_MARK_UNREAD = 'zap:markUnread';
+/** Mensagem interna service worker -> content script: tira a marca manual de não lida pelo menu da linha (teste manual). */
+export const CONTENT_MARK_READ = 'zap:markRead';
+/** Mensagem interna service worker -> content script: cita uma mensagem da conversa aberta (menu da mensagem → "Responder"). */
+export const CONTENT_QUOTE_MESSAGE = 'zap:quoteMessage';
+/** Mensagem interna service worker -> content script: cancela a citação pendente acima da caixa de texto. */
+export const CONTENT_CANCEL_QUOTE = 'zap:cancelQuote';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -135,6 +142,21 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_unread (name com 1–200 caracteres; index opcional).');
     message = { type: CONTENT_MARK_UNREAD, params: params.data };
     resultSchema = markUnreadResultSchema;
+  } else if (req.method === Method.mark_read) {
+    const params = markReadParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_read.');
+    message = { type: CONTENT_MARK_READ, params: params.data };
+    resultSchema = markReadResultSchema;
+  } else if (req.method === Method.quote_message) {
+    const params = quoteMessageParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para quote_message (chat com 1–200 caracteres; id de mensagem do read_messages; allowUnread opcional).');
+    message = { type: CONTENT_QUOTE_MESSAGE, params: params.data };
+    resultSchema = quoteMessageResultSchema;
+  } else if (req.method === Method.cancel_quote) {
+    const params = cancelQuoteParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para cancel_quote (chat com 1–200 caracteres; id opcional).');
+    message = { type: CONTENT_CANCEL_QUOTE, params: params.data };
+    resultSchema = cancelQuoteResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }

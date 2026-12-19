@@ -4,7 +4,7 @@ import { probeDom } from '../src/probe';
 import {
   CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, MARK_READ_LABELS, MARK_UNREAD_LABELS, MENU_ITEM_LABELS,
   PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
-  KNOWN_UI_LABELS, NEW_CHAT_SELECTORS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
+  KNOWN_UI_LABELS, MESSAGE_MENU_SELECTORS, NEW_CHAT_SELECTORS, REPLY_LABELS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
   parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
   readComposerText, readMessageMeta, readPoll, readVideoDuration, selectorList,
 } from '../src/selectors';
@@ -13,6 +13,7 @@ import {
   CHAT_LIST_ROW_COUNT, CHAT_ROWS, GROUP_ALBUM_ID, GROUP_POLL_HTML, GROUP_POLL_ID, GROUP_MESSAGE_HTML, GROUP_MESSAGE_IDS, MEDIA_IDS, MEDIA_MESSAGES_HTML, MESSAGES, WHATSAPP_APP_HTML,
 } from './fixtures/whatsapp-2026-12';
 import { CONTEXT_BUTTON_HTML, HEADER_MENU_BUTTON_HTML, ROW_MENU_LABELS, menuHtml } from './fixtures/chatmenu-2026-12';
+import { MESSAGE_MENU_BUTTON_HTML, MESSAGE_MENU_LABELS, REACTION_BAR_HTML, REACTION_BUTTON_HTML, insertQuoteStrip, messageMenuHtml } from './fixtures/quote-2026-12';
 
 const text = (el: Element | null): string | undefined => el?.textContent?.trim();
 const chatRow = (title: string): Element => {
@@ -577,7 +578,7 @@ describe('higiene dos seletores', () => {
     ...Object.values(SELECTORS),
     ...Object.values(PROBE_ROOT_SELECTORS),
     PERSONAL_ZONE_SELECTOR,
-    ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS].flatMap((group) =>
+    ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS, MESSAGE_MENU_SELECTORS].flatMap((group) =>
       Object.values(group as Record<string, SelectorEntry>).flatMap((e) => [...selectorList(e), ...(e.notInside ? [e.notInside] : [])]),
     ),
   ];
@@ -600,7 +601,7 @@ describe('higiene dos seletores', () => {
 
   it('todo seletor é válido para o jsdom e as entradas não repetem seletores', () => {
     for (const s of all()) expect(() => document.querySelector(s), s).not.toThrow();
-    for (const group of [...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS]) {
+    for (const group of [...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS, MESSAGE_MENU_SELECTORS]) {
       for (const [key, e] of Object.entries(group as Record<string, SelectorEntry>)) {
         const list = selectorList(e);
         expect(new Set(list).size, key).toBe(list.length);
@@ -702,5 +703,84 @@ describe('menu da conversa (CHAT_MENU_SELECTORS)', () => {
     for (const l of [...MARK_UNREAD_LABELS, ...MARK_READ_LABELS]) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
     for (const l of MARK_UNREAD_LABELS) expect(MARK_READ_LABELS.has(l), l).toBe(false);
     for (const l of ROW_MENU_LABELS) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
+  });
+});
+
+// Menu da mensagem e citação pendente (sessão 2.4). Onde cada entrada é procurada: no documento, na linha da mensagem (com o
+// ponteiro por cima do balão) ou dentro do menu aberto. A tabela é tipada: uma entrada nova sem escopo aqui não compila.
+type MessageMenuScope = 'doc' | 'messageRow' | 'menu';
+const MESSAGE_MENU_SCOPES: Record<keyof typeof MESSAGE_MENU_SELECTORS, MessageMenuScope> = {
+  menuButton: 'messageRow', quoteStrip: 'doc', quoteCancel: 'doc', menuItem: 'menu',
+};
+
+describe('menu da mensagem e citação pendente (MESSAGE_MENU_SELECTORS)', () => {
+  /** A página com a seta no balão de M_IN_FIRST (como depois de passar o ponteiro), os dois menus abertos e a citação no footer. */
+  const load = (): { row: Element; button: Element; itemMenu: Element; strip: Element } => {
+    const row = messageRow(M_IN_FIRST);
+    row.querySelector('[data-testid="msg-container"]')!.insertAdjacentHTML('beforeend', MESSAGE_MENU_BUTTON_HTML + REACTION_BUTTON_HTML);
+    document.querySelector('#app')!.insertAdjacentHTML('beforeend', REACTION_BAR_HTML + messageMenuHtml(MESSAGE_MENU_LABELS));
+    insertQuoteStrip(document, { author: 'Ana Exemplo', text: 'Mandei ontem à noite.' });
+    return {
+      row,
+      button: row.querySelector('[data-testid="icon-down-context"]')!,
+      itemMenu: document.querySelector('[data-fake-layer="items"] [role="menu"]')!,
+      strip: document.querySelector('footer [data-testid="quoted-message"]')!,
+    };
+  };
+
+  it('cada entrada acha o elemento certo na fixture, no escopo certo', () => {
+    const { row, button, itemMenu, strip } = load();
+    const found = new Map<string, Element | null>();
+    for (const [key, scope] of Object.entries(MESSAGE_MENU_SCOPES)) {
+      const root: ParentNode = scope === 'doc' ? document : scope === 'messageRow' ? row : itemMenu;
+      found.set(key, queryFirst(root, MESSAGE_MENU_SELECTORS[key as keyof typeof MESSAGE_MENU_SELECTORS]));
+    }
+    expect([...found].filter(([, el]) => el === null).map(([k]) => k)).toEqual([]);
+    expect(found.get('menuButton')).toBe(button);
+    expect(found.get('quoteStrip')).toBe(strip);
+    expect(found.get('quoteCancel')?.getAttribute('aria-label')).toBe('Cancelar');
+    expect(queryAllFirst(itemMenu, MESSAGE_MENU_SELECTORS.menuItem).map((i) => i.getAttribute('aria-label'))).toEqual(MESSAGE_MENU_LABELS);
+    // A citação dos balões (dentro das mensagens) nunca é a citação pendente.
+    expect(queryAllFirst(document, MESSAGE_MENU_SELECTORS.quoteStrip)).toEqual([strip]);
+  });
+
+  it('sem o ponteiro por cima, nenhum balão tem a seta; sem citação pendente, nada no footer', () => {
+    for (const row of messageRows()) expect(queryFirst(row, MESSAGE_MENU_SELECTORS.menuButton)).toBeNull();
+    expect(queryFirst(document, MESSAGE_MENU_SELECTORS.quoteStrip)).toBeNull();
+    expect(queryFirst(document, MESSAGE_MENU_SELECTORS.quoteCancel)).toBeNull();
+    // Os blocos citados dos balões existem, mas fora do footer.
+    expect(document.querySelectorAll('[data-testid="quoted-message"]').length).toBeGreaterThan(0);
+  });
+
+  it('a barra de reações (um [role=menu] com botões comuns) não tem itens para o menu da mensagem', () => {
+    load();
+    const bar = document.querySelector('[data-fake-layer="reactions"] [role="menu"]')!;
+    expect(queryAllFirst(bar, MESSAGE_MENU_SELECTORS.menuItem)).toEqual([]);
+    // (o menu da conversa aceita "button" como alternativa; o da mensagem não)
+    expect(queryAllFirst(bar, CHAT_MENU_SELECTORS.menuItem).length).toBeGreaterThan(0);
+  });
+
+  it('alternativas: sem data-testid a seta é achada pelo ícone; sem o button, o span do cancelar', () => {
+    const { row, button } = load();
+    button.removeAttribute('data-testid');
+    expect(queryFirst(row, MESSAGE_MENU_SELECTORS.menuButton)?.getAttribute('data-icon')).toBe('down-context');
+    const cancel = document.querySelector('footer [data-testid="compose-quoted-message-cancel"]')!;
+    cancel.innerHTML = '';
+    expect(queryFirst(document, MESSAGE_MENU_SELECTORS.quoteCancel)).toBe(cancel);
+  });
+
+  it('rótulos: o único item clicado é "Responder"/"Reply", conhecido, e "Responder em particular" não está nele', () => {
+    expect([...REPLY_LABELS]).toEqual(['Responder', 'Reply']);
+    for (const l of REPLY_LABELS) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
+    expect(REPLY_LABELS.has('Responder em particular')).toBe(false);
+    for (const l of MESSAGE_MENU_LABELS.filter((x) => x !== 'Rótulo Inventado')) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
+  });
+
+  it('a citação pendente é zona pessoal: a sonda não mostra autor nem texto', () => {
+    load();
+    const json = JSON.stringify(probeDom(document.querySelector('#main footer')!));
+    expect(json).not.toContain('Ana Exemplo');
+    expect(json).not.toContain('Mandei ontem');
+    expect(json).toContain('popup_panel');
   });
 });

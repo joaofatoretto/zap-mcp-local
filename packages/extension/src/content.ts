@@ -2,11 +2,13 @@ import { answerListChats } from './chatlist';
 import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerClearDraft, answerTypeDraft } from './draft';
 import {
-  CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, HELLO,
+  CONTENT_CANCEL_QUOTE, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, HELLO,
   answerPing, answerProbe,
 } from './logic';
+import { answerMarkRead } from './markread';
 import { answerReadMessages } from './messages';
 import { answerOpenChat } from './openchat';
+import { answerCancelQuote, answerQuoteMessage } from './quote';
 import { answerOpenSelfChat } from './selfchat';
 
 /** Respostas que rolam e esperam: assíncronas (return true mantém o canal aberto). Nunca loga conteúdo. */
@@ -19,6 +21,9 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
   [CONTENT_OPEN_SELF_CHAT]: { run: (p) => answerOpenSelfChat(document, p), failure: 'Falha ao abrir a conversa consigo mesmo.' },
   [CONTENT_MENU_PROBE]: { run: (p) => answerMenuProbe(document, p), failure: 'Falha na sonda do menu.' },
   [CONTENT_MARK_UNREAD]: { run: (p) => answerMarkUnread(document, p), failure: 'Falha ao marcar a conversa como não lida.' },
+  [CONTENT_MARK_READ]: { run: (p) => answerMarkRead(document, p), failure: 'Falha ao marcar a conversa como lida.' },
+  [CONTENT_QUOTE_MESSAGE]: { run: (p) => answerQuoteMessage(document, p), failure: 'Falha ao citar a mensagem (nada foi digitado nem enviado).' },
+  [CONTENT_CANCEL_QUOTE]: { run: (p) => answerCancelQuote(document, p), failure: 'Falha ao cancelar a citação.' },
 };
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {

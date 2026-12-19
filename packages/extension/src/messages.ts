@@ -15,7 +15,8 @@ import type { MessageDirection } from './selectors';
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
 
-type Quoted = NonNullable<ChatMessage['quoted']>;
+/** Uma citação lida: a de um balão (resposta) ou a pendente acima da caixa de texto (mesmo bloco quoted-message). */
+export type Quoted = NonNullable<ChatMessage['quoted']>;
 
 /** Uma linha lida como está na tela, antes de juntar com as vizinhas (autor herdado, data inferida). */
 export interface RawMessage {
@@ -83,10 +84,18 @@ function readMedia(row: Element): MessageMedia | null {
 }
 
 function readQuoted(row: Element): Quoted | null {
+  const block = queryFirst(row, CONVERSATION_SELECTORS.quoted);
+  return block ? readQuotedBlock(block) : null;
+}
+
+/**
+ * Lê um bloco quoted-message (o de um balão ou a citação pendente acima da caixa de texto, que tem a mesma estrutura): autor
+ * (data-testid=author) ou fromMe (citação de mensagem minha: "Você", sem o testid), texto cortado em QUOTED_TEXT_MAX e media.
+ */
+export function readQuotedBlock(block: Element): Quoted {
   const c = CONVERSATION_SELECTORS;
-  if (!queryFirst(row, c.quoted)) return null;
   const q: Quoted = {};
-  const authorEl = queryFirst(row, c.quotedAuthor);
+  const authorEl = queryFirst(block, c.quotedAuthor);
   // Citação de uma mensagem minha: o autor vem como "Você", sem o data-testid="author".
   if (authorEl) {
     const name = cleanText(authorEl.getAttribute('aria-label') || plainText(authorEl));
@@ -94,10 +103,10 @@ function readQuoted(row: Element): Quoted | null {
   } else {
     q.fromMe = true;
   }
-  const textEl = queryFirst(row, c.quotedText);
+  const textEl = queryFirst(block, c.quotedText);
   const text = textEl ? cleanMessageText(plainText(textEl)) : '';
   if (text) q.text = cut(text, QUOTED_TEXT_MAX).text;
-  if (queryFirst(row, c.quotedMediaSymbol)) q.media = true;
+  if (queryFirst(block, c.quotedMediaSymbol)) q.media = true;
   return q;
 }
 

@@ -45,6 +45,9 @@ export const PERSONAL_ZONE_SELECTOR = [
   '[data-testid="group-chat-profile-picture"]',
   '[data-testid="chat-list"]',
   'footer [contenteditable]',
+  // Citação pendente acima da caixa de texto (sessão 2.4): autor e texto da mensagem citada.
+  'footer [data-testid="popup_panel"]',
+  'footer [data-testid="quoted-message"]',
 ].join(',');
 
 /**
@@ -64,6 +67,9 @@ export const KNOWN_UI_LABELS: ReadonlySet<string> = new Set([
   'Abrir imagem', 'Abrir vídeo', 'Open image', 'Open video', 'Encaminhar mídia', 'Forward media', 'Mensagem de voz', 'Voice message',
   'Reproduzir mensagem de voz', 'Pausar mensagem de voz', 'Play voice message', 'Pause voice message',
   'Imagem', 'Foto', 'Vídeo', 'Áudio', 'Documento', 'Figurinha', 'GIF', 'Image', 'Photo', 'Video', 'Audio', 'Document', 'Sticker',
+  // Botões que aparecem com o ponteiro por cima de uma mensagem e na citação pendente (sessão 2.4, a confirmar)
+  'Menu de contexto', 'Context menu', 'Mais opções', 'More options', 'Reagir', 'React', 'Responder', 'Reply',
+  'Cancelar resposta', 'Cancelar citação', 'Cancelar', 'Fechar', 'Descartar', 'Cancel reply', 'Cancel', 'Close', 'Discard',
   'Mensagem apagada', 'Esta mensagem foi apagada', 'Você apagou esta mensagem', 'This message was deleted', 'You deleted this message',
 ]);
 
@@ -395,6 +401,52 @@ export const MENU_ITEM_LABELS: ReadonlySet<string> = new Set([
   'Sair do grupo', 'Exit group', 'Fechar conversa', 'Close chat', 'Dados do contato', 'Contact info', 'Dados do grupo', 'Group info',
   'Selecionar mensagens', 'Select messages', 'Mensagens temporárias', 'Disappearing messages', 'Denunciar', 'Report',
   'Abrir conversa em outra janela', 'Abrir em nova janela', 'Pop out chat', 'Desbloquear', 'Unblock',
+  // Menu de uma mensagem (sessão 2.4)
+  'Responder', 'Reply', 'Responder em particular', 'Reply privately', 'Reagir', 'React', 'Encaminhar', 'Forward', 'Fixar', 'Pin',
+  'Desafixar', 'Unpin', 'Favoritar', 'Star', 'Desfavoritar', 'Unstar', 'Apagar', 'Delete', 'Copiar', 'Copy', 'Editar', 'Edit',
+  'Dados da mensagem', 'Message info', 'Selecionar', 'Select', 'Baixar', 'Download', 'Adicionar texto à nota', 'Traduzir', 'Translate',
+]);
+
+/**
+ * Menu de uma mensagem da conversa aberta e citação pendente acima da caixa de texto (sessão 2.4). Sonda de 2026-12-18
+ * (menu_probe com target message, na conversa consigo mesmo):
+ * - com o ponteiro por cima do balão (pointerover/mouseover/move no msg-container) aparecem, dentro do balão, o botão do menu
+ *   div[role=button][data-testid=icon-down-context] e o botão de reação div[role=button][data-testid=reaction-entry-point]
+ *   (nunca tocado);
+ * - o clique de pessoa no botão abre um div[role=menu] fora da conversa (#app > … ), com um button[role=menuitem] por item e
+ *   aria-label = texto: "Responder", "Copiar", "Reagir", "Encaminhar", "Fixar", (um item mascarado), "Favoritar", "Apagar";
+ * - o clique em "Responder" fecha o menu e monta, no footer, acima da caixa de texto:
+ *   footer … span > div[data-testid=popup_panel] > div > ( div > [data-testid=quoted-message] > div[role=button][aria-label="Mensagem citada"]
+ *   > … autor (span[dir=auto]; "Você" sem data-testid=author quando a citada é minha) e texto ([data-testid=selectable-text]) ) +
+ *   ( div > span[data-testid=compose-quoted-message-cancel] > button[aria-label=Cancelar] ). É o mesmo bloco quoted-message dos
+ *   balões, então o leitor de citação das mensagens lê a faixa.
+ * - o clique em "Cancelar" desmonta a faixa; a caixa de texto continua vazia.
+ */
+export const MESSAGE_MENU_SELECTORS = {
+  /**
+   * Relativo à linha da mensagem: o botão (seta) do menu, que só existe com o ponteiro por cima do balão. A alternativa acha o ícone;
+   * quem clica usa o botão em volta dele (CLICKABLE_SELECTOR, dentro da linha).
+   */
+  menuButton: entry('[data-testid="icon-down-context"]', ['[data-icon="down-context"]']),
+  /** A citação pendente acima da caixa de texto (o bloco quoted-message dentro do popup_panel do footer). */
+  quoteStrip: entry('footer [data-testid="popup_panel"] [data-testid="quoted-message"]', ['footer [data-testid="quoted-message"]']),
+  /** O botão que cancela a citação pendente (button[aria-label=Cancelar] dentro do span compose-quoted-message-cancel). */
+  quoteCancel: entry('footer [data-testid="compose-quoted-message-cancel"] button', ['footer [data-testid="compose-quoted-message-cancel"]']),
+  /**
+   * Relativo a um menu aberto: os itens do menu da mensagem, só [role=menuitem] (sem a alternativa "button" do menu da conversa: a
+   * barra de reações também é um [role=menu] e pode ter botões; ela não pode parecer um menu de itens).
+   */
+  menuItem: entry('[role="menuitem"]'),
+} as const;
+
+/** O elemento clicável em volta de um ícone achado por seletor (closest): um button ou um [role=button]. */
+export const CLICKABLE_SELECTOR = 'button, [role="button"]';
+
+/** Rótulo do ÚNICO item do menu da mensagem que o código clica: "Responder" (nunca "Responder em particular"). */
+export const REPLY_LABELS: ReadonlySet<string> = new Set(['Responder', 'Reply']);
+/** Rótulos possíveis do botão que cancela a citação pendente (a confirmar pela sonda). */
+export const QUOTE_CANCEL_LABELS: ReadonlySet<string> = new Set([
+  'Cancelar resposta', 'Cancelar citação', 'Cancelar', 'Fechar', 'Descartar', 'Cancel reply', 'Cancel', 'Close', 'Discard',
 ]);
 
 /** Todos os grupos, para iterar (testes, doc). */

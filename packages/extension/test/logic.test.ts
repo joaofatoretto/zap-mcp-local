@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_CANCEL_QUOTE, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -239,7 +239,7 @@ describe('handleRequest: mark_unread', () => {
 describe('handleRequest: type_draft e clear_draft', () => {
   const rq = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'd1', method, ...(params === undefined ? {} : { params }) });
   const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
-  const okResult = { chat: 'Ana', typed: 5, lines: 2, bursts: 4, verified: true, durationMs: 1200 };
+  const okResult = { chat: 'Ana', typed: 5, lines: 2, bursts: 4, verified: true, durationMs: 1200, quoting: false };
 
   it('type_draft: encaminha com CRLF normalizado e allowUnread false; valida o resultado', async () => {
     let sent: unknown;
@@ -268,6 +268,20 @@ describe('handleRequest: type_draft e clear_draft', () => {
     expect(sent.params.text).toHaveLength(4000);
   });
 
+  it('type_draft: quote vai junto; quoting volta como a extensão mandou (só as chaves conhecidas)', async () => {
+    let sent: any;
+    const quoting = { id: 'A1', author: 'Ana', text: 'oi' };
+    const res = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi', quote: 'A1' }), tabs({
+      sendMessage: async (_id, m) => ((sent = m), { ...okResult, quoting: { ...quoting, html: 'x' } }),
+    }));
+    expect(sent.params).toEqual({ chat: 'Ana', text: 'Oi', allowUnread: false, quote: 'A1' });
+    expect(res).toEqual({ type: 'response', id: 'd1', ok: true, result: { ...okResult, quoting } });
+    expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi', quote: 'a b' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+    const { quoting: _q, ...noQuoting } = okResult;
+    expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => noQuoting })))
+      .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+  });
+
   it('erros do content script passam adiante (DRAFT_EXISTS)', async () => {
     const res = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({
       sendMessage: async () => ({ ok: false, error: { code: 'DRAFT_EXISTS', message: 'x' } }),
@@ -283,6 +297,45 @@ describe('handleRequest: type_draft e clear_draft', () => {
     expect(await handleRequest(rq('clear_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => ({ cleared: false }) })))
       .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
     expect(await handleRequest(rq('clear_draft', { chat: 'Ana' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+  });
+});
+
+describe('handleRequest: quote_message e cancel_quote', () => {
+  const rq = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'q1', method, ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+  const quoted = { chat: 'Ana', id: 'A1', quoting: { id: 'A1', fromMe: true, text: 'oi' }, via: 'button' };
+
+  it('quote_message: encaminha com allowUnread false e valida o resultado (campos extras saem)', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq('quote_message', { chat: 'Ana', id: 'A1' }), tabs({ sendMessage: async (_id, m) => ((sent = m), { ...quoted, extra: 1 }) }));
+    expect(sent).toEqual({ type: CONTENT_QUOTE_MESSAGE, params: { chat: 'Ana', id: 'A1', allowUnread: false } });
+    expect(res).toEqual({ type: 'response', id: 'q1', ok: true, result: quoted });
+    for (const bad of [{ ...quoted, quoting: false }, { ...quoted, alreadyQuoted: false }, { chat: 'Ana', id: 'A1' }]) {
+      expect(await handleRequest(rq('quote_message', { chat: 'Ana', id: 'A1' }), tabs({ sendMessage: async () => bad }))).toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    }
+    for (const code of ['QUOTE_PENDING', 'QUOTE_MISMATCH', 'QUOTE_FAILED', 'MENU_ITEM_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'BUSY']) {
+      expect(await handleRequest(rq('quote_message', { chat: 'Ana', id: 'A1' }), tabs({ sendMessage: async () => ({ ok: false, error: { code, message: 'x' } }) })))
+        .toMatchObject({ ok: false, error: { code } });
+    }
+  });
+
+  it('quote_message: parâmetros inválidos ou a mais são BAD_REQUEST sem tocar nas abas', async () => {
+    for (const p of [undefined, {}, { chat: 'Ana' }, { id: 'A1' }, { chat: 'Ana', id: 'a b' }, { chat: 'Ana', id: 'A1', text: 'Oi' }, { chat: 'x'.repeat(201), id: 'A1' }]) {
+      expect(await handleRequest(rq('quote_message', p), noTabs), JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    }
+  });
+
+  it('cancel_quote: encaminha e só aceita {cancelled: boolean}', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq('cancel_quote', { chat: 'Ana', id: 'A1' }), tabs({ sendMessage: async (_id, m) => ((sent = m), { cancelled: true }) }));
+    expect(sent).toEqual({ type: CONTENT_CANCEL_QUOTE, params: { chat: 'Ana', id: 'A1' } });
+    await handleRequest(rq('cancel_quote', { chat: 'Ana', id: 'A1', quoting: { author: 'Ana', text: 'oi' } }), tabs({ sendMessage: async (_id, m) => ((sent = m), { cancelled: true }) }));
+    expect(sent).toEqual({ type: CONTENT_CANCEL_QUOTE, params: { chat: 'Ana', id: 'A1', quoting: { author: 'Ana', text: 'oi' } } });
+    expect(res).toEqual({ type: 'response', id: 'q1', ok: true, result: { cancelled: true } });
+    expect(await handleRequest(rq('cancel_quote', { chat: 'Ana' }), tabs({ sendMessage: async () => ({}) }))).toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    for (const p of [{}, { chat: 'Ana', extra: 1 }, { chat: 'Ana', id: '' }]) {
+      expect(await handleRequest(rq('cancel_quote', p), noTabs)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    }
   });
 });
 

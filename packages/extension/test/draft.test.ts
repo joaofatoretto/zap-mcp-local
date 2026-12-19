@@ -8,6 +8,7 @@ import {
   isPrintableKey, typeDraft,
 } from '../src/draft';
 import type { ComposerPage } from '../src/draft';
+import type { Quoted, RawMessage } from '../src/messages';
 import { COMPOSER_SELECTORS, queryFirst, readComposerText } from '../src/selectors';
 import draftSource from '../src/draft.ts?raw';
 import { WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
@@ -30,6 +31,10 @@ interface FakeOptions {
   rejectFrom?: number;
   /** Chamado depois de cada ação (para simular alguém mexendo na tela). */
   after?: (a: Action, f: Fake) => void;
+  /** Citação pendente acima da caixa (padrão: nenhuma). */
+  quote?: Quoted | null;
+  /** Mensagens montadas da conversa, por id (para conferir a citação). */
+  messages?: Record<string, RawMessage>;
 }
 
 interface Fake {
@@ -37,6 +42,7 @@ interface Fake {
   actions: Action[];
   box: string;
   header: string | null;
+  quote: Quoted | null;
   lastCall: string;
   inserts(): string[];
 }
@@ -48,6 +54,7 @@ function fakeComposer(o: FakeOptions = {}): Fake {
     actions: [],
     box: o.box ?? '',
     header: o.header === undefined ? 'Ana Exemplo' : o.header,
+    quote: o.quote ?? null,
     lastCall: '',
     inserts: () => f.actions.flatMap((a) => (a.kind === 'insertText' ? [a.value] : [])),
   };
@@ -62,6 +69,8 @@ function fakeComposer(o: FakeOptions = {}): Fake {
     unreadBelow: () => o.unread ?? null,
     hasComposer: () => o.composer ?? true,
     text: () => ((f.lastCall = 'text'), f.box),
+    pendingQuote: () => f.quote,
+    message: (id) => o.messages?.[id] ?? null,
     async focus() {
       f.lastCall = 'focus';
       record({ kind: 'focus' });
@@ -435,6 +444,79 @@ describe('clearDraft', () => {
     expect(await clearDraft(g.page, fakePace().pace, { chat: 'Ana Exemplo', text: 'Oi' })).toMatchObject({ ok: false, error: { code: 'DRAFT_MISMATCH' } });
     expect(g.actions).toEqual([{ kind: 'focus' }]);
     expect(g.box).toBe('Oi!');
+  });
+});
+
+describe('typeDraft e a citação pendente (sessão 2.4)', () => {
+  const MSG_A: RawMessage = {
+    id: 'A1', mounted: true, dir: 'in', firstOfSeq: true, bubbleAuthor: null, preAuthor: 'Ana Exemplo', time: '10:00', date: null,
+    text: 'Pode ser na quinta?', truncated: false, media: null, quoted: null, edited: false, forwarded: false, dividerBefore: false, dividerDate: null,
+  };
+  const STRIP_A: Quoted = { author: 'Ana Exemplo', text: 'Pode ser na quinta?' };
+  const STRIP_OTHER: Quoted = { fromMe: true, text: 'Outra mensagem' };
+
+  it('sem quote e sem citação: digita e devolve quoting: false', async () => {
+    const f = fakeComposer();
+    expect(await typeDraft(f.page, fakePace().pace, opts('Oi'))).toMatchObject({ verified: true, quoting: false });
+  });
+
+  it('sem quote, com uma citação pendente (do usuário): QUOTE_PENDING sem nenhuma ação, nem foco', async () => {
+    const f = fakeComposer({ quote: STRIP_OTHER });
+    expect(await typeDraft(f.page, fakePace().pace, opts('Oi'))).toMatchObject({ ok: false, error: { code: 'QUOTE_PENDING', message: expect.stringContaining('nada foi digitado') } });
+    expect(f.actions).toEqual([]);
+  });
+
+  it('a citação aparece na pausa antes do clique: QUOTE_PENDING sem foco; logo depois do foco: QUOTE_PENDING sem digitar', async () => {
+    const f = fakeComposer();
+    const { pace } = fakePace({ onSleep: () => { f.quote = STRIP_OTHER; } });
+    expect(await typeDraft(f.page, pace, opts('Oi'))).toMatchObject({ ok: false, error: { code: 'QUOTE_PENDING' } });
+    expect(f.actions).toEqual([]);
+    const g = fakeComposer({ after: (a, gg) => { if (a.kind === 'focus') gg.quote = STRIP_OTHER; } });
+    expect(await typeDraft(g.page, fakePace().pace, opts('Oi'))).toMatchObject({ ok: false, error: { code: 'QUOTE_PENDING' } });
+    expect(g.actions).toEqual([{ kind: 'focus' }]);
+  });
+
+  it('com quote e a citação certa: digita e devolve quoting com a mensagem citada', async () => {
+    const f = fakeComposer({ quote: STRIP_A, messages: { A1: MSG_A } });
+    const r = await typeDraft(f.page, fakePace().pace, opts('Combinado', { quote: 'A1' }));
+    expect(r).toMatchObject({ verified: true, quoting: { id: 'A1', author: 'Ana Exemplo', text: 'Pode ser na quinta?' } });
+    expect(f.box).toBe('Combinado');
+  });
+
+  it('com quote: sem citação, citação de outra mensagem ou mensagem fora da tela dão QUOTE_MISMATCH sem nenhuma ação', async () => {
+    const cases: [FakeOptions, string][] = [
+      [{ messages: { A1: MSG_A } }, 'não está na caixa'],
+      [{ quote: STRIP_OTHER, messages: { A1: MSG_A } }, 'não confere'],
+      [{ quote: STRIP_A }, 'montada'],
+    ];
+    for (const [o, msg] of cases) {
+      const f = fakeComposer(o);
+      expect(await typeDraft(f.page, fakePace().pace, opts('Oi', { quote: 'A1' }))).toMatchObject({ ok: false, error: { code: 'QUOTE_MISMATCH', message: expect.stringContaining(msg) } });
+      expect(f.actions).toEqual([]);
+    }
+  });
+
+  it('a citação aparece, some ou muda no meio da digitação: DRAFT_INTERRUPTED', async () => {
+    const changes: [FakeOptions, (f: Fake) => void][] = [
+      [{}, (f) => { f.quote = STRIP_OTHER; }],
+      [{ quote: STRIP_A, messages: { A1: MSG_A } }, (f) => { f.quote = null; }],
+      [{ quote: STRIP_A, messages: { A1: MSG_A } }, (f) => { f.quote = { ...STRIP_A, text: 'Outra' }; }],
+    ];
+    for (const [o, change] of changes) {
+      let n = 0;
+      const f = fakeComposer({ ...o, after: (a, ff) => { if (a.kind === 'insertText' && ++n === 3) change(ff); } });
+      const r = await typeDraft(f.page, fakePace().pace, opts('Olá, tudo bem?', o.quote ? { quote: 'A1' } : {}));
+      expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED' } });
+      expect(f.inserts().length).toBe(3);
+    }
+  });
+
+  it('a citação aparece na conferência final (depois de todo o texto): verified false, quoting como antes; nada é corrigido', async () => {
+    const f = fakeComposer();
+    // A pausa da conferência final é a única de 150–350 ms com o texto inteiro na caixa ('Oi' não tem pausa de palavra).
+    const { pace } = fakePace({ onSleep: (ms) => { if (f.box === 'Oi' && ms >= TYPING_PACE.settleMs[0] && ms <= TYPING_PACE.settleMs[1]) f.quote = STRIP_OTHER; } });
+    expect(await typeDraft(f.page, pace, opts('Oi'))).toMatchObject({ verified: false, quoting: false });
+    expect(f.box).toBe('Oi');
   });
 });
 
