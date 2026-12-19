@@ -19,6 +19,14 @@ export const CONTACTS_DEFAULT_LIMIT = 50;
 export const CONTACTS_MAX_LIMIT = 200;
 /** A nota de cada contato é cortada aqui no list_contacts (noteCut: true). */
 export const NOTE_LIST_MAX = 500;
+/** Tamanho máximo de uma nota (em caracteres, depois de aparada). */
+export const NOTE_MAX = 2000;
+/** waiting_for_reply (sessão 3.2): padrões e limites; texto, prévia e nota de cada item são cortados em WAIT_TEXT_MAX. */
+export const WAIT_DEFAULT_DAYS = 3;
+export const WAIT_MAX_DAYS = 365;
+export const WAIT_DEFAULT_LIMIT = 30;
+export const WAIT_MAX_LIMIT = 100;
+export const WAIT_TEXT_MAX = 200;
 
 /**
  * Caminho do banco: ZAP_DB_PATH vazio ou ausente usa <configDir>/zap.db (por padrão ~/.config/zap/zap.db, ao lado do token);
@@ -136,6 +144,13 @@ export interface ContactList {
   tagCounts?: { tag: string; count: number }[];
 }
 
+export interface NoteResult {
+  /** O nome do contato como está no banco. */
+  contact: string;
+  /** A nota gravada; null quando foi apagada (ou não havia). */
+  note: string | null;
+}
+
 export interface TagResult {
   /** O nome do contato como está no banco. */
   contact: string;
@@ -147,12 +162,60 @@ export interface TagResult {
   removed: string[];
 }
 
+export interface WaitingQuery {
+  /** Dias de calendário (hora local) desde a última mensagem recebida; 0 = todas que esperam, inclusive as de hoje. */
+  days: number;
+  /** Só as conversas cujo nome tem esta etiqueta. */
+  tag?: string;
+  /** Inclui as silenciadas (por padrão ficam de fora). */
+  includeMuted?: boolean;
+  limit?: number;
+}
+
+/** Uma conversa esperando resposta: a última mensagem que o Zap conhece foi recebida (não é do usuário). */
+export interface WaitingItem {
+  chat: string;
+  /** Data (e hora, quando se sabe) da última mensagem, na hora local do usuário: 'YYYY-MM-DD' ou 'YYYY-MM-DDTHH:MM'. */
+  since: string;
+  /**
+   * A última mensagem não tinha data (mídia sem legenda depois de um separador "HOJE", por exemplo): since é o dia da mensagem com
+   * data mais nova da conversa (a última é desse dia ou depois) ou, sem nenhuma, o dia da última leitura.
+   */
+  sinceApprox?: true;
+  /** Dias de calendário (hora local) de since até hoje. */
+  daysWaiting: number;
+  /** De onde veio a última mensagem: a leitura da conversa (read_messages) ou o retrato da lista (list_chats, triage_unread). */
+  basis: 'leitura' | 'lista';
+  /** Leitura: o autor da mensagem; lista: quem mandou a última (grupos). */
+  author?: string;
+  text?: string;
+  textCut?: true;
+  preview?: string;
+  previewCut?: true;
+  /** Não lidas no último retrato da lista. */
+  unread?: number;
+  muted?: true;
+  tags: string[];
+  note?: string;
+  noteCut?: true;
+}
+
+export interface WaitingResult {
+  chats: WaitingItem[];
+  /** Quantas conversas esperam resposta (antes do limit). */
+  total: number;
+  /** Silenciadas que esperariam resposta e ficaram de fora (sem includeMuted). */
+  mutedSkipped: number;
+  /** Conversas sem nenhuma data reconhecível (nem na leitura, nem na lista), que ficaram de fora. */
+  undated: number;
+}
+
 export type ContactErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'AMBIGUOUS' | 'TOO_MANY_TAGS';
 
 /** Detalhes de um ContactError: só posições e contagens, nunca nomes, etiquetas ou notas. */
 export interface ContactErrorDetail {
   /** BAD_REQUEST: a lista e a posição (1 em diante) da etiqueta recusada, e por quê. */
-  list?: 'add' | 'remove' | 'tag';
+  list?: 'add' | 'remove' | 'tag' | 'note';
   position?: number;
   reason?: 'length' | 'chars' | 'conflict';
   /** AMBIGUOUS: quantos nomes casam; TOO_MANY_TAGS: com quantas etiquetas o contato ficaria. */
@@ -181,6 +244,75 @@ export function normalizeTag(raw: string): { tag: string; tagNorm: string } | { 
   return { tag, tagNorm: norm(tag) };
 }
 
+/** Data local (do fuso do processo) de um instante, como 'YYYY-MM-DD'. */
+export function localYmd(d: Date): string {
+  return ymdOf(d.getFullYear(), d.getMonth() + 1, d.getDate());
+}
+
+function ymdOf(year: number, month: number, day: number): string {
+  return String(year) + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+}
+
+/** 'YYYY-MM-DD' menos n dias (aritmética de calendário em UTC, sem efeito de horário de verão). */
+function ymdMinusDays(ymd: string, n: number): string {
+  const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
+  const t = new Date(Date.UTC(y, m - 1, d - n));
+  return ymdOf(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
+}
+
+/** Dias de calendário de a até b (os dois 'YYYY-MM-DD'). */
+function daysBetween(a: string, b: string): number {
+  const utc = (s: string): number => {
+    const [y, m, d] = s.split('-').map(Number) as [number, number, number];
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((utc(b) - utc(a)) / 86_400_000);
+}
+
+const WEEKDAYS: Record<string, number> = { domingo: 0, segunda: 1, terca: 2, quarta: 3, quinta: 4, sexta: 5, sabado: 6 };
+
+/**
+ * A hora ou o dia da última mensagem como a lista de conversas mostra, relativo ao dia (local) em que a lista foi lida:
+ * "HH:MM" = aquele dia, naquela hora; "Hoje"; "Ontem"; um dia da semana ("terça-feira", "terça", "sábado") = o último dia com esse
+ * nome antes do dia da lista (de 1 a 7 dias antes); "DD/MM/AAAA" (ou "D/M/AAAA"). Devolve 'YYYY-MM-DD' ou 'YYYY-MM-DDTHH:MM'
+ * (como messages.sent_at), ou null quando não reconhece.
+ */
+export function listTimeToSentAt(listTime: string, listedAt: Date): string | null {
+  const listed = localYmd(listedAt);
+  const s = norm(listTime.trim());
+  const hm = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (hm) {
+    if (Number(hm[1]) > 23 || Number(hm[2]) > 59) return null;
+    return listed + 'T' + hm[1]!.padStart(2, '0') + ':' + hm[2];
+  }
+  if (s === 'hoje') return listed;
+  if (s === 'ontem') return ymdMinusDays(listed, 1);
+  const wd = /^(domingo|segunda|terca|quarta|quinta|sexta|sabado)(-feira)?$/.exec(s);
+  if (wd && (wd[2] === undefined || (wd[1] !== 'domingo' && wd[1] !== 'sabado'))) {
+    const back = (listedAt.getDay() - WEEKDAYS[wd[1]!]! + 7) % 7 || 7;
+    return ymdMinusDays(listed, back);
+  }
+  return sentAt(s, undefined);
+}
+
+/**
+ * Nota normalizada: quebras de linha do Windows viram "\n", aparada nas pontas. Até NOTE_MAX caracteres (contando emojis como um);
+ * caracteres de controle (C0, DEL, C1) só tabulação e quebra de linha, e nenhum caractere que força a direção do texto (U+202A–U+202E,
+ * U+2066–U+2069, que podem disfarçar o que a nota diz). Vazia é válida (apaga a nota).
+ */
+export function normalizeNote(raw: string): { note: string } | { error: 'length' | 'chars' } {
+  const note = raw.replace(/\r\n?/g, '\n').trim();
+  if ([...note].length > NOTE_MAX) return { error: 'length' };
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f\u{202a}-\u{202e}\u{2066}-\u{2069}]/u.test(note)) return { error: 'chars' };
+  return { note };
+}
+
+/** Como foi a leitura gravada por recordMessages. */
+export interface ReadInfo {
+  /** O read_messages tinha before (subiu no histórico): a última mensagem não é a mais nova da conversa. */
+  before?: boolean;
+}
+
 export interface StoreCounts {
   chats: number;
   contacts: number;
@@ -189,7 +321,8 @@ export interface StoreCounts {
 
 export interface MessageStore {
   recordChatList(result: ListChatsResult): void;
-  recordMessages(result: ReadMessagesResult): void;
+  /** read.before: a leitura pediu as anteriores a uma mensagem (não chegou ao fim da conversa). */
+  recordMessages(result: ReadMessagesResult, read?: ReadInfo): void;
   search(query: SearchQuery): SearchResult;
   /**
    * Põe e tira etiquetas de um contato (um nome que o banco já conhece), numa transação só. Lança ContactError (BAD_REQUEST,
@@ -198,6 +331,16 @@ export interface MessageStore {
   tagContact(contact: string, add: string[], remove: string[]): TagResult;
   /** Os nomes conhecidos (conversas e autores), com etiquetas e nota. Lança ContactError (BAD_REQUEST) para uma etiqueta inválida. */
   listContacts(query: ContactQuery): ContactList;
+  /**
+   * Conversas cuja última mensagem conhecida (a mais nova entre a leitura e o retrato da lista) foi recebida há days dias ou mais.
+   * Lança ContactError (BAD_REQUEST) para uma etiqueta inválida.
+   */
+  waitingForReply(query: WaitingQuery): WaitingResult;
+  /**
+   * Grava a nota de um contato (uma por nome); vazia, depois de aparada, apaga. Lança ContactError (BAD_REQUEST, NOT_FOUND,
+   * AMBIGUOUS) sem mudar nada.
+   */
+  setNote(contact: string, note: string): NoteResult;
   counts(): StoreCounts;
   close(): void;
 }
@@ -260,7 +403,8 @@ CREATE INDEX IF NOT EXISTS messages_sent ON messages(sent_at);
 CREATE INDEX IF NOT EXISTS messages_contact ON messages(contact_id);
 `;
 
-// Versão 2 (sessão 3.2): etiquetas e notas por contato. "name" é o nome como o WhatsApp mostra, a mesma chave de chats.name e
+// Versão 2 (sessão 3.2): etiquetas e notas por contato, e chats.last_msg_id (o data-id da mensagem mais nova vista por uma leitura
+// que chegou ao fim da conversa). "name" é o nome como o WhatsApp mostra, a mesma chave de chats.name e
 // contacts.name (sem chave estrangeira: o nome pode estar numa das duas tabelas ou nas duas).
 const SCHEMA_V2 = `
 CREATE TABLE IF NOT EXISTS contact_tags (
@@ -276,6 +420,7 @@ CREATE TABLE IF NOT EXISTS contact_notes (
   note TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+ALTER TABLE chats ADD COLUMN last_msg_id TEXT;
 `;
 
 /** Passos da migração: MIGRATIONS[v] leva o banco da versão v para v + 1. */
@@ -361,6 +506,53 @@ function cutText(s: string, max: number): string {
   const c = s.charCodeAt(end - 1);
   if (c >= 0xd800 && c <= 0xdbff) end -= 1;
   return s.slice(0, end);
+}
+
+interface WaitChatRow {
+  id: number;
+  name: string;
+  name_norm: string;
+  last_listed_at: string | null;
+  last_read_at: string | null;
+  list_time: string | null;
+  list_preview: string | null;
+  list_from_me: number | null;
+  list_unread: number | null;
+  list_muted: number | null;
+  list_sender: string | null;
+}
+
+interface LastReadRow {
+  chat_id: number;
+  from_me: number;
+  author: string | null;
+  text: string | null;
+  sent_at: string | null;
+}
+
+/** A última mensagem de uma conversa segundo uma das bases, e quando essa base foi observada (ISO, UTC). */
+interface WaitBasis {
+  kind: 'leitura' | 'lista';
+  sentAt: string;
+  fromMe: boolean;
+  observed: string;
+  read?: LastReadRow;
+  /** sentAt é uma estimativa (a mensagem não tinha data). */
+  approx?: boolean;
+}
+
+/**
+ * A mais nova entre a última mensagem lida e a da lista: pela data; no mesmo dia, pela hora quando as duas têm hora; senão (ou
+ * empatadas) a observação mais recente, e no empate total a leitura.
+ */
+function newerBasis(read: WaitBasis, list: WaitBasis): WaitBasis {
+  const dr = read.sentAt.slice(0, 10);
+  const dl = list.sentAt.slice(0, 10);
+  if (dr !== dl) return dr > dl ? read : list;
+  const tr = read.sentAt.slice(11);
+  const tl = list.sentAt.slice(11);
+  if (tr !== '' && tl !== '' && tr !== tl) return tr > tl ? read : list;
+  return list.observed > read.observed ? list : read;
 }
 
 interface MessageRow {
@@ -452,11 +644,17 @@ class SqliteMessageStore implements MessageStore {
     });
   }
 
-  recordMessages(result: ReadMessagesResult): void {
+  recordMessages(result: ReadMessagesResult, read: ReadInfo = {}): void {
     const now = this.now().toISOString();
     this.transaction(() => {
       const chat = this.stmt(UPSERT_READ_CHAT).get({ name: result.chat, name_norm: norm(result.chat), now }) as { id: number };
       for (const m of result.messages) this.recordMessage(chat.id, m, now);
+      // As mensagens vêm da mais antiga para a mais nova (readMessagesResultSchema): a última é a mais nova da tela. Só uma leitura
+      // que chegou ao fim (sem before e sem notAtBottom) sabe qual é a mais nova da conversa; leitura vazia não muda nada.
+      const newest = result.messages.at(-1);
+      if (newest && read.before !== true && result.notAtBottom !== true) {
+        this.stmt('UPDATE chats SET last_msg_id = ? WHERE id = ?').run(newest.id, chat.id);
+      }
     });
   }
 
@@ -625,6 +823,158 @@ class SqliteMessageStore implements MessageStore {
       ).all() as { tag: string; count: number }[];
     }
     return result;
+  }
+
+  setNote(contact: string, note: string): NoteResult {
+    const n = normalizeNote(note);
+    if ('error' in n) throw new ContactError('BAD_REQUEST', { list: 'note', reason: n.error });
+    const now = this.now().toISOString();
+    let result!: NoteResult;
+    this.transaction(() => {
+      const name = this.resolveContact(contact);
+      if (n.note === '') {
+        this.stmt('DELETE FROM contact_notes WHERE name = ?').run(name);
+        result = { contact: name, note: null };
+      } else {
+        this.stmt(
+          'INSERT INTO contact_notes (name, note, updated_at) VALUES (?, ?, ?)' +
+            ' ON CONFLICT(name) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at',
+        ).run(name, n.note, now);
+        result = { contact: name, note: n.note };
+      }
+    });
+    return result;
+  }
+
+  /**
+   * A base "leitura" de uma conversa: a mensagem de last_msg_id, com a data dela ou, sem data, uma estimativa (sinceApprox): o dia
+   * da mensagem com data mais nova da conversa (a dela é esse dia ou depois) ou, sem nenhuma, o dia local da última leitura. Sem
+   * last_msg_id: a mensagem mais nova com data e autoria conhecida.
+   */
+  private readBasis(chat: WaitChatRow, latest: LastReadRow | undefined, newestDated: string | undefined, dated: LastReadRow | undefined): WaitBasis | null {
+    const observed = chat.last_read_at ?? '';
+    if (latest) {
+      const base = { kind: 'leitura' as const, fromMe: latest.from_me === 1, observed, read: latest };
+      if (latest.sent_at !== null) return { ...base, sentAt: latest.sent_at };
+      if (newestDated !== undefined) return { ...base, sentAt: newestDated.slice(0, 10), approx: true };
+      if (chat.last_read_at !== null) return { ...base, sentAt: localYmd(new Date(chat.last_read_at)), approx: true };
+    }
+    if (!dated || dated.sent_at === null) return null;
+    return { kind: 'leitura', sentAt: dated.sent_at, fromMe: dated.from_me === 1, observed, read: dated };
+  }
+
+  waitingForReply(query: WaitingQuery): WaitingResult {
+    const clamp = (v: number, min: number, max: number): number => Math.min(Math.max(Math.trunc(v), min), max);
+    const days = clamp(query.days, 0, WAIT_MAX_DAYS);
+    const limit = clamp(query.limit ?? WAIT_DEFAULT_LIMIT, 1, WAIT_MAX_LIMIT);
+    const params: SQLInputValue[] = [];
+    let where = '';
+    if (query.tag !== undefined) {
+      const t = normalizeTag(query.tag);
+      if ('error' in t) throw new ContactError('BAD_REQUEST', { list: 'tag', position: 1, reason: t.error });
+      where = ' WHERE EXISTS (SELECT 1 FROM contact_tags t WHERE t.name = c.name AND t.tag_norm = ?)';
+      params.push(t.tagNorm);
+    }
+    const chats = this.stmt(
+      'SELECT c.id, c.name, c.name_norm, c.last_listed_at, c.last_read_at, c.list_time, c.list_preview, c.list_from_me, c.list_unread,' +
+        ' c.list_muted, c.list_sender FROM chats c' + where,
+    ).all(...params) as unknown as WaitChatRow[];
+    // A mensagem mais nova vista por uma leitura que chegou ao fim (last_msg_id), com autoria conhecida, mesmo sem data (mídia sem
+    // legenda depois de um separador "HOJE" não tem sent_at); e a data mais nova de cada conversa, para estimar a dela.
+    const newest = new Map<number, LastReadRow>();
+    for (const row of this.stmt(
+      'SELECT c.id AS chat_id, m.from_me, m.author, m.text, m.sent_at FROM chats c JOIN messages m ON m.id = c.last_msg_id' +
+        ' AND m.chat_id = c.id WHERE m.from_me IS NOT NULL',
+    ).all() as unknown as LastReadRow[]) {
+      newest.set(row.chat_id, row);
+    }
+    const newestDated = new Map<number, string>();
+    for (const row of this.stmt('SELECT chat_id, max(sent_at) AS sent_at FROM messages WHERE sent_at IS NOT NULL GROUP BY chat_id').all() as {
+      chat_id: number; sent_at: string;
+    }[]) {
+      newestDated.set(row.chat_id, row.sent_at);
+    }
+    // Sem last_msg_id (dados da versão 1, só leituras com before): a mensagem mais nova com data e autoria conhecida.
+    const lastRead = new Map<number, LastReadRow>();
+    for (const row of this.stmt(
+      'SELECT chat_id, from_me, author, text, sent_at FROM (SELECT chat_id, from_me, author, text, sent_at, row_number() OVER' +
+        ' (PARTITION BY chat_id ORDER BY sent_at DESC, rowid DESC) AS rn FROM messages WHERE sent_at IS NOT NULL AND from_me IS NOT NULL)' +
+        ' WHERE rn = 1',
+    ).all() as unknown as LastReadRow[]) {
+      lastRead.set(row.chat_id, row);
+    }
+    const today = localYmd(this.now());
+    let mutedSkipped = 0;
+    let undated = 0;
+    const waiting: { chat: WaitChatRow; basis: WaitBasis; daysWaiting: number }[] = [];
+    for (const chat of chats) {
+      const fromRead = this.readBasis(chat, newest.get(chat.id), newestDated.get(chat.id), lastRead.get(chat.id));
+      let fromList: WaitBasis | null = null;
+      if (chat.last_listed_at !== null && chat.list_time !== null && chat.list_from_me !== null) {
+        const at = listTimeToSentAt(chat.list_time, new Date(chat.last_listed_at));
+        if (at !== null) fromList = { kind: 'lista', sentAt: at, fromMe: chat.list_from_me === 1, observed: chat.last_listed_at };
+      }
+      const muted = chat.list_muted === 1;
+      const basis = fromRead && fromList ? newerBasis(fromRead, fromList) : (fromRead ?? fromList);
+      if (!basis) {
+        // Silenciadas fora do resultado não contam aqui: ficariam de fora de qualquer jeito.
+        if (!muted || query.includeMuted) undated++;
+        continue;
+      }
+      if (basis.fromMe) continue;
+      // Uma data "no futuro" (relógios ou fusos diferentes) conta como hoje.
+      const daysWaiting = Math.max(0, daysBetween(basis.sentAt.slice(0, 10), today));
+      if (daysWaiting < days) continue;
+      if (muted && !query.includeMuted) {
+        mutedSkipped++;
+        continue;
+      }
+      waiting.push({ chat, basis, daysWaiting });
+    }
+    waiting.sort((a, b) =>
+      b.daysWaiting - a.daysWaiting ||
+      (a.basis.sentAt < b.basis.sentAt ? -1 : a.basis.sentAt > b.basis.sentAt ? 1 : 0) ||
+      (a.chat.name_norm < b.chat.name_norm ? -1 : a.chat.name_norm > b.chat.name_norm ? 1 : 0) ||
+      (a.chat.name < b.chat.name ? -1 : a.chat.name > b.chat.name ? 1 : 0),
+    );
+    const cut = (s: string): { value: string; cut: boolean } =>
+      s.length > WAIT_TEXT_MAX ? { value: cutText(s, WAIT_TEXT_MAX), cut: true } : { value: s, cut: false };
+    const items = waiting.slice(0, limit).map(({ chat, basis, daysWaiting }): WaitingItem => {
+      const item: WaitingItem = {
+        chat: chat.name, since: basis.sentAt, ...(basis.approx ? { sinceApprox: true as const } : {}), daysWaiting, basis: basis.kind, tags: [],
+      };
+      if (basis.read) {
+        if (basis.read.author !== null) item.author = basis.read.author;
+        if (basis.read.text !== null) {
+          const t = cut(basis.read.text);
+          item.text = t.value;
+          if (t.cut) item.textCut = true;
+        }
+      } else {
+        // Em grupos, a lista mostra quem mandou a última mensagem.
+        if (chat.list_sender !== null && chat.list_sender !== '') item.author = chat.list_sender;
+      }
+      if (!basis.read && chat.list_preview !== null && chat.list_preview !== '') {
+        const p = cut(chat.list_preview);
+        item.preview = p.value;
+        if (p.cut) item.previewCut = true;
+      }
+      // Não lidas só valem se a lista é pelo menos tão recente quanto a última leitura (ler a conversa zera a contagem no WhatsApp).
+      const listFresh = chat.last_read_at === null || (chat.last_listed_at !== null && chat.last_listed_at >= chat.last_read_at);
+      if (listFresh && chat.list_unread !== null && chat.list_unread > 0) item.unread = chat.list_unread;
+      if (chat.list_muted === 1) item.muted = true;
+      item.tags = this.tagsOf(chat.name);
+      const note = (this.stmt('SELECT note FROM contact_notes WHERE name = ?').get(chat.name) as { note: string } | undefined)?.note;
+      if (note !== undefined) {
+        const n = cut(note);
+        item.note = n.value;
+        if (n.cut) item.noteCut = true;
+      }
+      // Ordem das chaves: as da mensagem primeiro, etiquetas e nota no fim.
+      const { tags, note: itemNote, noteCut, ...rest } = item;
+      return { ...rest, tags, ...(itemNote === undefined ? {} : { note: itemNote }), ...(noteCut ? { noteCut } : {}) };
+    });
+    return { chats: items, total: waiting.length, mutedSkipped, undated };
   }
 
   counts(): StoreCounts {

@@ -142,9 +142,14 @@ describe('migração do esquema', () => {
       'index:contact_tags_tag', 'index:messages_chat_sent', 'index:messages_contact', 'index:messages_sent',
       'table:chats', 'table:contact_notes', 'table:contact_tags', 'table:contacts', 'table:messages',
     ]);
-    // As tabelas da versão 1 ficam exatamente como eram (definição e linhas).
-    for (const o of v1Objects) expect(objects(after)).toContainEqual(o);
-    expect({ chats: dump(after, 'chats'), contacts: dump(after, 'contacts'), messages: dump(after, 'messages') }).toEqual(rowsBefore);
+    // As tabelas da versão 1 ficam como eram (definição e linhas); chats só ganha a coluna last_msg_id, vazia.
+    for (const o of v1Objects.filter((x) => x.name !== 'chats')) expect(objects(after)).toContainEqual(o);
+    const chatsCols = (after.prepare('PRAGMA table_info(chats)').all() as { name: string }[]).map((c) => c.name);
+    expect(chatsCols.at(-1)).toBe('last_msg_id');
+    expect(chatsCols).toHaveLength(18);
+    expect({ chats: dump(after, 'chats'), contacts: dump(after, 'contacts'), messages: dump(after, 'messages') }).toEqual({
+      ...rowsBefore, chats: (rowsBefore.chats as object[]).map((r) => ({ ...r, last_msg_id: null })),
+    });
     expect(dump(after, 'contact_tags')).toEqual([]);
     expect(dump(after, 'contact_notes')).toEqual([]);
     const cols = (t: string): string[] => (after.prepare('PRAGMA table_info(' + t + ')').all() as { name: string }[]).map((c) => c.name);
@@ -154,8 +159,9 @@ describe('migração do esquema', () => {
     expect(s.counts()).toEqual({ chats: 2, contacts: 2, messages: 3 });
     expect(s.search({ text: 'acao' }).messages.map((m) => m.id)).toEqual(['g1', 'm1']);
     expect(s.search({ text: 'combinado' }).messages[0]).toMatchObject({ id: 'm2', fromMe: true, edited: true, quoted: { author: 'Ana Exemplo' } });
-    // E os dados antigos já servem para as etiquetas.
+    // E os dados antigos já servem para as etiquetas e as pendências (sem last_msg_id: a mensagem mais nova com data).
     expect(s.tagContact('ana exemplo', ['amigo'], []).tags).toEqual(['amigo']);
+    expect(s.waitingForReply({ days: 0 }).chats.find((c) => c.chat === 'Grupo Teste')).toMatchObject({ basis: 'leitura', since: '2026-11-01T10:00' });
     expect(statSync(dbPath).mode & 0o777).toBe(0o600);
   });
 

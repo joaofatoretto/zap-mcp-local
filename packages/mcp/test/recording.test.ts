@@ -89,6 +89,8 @@ const throwingStore: MessageStore = {
   search: () => { throw new Error('x'); },
   tagContact: () => { throw new Error('x'); },
   listContacts: () => { throw new Error('x'); },
+  waitingForReply: () => { throw new Error('x'); },
+  setNote: () => { throw new Error('x'); },
   counts: () => ({ chats: 0, contacts: 0, messages: 0 }),
   close: () => {},
 };
@@ -107,6 +109,17 @@ describe('RecordingBridgeClient', () => {
     await readMessagesHandler(client.forCall('read_messages'), { chat: 'Ana Exemplo' });
     expect(store.counts()).toEqual({ chats: 2, contacts: 1, messages: 2 });
     expect(store.search({ text: 'secreta' }).total).toBe(1);
+  });
+
+  it('read_messages sem before diz ao banco que chegou ao fim; com before, não', async () => {
+    const { port, dir } = await start({ open_chat: { name: 'Ana Exemplo', opened: true }, read_messages: READ });
+    const p = provider(join(dir, 'zap.db'));
+    const store = (await p.get())!;
+    const spy = vi.spyOn(store, 'recordMessages');
+    const client = new RecordingBridgeClient({ port, configDir: dir }, p);
+    await readMessagesHandler(client.forCall('read_messages'), { chat: 'Ana Exemplo' });
+    await readMessagesHandler(client.forCall('read_messages'), { chat: 'Ana Exemplo', before: 'false_9@c.us_R9' });
+    expect(spy.mock.calls.map((c) => c[1])).toEqual([{ before: false }, { before: true }]);
   });
 
   it('triage_unread grava pela lista (sem abrir nada)', async () => {

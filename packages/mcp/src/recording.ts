@@ -24,12 +24,12 @@ export class RecordingBridgeClient extends BridgeClient {
 
   override async rpc(method: string, params?: unknown): Promise<RpcResponse> {
     const r = await super.rpc(method, params);
-    if (r.ok && (method === 'list_chats' || method === 'read_messages')) await this.record(method, r.result);
+    if (r.ok && (method === 'list_chats' || method === 'read_messages')) await this.record(method, r.result, params);
     return r;
   }
 
   /** Nunca lança: o banco é um extra e não pode fazer uma leitura falhar nem mudar a resposta dela. */
-  private async record(method: 'list_chats' | 'read_messages', result: unknown): Promise<void> {
+  private async record(method: 'list_chats' | 'read_messages', result: unknown, params: unknown): Promise<void> {
     try {
       const store = await this.store.get();
       if (!store) return;
@@ -40,7 +40,9 @@ export class RecordingBridgeClient extends BridgeClient {
       } else {
         const parsed = readMessagesResultSchema.safeParse(result);
         if (!parsed.success) return this.store.warn('gravar read_messages', { code: 'FORMATO_INESPERADO' });
-        store.recordMessages(parsed.data);
+        // Com before, a leitura subiu no histórico: a última mensagem dela não é a mais nova da conversa.
+        const before = typeof (params as { before?: unknown } | null | undefined)?.before === 'string';
+        store.recordMessages(parsed.data, { before });
       }
     } catch (err) {
       this.store.warn('gravar ' + method, err);
