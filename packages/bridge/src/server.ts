@@ -2,12 +2,15 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
-  AUTH_TIMEOUT_MS, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, REQUEST_TIMEOUT_MS, WS_PATH,
-  parseExtensionMessage, rpcRequestSchema,
+  AUTH_TIMEOUT_MS, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
+  TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, parseExtensionMessage, retryAfterSeconds, rpcRequestSchema,
 } from '@zap/shared';
-import type { BridgeMessage, HealthResponse, ResponseMessage, RpcResponse } from '@zap/shared';
+import type { BridgeMessage, HealthResponse, RateLimits, ResponseMessage, RpcResponse } from '@zap/shared';
 import { ensureToken } from '@zap/shared/node';
 import { WebSocket, WebSocketServer } from 'ws';
+import { AuditLog, auditLogPath } from './audit';
+import type { AuditFlow } from './audit';
+import { BridgeRateLimiter } from './ratelimit';
 
 export interface BridgeOptions {
   /** 0 = porta aleatória (testes). */
@@ -20,11 +23,22 @@ export interface BridgeOptions {
   idleTimeoutMs?: number;
   /** Nunca recebe conteúdo de mensagens, só eventos. */
   logger?: (msg: string) => void;
+  /** Limite de ritmo (padrão 30 por minuto e 300 por hora; inteiros a partir de MIN_RATE_LIMIT). */
+  rateLimit?: Partial<RateLimits>;
+  /** Relógio do limite de ritmo e do log de auditoria (testes). */
+  clock?: () => number;
+  /** Arquivo do log de auditoria (padrão <configDir>/audit.log). */
+  auditPath?: string;
+  /** Tamanho em que o log de auditoria gira para audit.log.1 (padrão 5 MB). */
+  auditMaxBytes?: number;
 }
 
 export interface Bridge {
   readonly token: string;
   readonly port: number;
+  readonly rateLimits: RateLimits;
+  /** Onde fica o log de auditoria. */
+  readonly auditPath: string;
   listen(): Promise<number>;
   close(): Promise<void>;
 }
@@ -56,8 +70,11 @@ export function createBridge(options: BridgeOptions): Bridge {
   const authTimeoutMs = options.authTimeoutMs ?? AUTH_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
   const log = options.logger ?? (() => {});
+  const clock = options.clock ?? Date.now;
+  const limiter = new BridgeRateLimiter(options.rateLimit, clock);
   const token = ensureToken(options.configDir);
   const expectedOrigin = 'chrome-extension://' + options.extensionId;
+  const audit = new AuditLog(options.auditPath ?? auditLogPath(options.configDir), options.auditMaxBytes, log);
 
   let boundPort = options.port;
   let current: WebSocket | null = null;
@@ -66,13 +83,14 @@ export function createBridge(options: BridgeOptions): Bridge {
   const hostAllowed = (host: string | undefined): boolean =>
     host === '127.0.0.1:' + boundPort || host === 'localhost:' + boundPort;
 
-  function sendJson(res: http.ServerResponse, status: number, body: unknown, closeAfter = false): void {
+  function sendJson(res: http.ServerResponse, status: number, body: unknown, closeAfter = false, extra: Record<string, string> = {}): void {
     const data = JSON.stringify(body);
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': Buffer.byteLength(data),
       'Cache-Control': 'no-store',
       ...(closeAfter ? { Connection: 'close' } : {}),
+      ...extra,
     });
     // Fecha o socket só depois de a resposta sair, senão o cliente vê ECONNRESET em vez do 413.
     if (closeAfter) res.end(data, () => res.socket?.destroy());
@@ -87,6 +105,24 @@ export function createBridge(options: BridgeOptions): Bridge {
       p.settle(fail(code, message));
     }
   }
+
+  const connected = (): boolean => current !== null && current.readyState === WebSocket.OPEN;
+
+  /** Headers da chamada de tool do MCP (opcionais): o id da chamada e o nome da tool. Inválidos: erro. */
+  function readCallHeaders(req: http.IncomingMessage): { ok: true; callId?: string; tool?: string } | { ok: false; message: string } {
+    const callId = req.headers[CALL_ID_HEADER];
+    const tool = req.headers[TOOL_HEADER];
+    if (callId !== undefined && (typeof callId !== 'string' || !CALL_ID_PATTERN.test(callId))) {
+      return { ok: false, message: 'Header X-Zap-Call inválido (letras, dígitos e hífen, 1 a 64).' };
+    }
+    if (tool !== undefined && (typeof tool !== 'string' || !TOOL_NAME_PATTERN.test(tool))) {
+      return { ok: false, message: 'Header X-Zap-Tool inválido (letras minúsculas e _, 1 a 40).' };
+    }
+    return { ok: true, ...(callId === undefined ? {} : { callId }), ...(tool === undefined ? {} : { tool }) };
+  }
+
+  /** Nome do método para o log: só os conhecidos (o corpo vem de fora). */
+  const methodForLog = (m: string): string => (KNOWN_METHODS.has(m) ? m : 'método desconhecido');
 
   function forward(method: string, params: unknown): Promise<RpcResponse> {
     const ws = current;
@@ -127,6 +163,71 @@ export function createBridge(options: BridgeOptions): Bridge {
     });
   }
 
+  /** O que o log de auditoria fica sabendo do pedido enquanto ele é tratado. */
+  interface RpcContext {
+    tool?: string;
+    call?: string;
+    method?: string;
+    params?: unknown;
+    flow?: AuditFlow;
+  }
+  interface RpcReply {
+    status: number;
+    body: RpcResponse;
+    closeAfter?: boolean;
+    extra?: Record<string, string>;
+  }
+
+  /** /rpc depois do token: lê o corpo, confere os headers e o limite de ritmo e repassa à extensão. */
+  async function authedRpc(req: http.IncomingMessage, ctx: RpcContext): Promise<RpcReply> {
+    // Para o log, só os headers válidos.
+    const toolHeader = req.headers[TOOL_HEADER];
+    if (typeof toolHeader === 'string' && TOOL_NAME_PATTERN.test(toolHeader)) ctx.tool = toolHeader;
+    const callHeader = req.headers[CALL_ID_HEADER];
+    if (typeof callHeader === 'string' && CALL_ID_PATTERN.test(callHeader)) ctx.call = callHeader;
+    const tooLarge: RpcReply = { status: 413, body: fail(ErrorCode.PAYLOAD_TOO_LARGE, 'Corpo grande demais.'), closeAfter: true };
+    if (Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES) return tooLarge;
+    const raw = await readBody(req);
+    if (raw === null) return tooLarge;
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      return { status: 400, body: fail(ErrorCode.BAD_REQUEST, 'JSON inválido.') };
+    }
+    const parsed = rpcRequestSchema.safeParse(json);
+    if (!parsed.success) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, 'Corpo inválido.') };
+    ctx.method = parsed.data.method;
+    ctx.params = parsed.data.params;
+    const call = readCallHeaders(req);
+    if (!call.ok) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, call.message) };
+    // Só conta o que vai mesmo para a extensão: sem ela conectada, nada é contado.
+    if (!connected()) return { status: 503, body: fail(ErrorCode.EXTENSION_NOT_CONNECTED, 'A extensão não está conectada à bridge.') };
+    const admission = limiter.admit(parsed.data.method, call.callId, call.tool);
+    if (!admission.ok) ctx.flow = admission.kind;
+    else if (admission.counted) ctx.flow = admission.kind;
+    if (!admission.ok) {
+      // Nunca repassa um pedido recusado. O log não leva parâmetros.
+      log('limite de ritmo: ' + methodForLog(parsed.data.method) + ' recusado (' + admission.refusal.window + ')');
+      return {
+        status: 429,
+        body: fail(ErrorCode.RATE_LIMITED, admission.message),
+        extra: { 'Retry-After': String(retryAfterSeconds(admission.refusal)) },
+      };
+    }
+    const out = await forward(parsed.data.method, parsed.data.params);
+    const status = out.ok
+      ? 200
+      : out.error.code === ErrorCode.EXTENSION_NOT_CONNECTED || out.error.code === ErrorCode.EXTENSION_DISCONNECTED
+        ? 503
+        : out.error.code === ErrorCode.TIMEOUT
+          ? 504
+          : out.error.code === ErrorCode.RATE_LIMITED
+            ? 429
+            : 200;
+    return { status, body: out };
+  }
+
   async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const path = (req.url ?? '/').split('?')[0];
     // Anti DNS rebinding: o Host tem que ser o loopback com a nossa porta.
@@ -149,27 +250,13 @@ export function createBridge(options: BridgeOptions): Bridge {
       if (!m || !m[1] || !tokensEqual(m[1], token)) {
         return sendJson(res, 401, fail(ErrorCode.UNAUTHORIZED, 'Token ausente ou inválido.'));
       }
-      const tooLarge = () => sendJson(res, 413, fail(ErrorCode.PAYLOAD_TOO_LARGE, 'Corpo grande demais.'), true);
-      if (Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES) return tooLarge();
-      const raw = await readBody(req);
-      if (raw === null) return tooLarge();
-      let json: unknown;
-      try {
-        json = JSON.parse(raw);
-      } catch {
-        return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'JSON inválido.'));
-      }
-      const parsed = rpcRequestSchema.safeParse(json);
-      if (!parsed.success) return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'Corpo inválido.'));
-      const out = await forward(parsed.data.method, parsed.data.params);
-      const status = out.ok
-        ? 200
-        : out.error.code === ErrorCode.EXTENSION_NOT_CONNECTED || out.error.code === ErrorCode.EXTENSION_DISCONNECTED
-          ? 503
-          : out.error.code === ErrorCode.TIMEOUT
-            ? 504
-            : 200;
-      return sendJson(res, status, out);
+      // Daqui em diante todo pedido vira uma linha do log de auditoria, escrita depois de a resposta sair.
+      const startedAt = clock();
+      const ctx: RpcContext = {};
+      const reply = await authedRpc(req, ctx);
+      sendJson(res, reply.status, reply.body, reply.closeAfter ?? false, reply.extra ?? {});
+      audit.record({ startedAt, endedAt: clock(), ...ctx, response: reply.body });
+      return;
     }
     return sendJson(res, 404, fail(ErrorCode.NOT_FOUND, 'Rota inexistente.'));
   }
@@ -268,6 +355,8 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   return {
     token,
+    rateLimits: limiter.limits,
+    auditPath: audit.path,
     get port() {
       return boundPort;
     },

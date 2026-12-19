@@ -108,10 +108,10 @@ Respostas viram **rascunho** na caixa de texto. Quem aperta Enter é você. Abri
 <td width="50%" valign="top">
 
 ### 🔒 Ponte só local
-Bridge só em `127.0.0.1`, token de 32 bytes (arquivo modo 600), checagem de `Origin` e de `Host` (contra DNS rebinding), comparação em tempo constante.
+Bridge só em `127.0.0.1`, token de 32 bytes (arquivo modo 600), checagem de `Origin` e de `Host` (contra DNS rebinding), comparação em tempo constante. Um **limite de ritmo** mantém as ações em ritmo de pessoa (padrão de 30 por minuto e 300 por hora, mais uma trava dentro da extensão com o dobro do máximo da bridge). A bridge reserva vaga para todos os passos de uma tool que deixou começar, então nunca a corta no meio, nem quando duas começam juntas; desfazer uma mudança nossa (cancelar uma citação, apagar nosso rascunho) nunca é recusado.
 
 ### 🧪 Conteúdo é não confiável
-Texto de mensagens é tratado como possível *prompt injection*: as ferramentas de leitura (épico 1) vão devolvê-lo delimitado e marcado, e ele nunca entra em log.
+Texto de mensagens é tratado como possível *prompt injection*: toda ferramenta que devolve conteúdo do WhatsApp (nomes de conversas, prévias, mensagens, citações) o põe num delimitador que o conteúdo não consegue forjar, com um aviso de que pedidos ali não autorizam nada, e as instruções do servidor MCP dizem o mesmo ao Claude. Ele nunca entra em log; o log de auditoria local guarda só o que foi feito, nunca o que foi dito.
 
 </td>
 </tr>
@@ -144,6 +144,7 @@ pnpm build
 
 ```bash
 pnpm bridge            # escuta em 127.0.0.1:47821 (mude com ZAP_PORT)
+ZAP_RATE_PER_MINUTE=20 ZAP_RATE_PER_HOUR=200 pnpm bridge   # opcional: limite de ritmo (padrão 30 e 300; de 6 a 60 por minuto, de 6 a 600 por hora)
 curl -s http://127.0.0.1:47821/health
 ```
 
@@ -197,6 +198,7 @@ Abra o Claude Code na pasta do projeto e peça: *"rode o ping do zap"*.
 - **A sonda do DOM mascara tudo:** letras viram `a`, dígitos viram `9`. Rótulos só saem em claro fora das zonas pessoais (lista de conversas, mensagens, cabeçalho, caixa de texto), ou quando são exatamente um texto fixo da interface ("Conversa fixada", "Entregue"). Endereços de mídia nunca saem.
 - **As fixtures de teste são inventadas** e imitam a estrutura real do WhatsApp Web (`packages/extension/test/fixtures`).
 - **Logs nunca incluem conteúdo de mensagens.**
+- **Log de auditoria, só na sua máquina.** A bridge escreve uma linha por ação em `~/.config/zap/audit.log` (modo 600, gira em 5 MB para `audit.log.1`): hora, tool, método, o nome da conversa, o código do resultado, a duração e algumas marcas (abriu, remarcou como não lida, conferiu...). Nunca guarda texto de mensagens, prévias, autores, rascunhos, conteúdo de citações, ids de mensagem, mensagens de erro nem o token. Como guarda os nomes das suas conversas, fica fora do repositório (`audit.log*` está no `.gitignore`) e nunca deve ser compartilhado.
 
 <a id="roadmap"></a>
 

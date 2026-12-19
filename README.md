@@ -111,10 +111,10 @@ Replies become a **draft** in the message box. You are the one who presses Enter
 <td width="50%" valign="top">
 
 ### 🔒 Local-only bridge
-Bridge bound to `127.0.0.1` only, 32-byte token (file mode 600), `Origin` and `Host` checks (against DNS rebinding), constant-time comparison.
+Bridge bound to `127.0.0.1` only, 32-byte token (file mode 600), `Origin` and `Host` checks (against DNS rebinding), constant-time comparison. A **rate limit** keeps actions at a human pace (30 per minute and 300 per hour by default, plus a safety cap inside the extension at twice the bridge maximum). The bridge reserves room for every step of a tool it lets start, so it never cuts one in half, even when two start together; undoing our own changes (cancelling a quote, clearing our draft) is never refused.
 
 ### 🧪 Content is untrusted
-Message text is treated as possible *prompt injection*: the reading tools (epic 1) will return it delimited and flagged, and it never goes into logs.
+Message text is treated as possible *prompt injection*: every tool that returns WhatsApp content (chat names, previews, messages, quotes) wraps it in a delimiter the content can't forge, with a warning that requests inside it authorize nothing, and the MCP server's instructions tell Claude the same. It never goes into logs; the local audit log keeps only what was done, never what was said.
 
 </td>
 </tr>
@@ -147,6 +147,7 @@ pnpm build
 
 ```bash
 pnpm bridge            # listens on 127.0.0.1:47821 (change with ZAP_PORT)
+ZAP_RATE_PER_MINUTE=20 ZAP_RATE_PER_HOUR=200 pnpm bridge   # optional: rate limit (defaults 30 and 300; 6 to 60 per minute, 6 to 600 per hour)
 curl -s http://127.0.0.1:47821/health
 ```
 
@@ -200,6 +201,7 @@ Open Claude Code in the project folder and ask: *"run the zap ping"*.
 - **The DOM probe masks everything:** letters become `a`, digits become `9`. Labels only come out in clear outside personal zones (chat list, messages, header, message box), or when they exactly match a fixed UI string ("Conversa fixada", "Entregue"). Media URLs never come out.
 - **Test fixtures are made up** and mimic the real WhatsApp Web structure (`packages/extension/test/fixtures`).
 - **Logs never include message content.**
+- **Audit log, on your machine only.** The bridge writes one line per action to `~/.config/zap/audit.log` (mode 600, rotated at 5 MB into `audit.log.1`): time, tool, method, the chat name, the result code, duration and a few flags (opened, marked unread, verified...). It never holds message text, previews, authors, drafts, quoted content, message ids, error messages or the token. Because it does hold your chat names, it stays outside the repository (`audit.log*` is in `.gitignore`) and should never be shared.
 
 <a id="roadmap"></a>
 

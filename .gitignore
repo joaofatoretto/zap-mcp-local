@@ -51,6 +51,8 @@ token
 *.crx
 .mcp.json
 .claude/settings.local.json
+# Log de auditoria da bridge (fica em ~/.config/zap; tem nomes de conversas). *.log não pega o audit.log.1.
+audit.log*
 
 # Cópia local da extensão para o Windows
 zap-extension/

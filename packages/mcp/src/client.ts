@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { HealthResponse, RpcResponse } from '@zap/shared';
 import { readToken } from '@zap/shared/node';
 
@@ -16,8 +17,26 @@ export interface BridgeClientOptions {
   timeoutMs?: number;
 }
 
+/** Uma chamada de tool do MCP: todos os RPCs dela levam o mesmo id (o limite de ritmo da bridge nunca corta um fluxo no meio). */
+export interface CallScope {
+  id: string;
+  tool: string;
+}
+
 export class BridgeClient {
-  constructor(private readonly opts: BridgeClientOptions) {}
+  constructor(
+    private readonly opts: BridgeClientOptions,
+    /** A chamada de tool a que este cliente pertence (veja forCall). */
+    readonly call?: CallScope,
+  ) {}
+
+  /**
+   * Um cliente para UMA chamada da tool: cada RPC dele manda os headers X-Zap-Call (um UUID novo por chamada, o mesmo em todos os
+   * RPCs dela) e X-Zap-Tool (o nome da tool). A bridge conta o primeiro RPC como o começo de um fluxo e os seguintes como continuação.
+   */
+  forCall(tool: string): BridgeClient {
+    return new BridgeClient(this.opts, { id: randomUUID(), tool });
+  }
 
   private base(): string {
     return 'http://127.0.0.1:' + this.opts.port;
@@ -53,7 +72,11 @@ export class BridgeClient {
     }
     const { json } = await this.fetchJson('/rpc', {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        ...(this.call ? { 'X-Zap-Call': this.call.id, 'X-Zap-Tool': this.call.tool } : {}),
+      },
       body: JSON.stringify({ method, ...(params === undefined ? {} : { params }) }),
     });
     const r = json as RpcResponse | null;

@@ -3,6 +3,7 @@ import { Connection } from './connection';
 import type { SocketLike } from './connection';
 import { GET_STATUS, RECONNECT_ALARM, ensureContentScripts, handleRequest, isTrustedHello } from './logic';
 import type { TabsApi } from './logic';
+import { createExtensionLimiter } from './ratelimit';
 
 const tabsApi: TabsApi = {
   query: (url) => chrome.tabs.query({ url }),
@@ -10,6 +11,16 @@ const tabsApi: TabsApi = {
 };
 /** Dá tempo da resposta do reload_extension chegar à bridge antes de a extensão reiniciar. */
 const RELOAD_DELAY_MS = 300;
+/** Trava de segurança do limite de ritmo; os instantes ficam no storage.session para o reinício do worker não zerar a conta. */
+const RATE_STAMPS_KEY = 'rateStamps';
+const limiter = createExtensionLimiter({
+  store: {
+    async load() {
+      return (await chrome.storage.session.get(RATE_STAMPS_KEY))[RATE_STAMPS_KEY];
+    },
+    save: (stamps) => chrome.storage.session.set({ [RATE_STAMPS_KEY]: stamps }),
+  },
+});
 
 const conn = new Connection({
   async getConfig() {
@@ -22,7 +33,7 @@ const conn = new Connection({
   },
   createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
   handleRequest: (req) =>
-    handleRequest(req, tabsApi, { scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS) }),
+    handleRequest(req, tabsApi, { scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS) }, limiter),
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as number),

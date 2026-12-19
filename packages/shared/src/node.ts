@@ -3,7 +3,10 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_PORT } from './index';
+import {
+  BRIDGE_RATE_MAX_PER_HOUR, BRIDGE_RATE_MAX_PER_MINUTE, BRIDGE_RATE_PER_HOUR, BRIDGE_RATE_PER_MINUTE, DEFAULT_PORT, MIN_RATE_LIMIT,
+} from './index';
+import type { RateLimits } from './index';
 
 export function resolveConfigDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.ZAP_CONFIG_DIR || join(homedir(), '.config', 'zap');
@@ -15,6 +18,30 @@ export function resolvePort(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error('ZAP_PORT inválida: ' + raw);
   return n;
+}
+
+function parseRate(env: NodeJS.ProcessEnv, name: string, fallback: number, max: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw.trim());
+  if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(n) || n < MIN_RATE_LIMIT || n > max) {
+    throw new Error(
+      name + ' inválida: ' + JSON.stringify(raw) + ' (use um número inteiro de ações de ' + MIN_RATE_LIMIT + ' a ' + max +
+        '; mais que isso deixaria pouca folga para a trava da extensão)',
+    );
+  }
+  return n;
+}
+
+/**
+ * Limites de ritmo da bridge: ZAP_RATE_PER_MINUTE (de MIN_RATE_LIMIT a BRIDGE_RATE_MAX_PER_MINUTE) e ZAP_RATE_PER_HOUR (de
+ * MIN_RATE_LIMIT a BRIDGE_RATE_MAX_PER_HOUR), a metade da trava da extensão, que não conhece fluxos. Valor inválido lança erro.
+ */
+export function resolveRateLimits(env: NodeJS.ProcessEnv = process.env): RateLimits {
+  return {
+    perMinute: parseRate(env, 'ZAP_RATE_PER_MINUTE', BRIDGE_RATE_PER_MINUTE, BRIDGE_RATE_MAX_PER_MINUTE),
+    perHour: parseRate(env, 'ZAP_RATE_PER_HOUR', BRIDGE_RATE_PER_HOUR, BRIDGE_RATE_MAX_PER_HOUR),
+  };
 }
 
 export function tokenPath(configDir: string): string {

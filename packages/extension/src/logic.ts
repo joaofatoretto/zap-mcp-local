@@ -4,10 +4,11 @@ import {
   pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema, typeDraftParamsSchema, typeDraftResultSchema,
   clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema,
   menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
-  quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema,
+  quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
 } from '@zap/shared';
 import type { DomProbeResult, PingResult, ProtocolError, RequestMessage, ResponseMessage } from '@zap/shared';
 import { probeDom } from './probe';
+import type { ActionLimiter } from './ratelimit';
 import { PROBE_ROOT_SELECTORS, SELECTORS } from './selectors';
 
 /** Mensagem interna service worker -> content script. */
@@ -83,7 +84,14 @@ export interface ExtensionControl {
   scheduleReload(): void;
 }
 
-export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?: ExtensionControl): Promise<ResponseMessage> {
+/**
+ * Atende um pedido da bridge. limiter: a trava de segurança do limite de ritmo (ratelimit.ts); conta só os métodos de
+ * isCountedAction que vão mesmo para o content script (parâmetros inválidos, método desconhecido e falta de aba não contam) e
+ * recusa com RATE_LIMITED antes de mandar qualquer coisa à aba.
+ */
+export async function handleRequest(
+  req: RequestMessage, tabs: TabsApi, control?: ExtensionControl, limiter?: ActionLimiter,
+): Promise<ResponseMessage> {
   let message: { type: string; params?: unknown };
   let resultSchema: ResultParser;
   if (req.method === Method.reload_extension && control) {
@@ -172,6 +180,10 @@ export async function handleRequest(req: RequestMessage, tabs: TabsApi, control?
   }
   if (tabIds.length === 0) {
     return err(req.id, ErrorCode.NO_WHATSAPP_TAB, 'Nenhuma aba do WhatsApp Web aberta.');
+  }
+  if (limiter && isCountedAction(req.method)) {
+    const taken = await limiter.take(req.method);
+    if (!taken.ok) return err(req.id, ErrorCode.RATE_LIMITED, taken.message);
   }
   let raw: unknown;
   let answered = false;

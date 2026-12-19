@@ -69,6 +69,24 @@ export async function fakeExtension(port: number, token: string, respond = true)
   return c;
 }
 
+/** Extensão simulada que anota os métodos recebidos e responde com reply (padrão: ok com resultado vazio). */
+export async function countingExtension(
+  port: number, token: string, reply: (m: any) => object = () => ({ ok: true, result: {} }),
+): Promise<{ seen: string[] }> {
+  const c = await connectExt(port);
+  c.ws.send(JSON.stringify({ type: 'auth', token, version: '1' }));
+  const ok = await c.next();
+  if (ok.type !== 'auth_ok') throw new Error('sem auth_ok');
+  const seen: string[] = [];
+  c.ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    if (m.type !== 'request') return;
+    seen.push(m.method);
+    c.ws.send(JSON.stringify({ type: 'response', id: m.id, ...reply(m) }));
+  });
+  return { seen };
+}
+
 export function httpReq(
   port: number,
   opts: { method?: string; path?: string; headers?: Record<string, string>; body?: string },

@@ -19,6 +19,49 @@ export const CLOSE_REPLACED = 4002;
 export const EXTENSION_ID = 'lheokepccjfkicjbfpmabfcmbnfmilid';
 export const WHATSAPP_URL_PATTERN = 'https://web.whatsapp.com/*';
 
+// Limite de ritmo (sessão 2.2) -------------------------------------------------------
+export * from './ratelimit';
+/**
+ * Folga do maior fluxo de uma tool (o read_messages com chat: open_chat, read_messages e até quatro mark_unread da remarcação
+ * conferida). É a reserva de uma chamada de tool sem nome conhecido e o menor limite aceito. A bridge reserva, para cada chamada
+ * que começou, os passos que ainda faltam a ela (FLOW_STEPS_BY_TOOL), para um limite nunca cortar um fluxo no meio (uma conversa
+ * aberta e não remarcada, uma citação esquecida na caixa), nem quando dois começam juntos.
+ */
+export const FLOW_RESERVE = 6;
+/**
+ * Quantos RPCs contados cada tool do MCP faz no máximo numa chamada (testes do MCP amarram estes números aos fluxos):
+ * read_messages: open_chat + read_messages + remarcação (1 + extraAttempts + 1 = 4); open_chat: open_chat + remarcação (4), ou
+ * open_chat + mark_read; draft_reply: open_chat + quote_message + type_draft + cancel_quote. Tool desconhecida: FLOW_RESERVE.
+ */
+export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
+  read_messages: 6, open_chat: 5, draft_reply: 4, list_chats: 1, triage_unread: 1, mark_unread: 1,
+};
+/** Passos que uma chamada da tool pode precisar (FLOW_RESERVE se a tool não vier ou não for conhecida). */
+export function flowSteps(tool?: string): number {
+  return (tool !== undefined && Object.hasOwn(FLOW_STEPS_BY_TOOL, tool) ? FLOW_STEPS_BY_TOOL[tool] : undefined) ?? FLOW_RESERVE;
+}
+/** Menor limite aceito (por minuto ou por hora): o maior fluxo tem que caber. */
+export const MIN_RATE_LIMIT = FLOW_RESERVE;
+/** Limites padrão da bridge (mudam com ZAP_RATE_PER_MINUTE e ZAP_RATE_PER_HOUR). */
+export const BRIDGE_RATE_PER_MINUTE = 30;
+export const BRIDGE_RATE_PER_HOUR = 300;
+/** Maiores limites aceitos na bridge: a metade dos da trava da extensão. */
+export const BRIDGE_RATE_MAX_PER_MINUTE = 60;
+export const BRIDGE_RATE_MAX_PER_HOUR = 600;
+/**
+ * Limites da trava de segurança da extensão: o dobro do máximo da bridge, sem lógica de fluxo; só pegam o que passar da bridge.
+ * O dobro porque as janelas da bridge ficam em memória e as da extensão persistem: depois de um reinício da bridge (que esquece o
+ * que contou), ou com alguma diferença de relógio, a trava ainda não corta um fluxo que a bridge deixou começar.
+ */
+export const EXTENSION_RATE_PER_MINUTE = 2 * BRIDGE_RATE_MAX_PER_MINUTE;
+export const EXTENSION_RATE_PER_HOUR = 2 * BRIDGE_RATE_MAX_PER_HOUR;
+/** Header da chamada de tool do MCP: um id por chamada (todos os RPCs dela levam o mesmo). */
+export const CALL_ID_HEADER = 'x-zap-call';
+/** Header com o nome da tool do MCP que fez o RPC. */
+export const TOOL_HEADER = 'x-zap-tool';
+export const CALL_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+export const TOOL_NAME_PATTERN = /^[a-z_]{1,40}$/;
+
 export const ErrorCode = {
   EXTENSION_NOT_CONNECTED: 'EXTENSION_NOT_CONNECTED',
   EXTENSION_DISCONNECTED: 'EXTENSION_DISCONNECTED',
@@ -93,6 +136,11 @@ export const ErrorCode = {
    * aparecer depois), ou apareceu errada e o "Cancelar" dela não a tirou. Nada foi digitado; o usuário precisa conferir a caixa.
    */
   QUOTE_LEFT_PENDING: 'QUOTE_LEFT_PENDING',
+  /**
+   * Limite de ritmo (por minuto ou por hora) atingido, na bridge (HTTP 429) ou na trava de segurança da extensão: o pedido foi
+   * recusado antes de qualquer ação e NADA foi feito. A mensagem diz a janela, o limite e em quantos segundos abre uma vaga.
+   */
+  RATE_LIMITED: 'RATE_LIMITED',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -106,6 +154,20 @@ export const Method = {
 export const reloadExtensionResultSchema = z.object({ reloading: z.literal(true) });
 export type ReloadExtensionResult = z.infer<typeof reloadExtensionResultSchema>;
 export type MethodName = (typeof Method)[keyof typeof Method];
+
+/** Métodos que não contam no limite de ritmo: não agem no WhatsApp (ping, sonda) ou só recarregam a extensão. */
+export const UNCOUNTED_METHODS: ReadonlySet<string> = new Set<string>([Method.ping, Method.dom_probe, Method.reload_extension]);
+/** Todos os nomes de métodos conhecidos (logs e auditoria só escrevem nomes daqui). */
+export const KNOWN_METHODS: ReadonlySet<string> = new Set<string>(Object.values(Method));
+/**
+ * Métodos que desfazem uma mudança nossa (a citação que pusemos, o rascunho que digitamos): nunca são recusados por um limite, na
+ * bridge nem na trava da extensão, mas contam (são registrados nas janelas) e, na bridge, valem como continuação.
+ */
+export const CLEANUP_METHODS: ReadonlySet<string> = new Set<string>([Method.cancel_quote, Method.clear_draft]);
+/** Conta no limite de ritmo: todo método, conhecido ou não, menos os de UNCOUNTED_METHODS. */
+export function isCountedAction(method: string): boolean {
+  return !UNCOUNTED_METHODS.has(method);
+}
 
 // Mensagens do WebSocket -----------------------------------------------------
 export const errorSchema = z.object({ code: z.string(), message: z.string() });
