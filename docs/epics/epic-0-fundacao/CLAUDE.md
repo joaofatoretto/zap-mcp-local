@@ -14,6 +14,7 @@ Cobre a estrutura do repositório (pnpm workspace com extension, bridge, mcp e s
 1. [Sessão 0.1 — Esqueleto e ponte](./session-0.1-esqueleto-e-ponte.md)
 2. [Sessão 0.2 — Mapa do DOM do WhatsApp Web](./session-0.2-mapa-do-dom-do-whatsapp-web.md)
 3. [Sessão 0.3 — Pendências do mapa do DOM](./session-0.3-pendencias-do-mapa-do-dom.md)
+4. [Sessão 0.4 — Chrome separado para o Zap](./session-0.4-chrome-separado-para-o-zap.md)
 
 ## Pronto quando
 - A tool `ping` do MCP faz a volta completa Claude Code → bridge → extensão no Chrome → bridge → Claude Code.
