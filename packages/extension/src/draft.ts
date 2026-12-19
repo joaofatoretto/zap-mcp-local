@@ -1,7 +1,7 @@
 // Rascunho na caixa de texto da conversa aberta: confere a conversa, põe o foco na caixa como uma pessoa e digita o texto em
 // ritmo humano. NUNCA envia: nenhum evento de tecla Enter (nem com Shift), nenhum comando de parágrafo novo, nenhum clique no
 // botão de enviar ou no de mensagem de voz.
-// Como escreve: o texto vai por document.execCommand('insertText') (no Chrome o execCommand NÃO dispara beforeinput; o Lexical
+// Como escreve: o texto vai por document.execCommand('insertText'), sem nenhum evento de tecla (sessão 0.5) (no Chrome o execCommand NÃO dispara beforeinput; o Lexical
 // pega a mudança pelo DOM). A quebra de linha é um beforeinput sintético com inputType "insertLineBreak", que o Lexical trata
 // como INSERT_LINE_BREAK_COMMAND, o mesmo comando em que o Shift+Enter termina (nunca KEY_ENTER_COMMAND). Apagar (clear_draft)
 // é um beforeinput "deleteContentBackward" com todo o conteúdo selecionado. Os comandos insertLineBreak e delete do execCommand
@@ -46,8 +46,6 @@ export interface ComposerPage {
    * Enter. false se a caixa não tem o foco ou se o editor não tratou o evento (não chamou preventDefault).
    */
   insertLineBreak(): boolean;
-  /** Evento de tecla "de enfeite" em volta de uma inserção de 1 caractere imprimível (keydown antes, keyup depois). */
-  key(type: 'keydown' | 'keyup', ch: string): void;
   /** Seleciona todo o conteúdo da caixa e apaga (beforeinput "deleteContentBackward"); false se o editor não tratou. */
   clear(): boolean;
 }
@@ -78,33 +76,6 @@ export const TYPING_RUSH_RESERVE_MS = 1_500;
 export const TYPING_FINISH_RESERVE_MS = 1_500;
 
 const mean = ([min, max]: readonly [number, number]): number => (min + max) / 2;
-
-// ---------------------------------------------------------------------------------------------
-// Teclas
-// ---------------------------------------------------------------------------------------------
-
-/** Um único caractere imprimível (um code point, sem controle, formato, separador de linha ou parágrafo). Enter, \n e \r não são. */
-export function isPrintableKey(ch: string): boolean {
-  return Array.from(ch).length === 1 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(ch);
-}
-
-/** Caracteres que um teclado comum produz com uma tecla (letras, números, pontuação, símbolos, espaço; sem emoji). */
-function isKeyboardChar(ch: string): boolean {
-  return ch.length === 1 && /^[\p{L}\p{N}\p{P}\p{S}\p{M} ]$/u.test(ch) && !/\p{Extended_Pictographic}/u.test(ch);
-}
-
-/**
- * Único lugar que cria eventos de teclado: keydown/keyup de UM caractere imprimível (key = o caractere). Lança erro para
- * qualquer outra coisa (Enter, quebra de linha, retorno de carro, texto com mais de um caractere): no WhatsApp Web a tecla
- * Enter ENVIA a mensagem, e quebra de linha nunca passa por aqui (só insertLineBreak).
- */
-export function dispatchCharKey(target: Element, type: 'keydown' | 'keyup', ch: string): void {
-  if (type !== 'keydown' && type !== 'keyup') throw new Error('tipo de evento de tecla recusado');
-  if (!isPrintableKey(ch)) throw new Error('tecla recusada: só um caractere imprimível isolado ganha evento de tecla');
-  const win = target.ownerDocument.defaultView as (Window & { KeyboardEvent?: typeof KeyboardEvent }) | null;
-  const Ctor = win?.KeyboardEvent ?? KeyboardEvent;
-  target.dispatchEvent(new Ctor(type, { key: ch, bubbles: true, composed: true, cancelable: true }));
-}
 
 /** Os únicos tipos de edição que viram beforeinput sintético. */
 export type EditInputType = 'insertLineBreak' | 'deleteContentBackward';
@@ -321,11 +292,9 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     return actions === 0 ? fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart) : fail(ErrorCode.DRAFT_INTERRUPTED, MSG.deadline);
   };
   const insert = (chunk: string, count: number): boolean => {
-    const withKey = count === 1 && isKeyboardChar(chunk);
-    if (withKey) page.key('keydown', chunk);
-    const ok = page.insertText(chunk);
-    if (withKey) page.key('keyup', chunk);
-    if (!ok) return false;
+    // Só o execCommand: o Chrome gera o input dele (isTrusted). Sem keydown/keyup sintéticos em volta (sessão 0.5): um input do
+    // navegador cercado de teclas sintéticas é uma mistura que nenhum teclado produz.
+    if (!page.insertText(chunk)) return false;
     typed += chunk;
     bursts++;
     actions++;
@@ -498,10 +467,6 @@ export function domComposerPage(doc: Document): ComposerPage | null {
     insertLineBreak() {
       const el = ready();
       return el ? dispatchEditInput(el, 'insertLineBreak') : false;
-    },
-    key(type, ch) {
-      const el = ready();
-      if (el) dispatchCharKey(el, type, ch);
     },
     clear() {
       const el = ready();

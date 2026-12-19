@@ -6,6 +6,7 @@ import type { OpenChatResult, ProtocolError } from '@zap/shared';
 import { SCAN_STEP_WORST_MS, between, cleanText, domChatListView, isUnread, readChatRow, realPace, scanChatList } from './chatlist';
 import type { ChatListView, ChatRow, Pace } from './chatlist';
 import { exclusive } from './lock';
+import { approach } from './pointer';
 import { CHAT_LIST_SELECTORS, CONVERSATION_SELECTORS, queryAllFirst, queryFirst } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
@@ -267,35 +268,15 @@ function mountedRows(doc: Document): ChatRowHandle<Element>[] {
     .map((r) => ({ ...r.read, el: r.el }));
 }
 
-/** Sequência de eventos de um clique de mouse de verdade, num ponto perto do meio do elemento. */
+/**
+ * Clique de mouse de pessoa, num ponto perto do meio do elemento: o ponteiro entra, anda alguns passos até o ponto, aperta e
+ * solta (a sequência e os campos de um clique de verdade no Chrome: ver pointer.ts).
+ */
 export async function humanClick(el: Element, pace: Pace): Promise<void> {
-  const rect = el.getBoundingClientRect();
-  const x = Math.round(rect.left + rect.width * (0.35 + pace.random() * 0.3));
-  const y = Math.round(rect.top + rect.height * (0.4 + pace.random() * 0.2));
-  const win = el.ownerDocument.defaultView;
-  const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0 };
-  const PointerCtor = (win as unknown as { PointerEvent?: typeof PointerEvent } | null)?.PointerEvent;
-  const MouseCtor = (win as unknown as { MouseEvent?: typeof MouseEvent } | null)?.MouseEvent ?? MouseEvent;
-  const pointer = (type: string, extra: object = {}): void => {
-    const init = { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, ...extra };
-    el.dispatchEvent(PointerCtor ? new PointerCtor(type, init) : new MouseCtor(type, init));
-  };
-  const mouse = (type: string, extra: object = {}): void => {
-    el.dispatchEvent(new MouseCtor(type, { ...base, ...extra }));
-  };
-  // *enter não borbulha; over/move/down/up/click sim.
-  pointer('pointerover');
-  pointer('pointerenter', { bubbles: false });
-  mouse('mouseover');
-  mouse('mouseenter', { bubbles: false });
-  pointer('pointermove');
-  mouse('mousemove');
-  pointer('pointerdown', { buttons: 1 });
-  mouse('mousedown', { buttons: 1, detail: 1 });
+  const { pointer, at } = await approach(el, pace);
+  pointer.down(at, 0);
   await pace.sleep(between(pace, CLICK_PACE.pressMs));
-  pointer('pointerup');
-  mouse('mouseup', { detail: 1 });
-  mouse('click', { detail: 1 });
+  pointer.up(at, 0);
 }
 
 /** Título do cabeçalho da conversa aberta, ou null. */

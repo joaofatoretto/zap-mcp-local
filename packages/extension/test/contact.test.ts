@@ -29,7 +29,7 @@ function fakePace(seed = 7) {
   return pace;
 }
 
-type Ev = { kind: 'click'; el: string } | { kind: 'key'; type: string; ch: string } | { kind: 'insert'; s: string };
+type Ev = { kind: 'click'; el: string } | { kind: 'insert'; s: string };
 
 interface FakeOptions {
   button?: boolean | 'disabled';
@@ -97,9 +97,6 @@ function fakePage(o: FakeOptions, pace: Pace) {
       inserts++;
       return true;
     },
-    key(type, ch) {
-      events.push({ kind: 'key', type, ch });
-    },
     searchValue: () => (panel ? query : null),
     results() {
       if (!panel) return null;
@@ -139,12 +136,10 @@ function fakePage(o: FakeOptions, pace: Pace) {
   return { page, events, clicks, query: () => query };
 }
 
+/** Nenhum evento de tecla (sessão 0.5): a pesquisa só recebe inserções de texto. */
 function expectNoEnter(events: Ev[]): void {
-  for (const e of events) {
-    if (e.kind !== 'key') continue;
-    expect(Array.from(e.ch)).toHaveLength(1);
-    expect(e.ch).not.toMatch(/[\r\n\t]/);
-  }
+  expect(events.map((e) => e.kind).filter((k) => k !== 'click' && k !== 'insert')).toEqual([]);
+  for (const e of events) if (e.kind === 'insert') expect(e.s).not.toMatch(/[\r\n\t]/);
 }
 
 /** Nenhuma falha clica numa linha; nenhum evento de tecla fora de um caractere imprimível; mensagem sem nomes da fixture. */
@@ -190,10 +185,9 @@ describe('openContact (página falsa)', () => {
     expect(await openContact(f.page, pace, { name: BRUNO })).toEqual({ name: BRUNO, opened: true });
     expect(f.clicks()).toEqual(['button', 'row:1:' + BRUNO]);
     expect(f.query()).toBe(BRUNO);
-    // Um caractere por inserção, com keydown antes e keyup depois (o espaço também é tecla).
+    // Um caractere por inserção, sem eventos de tecla em volta.
     expect(f.events.filter((e) => e.kind === 'insert')).toHaveLength(BRUNO.length);
-    expect(f.events.filter((e) => e.kind === 'key')).toHaveLength(2 * BRUNO.length);
-    expect(f.events.slice(0, 4).map((e) => e.kind)).toEqual(['click', 'key', 'insert', 'key']);
+    expect(f.events.slice(0, 3).map((e) => e.kind)).toEqual(['click', 'insert', 'insert']);
     expectNoEnter(f.events);
     expect(pace.now()).toBeLessThan(OPEN_CONTACT_DEADLINE_MS);
   });
@@ -435,14 +429,14 @@ describe('openContact (página falsa)', () => {
     expect(pace.now()).toBeLessThan(OPEN_CONTACT_DEADLINE_MS);
   });
 
-  it('emoji no nome: inserido sem evento de tecla; letras com keydown/keyup', async () => {
+  it('emoji no nome: inserido como as letras, um grafema por vez, sem evento de tecla', async () => {
     const pace = fakePace();
     const name = 'Bruno 👨‍👩‍👧 Teste';
     const f = fakePage({ results: [{ header: 'Contatos' }, { contact: name }] }, pace);
     expect(await openContact(f.page, pace, { name })).toMatchObject({ opened: true });
     expect(f.query()).toBe(name);
-    const keyed = f.events.filter((e): e is Ev & { kind: 'key' } => e.kind === 'key').map((e) => e.ch);
-    expect(keyed.join('')).toBe('BBrruunnoo    TTeessttee');
+    const inserted = f.events.filter((e): e is Ev & { kind: 'insert' } => e.kind === 'insert').map((e) => e.s);
+    expect(inserted).toContain('👨‍👩‍👧');
     expectNoEnter(f.events);
   });
 
@@ -768,7 +762,7 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
     expect(r).toEqual({ name: BRUNO, opened: true });
     expect(clicked()).toEqual(['botão', 'pesquisa', 'list-item-1']);
     expect(execCalls).toEqual(Array(BRUNO.length).fill('insertText'));
-    expect(recorded.filter((x) => x.type === 'keydown').map((x) => x.key).join('')).toBe(BRUNO);
+    expect(recorded.filter((x) => x.type === 'keydown' || x.type === 'keyup')).toEqual([]);
     expect((document.querySelector('#side input') as HTMLInputElement).value).toBe('');
     noEnter();
   });
@@ -859,9 +853,9 @@ describe('código-fonte do contact.ts', () => {
     expect(code).not.toMatch(/console\./);
   });
 
-  it('não cria eventos: as teclas só pelo dispatchCharKey (um caractere imprimível) e o execCommand só insere texto', () => {
+  it('não cria eventos: nenhuma tecla, e o execCommand só insere texto', () => {
     expect(code).not.toMatch(/dispatchEvent\(|new \w*Event\(/);
-    expect(code.match(/dispatchCharKey\(/g)).toHaveLength(1);
+    expect(code).not.toMatch(/dispatchCharKey|keydown|keyup/);
     const commands = [...code.matchAll(/execCommand\('([^']+)'/g)].map((m) => m[1]);
     expect(commands).toEqual(['insertText']);
     expect(code).not.toMatch(/execCommand\([^'"]/);

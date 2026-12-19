@@ -328,7 +328,14 @@ describe('answerOpenChat (fixture)', () => {
     const events = load();
     const r = await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace());
     expect(r).toEqual({ name: 'Bruno Teste', opened: true });
-    expect(events).toEqual(['pointerover', 'pointerenter', 'mouseover', 'pointermove', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+    // Entra, anda alguns passos (pares pointermove/mousemove, sessão 0.5), aperta e solta.
+    expect(events.slice(0, 3)).toEqual(['pointerover', 'pointerenter', 'mouseover']);
+    expect(events.slice(-5)).toEqual(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+    const moves = events.slice(3, -5);
+    expect(moves.length % 2).toBe(0);
+    expect(moves.length / 2).toBeGreaterThanOrEqual(3);
+    expect(moves.length / 2).toBeLessThanOrEqual(5);
+    for (let i = 0; i < moves.length; i += 2) expect(moves.slice(i, i + 2)).toEqual(['pointermove', 'mousemove']);
   });
 
   it('já aberta e não lida: nenhum evento sai', async () => {

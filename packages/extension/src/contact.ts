@@ -1,7 +1,7 @@
 // Abre a conversa com um CONTATO SALVO como uma pessoa (sessão 4.2): clica no botão "Nova conversa", digita o nome na pesquisa do
 // painel, espera os resultados pararem de mudar, confere que exatamente uma linha da seção de contatos tem esse nome (sem
 // maiúsculas nem acentos) e clica nela. Nunca usa o título do cabeçalho como atalho: o contato é sempre conferido no painel.
-// Digita só na pesquisa do painel, um caractere por vez (keydown, execCommand insertText, keyup), e nunca aperta a tecla de
+// Digita só na pesquisa do painel, um caractere por vez (execCommand insertText, sem eventos de tecla), e nunca aperta a tecla de
 // confirmar (no painel ela abriria o primeiro resultado): termina sempre com um clique de pessoa na linha conferida.
 // Em toda falha depois de abrir o painel, fecha o painel pelo botão Voltar sem clicar em nenhuma linha. As mensagens de erro
 // trazem só contagens: nunca nomes, títulos ou cabeçalhos lidos da tela.
@@ -10,7 +10,7 @@ import { CONTACT_RESULTS_MAX, ErrorCode, OPEN_CONTACT_DEADLINE_MS, contactNameSc
 import type { OpenContactResult, ProtocolError } from '@zap/shared';
 import { between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
-import { TYPING_PACE, dispatchCharKey, graphemes, isPrintableKey } from './draft';
+import { TYPING_PACE, graphemes } from './draft';
 import { exclusive } from './lock';
 import { CLICK_PACE, MIN_WAIT_AFTER_CLICK_MS, foldName, humanClick, readHeaderTitle, waitForOpen } from './openchat';
 import { CHAT_LIST_SELECTORS, CONTACT_SECTION_LABELS, CONVERSATION_SELECTORS, NEW_CHAT_SELECTORS, queryAllFirst, queryFirst } from './selectors';
@@ -72,8 +72,6 @@ export interface ContactPage<E = unknown> {
   focusSearch(pace: Pace): Promise<boolean>;
   /** Insere texto na pesquisa com o foco (execCommand insertText). false se a pesquisa não está com o foco ou recusou. */
   insertText(s: string): boolean;
-  /** Evento de tecla "de enfeite" em volta da inserção de 1 caractere imprimível (keydown antes, keyup depois). */
-  key(type: 'keydown' | 'keyup', ch: string): void;
   /** O texto da pesquisa do painel, ou null sem painel. */
   searchValue(): string | null;
   /** Os itens da lista de resultados, na ordem da tela, e se a lista está inteira; itens [] sem lista; null sem o painel. */
@@ -152,11 +150,6 @@ function resultsKey<E>(r: ContactResults<E>): string {
   return JSON.stringify([r.complete, r.items.map((i) => (i.kind === 'header' ? ['h', i.text] : ['r', i.title, i.self]))]);
 }
 
-/** Um caractere que um teclado comum produz com uma tecla (ganha keydown/keyup); emoji e afins só são inseridos. */
-function isKeyboardChar(g: string): boolean {
-  return isPrintableKey(g) && /^[\p{L}\p{N}\p{P}\p{S}\p{M} ]$/u.test(g) && !/\p{Extended_Pictographic}/u.test(g);
-}
-
 const MSG = {
   noButton: 'Não achei o botão "Nova conversa" no topo da lista; nada foi clicado.',
   disabled: 'O botão "Nova conversa" está desabilitado no WhatsApp Web agora; nada foi clicado. Tente de novo mais tarde.',
@@ -229,11 +222,7 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   for (let i = 0; i < chars.length; i++) {
     if (pace.now() > deadline - MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.lateTyping);
     const ch = chars[i]!;
-    const keyed = isKeyboardChar(ch);
-    if (keyed) page.key('keydown', ch);
-    const ok = page.insertText(ch);
-    if (keyed) page.key('keyup', ch);
-    if (!ok) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.rejected);
+    if (!page.insertText(ch)) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.rejected);
     const remaining = chars.length - i - 1;
     // Sem tempo para o ritmo inteiro: o resto vai sem pausas.
     if (remaining === 0 || typingEnd - pace.now() < remaining * meanChar) continue;
@@ -417,10 +406,6 @@ export function domContactPage(doc: Document): ContactPage<Element> {
     insertText(s) {
       if (!ready()) return false;
       return doc.execCommand('insertText', false, s);
-    },
-    key(type, ch) {
-      const el = ready();
-      if (el) dispatchCharKey(el, type, ch);
     },
     searchValue: () => search()?.value ?? null,
     results() {

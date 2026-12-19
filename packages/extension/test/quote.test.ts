@@ -796,8 +796,8 @@ describe('answerQuoteMessage e answerCancelQuote (fixture com o WhatsApp falso)'
     // Depois da citação, o único clique é o da caixa de texto (o foco do type_draft).
     const after = log.slice(log.indexOf('item:Responder') + 1).filter((e) => !POINTER_OUT.includes(e));
     expect(after.filter((e) => !e.startsWith('key:'))).toEqual(['click:composer']);
-    // As únicas teclas são as "de enfeite" das letras digitadas (nunca Enter nem Escape).
-    expect(after.filter((e) => e.startsWith('key:')).map((e) => e.slice(4)).join('')).toBe('Combinado');
+    // Nenhuma tecla ao digitar (sessão 0.5): o texto entra só pelo execCommand.
+    expect(after.filter((e) => e.startsWith('key:'))).toEqual([]);
   });
 
   it('menu_probe (target message) usa a mesma página: abre, fecha com o laço de Escape e não clica em item', async () => {

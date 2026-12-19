@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { answerListChats } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import {
-  TYPING_PACE, answerClearDraft, answerTypeDraft, burstEnd, clearDraft, comparableDraft, dispatchCharKey, dispatchEditInput, graphemes,
-  isPrintableKey, typeDraft,
+  TYPING_PACE, answerClearDraft, answerTypeDraft, burstEnd, clearDraft, comparableDraft, dispatchEditInput, graphemes,
+  typeDraft,
 } from '../src/draft';
 import type { ComposerPage } from '../src/draft';
 import type { Quoted, RawMessage } from '../src/messages';
@@ -17,7 +17,6 @@ type Action =
   | { kind: 'focus' }
   | { kind: 'insertText'; value: string }
   | { kind: 'insertLineBreak' }
-  | { kind: 'key'; type: string; value: string }
   | { kind: 'clear' };
 
 interface FakeOptions {
@@ -89,10 +88,6 @@ function fakeComposer(o: FakeOptions = {}): Fake {
       record({ kind: 'insertLineBreak' });
       return true;
     },
-    key(type, ch) {
-      f.lastCall = 'key';
-      record({ kind: 'key', type, value: ch });
-    },
     clear() {
       f.lastCall = 'clear';
       f.box = '';
@@ -142,25 +137,11 @@ describe('typeDraft', () => {
     expect(f.inserts().some((s) => s.includes('\n'))).toBe(false);
   });
 
-  it('eventos de tecla só para um caractere imprimível, em volta da inserção; nunca Enter', async () => {
+  it('nenhum evento de tecla: só inserções de texto e quebras de linha (sessão 0.5)', async () => {
     const f = fakeComposer();
     await typeDraft(f.page, fakePace().pace, opts('Bom dia 😀\nAté já'));
-    const keys = f.actions.filter((a): a is Extract<Action, { kind: 'key' }> => a.kind === 'key');
-    expect(keys.length).toBeGreaterThan(0);
-    for (const k of keys) {
-      expect(k.value).not.toBe('Enter');
-      expect(isPrintableKey(k.value)).toBe(true);
-    }
-    // Sem tecla para o emoji nem para a quebra de linha.
-    expect(keys.some((k) => k.value === '😀')).toBe(false);
-    // keydown, insertText, keyup
-    const i = f.actions.findIndex((a) => a.kind === 'insertText' && a.value === 'B');
-    expect(f.actions.slice(i - 1, i + 2)).toEqual([
-      { kind: 'key', type: 'keydown', value: 'B' }, { kind: 'insertText', value: 'B' }, { kind: 'key', type: 'keyup', value: 'B' },
-    ]);
-    const br = f.actions.findIndex((a) => a.kind === 'insertLineBreak');
-    expect(f.actions[br - 1]?.kind).not.toBe('key');
-    expect(f.actions[br + 1]?.kind === 'key' && (f.actions[br + 1] as { type: string }).type === 'keyup').toBe(false);
+    expect(new Set(f.actions.map((a) => a.kind))).toEqual(new Set(['focus', 'insertText', 'insertLineBreak']));
+    expect(f.inserts().join('')).toBe('Bom dia 😀Até já');
   });
 
   it('caixa com texto (rascunho do usuário): DRAFT_EXISTS sem nenhuma ação, nem foco', async () => {
@@ -226,8 +207,8 @@ describe('typeDraft', () => {
     const r = await typeDraft(f.page, fakePace().pace, opts('Olá, tudo bem?'));
     expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('Parte do rascunho') } });
     expect(f.inserts()).toEqual(['O', 'l', 'á']);
-    // A última ação é a do 3º caractere (o keyup dele): nada depois da conferência.
-    expect(f.actions.at(-1)).toEqual({ kind: 'key', type: 'keyup', value: 'á' });
+    // A última ação é a inserção do 3º caractere: nada depois da conferência.
+    expect(f.actions.at(-1)).toEqual({ kind: 'insertText', value: 'á' });
   });
 
   it('o texto da caixa diverge do que digitamos (alguém escreveu junto): DRAFT_INTERRUPTED', async () => {
@@ -373,21 +354,6 @@ describe('typeDraft', () => {
 });
 
 describe('teclas e texto', () => {
-  it('dispatchCharKey recusa Enter, quebra de linha, retorno de carro, tab e mais de um caractere', () => {
-    document.body.innerHTML = '<div id="box" contenteditable="true"></div>';
-    const box = document.getElementById('box')!;
-    const seen: string[] = [];
-    box.addEventListener('keydown', (e) => seen.push(e.key));
-    for (const bad of ['Enter', '\n', '\r', '\r\n', '\t', 'ab', '', 'Shift']) {
-      expect(() => dispatchCharKey(box, 'keydown', bad), JSON.stringify(bad)).toThrow();
-    }
-    expect(() => dispatchCharKey(box, 'keypress' as 'keydown', 'a')).toThrow();
-    expect(seen).toEqual([]);
-    dispatchCharKey(box, 'keydown', 'a');
-    dispatchCharKey(box, 'keydown', ' ');
-    expect(seen).toEqual(['a', ' ']);
-  });
-
   it('dispatchEditInput só aceita insertLineBreak e deleteContentBackward e devolve se o editor tratou', () => {
     document.body.innerHTML = '<div id="box" contenteditable="true"></div>';
     const box = document.getElementById('box')!;
@@ -610,6 +576,8 @@ describe('domComposerPage (fixture)', () => {
   const neverSends = (): void => {
     expect(events.filter((e) => e.key === 'Enter')).toEqual([]);
     expect(events.filter((e) => e.type === 'keypress')).toEqual([]);
+    // Nenhum evento de tecla ao digitar (sessão 0.5): o texto entra só pelo execCommand.
+    expect(events.filter((e) => e.type === 'keydown' || e.type === 'keyup')).toEqual([]);
     expect(events.filter((e) => e.inputType === 'insertParagraph')).toEqual([]);
     expect(commands).not.toContain('insertParagraph');
     expect(events.filter((e) => e.inButton)).toEqual([]);
@@ -645,8 +613,8 @@ describe('domComposerPage (fixture)', () => {
 
   it('foco fora da caixa no meio da digitação: para (nada cai em outro campo)', async () => {
     const search = document.querySelector('[data-testid="chat-list-search-container"] input') as HTMLInputElement;
-    let n = 0;
-    const { pace } = fakePace({ onSleep: () => { if (++n === 6) search.focus(); } });
+    // O foco sai depois de alguns caracteres já digitados.
+    const { pace } = fakePace({ onSleep: () => { if (readComposerText(box()).length >= 3) search.focus(); } });
     const r = await answerTypeDraft(document, { chat: 'Ana Exemplo', text: 'Olá, tudo bem com você?' }, pace);
     expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED' } });
     expect(search.value).toBe('');
@@ -727,9 +695,10 @@ describe('código-fonte do draft.ts', () => {
     expect(code).not.toMatch(/__lexical|window\.Store|webpack|wa-js/i);
   });
 
-  it('só dois lugares criam eventos (dispatchCharKey e dispatchEditInput); o execCommand só insere texto', () => {
-    expect(code.match(/dispatchEvent\(/g)).toHaveLength(2);
-    expect(code.match(/new Ctor\(/g)).toHaveLength(2);
+  it('só o dispatchEditInput cria eventos, e nenhum de tecla (sessão 0.5); o execCommand só insere texto', () => {
+    expect(code.match(/dispatchEvent\(/g)).toHaveLength(1);
+    expect(code.match(/new Ctor\(/g)).toHaveLength(1);
+    expect(code).not.toMatch(/KeyboardEvent|dispatchCharKey/);
     const commands = [...code.matchAll(/execCommand\('([^']+)'/g)].map((m) => m[1]);
     expect(new Set(commands)).toEqual(new Set(['insertText']));
     expect(code).not.toMatch(/execCommand\([^'"]/);

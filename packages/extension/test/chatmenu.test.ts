@@ -729,11 +729,10 @@ describe('código-fonte do chatmenu.ts', () => {
     expect(afterClick).toContain('await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);');
   });
 
-  it('a saída do ponteiro (humanUnhover) só manda pointerout, pointerleave, mouseout e mouseleave', () => {
+  it('a saída do ponteiro (humanUnhover) só chama a saída do MousePointer (pointerout, pointerleave, mouseout, mouseleave: pointer.test.ts)', () => {
     const fn = code.slice(code.indexOf('export function humanUnhover'), code.indexOf('/** Clique com o botão direito'));
-    expect([...fn.matchAll(/new [PM]\('([a-z]+)'/g)].map((m) => m[1])).toEqual(['pointerout', 'pointerleave', 'mouseout', 'mouseleave']);
-    expect(fn.match(/dispatchEvent\(/g)).toHaveLength(4);
-    expect(fn).not.toMatch(/click|down|up|button|buttons/);
+    expect(fn).toMatch(/\.leave\(/);
+    expect(fn).not.toMatch(/dispatchEvent|click|down|\.up\(|button|buttons|enter|move/);
   });
 
   it('nunca digita, nunca usa partes internas do WhatsApp nem .click() nativo; o mark_unread não escreve seletores', () => {

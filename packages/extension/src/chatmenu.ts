@@ -12,6 +12,7 @@ import { exclusive } from './lock';
 import { CLICK_PACE, domOpenChatPage, findChatRow, humanClick, readHeaderTitle } from './openchat';
 import type { ChatRowHandle, OpenChatPage } from './openchat';
 import { probeDom } from './probe';
+import { MousePointer, pickPoint } from './pointer';
 import { messageMenuProbe } from './quoteprobe';
 import {
   CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, MARK_READ_LABELS, MARK_UNREAD_LABELS, MENU_ITEM_LABELS, SELECTORS, queryAllFirst, queryFirst, selectorList,
@@ -20,55 +21,26 @@ import {
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
 
-function point(el: Element, pace: Pace): { x: number; y: number } {
-  const r = el.getBoundingClientRect();
-  return { x: Math.round(r.left + r.width * (0.35 + pace.random() * 0.3)), y: Math.round(r.top + r.height * (0.4 + pace.random() * 0.2)) };
-}
-
-function mouseCtors(el: Element): { P: typeof MouseEvent; M: typeof MouseEvent } {
-  const win = el.ownerDocument.defaultView as unknown as { PointerEvent?: typeof MouseEvent; MouseEvent?: typeof MouseEvent } | null;
-  const M = win?.MouseEvent ?? MouseEvent;
-  return { P: win?.PointerEvent ?? M, M };
-}
-
-/** O ponteiro passa por cima do elemento (sem apertar nada). */
+/** O ponteiro passa por cima do elemento (sem apertar nada): entra e para num ponto perto do meio. */
 export function humanHover(el: Element, pace: Pace): void {
-  const { x, y } = point(el, pace);
-  const { P, M } = mouseCtors(el);
-  const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y };
-  const pi = { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-  el.dispatchEvent(new P('pointerover', pi));
-  el.dispatchEvent(new P('pointerenter', { ...pi, bubbles: false }));
-  el.dispatchEvent(new M('mouseover', base));
-  el.dispatchEvent(new M('mouseenter', { ...base, bubbles: false }));
-  el.dispatchEvent(new P('pointermove', pi));
-  el.dispatchEvent(new M('mousemove', base));
+  const p = pickPoint(el, pace);
+  const pointer = new MousePointer(el);
+  pointer.enter(p);
+  pointer.move(p);
 }
 
-/** O ponteiro sai de cima do elemento (o fim do humanHover). Só estes quatro eventos: nenhum clique, nenhum botão apertado. */
+/** O ponteiro sai de cima do elemento (o fim do humanHover). Só os quatro eventos de saída: nenhum clique, nenhum botão apertado. */
 export function humanUnhover(el: Element, pace: Pace): void {
-  const { x, y } = point(el, pace);
-  const { P, M } = mouseCtors(el);
-  const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y };
-  const pi = { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-  el.dispatchEvent(new P('pointerout', pi));
-  el.dispatchEvent(new P('pointerleave', { ...pi, bubbles: false }));
-  el.dispatchEvent(new M('mouseout', base));
-  el.dispatchEvent(new M('mouseleave', { ...base, bubbles: false }));
+  new MousePointer(el).leave(pickPoint(el, pace));
 }
 
-/** Clique com o botão direito de uma pessoa: aperta, solta e o navegador manda o contextmenu. */
+/** Clique com o botão direito de uma pessoa: aperta, solta e o navegador manda o auxclick e o contextmenu. */
 export async function humanRightClick(el: Element, pace: Pace, pressMs: readonly [number, number] = [60, 140]): Promise<void> {
-  const { x, y } = point(el, pace);
-  const { P, M } = mouseCtors(el);
-  const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 2 };
-  const pi = { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-  el.dispatchEvent(new P('pointerdown', { ...pi, buttons: 2 }));
-  el.dispatchEvent(new M('mousedown', { ...base, buttons: 2, detail: 1 }));
+  const p = pickPoint(el, pace);
+  const pointer = new MousePointer(el);
+  pointer.down(p, 2);
   await pace.sleep(Math.round(pressMs[0] + pace.random() * (pressMs[1] - pressMs[0])));
-  el.dispatchEvent(new P('pointerup', pi));
-  el.dispatchEvent(new M('mouseup', { ...base, detail: 1 }));
-  el.dispatchEvent(new M('contextmenu', { ...base, detail: 1 }));
+  pointer.up(p, 2);
 }
 
 /** Tecla Escape (fecha menus). Só essa tecla sai daqui. */
