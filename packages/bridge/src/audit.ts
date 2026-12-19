@@ -47,7 +47,7 @@ export interface AuditEntry {
 const ERROR_CODE_PATTERN = /^[A-Z_]{1,64}$/;
 const OUTCOME_BOOLEANS = [
   'opened', 'wasUnread', 'alreadyUnread', 'alreadyRead', 'markedUnread', 'read', 'verified', 'cancelled', 'cleared', 'alreadyQuoted',
-  'tabHidden', 'notAtBottom',
+  'tabHidden', 'notAtBottom', 'confirmed', 'windowUnfocused',
 ] as const;
 const OUTCOME_NUMBERS = ['typed', 'lines', 'unreadBelow'] as const;
 const KNOWN_STOPS: ReadonlySet<string> = new Set<string>([...LIST_CHATS_STOPS, ...READ_MESSAGES_STOPS]);

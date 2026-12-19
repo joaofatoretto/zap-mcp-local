@@ -3,15 +3,19 @@
 // confere que a linha voltou a ficar lida). Não é tool do MCP: é o método mark_read da bridge, só para o teste manual não precisar
 // abrir a conversa. Só age numa linha marcada como não lida SEM contagem (com contagem chegou mensagem de verdade: não mexe).
 // O ÚNICO item de menu que este arquivo clica é o achado por MARK_READ_LABELS; nunca clica na linha, nunca digita.
+// Com a aba em segundo plano, a lista não se redesenha até a aba vir para a frente: um clique sem a linha lida a tempo vira sucesso
+// NÃO confirmado (confirmed: false), nunca um segundo clique. O menu é a fonte da verdade numa próxima chamada: se ele só oferece
+// "Marcar como não lida", a conversa já está lida (alreadyRead, sem clicar). O mesmo vale com a aba visível e a janela SEM FOCO
+// (document.hasFocus() false): o WhatsApp só aplica "Marcar como lida" quando a janela dele recebe o foco (windowUnfocused).
 import { ErrorCode, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markReadParamsSchema } from '@zap/shared';
 import type { MarkReadResult, ProtocolError } from '@zap/shared';
 import { HUMAN_PACE, between, isUnread, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
-import { MENU_PACE, MIN_TIME_TO_CLICK_ITEM_MS, MIN_TIME_TO_OPEN_MENU_MS, domMarkUnreadPage } from './chatmenu';
+import { HIDDEN_UNCONFIRMED_READ_NOTE, MENU_PACE, UNFOCUSED_UNCONFIRMED_READ_NOTE, MIN_TIME_TO_CLICK_ITEM_MS, MIN_TIME_TO_OPEN_MENU_MS, domMarkUnreadPage } from './chatmenu';
 import type { MarkUnreadPage, MenuItem } from './chatmenu';
 import { exclusive } from './lock';
 import { CLICK_PACE, findChatRow } from './openchat';
-import { MARK_READ_LABELS } from './selectors';
+import { MARK_READ_LABELS, MARK_UNREAD_LABELS } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
@@ -20,6 +24,11 @@ const fail = (code: string, message: string): Failure => ({ ok: false, error: { 
 export function pickMarkReadItem<M>(items: MenuItem<M>[]): MenuItem<M> | null {
   const hits = items.filter((i) => MARK_READ_LABELS.has(i.label));
   return hits.length === 1 ? hits[0]! : null;
+}
+
+/** O menu só oferece "Marcar como não lida" (e não "Marcar como lida"): para o WhatsApp, a conversa já está lida. */
+export function menuSaysRead<M>(items: MenuItem<M>[]): boolean {
+  return !items.some((i) => MARK_READ_LABELS.has(i.label)) && items.some((i) => MARK_UNREAD_LABELS.has(i.label));
 }
 
 async function waitFor<T>(probe: () => T | null, timeoutMs: number, pace: Pace): Promise<T | null> {
@@ -34,6 +43,7 @@ async function waitFor<T>(probe: () => T | null, timeoutMs: number, pace: Pace):
 
 export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opts: { name: string; index?: number | undefined }): Promise<MarkReadResult | Failure> {
   const deadline = pace.now() + MARK_UNREAD_DEADLINE_MS;
+  const hidden = page.isHidden();
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));
   const startTop = page.list.getTop();
   const pause = async (range: readonly [number, number]): Promise<void> => {
@@ -62,8 +72,18 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
   /** Só a marca manual (sem contagem) pode ser tirada; com contagem chegou mensagem de verdade. */
   const state = (item: ChatRow['item']): 'read' | 'marked' | 'count' =>
     (item.unread ?? 0) > 0 ? 'count' : item.markedUnread === true ? 'marked' : 'read';
-  const done = (alreadyRead: boolean): MarkReadResult => ({
+  const focused = (): boolean => page.hasFocus?.() ?? true;
+  /** unconfirmed: 'hidden' (aba em segundo plano) ou 'unfocused' (aba visível, janela sem foco). */
+  const done = (alreadyRead: boolean, unconfirmed: 'hidden' | 'unfocused' | null = null): MarkReadResult => ({
     name: row.item.name, ...(row.index !== null ? { index: row.index } : {}), read: true, ...(alreadyRead ? { alreadyRead: true as const } : {}),
+    ...(hidden || page.isHidden() || unconfirmed === 'hidden' ? { tabHidden: true as const } : {}),
+    ...(unconfirmed !== null
+      ? {
+        confirmed: false as const,
+        ...(unconfirmed === 'unfocused' || !focused() ? { windowUnfocused: true as const } : {}),
+        note: unconfirmed === 'hidden' ? HIDDEN_UNCONFIRMED_READ_NOTE : UNFOCUSED_UNCONFIRMED_READ_NOTE,
+      }
+      : {}),
   });
   const countFail = (): Failure =>
     fail(ErrorCode.CHAT_UNREAD, 'A linha tem contagem de não lidas (chegou mensagem de verdade): nada foi clicado.');
@@ -73,41 +93,49 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
   if (!page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
   await pause(CLICK_PACE.hoverMs);
   let fresh = same();
-  if (fresh === null) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'A linha mudou antes de abrir o menu; nada foi clicado.'));
+  if (fresh === null) return finish(fail(ErrorCode.MARK_READ_FAILED, 'A linha mudou antes de abrir o menu; nada foi clicado.'));
   row = { ...row, item: fresh.item };
   if (state(row.item) !== 'marked') return state(row.item) === 'read' ? finish(done(true)) : finish(countFail());
-  if (deadline - pace.now() < MIN_TIME_TO_OPEN_MENU_MS) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Sem tempo para abrir o menu; nada foi clicado.'));
-  if (!page.hover(row, pace)) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Não achei o miolo da linha; nada foi clicado.'));
+  if (deadline - pace.now() < MIN_TIME_TO_OPEN_MENU_MS) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Sem tempo para abrir o menu; nada foi clicado.'));
+  if (!page.hover(row, pace)) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Não achei o miolo da linha; nada foi clicado.'));
   hovered = true;
   const button = await waitFor(() => page.menuButton(row), MENU_PACE.buttonWaitMs, pace);
   if (button !== null) await pause(CLICK_PACE.hoverMs);
   const before = new Set(page.menus());
   if (button !== null) await page.click(button, pace);
-  else if (!(await page.rightClick(row, pace))) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Sem a seta e sem onde clicar com o botão direito; nada foi clicado.'));
+  else if (!(await page.rightClick(row, pace))) return finish(fail(ErrorCode.MARK_READ_FAILED, 'Sem a seta e sem onde clicar com o botão direito; nada foi clicado.'));
   const opened = await waitFor(() => {
     const f = page.menus().filter((m) => !before.has(m));
     return f.length > 0 ? f : null;
   }, MENU_PACE.menuWaitMs, pace);
-  if (opened === null) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O menu da conversa não abriu; nenhum item foi clicado.'));
+  if (opened === null) return finish(fail(ErrorCode.MARK_READ_FAILED, 'O menu da conversa não abriu; nenhum item foi clicado.'));
   if (opened.length > 1) {
     for (const m of opened) await close(m);
-    return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Mais de um menu abriu; fechei-os sem clicar em nada.'));
+    return finish(fail(ErrorCode.MARK_READ_FAILED, 'Mais de um menu abriu; fechei-os sem clicar em nada.'));
   }
   const menu = opened[0]!;
+  // O menu é a fonte da verdade: só "Marcar como não lida" quer dizer que a conversa já está lida (a lista pode estar velha, com a
+  // aba em segundo plano). Fecha o menu sem clicar em nada.
+  if (menuSaysRead(page.menuItems(menu))) {
+    await close(menu);
+    return finish(done(true));
+  }
   const target = pickMarkReadItem(page.menuItems(menu));
   if (target === null) {
     await close(menu);
     return finish(fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu não tem um único item "Marcar como lida"; fechei o menu sem clicar em nada.'));
   }
   await pause(CLICK_PACE.hoverMs);
-  if (!page.isConnected(menu)) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'O menu fechou antes do clique; nada foi clicado.'));
+  if (!page.isConnected(menu)) return finish(fail(ErrorCode.MARK_READ_FAILED, 'O menu fechou antes do clique; nada foi clicado.'));
   fresh = same();
   if (fresh === null || state(fresh.item) !== 'marked' || !page.menuItems(menu).some((i) => i.el === target.el && MARK_READ_LABELS.has(i.label))
     || deadline - pace.now() < MIN_TIME_TO_CLICK_ITEM_MS) {
     await close(menu);
-    return finish(fresh !== null && state(fresh.item) === 'count' ? countFail() : fail(ErrorCode.MARK_UNREAD_FAILED, 'A linha, o item ou o prazo mudou antes do clique; fechei o menu sem clicar em nada.'));
+    return finish(fresh !== null && state(fresh.item) === 'count' ? countFail() : fail(ErrorCode.MARK_READ_FAILED, 'A linha, o item ou o prazo mudou antes do clique; fechei o menu sem clicar em nada.'));
   }
   // O único clique num item de menu. Depois dele, nenhum Escape (o menu some sozinho).
+  const hiddenAtClick = page.isHidden();
+  const unfocusedAtClick = !focused();
   await page.click(target.el, pace);
   const name = row.item.name;
   const index = row.index;
@@ -117,7 +145,13 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
     return hits.length === 1 && !isUnread(hits[0]!.item) ? hits[0]! : null;
   }, verifyMs, pace);
   await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
-  if (ok === null) return finish(fail(ErrorCode.MARK_UNREAD_FAILED, 'Cliquei em "Marcar como lida", mas a linha não ficou lida em ' + (verifyMs / 1000).toFixed(1) + ' s.'));
+  if (ok === null) {
+    // Aba em segundo plano: a lista só se redesenha com a aba na frente. O clique foi feito; nunca clica de novo.
+    if (hiddenAtClick || page.isHidden()) return finish(done(false, 'hidden'));
+    // Aba visível, janela sem foco: o WhatsApp só aplica "Marcar como lida" quando a janela recebe o foco. Nunca clica de novo.
+    if (unfocusedAtClick || !focused()) return finish(done(false, 'unfocused'));
+    return finish(fail(ErrorCode.MARK_READ_FAILED, 'Cliquei em "Marcar como lida", mas a linha não ficou lida em ' + (verifyMs / 1000).toFixed(1) + ' s.'));
+  }
   row = ok;
   return finish(done(false));
 }

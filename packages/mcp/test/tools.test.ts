@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { BridgeClient, BridgeError } from '../src/client';
 import {
-  DRAFT_NOTE, DRAFT_NOT_QUOTING_NOTE, DRAFT_QUOTING_NOTE, DRAFT_UNKNOWN_NOTE, QUOTE_CANCELLED_NOTE, QUOTE_KEPT_NOTE, QUOTE_UNKNOWN_NOTE, KEEP_READ_COUNT_NOTE, KEEP_READ_NOTE, KEEP_READ_UNMARKED_NOTE, REMARK_OK_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, bridgeStatusHandler, domProbeHandler, draftReplyHandler,
+  DRAFT_NOTE, DRAFT_NOT_QUOTING_NOTE, DRAFT_QUOTING_NOTE, DRAFT_UNKNOWN_NOTE, QUOTE_CANCELLED_NOTE, QUOTE_KEPT_NOTE, QUOTE_UNKNOWN_NOTE, KEEP_READ_COUNT_NOTE, KEEP_READ_NOTE, KEEP_READ_UNMARKED_NOTE, REMARK_OK_NOTE,
+  GREEN_DOT_NOTE, KEEP_READ_UNCONFIRMED_NOTE, KEEP_READ_UNFOCUSED_NOTE, MARK_UNREAD_UNCONFIRMED_NOTE, REMARK_UNCONFIRMED_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, bridgeStatusHandler, domProbeHandler, draftReplyHandler,
   escapeJsonForTags, listChatsHandler, markUnreadHandler, openChatHandler, pingHandler, readMessagesHandler, keepReadFailedNote, remarkTiming, remarkedChats, triageUnreadHandler,
 } from '../src/tools';
 import { createMcpServer } from '../src/server';
@@ -1073,6 +1074,145 @@ describe('mark_unread e a devolução das não lidas (sessão 1.4)', () => {
     } as unknown as BridgeClient;
     const raw2 = textOf((await openChatHandler(stub, { chat: 'Carla', allow_unread: true, keep_read: true })) as any);
     expect(raw2.split('\n')[0]).toBe(keepReadFailedNote('BRIDGE_DOWN', 'A bridge não está no ar.'));
+  });
+
+  // Aba em segundo plano (2026-12-19): o WhatsApp só redesenha a lista com a aba na frente. Sem confirmação não é falha, e nunca
+  // há conferência em laço nem remarcação de novo.
+  const hiddenClick = (name: string) => marked(name, { tabHidden: true, confirmed: false, note: 'nota da extensão' });
+
+  it('aba escondida: a remarcação sem confirmação para na hora (1 mark_unread, nenhuma espera); remarkedUnread "unconfirmed", nota fora, sem ATENÇÃO', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true, tabHidden: true } } : hiddenClick('Carla'));
+    const r = await openChatHandler(client, { chat: 'Carla', index: 3, allow_unread: true });
+    expect(r.isError).toBeUndefined();
+    expect(methods(ext.seen)).toEqual(['open_chat', 'mark_unread']);
+    expect(sleeps).toEqual([]);
+    const raw = textOf(r as any);
+    expect(raw).not.toContain('ATENÇÃO');
+    const { before, inner, after } = unwrap(raw);
+    expect(inner).toEqual({ name: 'Carla', opened: true, wasUnread: true, tabHidden: true, remarkedUnread: 'unconfirmed' });
+    expect(before).toContain(REMARK_UNCONFIRMED_NOTE);
+    expect(before).not.toContain(REMARK_OK_NOTE);
+    expect(REMARK_UNCONFIRMED_NOTE).toContain('quando a aba estiver visível');
+    expect(after).toBe('');
+    // Fica no mapa: a próxima leitura dela confere de novo (o menu diz o estado real).
+    expect([...remarkedChats]).toEqual([['Carla', 3]]);
+  });
+
+  it('aba escondida: a lista já mostra a marca logo na 1ª chamada (alreadyUnread com tabHidden) não confirma: para, "unconfirmed"', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } } : marked('Carla', { alreadyUnread: true, tabHidden: true }));
+    const r = await openChatHandler(client, { chat: 'Carla', allow_unread: true });
+    expect(methods(ext.seen)).toEqual(['open_chat', 'mark_unread']);
+    expect(sleeps).toEqual([]);
+    expect(unwrap(textOf(r as any)).inner).toMatchObject({ remarkedUnread: 'unconfirmed' });
+  });
+
+  it('a aba some no meio da conferência: a conferência sem confirmação (clique ou marca na lista) para ali, sem remarcar de novo', async () => {
+    for (const check of [hiddenClick('Carla'), marked('Carla', { alreadyUnread: true, tabHidden: true })]) {
+      remarkedChats.clear();
+      sleeps.length = 0;
+      const { port, client } = await start();
+      let n = 0;
+      const ext = await scriptedExtension(port, bridge!.token, (m) => {
+        if (m.method === 'open_chat') return { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } };
+        n++;
+        return n === 1 ? marked('Carla') : check;
+      });
+      const raw = textOf((await openChatHandler(client, { chat: 'Carla', allow_unread: true })) as any);
+      expect(methods(ext.seen)).toEqual(['open_chat', 'mark_unread', 'mark_unread']);
+      expect(sleeps).toEqual([remarkTiming.settleMs]);
+      expect(raw).not.toContain('ATENÇÃO');
+      expect(unwrap(raw).inner).toMatchObject({ remarkedUnread: 'unconfirmed' });
+      await bridge?.close();
+      bridge = undefined;
+    }
+  });
+
+  it('read_messages com a aba escondida: remarkedUnread "unconfirmed" e as duas notas (remarcação e aba) fora do delimitador', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Grupo Inventado', opened: true, wasUnread: true, tabHidden: true } }
+        : m.method === 'read_messages' ? { ok: true, result: { ...readResult, stop: 'hidden', tabHidden: true } } : hiddenClick('Grupo Inventado'));
+    const r = await readMessagesHandler(client, { chat: 'Grupo Inventado', allow_unread: true });
+    expect(methods(ext.seen)).toEqual(['open_chat', 'read_messages', 'mark_unread']);
+    const raw = textOf(r as any);
+    expect(raw).not.toContain('ATENÇÃO');
+    const { before, inner } = unwrap(raw);
+    expect(inner).toMatchObject({ remarkedUnread: 'unconfirmed', tabHidden: true });
+    expect(before).toContain(REMARK_UNCONFIRMED_NOTE);
+    expect(before).toContain('segundo plano: só as mensagens já montadas');
+  });
+
+  it('keep_read com a aba escondida: keptRead "unconfirmed" (clique sem conferência, ou a lista lida em segundo plano), nota fora, sem ATENÇÃO', async () => {
+    for (const res of [read('Carla', { tabHidden: true, confirmed: false, note: 'x' }), read('Carla', { alreadyRead: true, tabHidden: true })]) {
+      const { port, client } = await start();
+      const ext = await scriptedExtension(port, bridge!.token, (m) =>
+        m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } } : res);
+      const raw = textOf((await openChatHandler(client, { chat: 'Carla', allow_unread: true, keep_read: true })) as any);
+      expect(methods(ext.seen)).toEqual(['open_chat', 'mark_read']);
+      expect(raw).not.toContain('ATENÇÃO');
+      const { before, inner } = unwrap(raw);
+      expect(inner).toEqual({ name: 'Carla', opened: true, wasUnread: true, keptRead: 'unconfirmed' });
+      expect(before).toContain(KEEP_READ_UNCONFIRMED_NOTE);
+      expect(before).not.toContain(KEEP_READ_NOTE);
+      await bridge?.close();
+      bridge = undefined;
+    }
+  });
+
+  it('keep_read com a aba visível e a janela sem foco: keptRead "unconfirmed" e a nota de que vale quando o usuário clicar na janela', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } }
+        : read('Carla', { confirmed: false, windowUnfocused: true, note: 'x' }));
+    const raw = textOf((await openChatHandler(client, { chat: 'Carla', allow_unread: true, keep_read: true })) as any);
+    expect(methods(ext.seen)).toEqual(['open_chat', 'mark_read']);
+    expect(raw).not.toContain('ATENÇÃO');
+    const { before, inner } = unwrap(raw);
+    expect(inner).toMatchObject({ keptRead: 'unconfirmed' });
+    expect(before).toContain(KEEP_READ_UNFOCUSED_NOTE);
+    expect(before).not.toContain(KEEP_READ_UNCONFIRMED_NOTE);
+    expect(KEEP_READ_UNFOCUSED_NOTE).toContain('clicar na janela do WhatsApp');
+  });
+
+  it('keep_read e o mark_read falha com MARK_READ_FAILED (código próprio): aviso no topo com esse código', async () => {
+    const { port, client } = await start();
+    await scriptedExtension(port, bridge!.token, (m) =>
+      m.method === 'open_chat' ? { ok: true, result: { name: 'Carla', opened: true, wasUnread: true } }
+        : { ok: false, error: { code: 'MARK_READ_FAILED', message: 'a linha não ficou lida' } });
+    const raw = textOf((await openChatHandler(client, { chat: 'Carla', allow_unread: true, keep_read: true })) as any);
+    expect(raw.split('\n')[0]).toBe(keepReadFailedNote('MARK_READ_FAILED', 'a linha não ficou lida'));
+    expect(raw).not.toContain('MARK_UNREAD_FAILED');
+    expect(unwrap(raw).inner).toMatchObject({ keptRead: false });
+  });
+
+  it('mark_unread (tool) com a aba escondida e sem confirmação: nota própria (não repetir), confirmed false no resultado, sem erro', async () => {
+    const { port, client } = await start();
+    const ext = await scriptedExtension(port, bridge!.token, () => hiddenClick('Ana'));
+    const r = await markUnreadHandler(client, { chat: 'Ana' });
+    expect(r.isError).toBeUndefined();
+    expect(methods(ext.seen)).toEqual(['mark_unread']);
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(inner).toMatchObject({ markedUnread: true, confirmed: false, tabHidden: true });
+    expect(before).toContain(MARK_UNREAD_UNCONFIRMED_NOTE);
+    expect(before).not.toContain('marcada como não lida pelo menu dela, como uma pessoa faria');
+    expect(MARK_UNREAD_UNCONFIRMED_NOTE).toContain('Não repita');
+  });
+
+  it('a bolinha verde sem contagem: na nota da remarcação e na do mark_unread que clicou (não na de alreadyUnread)', async () => {
+    expect(GREEN_DOT_NOTE).toContain('bolinha verde');
+    expect(GREEN_DOT_NOTE).toContain('perde a contagem');
+    expect(REMARK_OK_NOTE).toContain(GREEN_DOT_NOTE);
+    expect(REMARK_UNCONFIRMED_NOTE).toContain(GREEN_DOT_NOTE);
+    const { port, client } = await start();
+    let res: object = marked('Ana');
+    await scriptedExtension(port, bridge!.token, () => res);
+    expect(unwrap(textOf((await markUnreadHandler(client, { chat: 'Ana' })) as any)).before).toContain(GREEN_DOT_NOTE);
+    res = marked('Ana', { alreadyUnread: true });
+    expect(unwrap(textOf((await markUnreadHandler(client, { chat: 'Ana' })) as any)).before).not.toContain(GREEN_DOT_NOTE);
   });
 
   it('a remarcação falha: aviso em destaque no TOPO da resposta, fora do delimitador, com o código; remarkedUnread false', async () => {

@@ -242,6 +242,11 @@ describe('auditOutcome e buildAuditEntry (puros)', () => {
     })).toEqual({ wasUnread: true, lines: 2, quoting: false, count: 3, cancelled: false, cleared: true });
     expect(auditOutcome({ stop: 'top', quoting: { id: 'MSGQUOTE0002', text: 'citacao' } })).toEqual({ stop: 'top', quoting: true });
     expect(auditOutcome({})).toBeUndefined();
+    // mark_unread / mark_read sem confirmação (aba em segundo plano): o confirmed entra; a nota (texto livre) nunca.
+    expect(auditOutcome({ name: 'Ana Exemplo', markedUnread: true, tabHidden: true, confirmed: false, note: 'nota' }))
+      .toEqual({ markedUnread: true, tabHidden: true, confirmed: false });
+    expect(auditOutcome({ name: 'Ana Exemplo', read: true, confirmed: false, windowUnfocused: true, note: 'nota' }))
+      .toEqual({ read: true, confirmed: false, windowUnfocused: true });
     expect(auditOutcome('texto')).toBeUndefined();
     expect(auditOutcome([1])).toBeUndefined();
   });

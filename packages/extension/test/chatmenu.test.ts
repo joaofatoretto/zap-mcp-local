@@ -3,7 +3,7 @@ import { MARK_UNREAD_DEADLINE_MS } from '@zap/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HUMAN_PACE, answerListChats, readChatRow } from '../src/chatlist';
 import type { ChatListView, ChatRow, Pace } from '../src/chatlist';
-import { MENU_PACE, answerMarkUnread, answerMenuProbe, markUnread, pickMarkUnreadItem } from '../src/chatmenu';
+import { HIDDEN_UNCONFIRMED_UNREAD_NOTE, MENU_PACE, answerMarkUnread, answerMenuProbe, markUnread, pickMarkUnreadItem } from '../src/chatmenu';
 import type { MarkUnreadPage } from '../src/chatmenu';
 import type { ChatRowHandle } from '../src/openchat';
 import { CHAT_LIST_SELECTORS, MARK_UNREAD_LABELS, queryAllFirst } from '../src/selectors';
@@ -331,6 +331,56 @@ describe('markUnread (página falsa)', () => {
     expect(f.events).toEqual(['hover:2', 'button:2', 'item:' + MARK]);
     // Sem as pausas de olhar (numa aba escondida cada pausa vira 1 s ou mais): só as conferências.
     expect(sleeps.every((s) => s === MENU_PACE.pollMs)).toBe(true);
+  });
+
+  it('aba escondida e o emblema não aparece (o WhatsApp só redesenha a lista com a aba na frente): sucesso NÃO confirmado, um clique só', async () => {
+    const f = fakeMenuPage(names(30, { 2: { name: 'Alvo' } }), { hidden: true, marks: false });
+    const r = await markUnread(f.page, fakePace(), { name: 'Alvo' });
+    expect(r).toEqual({ name: 'Alvo', index: 2, markedUnread: true, tabHidden: true, confirmed: false, note: HIDDEN_UNCONFIRMED_UNREAD_NOTE });
+    expect(f.events).toEqual(['hover:2', 'button:2', 'item:' + MARK]);
+    expect(HIDDEN_UNCONFIRMED_UNREAD_NOTE).toContain('segundo plano');
+    expect(HIDDEN_UNCONFIRMED_UNREAD_NOTE).toContain('Não cliquei de novo');
+    expectInvariants(f.events);
+  });
+
+  it('a aba vai para segundo plano logo depois do clique: também não confirmado (nunca falha nem clica de novo)', async () => {
+    let clicked = false;
+    const f = fakeMenuPage(names(30, { 2: { name: 'Alvo' } }), { hidden: () => clicked, marks: false });
+    const click = f.page.click.bind(f.page);
+    f.page.click = async (el, pace) => { await click(el, pace); if (el.kind === 'item') clicked = true; };
+    expect(await markUnread(f.page, fakePace(), { name: 'Alvo' })).toMatchObject({ markedUnread: true, confirmed: false, tabHidden: true });
+    expect(f.events.filter((e) => e.startsWith('item:'))).toHaveLength(1);
+  });
+
+  it('o mark_unread não depende do foco da janela (medido em 2026-12-19: confirmado em 1,7 s com a janela sem foco): o código nem pergunta', async () => {
+    const f = fakeMenuPage(names(30, { 2: { name: 'Alvo' } }));
+    let asked = 0;
+    f.page.hasFocus = () => { asked++; return false; };
+    expect(await markUnread(f.page, fakePace(), { name: 'Alvo' })).toEqual({ name: 'Alvo', index: 2, markedUnread: true });
+    const g = fakeMenuPage(names(30, { 2: { name: 'Alvo' } }), { marks: false });
+    g.page.hasFocus = () => { asked++; return false; };
+    expect(await markUnread(g.page, fakePace(), { name: 'Alvo' })).toMatchObject({ ok: false, error: { code: 'MARK_UNREAD_FAILED' } });
+    expect(asked).toBe(0);
+  });
+
+  it('aba visível e o emblema não aparece: continua MARK_UNREAD_FAILED (sem confirmed, sem tabHidden)', async () => {
+    const f = fakeMenuPage(names(30, { 2: { name: 'Alvo' } }), { marks: false });
+    const r = await markUnread(f.page, fakePace(), { name: 'Alvo' });
+    expect(r).toMatchObject({ ok: false, error: { code: 'MARK_UNREAD_FAILED' } });
+    expect(r).not.toHaveProperty('confirmed');
+  });
+
+  it('o menu é a fonte da verdade: depois de um clique não confirmado, a próxima chamada vê "Marcar como lida" e não desfaz a marca', async () => {
+    const o: FakeOptions = { hidden: true, marks: false };
+    const f = fakeMenuPage(names(30, { 2: { name: 'Alvo' } }), o);
+    expect(await markUnread(f.page, fakePace(), { name: 'Alvo' })).toMatchObject({ confirmed: false });
+    // Para o WhatsApp a conversa já está não lida (o menu oferece "Marcar como lida"), mas a lista da aba escondida continua velha.
+    o.items = [...ROW_MENU_LABELS_UNREAD];
+    expect(f.specs[2]!.marked).toBeUndefined();
+    const second = await markUnread(f.page, fakePace(), { name: 'Alvo' });
+    expect(second).toEqual({ name: 'Alvo', index: 2, markedUnread: true, alreadyUnread: true, tabHidden: true });
+    expect(f.events).toEqual(['hover:2', 'button:2', 'item:' + MARK, 'hover:2', 'button:2', 'escape:ours']);
+    expectInvariants(f.events);
   });
 
   it('homônimas: sem index é CHAT_AMBIGUOUS (sem clicar); com index marca a certa', async () => {

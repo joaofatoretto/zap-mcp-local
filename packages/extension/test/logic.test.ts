@@ -220,6 +220,19 @@ describe('handleRequest: mark_unread', () => {
     expect(res).toEqual({ type: 'response', id: 'm1', ok: true, result: { name: 'Ana', index: 3, markedUnread: true } });
     const already = await handleRequest(rq({ name: 'Ana' }), tabs({ sendMessage: async () => ({ name: 'Ana', markedUnread: true, alreadyUnread: true, tabHidden: true }) }));
     expect(already).toMatchObject({ ok: true, result: { alreadyUnread: true, tabHidden: true } });
+    // Sem confirmação (aba em segundo plano): confirmed e a nota passam pela validação.
+    const unconfirmed = { name: 'Ana', markedUnread: true, tabHidden: true, confirmed: false, note: 'não dá para confirmar agora' };
+    expect(await handleRequest(rq({ name: 'Ana' }), tabs({ sendMessage: async () => unconfirmed }))).toMatchObject({ ok: true, result: unconfirmed });
+  });
+
+  it('mark_read: o resultado não confirmado passa; MARK_READ_FAILED (código próprio) passa adiante', async () => {
+    const rr = (params: unknown) => ({ type: 'request' as const, id: 'r1', method: 'mark_read', params });
+    const unconfirmed = { name: 'Ana', read: true, tabHidden: true, confirmed: false, note: 'não dá para confirmar agora' };
+    expect(await handleRequest(rr({ name: 'Ana' }), tabs({ sendMessage: async () => unconfirmed }))).toMatchObject({ ok: true, result: unconfirmed });
+    expect(await handleRequest(rr({ name: 'Ana' }), tabs({ sendMessage: async () => ({ name: 'Ana', read: true, confirmed: true }) })))
+      .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    expect(await handleRequest(rr({ name: 'Ana' }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'MARK_READ_FAILED', message: 'x' } }) })))
+      .toMatchObject({ ok: false, error: { code: 'MARK_READ_FAILED' } });
   });
 
   it('params inválidos são BAD_REQUEST sem tocar nas abas; resultado fora do formato vira INVALID_RESPONSE; erros passam adiante', async () => {

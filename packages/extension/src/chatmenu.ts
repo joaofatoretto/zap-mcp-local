@@ -207,6 +207,26 @@ export const MENU_PACE = {
   pollMs: 100,
 } as const;
 
+/**
+ * Notas do resultado não confirmado (aba em segundo plano). Sem frames de animação, o WhatsApp Web adia o redesenho da lista até a
+ * aba voltar para a frente (medido em 2026-12-19: a linha mudou uns 5 s depois de a aba vir para a frente); o clique funciona, só a
+ * conferência é impossível. Nunca há um segundo clique: o menu da linha é que diz o estado real numa próxima chamada.
+ */
+export const HIDDEN_UNCONFIRMED_UNREAD_NOTE =
+  'Cliquei em "Marcar como não lida", mas a aba do WhatsApp está em segundo plano e o WhatsApp só atualiza a lista quando a aba vem para a frente; ' +
+  'não dá para confirmar agora. Não cliquei de novo.';
+export const HIDDEN_UNCONFIRMED_READ_NOTE =
+  'Cliquei em "Marcar como lida", mas a aba do WhatsApp está em segundo plano: o WhatsApp só atualiza a lista quando a aba vem para a frente ' +
+  '(e só aplica "Marcar como lida" com a janela dele em foco); não dá para confirmar agora. Não cliquei de novo.';
+/**
+ * mark_read com a aba visível e a janela sem foco (document.hasFocus() false). Medido em 2026-12-19: o WhatsApp Web não aplica
+ * "Marcar como lida" com a janela sem foco (dois cliques, a linha marcada por mais de 1 min); a marca saiu na hora em que o usuário
+ * clicou numa área neutra da janela. O "Marcar como não lida" não precisa de foco (confirmado em 1,7 s com a mesma janela sem foco).
+ */
+export const UNFOCUSED_UNCONFIRMED_READ_NOTE =
+  'Cliquei em "Marcar como lida", mas a janela do WhatsApp está sem foco e o WhatsApp só aplica essa ação quando a janela dele recebe o foco; ' +
+  'ela deve valer quando o usuário clicar na janela do WhatsApp. Não dá para confirmar agora. Não cliquei de novo.';
+
 /** Abaixo disto de prazo restante, não passa o ponteiro nem abre o menu (não daria tempo de clicar no item e conferir). */
 export const MIN_TIME_TO_OPEN_MENU_MS = 7_000;
 /** Abaixo disto de prazo restante, não clica no item (não daria tempo de conferir o emblema); fecha o menu. */
@@ -236,6 +256,8 @@ export interface MarkUnreadPage<E = unknown, M = unknown> extends Pick<OpenChatP
   menuItems(menu: M): MenuItem<M>[];
   /** O elemento ainda está na página. */
   isConnected(el: M): boolean;
+  /** A janela da página tem o foco (document.hasFocus()). Ausente: tratada como com foco. Só o mark_read usa. */
+  hasFocus?(): boolean;
   /**
    * Tecla Escape dentro do menu (no item com foco, ou no primeiro item), só se ele ainda for um [role=menu] na página: um Escape
    * sem menu aberto poderia fechar a conversa aberta no WhatsApp. Devolve se mandou a tecla.
@@ -285,7 +307,10 @@ async function waitFor<T>(probe: () => T | null, timeoutMs: number, pace: Pace):
  *    o item: Escape e MENU_ITEM_NOT_FOUND;
  * 6. pausa e confere de novo (menu na página, mesma linha, mesmo item); senão Escape e erro sem clicar;
  * 7. clica no item; 8. espera (até 3 s) o emblema de não lida aparecer na linha e (até 1,2 s) o menu sumir sozinho. Depois do clique
- *    no item nunca sai Escape (se o menu continuar na página, fica).
+ *    no item nunca sai Escape (se o menu continuar na página, fica). Sem o emblema: com a aba visível, MARK_UNREAD_FAILED; com a aba
+ *    em segundo plano (no clique ou no fim), sucesso NÃO confirmado (confirmed: false, tabHidden, note), nunca um segundo clique.
+ * O menu é a fonte da verdade: numa próxima chamada, se o clique valeu, o menu oferece "Marcar como lida" e ela devolve alreadyUnread
+ * sem clicar (nunca desfaz a marca por engano).
  * No fim (sucesso ou falha), o ponteiro sai de cima da linha (se passou por ela) e a rolagem da lista volta para onde estava.
  */
 export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opts: MarkUnreadOptions): Promise<MarkUnreadResult | Failure> {
@@ -318,12 +343,13 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
   const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? MARK_UNREAD_BUDGET_MS });
   if ('ok' in found) return found;
   let row = found.row;
-  const done = (extra: { alreadyUnread?: true } = {}): MarkUnreadResult => ({
+  const done = (extra: { alreadyUnread?: true; unconfirmed?: true } = {}): MarkUnreadResult => ({
     name: row.item.name,
     ...(row.index !== null ? { index: row.index } : {}),
     markedUnread: true,
-    ...extra,
-    ...(hidden || page.isHidden() ? { tabHidden: true as const } : {}),
+    ...(extra.alreadyUnread ? { alreadyUnread: true as const } : {}),
+    ...(hidden || page.isHidden() || extra.unconfirmed ? { tabHidden: true as const } : {}),
+    ...(extra.unconfirmed ? { confirmed: false as const, note: HIDDEN_UNCONFIRMED_UNREAD_NOTE } : {}),
   });
   /** Relê a linha: null se ela saiu da página, mudou de nome ou de posição. */
   const same = (): ChatRow | null => {
@@ -410,6 +436,7 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
   }
 
   // 7. O clique (o único num item de menu).
+  const hiddenAtClick = page.isHidden();
   await page.click(target.el, pace);
 
   // 8. Confere na lista: a mesma linha (nome e posição) com o emblema de não lida.
@@ -424,6 +451,9 @@ export async function markUnread<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, o
   // travado) poderia deixar a tecla chegar ao WhatsApp e fechar a conversa aberta. Só espera; se ele continuar, fica.
   await waitFor(() => (page.isConnected(menu) ? null : true), left(MENU_PACE.closeWaitMs), pace);
   if (marked === null) {
+    // Aba em segundo plano: o WhatsApp não redesenha a lista até a aba vir para a frente. O clique foi feito; não dá para conferir.
+    // Nunca clica de novo (um segundo clique desfaria a marca quando a lista enfim se atualizasse).
+    if (hiddenAtClick || page.isHidden()) return finish(done({ unconfirmed: true }));
     return finish(fail(
       ErrorCode.MARK_UNREAD_FAILED,
       'Cliquei em "Marcar como não lida", mas o emblema de não lida não apareceu na linha em ' + (verifyMs / 1000).toFixed(1) + ' s; confira a conversa na lista do WhatsApp.',
@@ -477,6 +507,7 @@ export function domMarkUnreadPage(doc: Document): MarkUnreadPage<Element, Elemen
     menus: () => queryAllFirst(doc, CHAT_MENU_SELECTORS.menu),
     menuItems: (menu) => queryAllFirst(menu, CHAT_MENU_SELECTORS.menuItem).map((el) => ({ el, label: itemLabel(el) })),
     isConnected: (el) => el.isConnected,
+    hasFocus: () => doc.hasFocus(),
     escape(menu) {
       if (!isOpenMenu(menu)) return false;
       // No item com foco (o WhatsApp põe o foco no primeiro item ao abrir); senão no primeiro item; senão no próprio menu.

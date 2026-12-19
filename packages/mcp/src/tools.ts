@@ -48,6 +48,10 @@ const HINTS: Record<string, string> = {
   [ErrorCode.MARK_UNREAD_FAILED]:
     'O WhatsApp Web não mostrou o menu ou o emblema de não lida a tempo (ou a tela mudou no meio). Confira a linha da conversa com list_chats e, ' +
     'se ela não estiver não lida, tente mark_unread de novo; se continuar falhando, avise o usuário.',
+  [ErrorCode.MARK_READ_FAILED]:
+    'O WhatsApp Web não mostrou o menu ou a linha não ficou lida a tempo (ou a tela mudou no meio); nada foi clicado de novo. Confira a linha da ' +
+    'conversa com list_chats (o WhatsApp só aplica "Marcar como lida" com a janela dele em foco) e, ' +
+    'se ela continuar marcada como não lida, avise o usuário (ele pode marcá-la como lida à mão).',
   [ErrorCode.QUOTE_PENDING]:
     'Há uma resposta pendente na caixa de texto dessa conversa (a faixa de uma mensagem citada, acima da caixa), provavelmente do usuário; nada foi digitado. ' +
     'Peça ao usuário para cancelar essa resposta (o X da faixa) ou, se o rascunho deve mesmo responder a essa mensagem, passe quote com o id dela; nunca tente cancelá-la por conta própria.',
@@ -230,9 +234,38 @@ function openParams(chat: string, index: number | undefined, allowUnread: boolea
 
 // Devolver como não lida (sessão 1.4) ------------------------------------------------------
 
+/**
+ * O "Marcar como não lida" do WhatsApp só põe a bolinha verde, sem o número de não lidas (observado pelo usuário em 2026-12-19): o
+ * usuário mantém o sinal, mas perde a contagem, e o Zap não tem como recriá-la.
+ */
+export const GREEN_DOT_NOTE =
+  'O WhatsApp marca como não lida só com a bolinha verde, sem o número de mensagens não lidas: o usuário mantém o sinal, mas perde a contagem.';
 /** Nota quando a remarcação deu certo. */
 export const REMARK_OK_NOTE =
-  'Nota: a conversa estava não lida e foi marcada como não lida de novo (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.';
+  'Nota: a conversa estava não lida e foi marcada como não lida de novo (pelo menu dela, como uma pessoa), para o usuário não perder o sinal. ' + GREEN_DOT_NOTE;
+/**
+ * Remarcação não confirmada: a aba do WhatsApp está em segundo plano e o WhatsApp só redesenha a lista com ela na frente. Não é falha:
+ * o clique foi feito (ou a lista já mostrava a marca) e nada foi repetido.
+ */
+export const REMARK_UNCONFIRMED_NOTE =
+  'Nota: a conversa estava não lida e foi marcada como não lida de novo pelo menu dela, mas a aba do WhatsApp está em segundo plano e o WhatsApp ' +
+  'só atualiza a lista quando a aba vem para a frente, então não deu para confirmar (remarkedUnread: "unconfirmed"); nada foi repetido. ' +
+  'Diga ao usuário para conferir a conversa na lista quando a aba estiver visível. ' + GREEN_DOT_NOTE;
+/** keep_read com a aba em segundo plano: o clique em "Marcar como lida" (ou a linha lida) não pôde ser conferido. */
+export const KEEP_READ_UNCONFIRMED_NOTE =
+  'Nota: a pedido do usuário (keep_read), a conversa deve ficar como lida, mas a aba do WhatsApp está em segundo plano e o WhatsApp só atualiza ' +
+  'a lista quando a aba vem para a frente, então não deu para confirmar que ela está lida (keptRead: "unconfirmed"); nada foi repetido. ' +
+  'Diga ao usuário para conferir a conversa na lista quando a aba estiver visível.';
+/** keep_read com a janela do WhatsApp sem foco: o clique em "Marcar como lida" só vale quando a janela recebe o foco. */
+export const KEEP_READ_UNFOCUSED_NOTE =
+  'Nota: a pedido do usuário (keep_read), cliquei em "Marcar como lida", mas a janela do WhatsApp está sem foco e o WhatsApp só aplica essa ação ' +
+  'quando a janela dele recebe o foco (keptRead: "unconfirmed"); nada foi repetido. Diga ao usuário que a conversa fica como lida quando ele ' +
+  'clicar na janela do WhatsApp, e para conferir a lista depois.';
+/** mark_unread (tool) com o clique feito e a aba em segundo plano. */
+export const MARK_UNREAD_UNCONFIRMED_NOTE =
+  'Nota: cliquei em "Marcar como não lida" no menu da conversa, mas a aba do WhatsApp está em segundo plano e o WhatsApp só atualiza a lista ' +
+  'quando a aba vem para a frente, então não deu para confirmar (confirmed: false). Não repita a chamada por isso: confira com list_chats ' +
+  'quando a aba estiver visível (uma nova chamada também não desfaz a marca: o menu da conversa diz o estado real).';
 /** Nota quando o usuário pediu para deixar como lida (keep_read) e a linha está mesmo lida. */
 export const KEEP_READ_NOTE = 'Nota: a conversa estava não lida e ficou como lida, a pedido do usuário (keep_read).';
 /** keep_read numa linha que continuava marcada (por uma remarcação anterior): tiramos a marca pelo menu. */
@@ -267,7 +300,13 @@ export function remarkFailedWarning(code: string, message: string): string {
   );
 }
 
-type Remark = { ok: true; result: MarkUnreadResult } | { ok: false; code: string; message: string };
+type Remark = { ok: true; result: MarkUnreadResult; unconfirmed?: true } | { ok: false; code: string; message: string };
+
+/**
+ * Uma resposta do mark_unread que não confirma nada: o clique feito com a aba em segundo plano sem a linha mudar (confirmed: false),
+ * ou, com a aba em segundo plano, a marca vista na lista (a lista pode estar velha: o WhatsApp só a redesenha com a aba na frente).
+ */
+const remarkUnconfirmed = (r: MarkUnreadResult): boolean => r.confirmed === false || (r.tabHidden === true && r.alreadyUnread === true);
 
 /** Chama o mark_unread (com o seu próprio timeout de 30 s). Nunca lança: qualquer falha vira { ok: false }. */
 async function remarkUnread(client: BridgeClient, name: string, index: number | undefined): Promise<Remark> {
@@ -280,15 +319,21 @@ async function remarkUnread(client: BridgeClient, name: string, index: number | 
   }
 }
 
-/** Remarca e confere depois de assentar (veja remarkTiming). Só devolve ok com a marca vista na conferência. */
+/**
+ * Remarca e confere depois de assentar (veja remarkTiming). Só devolve ok com a marca vista na conferência. Com a aba em segundo plano
+ * (remarkUnconfirmed), para na hora com unconfirmed: nem espera, nem confere, nem remarca de novo (a lista não muda até a aba vir para
+ * a frente, e repetir o clique poderia desfazer a marca).
+ */
 async function remarkConfirmed(client: BridgeClient, name: string, index: number | undefined): Promise<Remark> {
   const first = await remarkUnread(client, name, index);
   if (!first.ok) return first;
+  if (remarkUnconfirmed(first.result)) return { ...first, unconfirmed: true };
   let remarks = first.result.alreadyUnread ? 0 : 1;
   for (let check = 0; check <= remarkTiming.extraAttempts; check++) {
     await remarkTiming.sleep(remarkTiming.settleMs);
     const c = await remarkUnread(client, name, index);
     if (!c.ok) return c;
+    if (remarkUnconfirmed(c.result)) return { ...c, unconfirmed: true };
     if (c.result.alreadyUnread) return c;
     remarks++;
   }
@@ -327,18 +372,25 @@ const NO_REMARK = { field: {}, top: [] as string[], notes: [] as string[] };
  */
 async function giveBackUnread(
   client: BridgeClient, target: { name: string; index: number | undefined }, keepRead: boolean | undefined, titles: string[],
-): Promise<{ field: { remarkedUnread?: boolean; keptRead?: boolean }; top: string[]; notes: string[] }> {
+): Promise<{ field: { remarkedUnread?: boolean | 'unconfirmed'; keptRead?: boolean | 'unconfirmed' }; top: string[]; notes: string[] }> {
   if (keepRead === true) {
     for (const t of titles) remarkedChats.delete(t);
     // Só diz que ficou lida se a linha estiver lida: uma marca nossa de antes pode continuar lá (abrir a conversa já aberta não a tira).
     const k = await keepReadRow(client, target.name, target.index);
+    // Aba em segundo plano: o clique sem a linha lida a tempo (confirmed: false), ou a linha lida numa lista que pode estar velha.
+    if (k.ok && (k.result.confirmed === false || (k.result.tabHidden === true && k.result.alreadyRead === true))) {
+      const unfocused = k.result.windowUnfocused === true && k.result.tabHidden !== true;
+      return { field: { keptRead: 'unconfirmed' }, top: [], notes: [unfocused ? KEEP_READ_UNFOCUSED_NOTE : KEEP_READ_UNCONFIRMED_NOTE] };
+    }
     if (k.ok) return { field: { keptRead: true }, top: [], notes: [k.result.alreadyRead ? KEEP_READ_NOTE : KEEP_READ_UNMARKED_NOTE] };
     if (k.code === ErrorCode.CHAT_UNREAD) return { field: { keptRead: false }, top: [KEEP_READ_COUNT_NOTE], notes: [] };
     return { field: { keptRead: false }, top: [keepReadFailedNote(k.code, k.message)], notes: [] };
   }
   const r = await remarkConfirmed(client, target.name, target.index);
   if (r.ok) {
+    // Também sem confirmação: uma próxima leitura desta conversa confere de novo (o menu diz o estado real; nunca desfaz a marca).
     for (const t of titles) remarkedChats.set(t, target.index);
+    if (r.unconfirmed) return { field: { remarkedUnread: 'unconfirmed' }, top: [], notes: [REMARK_UNCONFIRMED_NOTE] };
     return { field: { remarkedUnread: true }, top: [], notes: [REMARK_OK_NOTE] };
   }
   return { field: { remarkedUnread: false }, top: [remarkFailedWarning(r.code, r.message)], notes: [] };
@@ -445,10 +497,16 @@ export async function markUnreadHandler(client: BridgeClient, args: MarkUnreadTo
     if (!r.ok) return errorText(r.error);
     const result = r.result as MarkUnreadResult;
     const notes = [
-      result.alreadyUnread
-        ? 'Nota: a conversa já estava não lida; nenhum item do menu foi clicado.'
-        : 'Nota: a conversa foi marcada como não lida pelo menu dela, como uma pessoa faria; ela não foi aberta e nada foi enviado.',
-      ...(result.tabHidden ? ['Nota: a aba do WhatsApp Web está em segundo plano: só as conversas já montadas no topo da lista foram procuradas.'] : []),
+      result.confirmed === false
+        ? MARK_UNREAD_UNCONFIRMED_NOTE
+        : result.alreadyUnread
+          ? 'Nota: a conversa já estava não lida; nenhum item do menu foi clicado.'
+          : 'Nota: a conversa foi marcada como não lida pelo menu dela, como uma pessoa faria; ela não foi aberta e nada foi enviado.',
+      ...(result.alreadyUnread ? [] : ['Nota: ' + GREEN_DOT_NOTE]),
+      ...(result.tabHidden
+        ? ['Nota: a aba do WhatsApp Web está em segundo plano: só as conversas já montadas no topo da lista foram procuradas, e a lista pode ' +
+          'estar atrasada (o WhatsApp só a redesenha com a aba na frente).']
+        : []),
     ];
     // O nome vem da tela (o de grupos é escolhido por terceiros): delimitado; as notas, nossas, ficam fora.
     return untrusted(result, notes);

@@ -7,7 +7,7 @@ import {
   readMessagesToolInputSchema, DRAFT_TEXT_MAX, REQUEST_TIMEOUT_MS, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema,
   clearDraftResultSchema, draftReplyToolInputSchema, draftTextSchema, normalizeDraftText, typeDraftParamsSchema, typeDraftResultSchema,
   openSelfChatParamsSchema, openSelfChatResultSchema, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markUnreadParamsSchema,
-  markUnreadResultSchema, markUnreadToolInputSchema,
+  markUnreadResultSchema, markUnreadToolInputSchema, markReadResultSchema,
   QUOTE_MESSAGE_DEADLINE_MS, cancelQuoteParamsSchema, cancelQuoteResultSchema, quoteMessageParamsSchema, quoteMessageResultSchema,
 } from '../src/index';
 
@@ -244,6 +244,7 @@ describe('mark_unread (sessão 1.4)', () => {
     expect(Method.mark_unread).toBe('mark_unread');
     expect(ErrorCode.MENU_ITEM_NOT_FOUND).toBe('MENU_ITEM_NOT_FOUND');
     expect(ErrorCode.MARK_UNREAD_FAILED).toBe('MARK_UNREAD_FAILED');
+    expect(ErrorCode.MARK_READ_FAILED).toBe('MARK_READ_FAILED');
     expect(MARK_UNREAD_BUDGET_MS).toBeLessThan(MARK_UNREAD_DEADLINE_MS);
     expect(MARK_UNREAD_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
   });
@@ -263,6 +264,23 @@ describe('mark_unread (sessão 1.4)', () => {
       .toEqual({ name: 'Ana', markedUnread: true, alreadyUnread: true, tabHidden: true });
     for (const bad of [{ name: 'Ana' }, { ...ok, markedUnread: false }, { ...ok, alreadyUnread: false }, { ...ok, tabHidden: false }, { ...ok, index: -1 }]) {
       expect(markUnreadResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('não confirmado (aba em segundo plano): confirmed só como false, com nota curta; o mesmo no mark_read', () => {
+    const unconfirmed = { name: 'Ana', markedUnread: true, tabHidden: true, confirmed: false, note: 'Cliquei; não dá para confirmar agora.' };
+    expect(markUnreadResultSchema.parse(unconfirmed)).toEqual(unconfirmed);
+    const read = { name: 'Ana', read: true, tabHidden: true, confirmed: false, note: 'Cliquei; não dá para confirmar agora.' };
+    expect(markReadResultSchema.parse(read)).toEqual(read);
+    expect(markReadResultSchema.parse({ name: 'Ana', read: true, alreadyRead: true, tabHidden: true })).toEqual({ name: 'Ana', read: true, alreadyRead: true, tabHidden: true });
+    const unfocused = { name: 'Ana', read: true, confirmed: false, windowUnfocused: true, note: 'vale quando a janela receber o foco' };
+    expect(markReadResultSchema.parse(unfocused)).toEqual(unfocused);
+    expect(markReadResultSchema.safeParse({ ...unfocused, windowUnfocused: false }).success).toBe(false);
+    for (const schema of [markUnreadResultSchema, markReadResultSchema]) {
+      const base = schema === markReadResultSchema ? { name: 'Ana', read: true } : { name: 'Ana', markedUnread: true };
+      for (const bad of [{ ...base, confirmed: true }, { ...base, note: 'x'.repeat(501) }, { ...base, tabHidden: false }]) {
+        expect(schema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      }
     }
   });
 

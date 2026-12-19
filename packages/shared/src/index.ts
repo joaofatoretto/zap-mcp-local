@@ -119,6 +119,11 @@ export const ErrorCode = {
    */
   MARK_UNREAD_FAILED: 'MARK_UNREAD_FAILED',
   /**
+   * mark_read (método só da bridge): não deu para marcar como lida. O menu não abriu (nada foi clicado nele), a linha ou o menu
+   * mudou antes do clique, o tempo acabou antes do clique, ou (aba visível) o item foi clicado e a linha não ficou lida.
+   */
+  MARK_READ_FAILED: 'MARK_READ_FAILED',
+  /**
    * Há uma resposta (citação) pendente na caixa de texto que não foi pedida (type_draft sem quote), ou, no quote_message, uma
    * citação de outra mensagem (provavelmente do usuário) já está pendente: nada foi digitado, focado nem clicado.
    */
@@ -774,12 +779,22 @@ export const markUnreadResultSchema = z.object({
   name: z.string(),
   /** Posição da linha na lista, quando dá para ler. */
   index: z.number().int().nonnegative().optional(),
-  /** A conversa está não lida agora (o emblema apareceu, ou ela já estava assim). */
+  /**
+   * A conversa está não lida agora (o emblema apareceu, ou ela já estava assim), ou, com confirmed: false, o clique em "Marcar como
+   * não lida" foi feito e não deu para conferir.
+   */
   markedUnread: z.literal(true),
   /** A conversa já estava não lida: nenhum item do menu foi clicado. */
   alreadyUnread: z.literal(true).optional(),
   /** A aba estava em segundo plano: só as conversas já montadas na lista foram procuradas. */
   tabHidden: z.literal(true).optional(),
+  /**
+   * false: o clique no item foi feito com a aba em segundo plano e a linha não mudou a tempo (o WhatsApp só redesenha a lista com a
+   * aba na frente); não houve um segundo clique. Ausente: confirmado (ou alreadyUnread).
+   */
+  confirmed: z.literal(false).optional(),
+  /** Nota do Zap (pt-BR) que explica um resultado não confirmado. Nunca traz conteúdo do WhatsApp. */
+  note: z.string().max(500).optional(),
 });
 export type MarkUnreadResult = z.infer<typeof markUnreadResultSchema>;
 
@@ -791,10 +806,24 @@ export const markReadParamsSchema = markUnreadParamsSchema;
 export const markReadResultSchema = z.object({
   name: z.string(),
   index: z.number().int().nonnegative().optional(),
-  /** A linha está lida agora. */
+  /** A linha está lida agora, ou, com confirmed: false, o clique em "Marcar como lida" foi feito e não deu para conferir. */
   read: z.literal(true),
-  /** Já estava lida: nenhum menu foi aberto. */
+  /** Já estava lida: nenhum item do menu foi clicado (a lista a mostrava lida, ou o menu só oferecia "Marcar como não lida"). */
   alreadyRead: z.literal(true).optional(),
+  /** A aba estava em segundo plano. */
+  tabHidden: z.literal(true).optional(),
+  /**
+   * false: clicou e a linha não mudou a tempo com a aba em segundo plano ou com a janela do WhatsApp sem foco; não houve um segundo
+   * clique (veja markUnreadResultSchema).
+   */
+  confirmed: z.literal(false).optional(),
+  /**
+   * A janela do WhatsApp estava sem foco (document.hasFocus() false) no clique ou na conferência. Medido em 2026-12-19: com a janela
+   * visível e sem foco, o WhatsApp Web não aplica "Marcar como lida"; a marca saiu na hora em que o usuário clicou na janela.
+   */
+  windowUnfocused: z.literal(true).optional(),
+  /** Nota do Zap (pt-BR) que explica um resultado não confirmado. Nunca traz conteúdo do WhatsApp. */
+  note: z.string().max(500).optional(),
 });
 export type MarkReadResult = z.infer<typeof markReadResultSchema>;
 
