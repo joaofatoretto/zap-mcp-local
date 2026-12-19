@@ -118,3 +118,12 @@ A tool draft_reply abre a conversa e digita o rascunho na caixa de texto em ritm
 - Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows, o usuário e tokens; só datas e constantes numéricas do código.
 - Ocorrência do grupo de avisos aberto: pedi ao subcoordenador a linha do tempo de todas as chamadas à bridge e o uso do Playwright (só abriu, selecionou e fechou uma aba about:blank). Li o `content.ts` e a reinjeção do content script no reload da extensão: nada clica ao carregar. Não achei caminho do nosso código que abrisse a conversa; fica para o usuário confirmar. Nas próximas sessões desta execução, os testes reais registram o título da conversa aberta antes e depois de cada ação e não usam o Playwright no Chrome do usuário.
 - Fica para o usuário: o teste com a aba em segundo plano e o `draft_reply` pelo MCP digitando de verdade.
+
+### 2026-12-19 — Claude
+
+**Testes ao vivo com a aba em segundo plano (pedido do usuário, pelo coordenador; subagente de testes; nenhum código mudou).** Aba do WhatsApp escondida abrindo uma aba em branco no Chrome do usuário às 04:15:47Z (nada mais nas janelas dele); `tabHidden: true` conferido antes de cada passo. Só contagens.
+
+- **Digitação:** na conversa consigo mesmo (já aberta), `type_draft` com texto inventado de 2 linhas: `verified: true`, 30 caracteres, 17 rajadas, 19,2 s; `clear_draft` exato: `cleared`, caixa vazia. `draft_reply` pelo MCP de verdade (stdio, dist/) com a conversa aberta: `opened: false` (não clicou), `verified: true`, 29 caracteres, 2 linhas, `tabHidden`, 18,9 s, nota de que nada foi enviado; limpo com `clear_draft`. Mensagens na conversa: 1 antes e 1 depois.
+- **`open_chat` com a aba escondida há mais de 5 min:** 10 aberturas alternando 3 conversas já lidas do topo (sem contagem nem marca, conferidas antes de cada uma), com a aba escondida havia 5,3 a 7,4 min: 10 de 10 abertas, 0 `TIMEOUT`, 0 `BUSY`, 0,51 a 1,0 s cada. A correção do `unchainedSleep` funcionou.
+- Observação: com a aba escondida, textos de 28 a 30 caracteres levaram 18,9 a 20,9 s, encostando no orçamento de 20 s (`verified` em todos); textos mais longos vão em rajadas maiores.
+- Nenhuma mudança inesperada na conversa aberta nem nas não lidas do topo durante esses passos. No fim, `open_self_chat` reabriu a conversa consigo mesmo; a aba em branco ficou para o usuário fechar.

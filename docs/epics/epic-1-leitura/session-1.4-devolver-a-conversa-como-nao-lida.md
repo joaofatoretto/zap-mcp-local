@@ -130,3 +130,17 @@ Depois de ler uma conversa não lida com autorização (allow_unread), a extens�
 - Li `markread.ts` (só clica em "Marcar como lida", recusa linha com contagem, nenhum Escape depois do clique) e o código da remarcação conferida. Reexecutei `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` na raiz: shared 33, bridge 26, extension 492, mcp 100 testes, todos passando.
 - Pior caso da remarcação: até quatro chamadas ao `mark_unread` (30 s cada no limite) mais as esperas de 3 s; fica como ponto de atenção.
 - Commit junto com a sessão 2.4 (as duas mexeram nas mesmas linhas ao mesmo tempo).
+
+### 2026-12-19 — Claude
+
+**Teste ao vivo com a aba em segundo plano (pedido do usuário, pelo coordenador; subagente de testes; nenhum código mudou). Achado um defeito.** Aba escondida desde 04:15:47Z. Conversa 1 a 1 já lida da linha 7 do topo (não era a aberta), conferida sem contagem nem marca antes. Só contagens.
+
+- `mark_unread`: `markedUnread: true`, `tabHidden`, 3,5 s; a lista mostrou a marca sem contagem; conversa aberta e outras linhas iguais.
+- **`mark_read` para desfazer: falhou 2 vezes** (04:24:18Z e 04:24:58Z): `MARK_UNREAD_FAILED` "Cliquei em 'Marcar como lida', mas a linha não ficou lida em 3.0 s" (6,8 s e 7,2 s). A lista continuou mostrando a marca por uns 30 s; sonda do body: nenhum menu aberto. Parei o teste.
+- Com a aba trazida para a frente pelo usuário (04:25:37Z), 5 s depois a linha estava **lida**, sem nenhuma ação nossa a mais. Ou um dos cliques funcionou e a lista da aba escondida não se redesenhou a tempo da conferência, ou algo mais tirou a marca; não dá para saber qual clique valeu. Detalhe: a segunda chamada achou o item "Marcar como lida" no menu, então naquele momento o WhatsApp ainda via a conversa como marcada (ou montou o menu com o estado velho).
+- **Defeito:** a conferência do `mark_read` (e, pelo mesmo motivo, possivelmente a do `mark_unread` e a remarcação conferida do MCP) não é confiável com a aba escondida: pode dizer que falhou quando a marca muda depois, e repetir o clique num estado que já mudou. Sugestão para a correção (não feita): com a aba escondida, esperar mais (ou conferir de novo depois) antes de dizer que falhou, e não repetir a ação sem reler a linha. **Também:** o `mark_read` usa o código `MARK_UNREAD_FAILED` nas próprias falhas; deveria ter um código próprio (por exemplo `MARK_READ_FAILED`).
+- Estado final: linha lida de novo, 15 primeiras linhas iguais às do começo do teste; conversa aberta reaberta (a consigo mesmo).
+
+### 2026-12-19 — Claude
+
+**Limitação observada pelo usuário (2026-12-19):** o "Marcar como não lida" do WhatsApp sempre devolve só a bolinha verde, sem o número de não lidas. Então, quando o Claude lê uma conversa não lida e a devolve como não lida, o usuário mantém o sinal de que há algo ali, mas perde a contagem; o Zap não tem como recriá-la. O código já distingue a marca manual (bolinha sem número, `markedUnread`) de mensagens novas de verdade (com número, que nunca são tocadas). Vale dizer isso na resposta da remarcação e no README numa próxima sessão. Pendência do teste com a aba escondida (registro acima): a conferência do `mark_read` falha com a aba escondida (a lista não é redesenhada) e ele reaproveita o código `MARK_UNREAD_FAILED`.

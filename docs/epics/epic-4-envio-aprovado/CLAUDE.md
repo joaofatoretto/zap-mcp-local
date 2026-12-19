@@ -14,6 +14,8 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 
 1. [Sessão 4.1 — Fila de envios aprovados](./session-4.1-fila-de-envios-aprovados.md)
 2. [Sessão 4.2 — Iniciar conversa com contato salvo](./session-4.2-iniciar-conversa-com-contato-salvo.md)
+3. [Sessão 4.3 — Iniciar conversa com número não salvo](./session-4.3-iniciar-conversa-com-numero-nao-salvo.md)
+4. [Sessão 4.4 — Salvar contato novo](./session-4.4-salvar-contato-novo.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->

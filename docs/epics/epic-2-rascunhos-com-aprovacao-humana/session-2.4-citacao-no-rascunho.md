@@ -74,3 +74,16 @@ O draft_reply nunca deixa um rascunho virar resposta a uma mensagem sem querer: 
 - Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows, o usuário e tokens; só constantes do código e telefones inventados das fixtures (+55 11 90000-000x).
 - Commit: esta sessão foi commitada junto com o acompanhamento da 1.4 (`mark_read` e a remarcação conferida), porque as duas mexeram nas mesmas linhas de `shared/src/index.ts`, `logic.ts`, `content.ts` e `mcp/src/tools.ts` enquanto rodavam ao mesmo tempo.
 - Fica para o usuário: citar uma mensagem recebida (não só uma minha), grupos e foto com legenda, a aba em segundo plano; reconectar o /mcp para o parâmetro `quote` aparecer.
+
+### 2026-12-19 — Claude
+
+**Testes ao vivo que faltavam (pedido do usuário, pelo coordenador; subagente de testes; nenhum código mudou).** Bridge com o código de f21d6c7 (dist/), extensão conectada, aba do WhatsApp visível. Cada ação registrada no scratchpad com hora, chamada, hash do título da conversa aberta antes e depois e as não lidas das 15 primeiras linhas; só contagens aqui.
+
+- **Mensagens recebidas, fora da conversa consigo mesmo** (4 conversas já lidas do topo, sem contagem nem marca, conferidas logo antes de cada ação; 2 grupos e 2 de 1 a 1; nada digitado nelas): `open_chat` 4 de 4; `read_messages` 8 a 12 mensagens cada; `quote_message` em mensagem recebida: 4 citações certas (todas pela seta) e 1 `MESSAGE_NOT_FOUND` sem clique (mensagem 9 posições acima do fim, já desmontada; comportamento documentado). Tipos citados: texto com prévia de link (grupo), texto (1 a 1), áudio (1 a 1) e foto com legenda de 194 caracteres (grupo).
+- **Impressão digital da citação comparada em código com o `read_messages`:** id, direção, autor e texto iguais no texto, no link e na foto com legenda (foto: `media` dos dois lados). Divergências (não impediram a citação, o `matchQuote` aceitou): no link a citação não tem `media` e o `read_messages` diz `media.kind: link`; no áudio recebido a citação traz autor e texto (a duração), e o `read_messages` não traz autor nem texto (a duração vem em `media.duration`, igual ao texto da citação).
+- `cancel_quote` 4 de 4 `cancelled`; sonda do `footer` depois: 0 `quoted-message`, 0 `popup_panel`, 0 botão de cancelar (com a citação pendente eram 3, 1 e 1).
+- **Conversa consigo mesmo:** `type_draft` com `quote` sem citação pendente: `QUOTE_MISMATCH`; `quote_message` na mensagem dela: citação certa; com essa citação pendente, `type_draft` com o id de uma mensagem de outra conversa: `QUOTE_MISMATCH`; `type_draft` sem `quote`: `QUOTE_PENDING`; `draft_reply` pelo MCP de verdade (stdio, dist/) sem `quote`: `QUOTE_PENDING`. Depois de cada recusa, 0 trechos de texto na caixa. `cancel_quote`: `cancelled`, faixa sumiu.
+- O aceite do painel com `quote` (sessão 2.3) também citou e digitou com a aba em segundo plano: `verified: true`.
+- Conversa aberta e não lidas do topo iguais antes e depois de cada ação (o cabeçalho só mudou nos `open_chat`). No começo a conversa aberta não era a consigo mesmo, e sim um grupo fora das 40 primeiras linhas, aberto pelo usuário antes do teste (o log de auditoria não tem abertura nossa desde 00:59Z).
+
+**Não testado:** citação com a aba escondida pelo `draft_reply` com `quote` (só pelo aceite do painel).

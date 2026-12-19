@@ -87,3 +87,15 @@ Um painel lateral da extensão mostra o status da conexão e a fila de rascunhos
 - A bridge foi reiniciada com o código novo (parei a tarefa anterior a pedido do subcoordenador).
 - Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows, o usuário e tokens; só números inventados dos testes.
 - Fica para o usuário: abrir o painel no Chrome dele e testar Aceitar, Editar e Descartar; reconectar o /mcp para a tool `propose_draft` aparecer.
+
+### 2026-12-19 — Claude
+
+**Testes ao vivo que faltavam (pedido do usuário, pelo coordenador; subagente de testes; nenhum código mudou).** Bridge com o código de f21d6c7; `propose_draft` pelo MCP de verdade (stdio, dist/); `accept_draft`, `list_drafts`, `discard_draft`, `clear_draft` e `cancel_quote` pela bridge. Só contagens.
+
+- **Conversa com não lidas** (1 a 1 do topo com 1 não lida): `propose_draft` entrou na fila (1), resposta delimitada, nota "nada foi aberto, digitado nem enviado"; `accept_draft`: `lastAccept` `CHAT_UNREAD`, rascunho `failed`; conversa aberta (hash) e contagens do topo iguais: nada aberto. Descartado.
+- **Aceite com `quote` na conversa consigo mesmo:** proposta com `quote` na mensagem dela; aceite: `quote_message` 3,9 s e `type_draft` 20,9 s, `verified: true`; faixa de citação e texto na caixa conferidos pela sonda do `footer`; `clear_draft` com o texto exato: `cleared`; `cancel_quote`: `cancelled`; mensagens na conversa: 1 antes e 1 depois (nada enviado). A aba do WhatsApp foi para o segundo plano às 04:06:28Z sem ação nossa (o usuário trocou de janela), então este aceite rodou com a aba escondida.
+- **`DRAFT_EXISTS`:** texto posto antes na caixa com `type_draft` (28 caracteres, `verified`); proposta e aceite (aba visível de novo): `lastAccept` `DRAFT_EXISTS`, `failed`; `clear_draft` com o texto exato do primeiro deu `cleared` (a caixa estava intacta); descartado; fila vazia no fim.
+- **`RATE_LIMITED`:** bridge reiniciada com `ZAP_RATE_PER_MINUTE=6`. Primeira tentativa: com 1 ação na janela, os `list_chats` sem `X-Zap-Tool` foram recusados (reservam `FLOW_RESERVE` = 6, como projetado), mas o aceite (reserva 4) passou e digitou `verified` na conversa consigo mesmo; limpo com `clear_draft` exato. Segunda tentativa com a janela cheia: aceite com `lastAccept` `RATE_LIMITED`, `failed`, 0 trechos de texto na caixa, conversa aberta igual; descartado. Bridge com os limites padrão de volta depois.
+- Conversa aberta e não lidas do topo iguais antes e depois de cada ação, exceto 1 mensagem real que chegou numa conversa 1 a 1 do topo às 04:08–04:09Z (não aberta por nós; pausa de 2,5 min e estado estável antes de seguir).
+
+**Não testado:** o painel em si (cliques do usuário em Aceitar, Editar, Descartar), que fica com o usuário.
