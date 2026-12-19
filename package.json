@@ -11,7 +11,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "bridge": "node packages/bridge/dist/cli.js",
-    "report": "node --disable-warning=ExperimentalWarning packages/mcp/dist/report.js"
+    "report": "node --disable-warning=ExperimentalWarning packages/mcp/dist/report.js",
+    "chrome": "node scripts/zap-chrome.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
