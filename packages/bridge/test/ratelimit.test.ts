@@ -10,18 +10,18 @@ function clock(start = 1_000_000) {
 describe('BridgeRateLimiter', () => {
   it('padrões 30/min e 900/h; limites abaixo de FLOW_RESERVE (ou não inteiros) são recusados', () => {
     expect(new BridgeRateLimiter().limits).toEqual({ perMinute: 30, perHour: 900 });
-    expect(normalizeLimits({ perMinute: 6 })).toEqual({ perMinute: 6, perHour: 900 });
-    expect(() => new BridgeRateLimiter({ perMinute: 5 })).toThrow(/perMinute/);
+    expect(normalizeLimits({ perMinute: 8 })).toEqual({ perMinute: 8, perHour: 900 });
+    expect(() => new BridgeRateLimiter({ perMinute: 7 })).toThrow(/perMinute/);
     expect(() => new BridgeRateLimiter({ perHour: 7.5 })).toThrow(/perHour/);
     // Nunca acima dos máximos da bridge (60/min, 1800/h), a metade da trava da extensão, que não conhece fluxos.
     expect(normalizeLimits({ perMinute: 60, perHour: 1800 })).toEqual({ perMinute: 60, perHour: 1800 });
-    expect(() => new BridgeRateLimiter({ perMinute: 61 })).toThrow(/perMinute.*6 a 60/);
-    expect(() => new BridgeRateLimiter({ perHour: 1801 })).toThrow(/perHour.*6 a 1800/);
+    expect(() => new BridgeRateLimiter({ perMinute: 61 })).toThrow(/perMinute.*8 a 60/);
+    expect(() => new BridgeRateLimiter({ perHour: 1801 })).toThrow(/perHour.*8 a 1800/);
   });
 
   it('métodos não contados passam sempre e não gastam nada', () => {
     const c = clock();
-    const l = new BridgeRateLimiter({ perMinute: 6, perHour: 6 }, c.now);
+    const l = new BridgeRateLimiter({ perMinute: 8, perHour: 8 }, c.now);
     expect(l.admit('list_chats')).toMatchObject({ ok: true, counted: true, kind: 'start' });
     expect(l.admit('list_chats')).toMatchObject({ ok: false, kind: 'start' });
     for (const m of ['ping', 'dom_probe', 'reload_extension']) expect(l.admit(m), m).toEqual({ ok: true, counted: false });
@@ -30,26 +30,26 @@ describe('BridgeRateLimiter', () => {
 
   it('começo precisa de vaga para os passos da tool (sem tool: FLOW_RESERVE); continuação só de 1 vaga', () => {
     const c = clock();
-    const l = new BridgeRateLimiter({ perMinute: 8, perHour: 100 }, c.now);
-    // Sem id, nada fica reservado: 0+6, 1+6, 2+6 <= 8 passam; o 4º (3+6) não.
+    const l = new BridgeRateLimiter({ perMinute: 10, perHour: 100 }, c.now);
+    // Sem id, nada fica reservado: 0+8, 1+8, 2+8 <= 10 passam; o 4º (3+8) não.
     expect(l.admit('list_chats')).toMatchObject({ ok: true, kind: 'start' });
     expect(l.admit('list_chats')).toMatchObject({ ok: true, kind: 'start' });
     expect(l.admit('list_chats')).toMatchObject({ ok: true, kind: 'start' });
     const refused = l.admit('open_chat', 'b');
-    expect(refused).toMatchObject({ ok: false, kind: 'start', refusal: { window: 'minuto', limit: 8 } });
-    if (!refused.ok) expect(refused.message).toContain('6 passos');
+    expect(refused).toMatchObject({ ok: false, kind: 'start', refusal: { window: 'minuto', limit: 10 } });
+    if (!refused.ok) expect(refused.message).toContain('8 passos');
     // A recusa não conta e não lembra o id: o próximo RPC de 'b' ainda é um começo.
     expect(l.used('minuto')).toBe(3);
-    expect(l.admit('read_messages', 'b', 'read_messages')).toMatchObject({ ok: false, kind: 'start' });
-    // Uma tool de passos conhecidos pede só os dela: draft_reply (4) cabe (3 + 4 <= 8) e reserva os 3 que faltam.
-    expect(flowSteps('draft_reply')).toBe(4);
-    expect(l.admit('open_chat', 'd', 'draft_reply')).toMatchObject({ ok: true, kind: 'start' });
-    expect(l.reserved()).toBe(3);
-    // A chamada 'd' continua até o limite (usadas + 1 <= 8), gastando a própria reserva.
-    for (let i = 0; i < 4; i++) expect(l.admit('type_draft', 'd'), String(i)).toMatchObject({ ok: true, kind: 'continuation' });
-    expect(l.used('minuto')).toBe(8);
+    expect(l.admit('open_chat', 'b', 'draft_reply')).toMatchObject({ ok: false, kind: 'start' });
+    // Uma tool de passos conhecidos pede só os dela: open_chat (5) cabe (3 + 5 <= 10) e reserva os 4 que faltam.
+    expect(flowSteps('open_chat')).toBe(5);
+    expect(l.admit('open_chat', 'd', 'open_chat')).toMatchObject({ ok: true, kind: 'start' });
+    expect(l.reserved()).toBe(4);
+    // A chamada 'd' continua até o limite (usadas + 1 <= 10), gastando a própria reserva.
+    for (let i = 0; i < 6; i++) expect(l.admit('mark_unread', 'd'), String(i)).toMatchObject({ ok: true, kind: 'continuation' });
+    expect(l.used('minuto')).toBe(10);
     expect(l.reserved()).toBe(0);
-    expect(l.admit('type_draft', 'd')).toMatchObject({ ok: false, kind: 'continuation', refusal: { window: 'minuto' } });
+    expect(l.admit('mark_unread', 'd')).toMatchObject({ ok: false, kind: 'continuation', refusal: { window: 'minuto' } });
   });
 
   it('dois fluxos começados juntos: o segundo só começa se couber junto com a reserva do primeiro, e os dois terminam os 6 passos no limite', () => {
@@ -72,9 +72,9 @@ describe('BridgeRateLimiter', () => {
   });
 
   it('sem a reserva, um começo no meio cortaria um fluxo: com ela, o começo é recusado e o fluxo termina', () => {
-    const l = new BridgeRateLimiter({ perMinute: 7, perHour: 100 }, clock().now);
+    const l = new BridgeRateLimiter({ perMinute: 8, perHour: 100 }, clock().now);
     l.admit('open_chat', 'a', 'read_messages');
-    // Antes, 1 + 6 <= 7 deixaria começar outro fluxo, que gastaria as vagas do primeiro.
+    // Antes, 1 + 6 <= 8 deixaria começar outro fluxo, que gastaria as vagas do primeiro.
     expect(l.admit('open_chat', 'b', 'read_messages')).toMatchObject({ ok: false, kind: 'start' });
     expect(l.admit('list_chats')).toMatchObject({ ok: false, kind: 'start' });
     for (let i = 0; i < 5; i++) expect(l.admit('mark_unread', 'a')).toMatchObject({ ok: true });
@@ -98,14 +98,14 @@ describe('BridgeRateLimiter', () => {
 
   it('retry-after de um começo conta com a reserva das chamadas ativas', () => {
     const c = clock(0);
-    const l = new BridgeRateLimiter({ perMinute: 10, perHour: 100 }, c.now);
+    const l = new BridgeRateLimiter({ perMinute: 14, perHour: 100 }, c.now);
     l.admit('open_chat', 'a', 'read_messages');
     c.t = 10_000;
     l.admit('list_chats', 'p', 'list_chats');
     c.t = 20_000;
     l.admit('list_chats', 'q', 'list_chats');
     c.t = 30_000;
-    // 3 usadas + 5 reservadas + 4 = 12: duas têm que sair; a 2ª mais antiga (10 s) sai em 70 s.
+    // 3 usadas + 5 reservadas + 8 = 16: duas têm que sair; a 2ª mais antiga (10 s) sai em 70 s.
     expect(l.admit('open_chat', 'd', 'draft_reply')).toMatchObject({ ok: false, refusal: { window: 'minuto', retryAfterMs: 40_000 } });
   });
 
@@ -118,18 +118,18 @@ describe('BridgeRateLimiter', () => {
   });
 
   it('cancel_quote e clear_draft nunca são recusados, nem com a janela cheia; contam, valem como continuação e gastam a reserva', () => {
-    const l = new BridgeRateLimiter({ perMinute: 6, perHour: 100 }, clock().now);
+    const l = new BridgeRateLimiter({ perMinute: 8, perHour: 100 }, clock().now);
     l.admit('open_chat', 'x', 'draft_reply');
     l.admit('quote_message', 'x');
-    expect(l.reserved()).toBe(2);
-    for (let i = 0; i < 4; i++) expect(l.admit('clear_draft')).toMatchObject({ ok: true, counted: true, kind: 'continuation' });
-    expect(l.used('minuto')).toBe(6);
+    expect(l.reserved()).toBe(6);
+    for (let i = 0; i < 6; i++) expect(l.admit('clear_draft')).toMatchObject({ ok: true, counted: true, kind: 'continuation' });
+    expect(l.used('minuto')).toBe(8);
     // Cheia: o type_draft da chamada é recusado...
     expect(l.admit('type_draft', 'x')).toMatchObject({ ok: false, kind: 'continuation' });
-    // ...e a limpeza dela passa mesmo assim (7 > 6), contada.
+    // ...e a limpeza dela passa mesmo assim (9 > 8), contada.
     expect(l.admit('cancel_quote', 'x')).toMatchObject({ ok: true, counted: true, kind: 'continuation' });
-    expect(l.used('minuto')).toBe(7);
-    expect(l.reserved()).toBe(1);
+    expect(l.used('minuto')).toBe(9);
+    expect(l.reserved()).toBe(5);
     expect(l.admit('cancel_quote', 'y')).toMatchObject({ ok: true, kind: 'continuation' });
     // Uma limpeza não faz o id começar: o próximo RPC de 'y' é um começo.
     expect(l.admit('type_draft', 'y')).toMatchObject({ ok: false, kind: 'start' });
@@ -137,18 +137,18 @@ describe('BridgeRateLimiter', () => {
 
   it('a janela desliza: depois de 60 s as vagas voltam; retryAfterMs conta da ação certa', () => {
     const c = clock(0);
-    const l = new BridgeRateLimiter({ perMinute: 7, perHour: 100 }, c.now);
+    const l = new BridgeRateLimiter({ perMinute: 9, perHour: 100 }, c.now);
     l.admit('open_chat');
     c.t = 20_000;
     l.admit('open_chat');
     c.t = 30_000;
-    // 2 usadas + 6 - 7 = 1 tem que sair: a de 0 s sai em 60 s, faltam 30 s.
+    // 2 usadas + 8 - 9 = 1 tem que sair: a de 0 s sai em 60 s, faltam 30 s.
     const r = l.admit('open_chat');
-    expect(r).toMatchObject({ ok: false, refusal: { window: 'minuto', limit: 7, retryAfterMs: 30_000 } });
+    expect(r).toMatchObject({ ok: false, refusal: { window: 'minuto', limit: 9, retryAfterMs: 30_000 } });
     if (!r.ok) {
       expect(r.message).toContain('Há vaga de novo em 30 s');
       expect(r.message).toContain('Nada foi feito');
-      expect(r.message).toContain('7 ações por minuto');
+      expect(r.message).toContain('9 ações por minuto');
     }
     c.t = RATE_MINUTE_MS;
     expect(l.admit('open_chat')).toMatchObject({ ok: true });
@@ -156,12 +156,12 @@ describe('BridgeRateLimiter', () => {
 
   it('janela da hora: recusa mesmo com o minuto livre', () => {
     const c = clock(0);
-    const l = new BridgeRateLimiter({ perMinute: 60, perHour: 7 }, c.now);
+    const l = new BridgeRateLimiter({ perMinute: 60, perHour: 9 }, c.now);
     l.admit('open_chat');
     c.t = 10 * 60_000;
     l.admit('open_chat');
     c.t = 20 * 60_000;
-    expect(l.admit('open_chat')).toMatchObject({ ok: false, refusal: { window: 'hora', limit: 7, retryAfterMs: 40 * 60_000 } });
+    expect(l.admit('open_chat')).toMatchObject({ ok: false, refusal: { window: 'hora', limit: 9, retryAfterMs: 40 * 60_000 } });
     c.t = 60 * 60_000;
     expect(l.admit('open_chat')).toMatchObject({ ok: true });
   });

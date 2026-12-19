@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CLOSE_AUTH_FAILED, DEFAULT_PORT, EXTENSION_ID, PROTOCOL_VERSION, WS_PATH,
+  acceptRemarkSchema, listDraftsResultSchema, CLOSE_AUTH_FAILED, DEFAULT_PORT, EXTENSION_ID, PROTOCOL_VERSION, WS_PATH,
   domNodeSchema, domProbeParamsSchema, domProbeResultSchema, parseBridgeMessage, parseExtensionMessage,
   listChatsParamsSchema, listChatsResultSchema, listChatsToolInputSchema, pingResultSchema, rpcRequestSchema,
   ErrorCode, Method, openChatParamsSchema, openChatResultSchema, openChatToolInputSchema, readMessagesParamsSchema, readMessagesResultSchema,
@@ -141,6 +141,8 @@ describe('open_chat e read_messages', () => {
     expect(openChatParamsSchema.safeParse({ name: 'a', index: 1.5 }).success).toBe(false);
     expect(openChatResultSchema.safeParse({ name: 'Ana', opened: true, wasUnread: true }).success).toBe(true);
     expect(openChatResultSchema.safeParse({ name: 'Ana', opened: true, wasUnread: false }).success).toBe(false);
+    expect(openChatResultSchema.safeParse({ name: 'Ana', opened: false, unreadRow: true }).success).toBe(true);
+    expect(openChatResultSchema.safeParse({ name: 'Ana', opened: false, unreadRow: false }).success).toBe(false);
     expect(openChatToolInputSchema.safeParse({ chat: 'Ana', index: 2, allow_unread: true }).success).toBe(true);
     expect(openChatToolInputSchema.safeParse({}).success).toBe(false);
   });
@@ -460,5 +462,27 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
     ]) {
       expect(listSendsResultSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
+  });
+});
+
+describe('remarcação no fim do aceite do painel (sessão 2.5)', () => {
+  it('acceptRemarkSchema e o accept_draft_result com remark opcional (qualquer valor passa na mensagem; a extensão confere)', () => {
+    for (const ok of [{ remarkedUnread: true }, { remarkedUnread: 'unconfirmed' }, { remarkedUnread: false, code: 'CHAT_NOT_FOUND', message: 'Não consegui.' }]) {
+      expect(acceptRemarkSchema.safeParse(ok).success, JSON.stringify(ok)).toBe(true);
+    }
+    for (const bad of [{}, { remarkedUnread: 'sim' }, { remarkedUnread: false, code: '' }, { remarkedUnread: true, message: 'x'.repeat(501) }]) {
+      expect(acceptRemarkSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    const msg = parseBridgeMessage(JSON.stringify({ type: 'accept_draft_result', id: 'a1', outcome: {}, remark: { remarkedUnread: 'qualquer' } }));
+    expect(msg.success).toBe(true);
+    expect(parseBridgeMessage(JSON.stringify({ type: 'accept_draft_result', id: 'a1', outcome: {} })).success).toBe(true);
+    const base = { drafts: [], sidePanel: true };
+    expect(listDraftsResultSchema.safeParse({ ...base, lastAccept: { chat: 'Ana', ok: true, at: 1, remark: 'failed' } }).success).toBe(true);
+    expect(listDraftsResultSchema.safeParse({ ...base, lastAccept: { chat: 'Ana', ok: true, at: 1, remark: 'talvez' } }).success).toBe(false);
+  });
+
+  it('draft_reply aceita keep_read', () => {
+    expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', keep_read: true }).success).toBe(true);
+    expect(draftReplyToolInputSchema.shape.keep_read.description).toContain('usuário pediu');
   });
 });

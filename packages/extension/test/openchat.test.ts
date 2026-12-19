@@ -88,6 +88,34 @@ describe('openChat', () => {
     expect(f.clicks).toEqual([]);
   });
 
+  it('já aberta com a linha montada não lida (bolinha ou contagem): unreadRow, sem clicar nem rolar', async () => {
+    for (const spec of [{ name: 'Alvo', marked: true }, { name: 'Alvo', unread: 4 }]) {
+      const f = fakePage(names(20, { 3: spec }), { header: 'Alvo' });
+      expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false, unreadRow: true });
+      expect(f.clicks).toEqual([]);
+      expect(f.tops).toEqual([]);
+    }
+  });
+
+  it('já aberta sem unreadRow: linha lida, homônimas montadas (uma não lida) ou a linha não montada', async () => {
+    const read = fakePage(names(20, { 3: { name: 'Alvo' } }), { header: 'Alvo' });
+    expect(await openChat(read.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false });
+    const twins = fakePage(names(20, { 3: { name: 'Alvo', marked: true }, 5: { name: 'Alvo' } }), { header: 'Alvo' });
+    expect(await openChat(twins.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false });
+    const far = fakePage(names(200, { 150: { name: 'Alvo', unread: 2 } }), { header: 'Alvo' });
+    expect(await openChat(far.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false });
+    for (const f of [read, twins, far]) {
+      expect(f.clicks).toEqual([]);
+      expect(f.tops).toEqual([]);
+    }
+  });
+
+  it('já aberta com a aba em segundo plano e a linha não lida: tabHidden e unreadRow', async () => {
+    const f = fakePage(names(20, { 2: { name: 'Alvo', marked: true } }), { header: 'Alvo', hidden: true });
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false })).toEqual({ name: 'Alvo', opened: false, tabHidden: true, unreadRow: true });
+    expect(f.clicks).toEqual([]);
+  });
+
   it('linha montada: clica nela, sem rolar a lista', async () => {
     const f = fakePage(names(100), { header: 'Conversa 0' });
     expect(await openChat(f.page, fakePace(), { name: 'Conversa 4', allowUnread: false })).toEqual({ name: 'Conversa 4', opened: true });

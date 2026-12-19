@@ -3,10 +3,13 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
   AUTH_TIMEOUT_MS, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
-  TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, Method, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds, rpcRequestSchema, runDraftFlow,
-  runSendFlow, sendTicketSchema,
+  REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, Method, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds,
+  rpcRequestSchema, runDraftFlow, runRemarkFlow, runSendFlow, sendTicketSchema,
 } from '@zap/shared';
-import type { BridgeMessage, DraftFlowOutcome, HealthResponse, RateLimits, ResponseMessage, RpcResponse, SendFlowOutcome } from '@zap/shared';
+import type {
+  AcceptRemark, BridgeMessage, DraftFlowOutcome, DraftRpc, HealthResponse, RateLimits, RemarkOutcome, RemarkTiming, ResponseMessage, RpcResponse,
+  SendFlowOutcome,
+} from '@zap/shared';
 import { ensureToken } from '@zap/shared/node';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AuditLog, auditLogPath } from './audit';
@@ -32,6 +35,8 @@ export interface BridgeOptions {
   auditPath?: string;
   /** Tamanho em que o log de auditoria gira para audit.log.1 (padrão 5 MB). */
   auditMaxBytes?: number;
+  /** Tempos da remarcação no fim do aceite do painel (padrão: 3 s de espera e 2 remarcações a mais; testes trocam o sleep). */
+  remarkTiming?: Partial<RemarkTiming>;
 }
 
 export interface Bridge {
@@ -82,6 +87,12 @@ export function createBridge(options: BridgeOptions): Bridge {
   const token = ensureToken(options.configDir);
   const expectedOrigin = 'chrome-extension://' + options.extensionId;
   const audit = new AuditLog(options.auditPath ?? auditLogPath(options.configDir), options.auditMaxBytes, log);
+  const remarkTiming: RemarkTiming = {
+    settleMs: REMARK_SETTLE_MS,
+    extraAttempts: REMARK_EXTRA_ATTEMPTS,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    ...options.remarkTiming,
+  };
 
   let boundPort = options.port;
   let current: WebSocket | null = null;
@@ -297,19 +308,32 @@ export function createBridge(options: BridgeOptions): Bridge {
   /** Falha do aceite antes de abrir qualquer conversa. */
   const acceptRefused = (code: string, message: string): DraftFlowOutcome => ({ ok: false, stage: 'open', error: { code, message }, quote: 'none' });
 
+  /** O resultado da remarcação para a extensão: só o estado e o código, com uma mensagem nossa (nunca a da extensão nem do WhatsApp). */
+  function acceptRemark(r: RemarkOutcome): AcceptRemark {
+    if (r.ok) return { remarkedUnread: r.unconfirmed ? 'unconfirmed' : true };
+    const code = ERROR_CODE_PATTERN.test(r.code) ? r.code : 'desconhecido';
+    return { remarkedUnread: false, code, message: 'Não consegui devolver a marca de não lida da conversa (' + code + ').' };
+  }
+
   /**
    * Aceite do painel (sessão 2.3): roda o fluxo do rascunho (runDraftFlow, o mesmo do draft_reply do MCP, sem allowUnread; com newChat,
    * sessão 4.2, o primeiro passo é o open_contact no lugar do open_chat) com cada
    * passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool accept_draft e um X-Zap-Call novo por aceite; uma linha do
    * log de auditoria por passo) e responde accept_draft_result com o mesmo id, se a conexão ainda for a atual. O texto do rascunho
    * nunca vai para log nem para mensagem de erro.
+   * Sessão 2.5: o aceite nunca passa allowUnread, então só a conversa JÁ ABERTA com a linha não lida (opened.unreadRow) chega a
+   * ser digitada; no fim (sucesso, ou falha depois de aberta), a bridge devolve a marca de não lida com a remarcação conferida
+   * (runRemarkFlow, pelo mesmo caminho dos outros passos, com o mesmo X-Zap-Call) e manda o resultado em remark. A remarcação usa
+   * o menu da linha na lista (nunca clica na linha nem toca a caixa de texto): o rascunho fica na caixa. Não há keep_read no painel.
    */
   async function acceptDraft(ws: WebSocket, id: string, raw: unknown): Promise<void> {
-    const reply = (outcome: DraftFlowOutcome): void => {
+    const reply = (outcome: DraftFlowOutcome, remark?: AcceptRemark): void => {
       const code = outcome.ok ? 'ok' : ERROR_CODE_PATTERN.test(outcome.error.code) ? outcome.error.code : 'desconhecido';
-      log('aceite do painel: ' + code);
+      const back = remark === undefined ? '' : remark.remarkedUnread === true ? ' (remarcada)' : remark.remarkedUnread === 'unconfirmed'
+        ? ' (remarcada sem confirmar)' : ' (remarcação falhou: ' + (remark.code ?? 'desconhecido') + ')';
+      log('aceite do painel: ' + code + back);
       if (current !== ws || ws.readyState !== WebSocket.OPEN) return;
-      ws.send(JSON.stringify({ type: 'accept_draft_result', id, outcome } satisfies BridgeMessage));
+      ws.send(JSON.stringify({ type: 'accept_draft_result', id, outcome, ...(remark ? { remark } : {}) } satisfies BridgeMessage));
     };
     const draft = draftPayloadSchema.safeParse(raw);
     if (!draft.success) {
@@ -319,14 +343,23 @@ export function createBridge(options: BridgeOptions): Bridge {
     panelFlowBusy = true;
     const callId = randomUUID();
     let outcome: DraftFlowOutcome;
+    let remark: AcceptRemark | undefined;
+    // Cada passo (o fluxo do rascunho e a remarcação) passa pelo limite de ritmo e vira uma linha do log de auditoria.
+    const step: DraftRpc = async (method, params) => {
+      const startedAt = clock();
+      const ctx: RpcContext = { tool: ACCEPT_TOOL, call: callId };
+      const r = await dispatch(method, params, callId, ACCEPT_TOOL, ctx);
+      audit.record({ startedAt, endedAt: clock(), ...ctx, response: r.body });
+      return r.body;
+    };
     try {
-      outcome = await runDraftFlow(async (method, params) => {
-        const startedAt = clock();
-        const ctx: RpcContext = { tool: ACCEPT_TOOL, call: callId };
-        const r = await dispatch(method, params, callId, ACCEPT_TOOL, ctx);
-        audit.record({ startedAt, endedAt: clock(), ...ctx, response: r.body });
-        return r.body;
-      }, draft.data);
+      outcome = await runDraftFlow(step, draft.data);
+      // Depois de tudo (da digitação e do cancel_quote, se houve): remarcar antes poderia ser desfeito pela digitação.
+      const opened = outcome.opened;
+      if (opened && (opened.wasUnread === true || opened.unreadRow === true)) {
+        const target = { name: draft.data.chat, ...(draft.data.index === undefined ? {} : { index: draft.data.index }) };
+        remark = acceptRemark(await runRemarkFlow(step, target, remarkTiming));
+      }
     } catch {
       // Não deveria acontecer (o rpc acima não lança); não dá para saber onde o fluxo parou.
       outcome = {
@@ -334,9 +367,10 @@ export function createBridge(options: BridgeOptions): Bridge {
         unknown: true, quote: draft.data.quote === undefined ? 'none' : 'maybe_left',
       };
     } finally {
+      // Só depois da remarcação: nenhum outro fluxo do painel começa no meio dela.
       panelFlowBusy = false;
     }
-    reply(outcome);
+    reply(outcome, remark);
   }
 
   /** Falha do envio antes de abrir qualquer conversa (nada foi enviado). */

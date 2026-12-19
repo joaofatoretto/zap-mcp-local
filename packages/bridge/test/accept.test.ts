@@ -62,15 +62,18 @@ async function panelExtension(port: number, token: string, reply: (m: any) => Re
 
 async function setup(opts: { perMinute?: number } = {}) {
   const logs: string[] = [];
+  const sleeps: number[] = [];
   const s = await startBridge({
     logger: (m) => logs.push(m),
     clock: () => 7_000_000,
+    // A remarcação no fim do aceite (sessão 2.5) não espera de verdade: só anota.
+    remarkTiming: { sleep: async (ms: number) => { sleeps.push(ms); } },
     ...(opts.perMinute === undefined ? {} : { rateLimit: { perMinute: opts.perMinute, perHour: 600 } }),
   });
   bridge = s.bridge;
   const lines = () => (existsSync(s.bridge.auditPath) ? readFileSync(s.bridge.auditPath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const raw = () => (existsSync(s.bridge.auditPath) ? readFileSync(s.bridge.auditPath, 'utf8') : '');
-  return { ...s, logs, lines, raw };
+  return { ...s, logs, lines, raw, sleeps };
 }
 
 describe('aceite do painel (accept_draft pelo WebSocket)', () => {
@@ -97,7 +100,10 @@ describe('aceite do painel (accept_draft pelo WebSocket)', () => {
     const res = await ext.accept('a2', { chat: 'Ana Exemplo', text: SECRET_TEXT, quote: 'MSG1' });
     expect(ext.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
     expect(ext.seen[3]!.params).toEqual({ chat: 'Ana Exemplo', id: 'MSG1', quoting: { author: 'Autor Citado Inventado', text: QUOTED_SECRET } });
-    expect(res.outcome).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'caixa com texto' }, quote: 'cancelled' });
+    expect(res.outcome).toEqual({
+      ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'caixa com texto' }, quote: 'cancelled', opened: { name: 'Ana Exemplo', opened: true },
+    });
+    expect(res).not.toHaveProperty('remark');
     expect(s.logs).toContain('aceite do painel: DRAFT_EXISTS');
   });
 
@@ -111,10 +117,10 @@ describe('aceite do painel (accept_draft pelo WebSocket)', () => {
   });
 
   it('limite de ritmo apertado: RATE_LIMITED com os segundos, nada vai para a extensão, a recusa entra no log de auditoria', async () => {
-    const s = await setup({ perMinute: 6 });
+    const s = await setup({ perMinute: 8 });
     const ext = await panelExtension(s.port, s.bridge.token);
-    // 3 ações de 1 passo: o aceite (4 passos) não cabe mais (3 + 4 > 6).
-    for (let i = 0; i < 3; i++) expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'))).status).toBe(200);
+    // 1 ação de 1 passo: o aceite (8 passos, com a remarcação) não cabe mais (1 + 8 > 8).
+    for (let i = 0; i < 1; i++) expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'))).status).toBe(200);
     const before = ext.seen.length;
     const res = await ext.accept('a4', { chat: 'Ana Exemplo', text: SECRET_TEXT });
     expect(ext.seen.length).toBe(before);
@@ -203,9 +209,96 @@ describe('aceite do painel (accept_draft pelo WebSocket)', () => {
   });
 });
 
+describe('aceite do painel numa conversa já aberta com a linha não lida (sessão 2.5)', () => {
+  const rowOpen = { ok: true, result: { name: 'Ana Exemplo', opened: false, unreadRow: true } };
+  const marked = (extra: object = {}) => ({ ok: true, result: { name: 'Ana Exemplo', markedUnread: true, ...extra } });
+  /** mark_unread que marca e, na conferência, acha a marca. */
+  const sticky = () => {
+    let n = 0;
+    return () => (n++ % 2 === 0 ? marked() : marked({ alreadyUnread: true }));
+  };
+
+  it('sem unreadRow (conversa lida): nenhum mark_unread e nenhum remark', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ open_chat: { ok: true, result: { name: 'Ana Exemplo', opened: false } } }));
+    const res = await ext.accept('r0', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(res.outcome.ok).toBe(true);
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft']);
+    expect(res).not.toHaveProperty('remark');
+  });
+
+  it('com unreadRow: digita e, depois, remarca e confere (com o nome e o index do rascunho); mesmo call e tool em todos os passos', async () => {
+    const s = await setup();
+    const mark = sticky();
+    const ext = await panelExtension(s.port, s.bridge.token, (m) => (m.method === 'mark_unread' ? mark() : byMethod({ open_chat: rowOpen })(m)));
+    const res = await ext.accept('r1', { chat: 'Ana Exemplo', index: 2, text: SECRET_TEXT, quote: 'MSG1' });
+    expect(res.outcome).toMatchObject({ ok: true, opened: { opened: false, unreadRow: true } });
+    expect(res.remark).toEqual({ remarkedUnread: true });
+    expect(ext.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'mark_unread', 'mark_unread']);
+    expect(ext.seen[3]!.params).toEqual({ name: 'Ana Exemplo', index: 2 });
+    expect(ext.seen[0]!.params).not.toHaveProperty('allowUnread');
+    expect(s.sleeps).toEqual([3000]);
+    const lines = s.lines();
+    expect(lines.map((l) => l.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'mark_unread', 'mark_unread']);
+    expect(lines.every((l) => l.tool === 'accept_draft')).toBe(true);
+    expect(new Set(lines.map((l) => l.call)).size).toBe(1);
+    expect(lines[0].call).toMatch(UUID);
+    expect(lines.slice(1).every((l) => l.flow === 'continuation')).toBe(true);
+    expect(s.logs).toContain('aceite do painel: ok (remarcada)');
+    expect(s.raw()).not.toContain(SECRET_TEXT);
+  });
+
+  it('aba em segundo plano: remark unconfirmed depois de um só mark_unread, sem esperar', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ open_chat: rowOpen, mark_unread: marked({ confirmed: false, tabHidden: true }) }));
+    const res = await ext.accept('r2', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(res.remark).toEqual({ remarkedUnread: 'unconfirmed' });
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft', 'mark_unread']);
+    expect(s.sleeps).toEqual([]);
+  });
+
+  it('a remarcação falha: remark false com o código e uma mensagem da bridge (sem o texto da extensão)', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({
+      open_chat: rowOpen, mark_unread: { ok: false, error: { code: 'CHAT_NOT_FOUND', message: 'mensagem-da-extensao-xyz' } },
+    }));
+    const res = await ext.accept('r3', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(res.outcome.ok).toBe(true);
+    expect(res.remark).toMatchObject({ remarkedUnread: false, code: 'CHAT_NOT_FOUND' });
+    expect(res.remark.message).toContain('CHAT_NOT_FOUND');
+    expect(JSON.stringify(res.remark)).not.toContain('mensagem-da-extensao-xyz');
+    expect(s.logs).toContain('aceite do painel: ok (remarcação falhou: CHAT_NOT_FOUND)');
+  });
+
+  it('falha depois de aberta (type_draft com a citação cancelada): remarca depois do cancel_quote', async () => {
+    const s = await setup();
+    const mark = sticky();
+    const ext = await panelExtension(s.port, s.bridge.token, (m) => (m.method === 'mark_unread' ? mark()
+      : byMethod({ open_chat: rowOpen, type_draft: { ok: false, error: { code: 'COMPOSER_NOT_FOUND', message: 'x' } } })(m)));
+    const res = await ext.accept('r4', { chat: 'Ana Exemplo', text: SECRET_TEXT, quote: 'MSG1' });
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'type', quote: 'cancelled', opened: { unreadRow: true } });
+    expect(res.remark).toEqual({ remarkedUnread: true });
+    expect(ext.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote', 'mark_unread', 'mark_unread']);
+  });
+
+  it('outro aceite no meio da remarcação é recusado com BUSY', async () => {
+    const s = await setup();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const ext = await panelExtension(s.port, s.bridge.token, (m) =>
+      m.method === 'mark_unread' ? held.then(() => marked({ confirmed: false, tabHidden: true })) : byMethod({ open_chat: rowOpen })(m));
+    const first = ext.accept('b1', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    while (!ext.methods().includes('mark_unread')) await new Promise((r) => setTimeout(r, 5));
+    const second = await ext.accept('b2', { chat: 'Bruno Exemplo', text: SECRET_TEXT });
+    expect(second.outcome).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    release();
+    expect((await first).remark).toEqual({ remarkedUnread: 'unconfirmed' });
+  });
+});
+
 describe('propose_draft pelo /rpc', () => {
   it('chega à extensão (atendido pelo service worker) e não conta no limite de ritmo', async () => {
-    const s = await setup({ perMinute: 6 });
+    const s = await setup({ perMinute: 8 });
     const ext = await panelExtension(s.port, s.bridge.token);
     for (let i = 0; i < 10; i++) {
       const r = await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'propose_draft' }, body('propose_draft', { chat: 'Ana Exemplo', text: SECRET_TEXT }));
@@ -214,7 +307,7 @@ describe('propose_draft pelo /rpc', () => {
     }
     expect(ext.methods()).toEqual(Array<string>(10).fill('propose_draft'));
     expect(ext.seen[0]!.params).toEqual({ chat: 'Ana Exemplo', text: SECRET_TEXT });
-    // Nada foi contado: um começo sem tool conhecida (6 passos) ainda cabe em 6 por minuto.
+    // Nada foi contado: um começo sem tool conhecida (8 passos) ainda cabe em 8 por minuto.
     expect((await rpc(s.port, s.bridge.token, {}, body('list_chats'))).status).toBe(200);
     // O log de auditoria tem as propostas, sem o texto e sem flow (não contadas).
     const lines = s.lines().filter((l) => l.method === 'propose_draft');

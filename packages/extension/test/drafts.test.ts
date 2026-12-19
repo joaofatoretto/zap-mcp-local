@@ -1,7 +1,7 @@
 import { DRAFT_QUEUE_MAX } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { AcceptReply } from '../src/connection';
-import { ACCEPT_LOST, STALE_ACCEPT_MS, acceptFailure, acceptedNotice, createDraftQueue, draftTextProblem } from '../src/drafts';
+import { ACCEPT_LOST, REMARK_SENTENCES, STALE_ACCEPT_MS, acceptFailure, acceptedNotice, createDraftQueue, draftTextProblem, parseDraftState } from '../src/drafts';
 import type { DraftState } from '../src/drafts';
 
 // Dados inventados.
@@ -125,6 +125,44 @@ describe('fila de rascunhos: aceite', () => {
     expect(JSON.stringify(s.lastAccept)).not.toContain('segredo');
   });
 
+  it('remarcação no fim (sessão 2.5): lastAccept guarda o remark (ok, unconfirmed, failed), também numa falha do aceite', async () => {
+    const cases: [object, string][] = [
+      [{ remarkedUnread: true }, 'ok'],
+      [{ remarkedUnread: 'unconfirmed' }, 'unconfirmed'],
+      [{ remarkedUnread: false, code: 'MARK_UNREAD_FAILED', message: 'Não consegui.' }, 'failed'],
+    ];
+    for (const [remark, want] of cases) {
+      const { queue } = setup();
+      await queue.propose(fulana);
+      const r = await queue.accept('id-1', async () => ({ ok: true, outcome: OK_OUTCOME, remark } as AcceptReply));
+      if (r.ok) await r.value.done;
+      expect((await queue.state()).lastAccept).toEqual({ chat: 'Fulana Teste', ok: true, verified: true, at: 1_000_000, remark: want });
+    }
+    const { queue } = setup();
+    await queue.propose(fulana);
+    const failed: AcceptReply = {
+      ok: true,
+      outcome: { ok: false, stage: 'type', error: { code: 'COMPOSER_NOT_FOUND', message: 'sem caixa' }, quote: 'none', opened: { name: 'Fulana Teste', opened: false, unreadRow: true } },
+      remark: { remarkedUnread: false, code: 'CHAT_NOT_FOUND' },
+    };
+    const r = await queue.accept('id-1', async () => failed);
+    if (r.ok) await r.value.done;
+    const s = await queue.state();
+    expect(s.lastAccept).toEqual({ chat: 'Fulana Teste', ok: false, code: 'COMPOSER_NOT_FOUND', at: 1_000_000, remark: 'failed' });
+    expect(s.drafts[0]!.error!.message).toContain(REMARK_SENTENCES.failed);
+    // Sem remark: nada muda.
+    const plain = setup();
+    await plain.queue.propose(fulana);
+    const r2 = await plain.queue.accept('id-1', async () => ({ ok: true, outcome: OK_OUTCOME }));
+    if (r2.ok) await r2.value.done;
+    expect((await plain.queue.state()).lastAccept).not.toHaveProperty('remark');
+  });
+
+  it('parseDraftState: o remark do lastAccept só com um valor conhecido', () => {
+    expect(parseDraftState({ lastAccept: { chat: 'X', ok: true, at: 5, remark: 'unconfirmed' } }).lastAccept).toEqual({ chat: 'X', ok: true, at: 5, remark: 'unconfirmed' });
+    expect(parseDraftState({ lastAccept: { chat: 'X', ok: true, at: 5, remark: 'talvez' } }).lastAccept).toEqual({ chat: 'X', ok: true, at: 5 });
+  });
+
   it('um aceite por vez na fila inteira', async () => {
     const { queue } = setup();
     await queue.propose(fulana);
@@ -232,6 +270,18 @@ describe('acceptFailure', () => {
   it('aviso de sucesso', () => {
     expect(acceptedNotice({ chat: 'Fulana Teste', ok: true, verified: true, at: 1 })).toMatch(/caixa de "Fulana Teste".*nada foi enviado/);
     expect(acceptedNotice({ chat: 'Fulana Teste', ok: true, verified: false, at: 1 })).toMatch(/confira o texto antes de enviar/);
+    // Sessão 2.5: a frase sobre a marca de não lida vem depois.
+    const ok = acceptedNotice({ chat: 'Fulana Teste', ok: true, verified: true, at: 1, remark: 'ok' });
+    expect(ok.endsWith(' A conversa continua marcada como não lida.')).toBe(true);
+    expect(acceptedNotice({ chat: 'Fulana Teste', ok: true, at: 1, remark: 'unconfirmed' })).toContain('segundo plano não deu para confirmar');
+    expect(acceptedNotice({ chat: 'Fulana Teste', ok: true, at: 1, remark: 'failed' })).toContain('não consegui devolver a marca');
+    expect(acceptedNotice({ chat: 'Fulana Teste', ok: true, at: 1 })).not.toContain('não lida');
+  });
+  it('falha do aceite com remark: a frase da marca vai no fim da mensagem', () => {
+    const outcome = { ok: false as const, stage: 'type' as const, error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'none' as const };
+    expect(acceptFailure({ ok: true, outcome, remark: { remarkedUnread: true } }, false).message).toMatch(/Já há texto.* A conversa continua marcada como não lida\.$/);
+    expect(acceptFailure({ ok: true, outcome, remark: { remarkedUnread: 'unconfirmed' } }, false).message).toContain(REMARK_SENTENCES.unconfirmed);
+    expect(acceptFailure({ ok: true, outcome }, false).message).not.toContain('marcada como não lida');
   });
   it('draftTextProblem', () => {
     expect(draftTextProblem('oi')).toBeNull();

@@ -275,21 +275,21 @@ describe('envio aprovado no painel (send_approved pelo WebSocket)', () => {
     expect(await c.closed).toBe(4001);
   });
 
-  it('limite de ritmo: o envio reserva 5 passos (send_approved), não os 6 de uma tool desconhecida', async () => {
-    const s = await setup({ perMinute: 6 });
+  it('limite de ritmo: o envio reserva 5 passos (send_approved), não os 8 de uma tool desconhecida', async () => {
+    const s = await setup({ perMinute: 8 });
     const ext = await panelExtension(s.port, s.bridge.token);
-    // 1 ação usada: 1 + 5 cabe em 6 (com FLOW_RESERVE seria 1 + 6 > 6).
-    expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'))).status).toBe(200);
+    // 3 ações usadas: 3 + 5 cabe em 8 (com FLOW_RESERVE seria 3 + 8 > 8).
+    for (let i = 0; i < 3; i++) expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'))).status).toBe(200);
     const res = await ext.send('r1', { chat: 'Ana Exemplo', text: SECRET_TEXT });
     expect(res.outcome.ok).toBe(true);
-    expect(ext.methods()).toEqual(['list_chats', 'open_chat', 'type_draft', 'send_draft']);
+    expect(ext.methods()).toEqual(['list_chats', 'list_chats', 'list_chats', 'open_chat', 'type_draft', 'send_draft']);
   });
 
   it('limite de ritmo apertado: RATE_LIMITED com os segundos, nada vai para a extensão, a recusa entra no log de auditoria', async () => {
-    const s = await setup({ perMinute: 6 });
+    const s = await setup({ perMinute: 8 });
     const ext = await panelExtension(s.port, s.bridge.token);
-    // 2 ações de 1 passo: o envio (5 passos) não cabe mais (2 + 5 > 6).
-    for (let i = 0; i < 2; i++) expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'))).status).toBe(200);
+    // 4 ações de 1 passo: o envio (5 passos) não cabe mais (4 + 5 > 8).
+    for (let i = 0; i < 4; i++) expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'))).status).toBe(200);
     const before = ext.seen.length;
     const res = await ext.send('r2', { chat: 'Ana Exemplo', text: SECRET_TEXT });
     expect(ext.seen.length).toBe(before);
@@ -306,7 +306,7 @@ describe('envio aprovado no painel (send_approved pelo WebSocket)', () => {
 
 describe('send_draft pelo /rpc', () => {
   it('sempre recusado (403 FORBIDDEN), com ou sem bilhete e headers; nada chega à extensão; não conta no limite; linha de auditoria sem o bilhete', async () => {
-    const s = await setup({ perMinute: 6 });
+    const s = await setup({ perMinute: 8 });
     const ext = await panelExtension(s.port, s.bridge.token);
     const attempts: [Record<string, string>, string][] = [
       [{}, body('send_draft', { chat: 'Ana Exemplo', ticket: TICKET })],
@@ -327,7 +327,7 @@ describe('send_draft pelo /rpc', () => {
       }
     }
     expect(ext.seen).toEqual([]);
-    // Nada foi contado: um começo sem tool conhecida (6 passos) ainda cabe em 6 por minuto.
+    // Nada foi contado: um começo sem tool conhecida (8 passos) ainda cabe em 8 por minuto.
     expect((await rpc(s.port, s.bridge.token, {}, body('list_chats'))).status).toBe(200);
     const lines = s.lines().filter((l) => l.method === 'send_draft');
     expect(lines).toHaveLength(4 * attempts.length);

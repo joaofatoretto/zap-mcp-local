@@ -1,5 +1,5 @@
 import { DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, draftIdSchema, draftPayloadSchema, draftTextSchema } from '@zap/shared';
-import type { DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, ProposeDraftResult, ProtocolError } from '@zap/shared';
+import type { AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, ProposeDraftResult, ProtocolError } from '@zap/shared';
 import type { AcceptReply } from './connection';
 
 /**
@@ -16,7 +16,7 @@ export const LAST_ACCEPT_KEY = 'lastAccept';
  * Um 'accepting' mais velho que isto (passou com folga do prazo do aceite, ACCEPT_TIMEOUT_MS) sobrou de um service worker que morreu
  * no meio: vira 'failed'.
  */
-export const STALE_ACCEPT_MS = 3 * 60_000;
+export const STALE_ACCEPT_MS = 6 * 60_000;
 
 /** Código local (não vem da bridge) do aceite que sobrou de um service worker que morreu. */
 export const ACCEPT_LOST = 'ACCEPT_LOST';
@@ -41,6 +41,25 @@ export interface DraftEntry {
 
 /** O último aceite que terminou, sem o texto. */
 export type LastAccept = NonNullable<ListDraftsResult['lastAccept']>;
+/** Como terminou a remarcação no fim do aceite (sessão 2.5), como o lastAccept a guarda. */
+export type RemarkState = NonNullable<LastAccept['remark']>;
+const REMARK_STATES: readonly RemarkState[] = ['ok', 'unconfirmed', 'failed'];
+
+/** O remark da bridge como o lastAccept o guarda. */
+export function remarkState(remark: AcceptRemark | undefined): RemarkState | undefined {
+  if (!remark) return undefined;
+  return remark.remarkedUnread === true ? 'ok' : remark.remarkedUnread === 'unconfirmed' ? 'unconfirmed' : 'failed';
+}
+
+/** A frase do painel sobre a marca de não lida da conversa, depois do aceite. */
+export const REMARK_SENTENCES: Readonly<Record<RemarkState, string>> = {
+  ok: 'A conversa continua marcada como não lida.',
+  unconfirmed:
+    'A conversa estava marcada como não lida: marquei de novo, mas com a aba do WhatsApp em segundo plano não deu para confirmar; ' +
+    'confira a lista quando a aba estiver na frente.',
+  failed:
+    'A conversa estava marcada como não lida e não consegui devolver a marca: marque-a como não lida de novo no WhatsApp, se quiser.',
+};
 
 export interface DraftState {
   drafts: DraftEntry[];
@@ -101,6 +120,7 @@ function parseLastAccept(raw: unknown): LastAccept | undefined {
     chat: r.chat, ok: r.ok, at: r.at,
     ...(typeof r.code === 'string' ? { code: r.code } : {}),
     ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
+    ...((REMARK_STATES as readonly unknown[]).includes(r.remark) ? { remark: r.remark as RemarkState } : {}),
   };
 }
 
@@ -147,7 +167,8 @@ const CHECK_BOX = 'Confira a caixa de texto da conversa no WhatsApp antes de ace
 
 /**
  * Mensagem para o usuário (pt-BR) de um aceite que não deu certo. Nunca traz o texto do rascunho. newChat: o rascunho é de uma
- * conversa nova com um contato salvo (sessão 4.2).
+ * conversa nova com um contato salvo (sessão 4.2). Com a remarcação no fim (reply.remark, sessão 2.5), acrescenta a frase sobre a
+ * marca de não lida.
  */
 export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = false): ProtocolError {
   if (!reply.ok) {
@@ -214,14 +235,17 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
   if (outcome.quote === 'left' || outcome.quote === 'maybe_left') {
     message += ' Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
   }
+  const remark = remarkState(reply.remark);
+  if (remark) message += ' ' + REMARK_SENTENCES[remark];
   return { code: error.code, message };
 }
 
 /** O aviso do painel depois de um aceite que deu certo. */
 export function acceptedNotice(last: LastAccept): string {
-  return last.verified === false
+  const base = last.verified === false
     ? 'O rascunho está na caixa de "' + last.chat + '", mas a caixa não ficou igual ao pedido: confira o texto antes de enviar. Nada foi enviado.'
     : 'O rascunho está na caixa de "' + last.chat + '". Revise e envie você mesmo no WhatsApp; nada foi enviado.';
+  return last.remark ? base + ' ' + REMARK_SENTENCES[last.remark] : base;
 }
 
 export interface DraftQueue {
@@ -318,9 +342,10 @@ export function createDraftQueue(opts: {
     return serial(async (s) => {
       if (activeId === id) activeId = undefined;
       const t = now();
+      const remark = reply.ok ? remarkState(reply.remark) : undefined;
       if (reply.ok && reply.outcome.ok) {
         s.drafts = s.drafts.filter((x) => x.id !== id);
-        s.lastAccept = { chat, ok: true, verified: reply.outcome.typed.verified, at: t };
+        s.lastAccept = { chat, ok: true, verified: reply.outcome.typed.verified, at: t, ...(remark ? { remark } : {}) };
       } else {
         const error = acceptFailure(reply, quoting, newChat);
         const d = find(s, id);
@@ -329,7 +354,7 @@ export function createDraftQueue(opts: {
           d.error = error;
           d.updatedAt = t;
         }
-        s.lastAccept = { chat, ok: false, code: error.code, at: t };
+        s.lastAccept = { chat, ok: false, code: error.code, at: t, ...(remark ? { remark } : {}) };
       }
       await save(s);
     });

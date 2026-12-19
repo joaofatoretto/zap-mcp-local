@@ -8,7 +8,7 @@ import { resolveRateLimits } from '../src/node';
 
 describe('constantes do limite de ritmo', () => {
   it('têm os valores decididos', () => {
-    expect(FLOW_RESERVE).toBe(6);
+    expect(FLOW_RESERVE).toBe(8);
     expect(MIN_RATE_LIMIT).toBe(FLOW_RESERVE);
     expect([BRIDGE_RATE_PER_MINUTE, BRIDGE_RATE_PER_HOUR]).toEqual([30, 900]);
     expect([BRIDGE_RATE_MAX_PER_MINUTE, BRIDGE_RATE_MAX_PER_HOUR]).toEqual([60, 1800]);
@@ -32,9 +32,12 @@ describe('constantes do limite de ritmo', () => {
       expect(n, tool).toBeLessThanOrEqual(FLOW_RESERVE);
       expect(flowSteps(tool)).toBe(n);
     }
-    expect(FLOW_STEPS_BY_TOOL.read_messages).toBe(FLOW_RESERVE);
-    // O envio aprovado: o fluxo do aceite (4 passos) e o send_draft.
-    expect(FLOW_STEPS_BY_TOOL.send_approved).toBe(FLOW_STEPS_BY_TOOL.accept_draft! + 1);
+    // O maior fluxo (sessão 2.5): o rascunho (4 passos) e a remarcação conferida (até 4 mark_unread), no MCP e no aceite do painel.
+    expect(FLOW_STEPS_BY_TOOL.draft_reply).toBe(FLOW_RESERVE);
+    expect(FLOW_STEPS_BY_TOOL.accept_draft).toBe(FLOW_RESERVE);
+    expect(FLOW_STEPS_BY_TOOL.read_messages).toBe(6);
+    // O envio aprovado: o fluxo do rascunho sem remarcação (4 passos) e o send_draft.
+    expect(FLOW_STEPS_BY_TOOL.send_approved).toBe(4 + 1);
     expect(flowSteps('send_approved')).toBe(5);
     expect(flowSteps(undefined)).toBe(FLOW_RESERVE);
     expect(flowSteps('tool_inventada')).toBe(FLOW_RESERVE);
@@ -119,7 +122,7 @@ describe('mensagem do RATE_LIMITED', () => {
     expect(h).toContain('extensão');
     expect(h).toContain('600 ações por hora');
     expect(h).toContain('1 s');
-    expect(rateLimitedMessage('bridge', { window: 'minuto', limit: 30, retryAfterMs: 1_000 }, FLOW_RESERVE)).toContain('6 passos');
+    expect(rateLimitedMessage('bridge', { window: 'minuto', limit: 30, retryAfterMs: 1_000 }, FLOW_RESERVE)).toContain('8 passos');
   });
   it('retryAfterSeconds arredonda para cima, no mínimo 1', () => {
     expect([0, 1, 999, 1_000, 1_001, RATE_MINUTE_MS].map((ms) => retryAfterSeconds({ window: 'minuto', limit: 1, retryAfterMs: ms })))
@@ -132,16 +135,16 @@ describe('resolveRateLimits', () => {
     expect(resolveRateLimits({})).toEqual({ perMinute: 30, perHour: 900 });
     expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '', ZAP_RATE_PER_HOUR: ' ' })).toEqual({ perMinute: 30, perHour: 900 });
   });
-  it('lê inteiros de 6 até os máximos da bridge (60 e 1800)', () => {
-    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '6', ZAP_RATE_PER_HOUR: ' 1800 ' })).toEqual({ perMinute: 6, perHour: 1800 });
-    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '60', ZAP_RATE_PER_HOUR: '6' })).toEqual({ perMinute: 60, perHour: 6 });
+  it('lê inteiros de 8 até os máximos da bridge (60 e 1800)', () => {
+    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '8', ZAP_RATE_PER_HOUR: ' 1800 ' })).toEqual({ perMinute: 8, perHour: 1800 });
+    expect(resolveRateLimits({ ZAP_RATE_PER_MINUTE: '60', ZAP_RATE_PER_HOUR: '8' })).toEqual({ perMinute: 60, perHour: 8 });
   });
   it('valor inválido: erro claro com o nome da variável', () => {
-    for (const bad of ['5', '0', '-10', '7.5', 'abc', '1e3', '30x']) {
-      expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: bad }), bad).toThrow(/ZAP_RATE_PER_MINUTE inválida.*de 6 a 60/);
+    for (const bad of ['7', '6', '5', '0', '-10', '7.5', 'abc', '1e3', '30x']) {
+      expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: bad }), bad).toThrow(/ZAP_RATE_PER_MINUTE inválida.*de 8 a 60/);
     }
-    expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: '61' })).toThrow(/ZAP_RATE_PER_MINUTE inválida.*de 6 a 60;.*trava da extensão/);
+    expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: '61' })).toThrow(/ZAP_RATE_PER_MINUTE inválida.*de 8 a 60;.*trava da extensão/);
     expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '2' })).toThrow(/ZAP_RATE_PER_HOUR inválida/);
-    expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '1801' })).toThrow(/ZAP_RATE_PER_HOUR inválida.*de 6 a 1800/);
+    expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '1801' })).toThrow(/ZAP_RATE_PER_HOUR inválida.*de 8 a 1800/);
   });
 });

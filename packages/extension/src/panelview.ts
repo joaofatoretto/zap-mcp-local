@@ -538,7 +538,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const last: LastAccept | undefined = data.lastAccept;
     const show = !!last && last.ok && last.at > ui.dismissedAt && now() - last.at < NOTICE_TTL_MS;
     notice.hidden = !show;
-    notice.className = 'notice' + (last?.verified === false ? ' notice-warn' : '');
+    notice.className = 'notice' + (last?.verified === false || last?.remark === 'failed' ? ' notice-warn' : '');
     noticeText.textContent = show && last ? acceptedNotice(last) : '';
   }
 

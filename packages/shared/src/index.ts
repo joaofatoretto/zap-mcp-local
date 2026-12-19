@@ -22,22 +22,23 @@ export const WHATSAPP_URL_PATTERN = 'https://web.whatsapp.com/*';
 // Limite de ritmo (sessão 2.2) -------------------------------------------------------
 export * from './ratelimit';
 /**
- * Folga do maior fluxo de uma tool (o read_messages com chat: open_chat, read_messages e até quatro mark_unread da remarcação
- * conferida). É a reserva de uma chamada de tool sem nome conhecido e o menor limite aceito. A bridge reserva, para cada chamada
+ * Folga do maior fluxo de uma tool (o draft_reply e o aceite do painel: open_chat, quote_message, type_draft, cancel_quote e até
+ * quatro mark_unread da remarcação conferida). É a reserva de uma chamada de tool sem nome conhecido e o menor limite aceito. A bridge reserva, para cada chamada
  * que começou, os passos que ainda faltam a ela (FLOW_STEPS_BY_TOOL), para um limite nunca cortar um fluxo no meio (uma conversa
  * aberta e não remarcada, uma citação esquecida na caixa), nem quando dois começam juntos.
  */
-export const FLOW_RESERVE = 6;
+export const FLOW_RESERVE = 8;
 /**
  * Quantos RPCs contados cada tool do MCP faz no máximo numa chamada (testes do MCP amarram estes números aos fluxos):
  * read_messages: open_chat + read_messages + remarcação (1 + extraAttempts + 1 = 4); open_chat: open_chat + remarcação (4), ou
- * open_chat + mark_read; draft_reply: open_chat + quote_message + type_draft + cancel_quote. Tool desconhecida: FLOW_RESERVE.
+ * open_chat + mark_read; draft_reply (sessão 2.5): open_chat + quote_message + type_draft + cancel_quote + remarcação (4), ou
+ * mark_read no lugar da remarcação com keep_read. Tool desconhecida: FLOW_RESERVE.
  */
 export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
-  read_messages: 6, open_chat: 5, draft_reply: 4, list_chats: 1, triage_unread: 1, mark_unread: 1,
-  // Sessão 2.3: o aceite do painel faz o mesmo fluxo do draft_reply (a bridge o roda com X-Zap-Tool accept_draft); propose_draft
-  // só põe o rascunho na fila (não age no WhatsApp).
-  accept_draft: 4, propose_draft: 1,
+  read_messages: 6, open_chat: 5, draft_reply: 8, list_chats: 1, triage_unread: 1, mark_unread: 1,
+  // Sessão 2.3: o aceite do painel faz o mesmo fluxo do draft_reply (a bridge o roda com X-Zap-Tool accept_draft), com a
+  // remarcação da conversa já aberta marcada (sessão 2.5; sem keep_read); propose_draft só põe o rascunho na fila (não age no WhatsApp).
+  accept_draft: 8, propose_draft: 1,
   // Sessão 4.1: o envio aprovado no painel (a bridge o roda com X-Zap-Tool send_approved): o fluxo do rascunho (open_chat,
   // quote_message, type_draft, cancel_quote) e o send_draft.
   send_approved: 5,
@@ -276,11 +277,26 @@ export const acceptDraftMessageSchema = z.object({
   id: z.string().min(1).max(64),
   draft: z.unknown(),
 });
-/** Resposta da bridge ao accept_draft: outcome segue draftFlowOutcomeSchema (a extensão confere). */
+/**
+ * Remarcação no fim do aceite (sessão 2.5): a conversa já aberta tinha a linha não lida (unreadRow) e a bridge devolveu a marca
+ * (runRemarkFlow). remarkedUnread: true (conferida), 'unconfirmed' (a aba estava em segundo plano; nada foi repetido) ou false
+ * (falhou; code diz o código do erro). message é da bridge (pt-BR), nunca conteúdo do WhatsApp.
+ */
+export const acceptRemarkSchema = z.object({
+  remarkedUnread: z.union([z.literal(true), z.literal('unconfirmed'), z.literal(false)]),
+  code: z.string().min(1).max(64).optional(),
+  message: z.string().max(500).optional(),
+});
+export type AcceptRemark = z.infer<typeof acceptRemarkSchema>;
+/**
+ * Resposta da bridge ao accept_draft: outcome segue draftFlowOutcomeSchema e remark (opcional) segue acceptRemarkSchema (a extensão
+ * confere os dois; um remark inválido é ignorado).
+ */
 export const acceptDraftResultMessageSchema = z.object({
   type: z.literal('accept_draft_result'),
   id: z.string().min(1).max(64),
   outcome: z.unknown(),
+  remark: z.unknown().optional(),
 });
 
 /** Bilhete de um envio aprovado (sessão 4.1): um UUID criado pelo service worker na hora de começar o envio, de uso único. */
@@ -563,6 +579,11 @@ export const openChatResultSchema = z.object({
   wasUnread: z.literal(true).optional(),
   /** A aba estava em segundo plano: só as conversas já montadas no topo da lista foram procuradas. */
   tabHidden: z.literal(true).optional(),
+  /**
+   * A conversa já estava aberta (opened: false) e a linha dela na lista mostra não lida (contagem ou bolinha); nada foi clicado.
+   * Quem digita ou lê nela devolve a marca no fim (a remarcação conferida).
+   */
+  unreadRow: z.literal(true).optional(),
 });
 export type OpenChatResult = z.infer<typeof openChatResultSchema>;
 
@@ -829,6 +850,10 @@ export const draftReplyToolInputSchema = z.object({
     'usuário quer que o rascunho seja uma resposta a ESSA mensagem; a mensagem precisa estar na tela da conversa (as mais recentes, ou as ' +
     'que o read_messages acabou de ler). Sem quote o rascunho não cita nada, e se já houver uma resposta pendente na caixa (provavelmente ' +
     'do usuário) nada é digitado (QUOTE_PENDING).',
+  ),
+  keep_read: z.boolean().optional().describe(
+    'Só passe true quando o usuário pediu para deixar a conversa como lida. Padrão: false: se a conversa estava não lida, ' +
+    'ela é marcada como não lida de novo no fim, depois de digitar (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.',
   ),
 });
 export type DraftReplyToolInput = z.infer<typeof draftReplyToolInputSchema>;
@@ -1104,7 +1129,11 @@ export const listDraftsResultSchema = z.object({
   /** O Chrome carregou a extensão com o painel lateral (chrome.sidePanel existe): confere que a permissão nova pegou. */
   sidePanel: z.boolean(),
   /** O último aceite que terminou (sem texto): a conversa, se deu certo e o código do erro. */
-  lastAccept: z.object({ chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number() }).optional(),
+  lastAccept: z.object({
+    chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number(),
+    /** A conversa estava marcada como não lida e o aceite devolveu a marca (ok), sem conferir (unconfirmed) ou não conseguiu (failed). */
+    remark: z.enum(['ok', 'unconfirmed', 'failed']).optional(),
+  }).optional(),
 });
 export type ListDraftsResult = z.infer<typeof listDraftsResultSchema>;
 
@@ -1139,11 +1168,15 @@ export const draftFlowOutcomeSchema = z.union([
     thrown: z.literal(true).optional(),
     quote: z.enum(['none', 'cancelled', 'left', 'maybe_left', 'kept']),
     quoteCleanupError: errorSchema.optional(),
+    /** A conversa já tinha sido aberta (falha no quote ou no type): quem chama pode precisar devolver a marca de não lida. */
+    opened: openChatResultSchema.optional(),
   }),
 ]);
 export type DraftFlowOutcome = z.infer<typeof draftFlowOutcomeSchema>;
 /** O fluxo em si (runDraftFlow) mora em draftflow.ts. */
 export * from './draftflow';
+/** A remarcação conferida (runRemarkFlow) mora em remarkflow.ts. */
+export * from './remarkflow';
 
 // Envio aprovado no painel (sessão 4.1) ----------------------------------------------
 /** Teto diário rígido de envios (contado no service worker, persistido em chrome.storage.local; muda só no código). */
@@ -1212,6 +1245,8 @@ export const sendFlowOutcomeSchema = z.union([
     quote: z.enum(['none', 'cancelled', 'left', 'maybe_left', 'kept']),
     quoteCleanupError: errorSchema.optional(),
     typedLeft: z.literal(true).optional(),
+    /** Repassado do fluxo do rascunho (a conversa já tinha sido aberta); o envio não remarca. */
+    opened: openChatResultSchema.optional(),
   }),
 ]);
 export type SendFlowOutcome = z.infer<typeof sendFlowOutcomeSchema>;

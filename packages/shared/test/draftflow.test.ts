@@ -33,6 +33,9 @@ function defaults(method: string): RpcResponse {
 /** Erro com code, como o BridgeError do MCP. */
 const coded = (code: string, message: string) => Object.assign(new Error(message), { code });
 
+/** O que o open_chat devolveu: vai em toda falha depois de aberta (quote e type). */
+const opened = { name: 'Ana Exemplo', opened: true };
+
 const plain: DraftFlowArgs = { chat: 'ana exemplo', index: 2, text: 'Oi, Ana!\nAté já' };
 const withQuote: DraftFlowArgs = { chat: 'Ana Exemplo', text: 'Combinado', quote: 'MSG1' };
 
@@ -64,6 +67,7 @@ describe('runDraftFlow', () => {
     const o = await runDraftFlow(f.rpc, withQuote);
     expect(f.methods()).toEqual(['open_chat']);
     expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: 'tem não lidas' }, quote: 'none' });
+    expect(o).not.toHaveProperty('opened');
     expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
   });
 
@@ -82,13 +86,13 @@ describe('runDraftFlow', () => {
     const o = await runDraftFlow(f.rpc, withQuote);
     expect(f.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
     expect(f.seen[3]!.params).toEqual({ chat: 'Ana Exemplo', id: 'MSG1', quoting: { author: 'Ana Exemplo', text: 'Pode ser na quinta?' } });
-    expect(o).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'cancelled' });
+    expect(o).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'cancelled', opened });
   });
 
   it('o cancelamento falha (ou lança): left, com o erro da limpeza', async () => {
     const f = fakeRpc({ type_draft: err('QUOTE_MISMATCH'), cancel_quote: err('QUOTE_FAILED', 'y') });
     expect(await runDraftFlow(f.rpc, withQuote)).toEqual({
-      ok: false, stage: 'type', error: { code: 'QUOTE_MISMATCH', message: 'x' }, quote: 'left', quoteCleanupError: { code: 'QUOTE_FAILED', message: 'y' },
+      ok: false, stage: 'type', error: { code: 'QUOTE_MISMATCH', message: 'x' }, quote: 'left', quoteCleanupError: { code: 'QUOTE_FAILED', message: 'y' }, opened,
     });
     const g = fakeRpc({ type_draft: err('COMPOSER_NOT_FOUND'), cancel_quote: coded('BRIDGE_DOWN', 'caiu') });
     expect(await runDraftFlow(g.rpc, withQuote)).toMatchObject({ quote: 'left', quoteCleanupError: { code: 'BRIDGE_DOWN', message: 'caiu' } });
@@ -106,7 +110,7 @@ describe('runDraftFlow', () => {
       const f = fakeRpc({ quote_message: reply });
       const o = await runDraftFlow(f.rpc, withQuote);
       expect(f.methods()).toEqual(['open_chat', 'quote_message']);
-      expect(o).toMatchObject({ ok: false, ...want });
+      expect(o).toMatchObject({ ok: false, ...want, opened });
       if (!('unknown' in want)) expect(o).not.toHaveProperty('unknown');
       expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
     }
@@ -114,19 +118,19 @@ describe('runDraftFlow', () => {
 
   it('DRAFT_INTERRUPTED com citação criada → kept (sem cancelar); sem citação → none', async () => {
     const f = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED') });
-    expect(await runDraftFlow(f.rpc, withQuote)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: 'x' }, quote: 'kept' });
+    expect(await runDraftFlow(f.rpc, withQuote)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: 'x' }, quote: 'kept', opened });
     expect(f.methods()).toEqual(['open_chat', 'quote_message', 'type_draft']);
     const g = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED') });
-    expect(await runDraftFlow(g.rpc, plain)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: 'x' }, quote: 'none' });
+    expect(await runDraftFlow(g.rpc, plain)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: 'x' }, quote: 'none', opened });
   });
 
   it('type_draft sem resposta (TIMEOUT) ou lançado: unknown (thrown quando lançou), a citação criada fica (kept)', async () => {
     const f = fakeRpc({ type_draft: err('TIMEOUT') });
-    expect(await runDraftFlow(f.rpc, withQuote)).toEqual({ ok: false, stage: 'type', error: { code: 'TIMEOUT', message: 'x' }, unknown: true, quote: 'kept' });
+    expect(await runDraftFlow(f.rpc, withQuote)).toEqual({ ok: false, stage: 'type', error: { code: 'TIMEOUT', message: 'x' }, unknown: true, quote: 'kept', opened });
     expect(f.methods()).not.toContain('cancel_quote');
     const g = fakeRpc({ type_draft: coded('BRIDGE_DOWN', 'A bridge não respondeu a tempo.') });
     expect(await runDraftFlow(g.rpc, plain)).toEqual({
-      ok: false, stage: 'type', error: { code: 'BRIDGE_DOWN', message: 'A bridge não respondeu a tempo.' }, unknown: true, thrown: true, quote: 'none',
+      ok: false, stage: 'type', error: { code: 'BRIDGE_DOWN', message: 'A bridge não respondeu a tempo.' }, unknown: true, thrown: true, quote: 'none', opened,
     });
   });
 
@@ -140,7 +144,7 @@ describe('runDraftFlow', () => {
 
   it('a citação já estava lá (alreadyQuoted): o type_draft falhando não a cancela', async () => {
     const f = fakeRpc({ quote_message: ok({ chat: 'Ana Exemplo', id: 'MSG1', quoting, alreadyQuoted: true }), type_draft: err('DRAFT_EXISTS') });
-    expect(await runDraftFlow(f.rpc, withQuote)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'none' });
+    expect(await runDraftFlow(f.rpc, withQuote)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'none', opened });
     expect(f.methods()).toEqual(['open_chat', 'quote_message', 'type_draft']);
   });
 
@@ -148,6 +152,15 @@ describe('runDraftFlow', () => {
     const f = fakeRpc({ type_draft: err('QUOTE_PENDING') });
     expect(await runDraftFlow(f.rpc, plain)).toMatchObject({ stage: 'type', quote: 'none' });
     expect(f.methods()).toEqual(['open_chat', 'type_draft']);
+  });
+
+  it('falha depois de aberta leva o opened do open_chat (unreadRow incluído) e segue o schema', async () => {
+    const f = fakeRpc({ open_chat: ok({ name: 'Ana Exemplo', opened: false, unreadRow: true }), type_draft: err('COMPOSER_NOT_FOUND') });
+    const o = await runDraftFlow(f.rpc, plain);
+    expect(o).toEqual({ ok: false, stage: 'type', error: { code: 'COMPOSER_NOT_FOUND', message: 'x' }, quote: 'none', opened: { name: 'Ana Exemplo', opened: false, unreadRow: true } });
+    expect(draftFlowOutcomeSchema.parse(o)).toEqual(o);
+    const g = fakeRpc({ quote_message: err('MESSAGE_NOT_FOUND') });
+    expect(await runDraftFlow(g.rpc, withQuote)).toEqual({ ok: false, stage: 'quote', error: { code: 'MESSAGE_NOT_FOUND', message: 'x' }, quote: 'none', opened });
   });
 });
 

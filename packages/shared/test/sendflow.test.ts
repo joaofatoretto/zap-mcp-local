@@ -108,10 +108,12 @@ describe('runSendFlow', () => {
     const f = fakeRpc({ type_draft: err('DRAFT_EXISTS') });
     const o = await runSendFlow(f.rpc, withQuote);
     expect(f.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
-    expect(o).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'cancelled' });
+    // O opened do fluxo do rascunho é só repassado (o envio não remarca).
+    const opened = { name: 'Ana Exemplo', opened: true };
+    expect(o).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'cancelled', opened });
     checked(o, f);
     const g = fakeRpc({ type_draft: err('CHAT_MISMATCH') });
-    expect(await runSendFlow(g.rpc, plain)).toEqual({ ok: false, stage: 'type', error: { code: 'CHAT_MISMATCH', message: 'x' }, quote: 'none' });
+    expect(await runSendFlow(g.rpc, plain)).toEqual({ ok: false, stage: 'type', error: { code: 'CHAT_MISMATCH', message: 'x' }, quote: 'none', opened });
     expect(g.methods()).toEqual(['open_chat', 'type_draft']);
   });
 

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
-import { FLOW_RESERVE, FLOW_STEPS_BY_TOOL, flowSteps, runDraftFlow } from '@zap/shared';
+import { FLOW_RESERVE, FLOW_STEPS_BY_TOOL, flowSteps, runDraftFlow, runRemarkFlow } from '@zap/shared';
 import { QUOTE_CANCELLED_NOTE, remarkFailedWarning, remarkTiming, remarkedChats } from '../src/tools';
 
 const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -97,18 +97,18 @@ describe('chamadas de tool e headers do limite de ritmo', () => {
     expect(a.call).toEqual({ id: seen[1]!.call, tool: 'list_chats' });
   });
 
-  it('draft_reply com quote: open_chat, quote_message e type_draft com o mesmo id; outra chamada, outro id', async () => {
+  it('draft_reply com quote numa conversa não lida: open_chat, quote_message, type_draft e a remarcação com o mesmo id; outra chamada, outro id', async () => {
     const { client, seen } = await fakeBridge(happy());
     const draft = tool(client, 'draft_reply');
     const r = await draft.handler({ chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' }, {});
     expect(r.isError).toBeUndefined();
-    expect(seen.map((s) => s.method)).toEqual(['open_chat', 'quote_message', 'type_draft']);
+    expect(seen.map((s) => s.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'mark_unread', 'mark_unread']);
     expect(new Set(seen.map((s) => s.call)).size).toBe(1);
     expect(seen[0]!.call).toMatch(UUID);
     expect(seen.every((s) => s.tool === 'draft_reply')).toBe(true);
     await draft.handler({ chat: 'Ana Exemplo', text: 'Oi' }, {});
-    expect(seen[3]!.call).toMatch(UUID);
-    expect(seen[3]!.call).not.toBe(seen[0]!.call);
+    expect(seen[5]!.call).toMatch(UUID);
+    expect(seen[5]!.call).not.toBe(seen[0]!.call);
   });
 
   it('read_messages numa conversa não lida: abrir, ler, remarcar e conferir levam o mesmo id', async () => {
@@ -157,13 +157,13 @@ describe('RATE_LIMITED no MCP', () => {
     expect(raw).toContain('"remarkedUnread":false');
   });
 
-  it('type_draft recusado depois da citação: a citação que criamos é cancelada (cancel_quote, mesmo id)', async () => {
+  it('type_draft recusado depois da citação: a citação que criamos é cancelada (cancel_quote, mesmo id) e a marca volta depois', async () => {
     const base = happy();
     const { client, seen } = await fakeBridge((m) => (m === 'type_draft' ? limited() : base(m)));
     const r = await tool(client, 'draft_reply').handler({ chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' }, {});
     const raw = textOf(r);
     expect(r.isError).toBe(true);
-    expect(seen.map((s) => s.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
+    expect(seen.map((s) => s.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote', 'mark_unread', 'mark_unread']);
     expect(new Set(seen.map((s) => s.call)).size).toBe(1);
     expect(seen[3]!.params).toEqual({ chat: 'Ana Exemplo', id: 'MSG1', quoting: { text: 'Mensagem inventada' } });
     expect(raw).toContain('RATE_LIMITED');
@@ -176,7 +176,7 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
    * Bridge com perMinute por minuto, relógio parado e extensão simulada. onRequest pode fazer algo antes de a extensão responder
    * (por exemplo, encher a janela) e devolve a resposta; sem ele, as respostas de happy().
    */
-  async function realBridge(perMinute = 7, onRequest?: (method: string, client: BridgeClient) => Promise<object>) {
+  async function realBridge(perMinute = 8, onRequest?: (method: string, client: BridgeClient) => Promise<object>) {
     const dir = mkdtempSync(join(tmpdir(), 'zap-mcp-rl-'));
     bridge = createBridge({ port: 0, configDir: dir, extensionId: EXT_ID, rateLimit: { perMinute, perHour: 600 }, clock: () => 5_000_000 });
     const port = await bridge.listen();
@@ -205,12 +205,12 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
   it('um fluxo que começou termina mesmo quando um começo novo já seria recusado', async () => {
     const { client, seen } = await realBridge();
     const tools = (createMcpServer(client) as any)._registeredTools;
-    // 1 usada: o read_messages começa (1 + 0 reservadas + 6 <= 7) e as 3 continuações dele passam (5 usadas no fim).
+    // 1 usada: o read_messages começa (1 + 0 reservadas + 6 <= 8) e as 3 continuações dele passam (5 usadas no fim).
     expect((await tools.list_chats.handler({}, {})).isError).toBeUndefined();
     const r = await tools.read_messages.handler({ chat: 'Ana Exemplo', allow_unread: true }, {});
     expect(r.isError).toBeUndefined();
     expect(textOf(r)).toContain('"remarkedUnread":true');
-    // Um começo novo (5 usadas + 2 ainda reservadas pelo read_messages + 4 do draft_reply > 7) é recusado sem chegar à extensão.
+    // Um começo novo (5 usadas + 2 ainda reservadas pelo read_messages + 8 do draft_reply > 8) é recusado sem chegar à extensão.
     const refused = await tools.draft_reply.handler({ chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' }, {});
     expect(refused.isError).toBe(true);
     expect(textOf(refused)).toContain('RATE_LIMITED');
@@ -222,10 +222,12 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
 
   it('janela cheia no meio do draft_reply: o type_draft é recusado pela bridge e o cancel_quote da limpeza passa', async () => {
     const base = happy();
-    // Enquanto o quote_message "roda", limpezas de fora (sempre admitidas, mas contadas) enchem a janela: 2 + 5 = 7.
-    const { client, seen } = await realBridge(7, async (method, c) => {
+    // Enquanto o quote_message "roda", limpezas de fora (sempre admitidas, mas contadas) enchem a janela: 2 + 6 = 8. A conversa
+    // está lida (sem remarcação no fim).
+    const { client, seen } = await realBridge(8, async (method, c) => {
+      if (method === 'open_chat') return { ok: true, result: { name: 'Ana Exemplo', opened: false } };
       if (method === 'quote_message') {
-        for (let i = 0; i < 5; i++) {
+        for (let i = 0; i < 6; i++) {
           const r = await c.rpc('clear_draft', { chat: 'Ana Exemplo', text: 'Oi' });
           if (!r.ok) throw new Error('clear_draft recusado');
         }
@@ -237,7 +239,7 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
     const raw = textOf(r);
     expect(r.isError).toBe(true);
     // O type_draft nunca chegou à extensão; o cancel_quote chegou.
-    expect(seen).toEqual(['open_chat', 'quote_message', ...Array<string>(5).fill('clear_draft'), 'cancel_quote']);
+    expect(seen).toEqual(['open_chat', 'quote_message', ...Array<string>(6).fill('clear_draft'), 'cancel_quote']);
     expect(raw).toContain('RATE_LIMITED');
     expect(raw).toContain(QUOTE_CANCELLED_NOTE);
     expect(raw).not.toContain('ATENÇÃO');
@@ -245,11 +247,12 @@ describe('limite de ritmo de ponta a ponta (bridge de verdade)', () => {
 });
 
 describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
-  it('as contas: read_messages 2 + remarcação, open_chat 1 + remarcação, draft_reply 4, accept_draft 4 (o mesmo fluxo), propose_draft 1, todas <= FLOW_RESERVE', () => {
+  it('as contas: read_messages 2 + remarcação, open_chat 1 + remarcação, draft_reply 4 + remarcação, accept_draft o mesmo fluxo, propose_draft 1, todas <= FLOW_RESERVE', () => {
     const remark = 1 + remarkTiming.extraAttempts + 1;
     expect(2 + remark).toBeLessThanOrEqual(FLOW_STEPS_BY_TOOL.read_messages!);
     expect(1 + remark).toBeLessThanOrEqual(FLOW_STEPS_BY_TOOL.open_chat!);
-    expect(4).toBeLessThanOrEqual(FLOW_STEPS_BY_TOOL.draft_reply!);
+    expect(4 + remark).toBeLessThanOrEqual(FLOW_STEPS_BY_TOOL.draft_reply!);
+    expect(FLOW_STEPS_BY_TOOL.draft_reply).toBe(FLOW_RESERVE);
     expect(FLOW_STEPS_BY_TOOL.accept_draft).toBe(FLOW_STEPS_BY_TOOL.draft_reply);
     expect(FLOW_STEPS_BY_TOOL.propose_draft).toBe(1);
     for (const n of Object.values(FLOW_STEPS_BY_TOOL)) expect(n).toBeLessThanOrEqual(FLOW_RESERVE);
@@ -267,6 +270,7 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
       ['read_messages', { chat: 'Ana Exemplo', allow_unread: true }],
       ['open_chat', { chat: 'Ana Exemplo', allow_unread: true }],
       ['draft_reply', { chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' }],
+      ['draft_reply', { chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1', keep_read: true }],
       ['list_chats', {}],
       ['triage_unread', {}],
       ['mark_unread', { chat: 'Ana Exemplo' }],
@@ -280,15 +284,23 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
       expect(new Set(calls.map((x) => x.call)).size, name).toBe(1);
       expect(calls.length, name).toBeLessThanOrEqual(flowSteps(name));
       if (name === 'read_messages') expect(calls).toHaveLength(FLOW_STEPS_BY_TOOL.read_messages!);
-      if (name === 'draft_reply') expect(calls.map((x) => x.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
+      if (name === 'draft_reply') {
+        const back = (args as { keep_read?: boolean }).keep_read ? ['mark_read'] : Array<string>(4).fill('mark_unread');
+        expect(calls.map((x) => x.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote', ...back]);
+        if (back.length === 4) expect(calls).toHaveLength(FLOW_STEPS_BY_TOOL.draft_reply!);
+      }
       if (name === 'propose_draft') expect(calls.map((x) => x.method)).toEqual(['propose_draft']);
     }
-    // O aceite do painel: a bridge roda o mesmo runDraftFlow com X-Zap-Tool accept_draft; o pior caso também cabe (4 passos).
+    // O aceite do painel: a bridge roda o mesmo runDraftFlow com X-Zap-Tool accept_draft e, com a conversa marcada, a mesma
+    // remarcação; o pior caso também cabe (8 passos).
     const before = seen.length;
     const accept = client.forCall('accept_draft');
-    await runDraftFlow((m, p) => accept.rpc(m, p), { chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' });
+    const rpc = (m: string, p: unknown) => accept.rpc(m, p);
+    const outcome = await runDraftFlow(rpc, { chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1' });
+    expect(outcome.opened).toBeDefined();
+    await runRemarkFlow(rpc, { name: 'Ana Exemplo' }, { ...remarkTiming, sleep: async () => {} });
     const calls = seen.slice(before);
-    expect(calls.map((x) => x.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
+    expect(calls.map((x) => x.method)).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote', ...Array<string>(4).fill('mark_unread')]);
     expect(calls.every((x) => x.tool === 'accept_draft')).toBe(true);
     expect(new Set(calls.map((x) => x.call)).size).toBe(1);
     expect(calls.length).toBeLessThanOrEqual(flowSteps('accept_draft'));

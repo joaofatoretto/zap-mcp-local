@@ -235,6 +235,26 @@ describe('Connection: accept_draft', () => {
     expect(await p).toEqual({ ok: true, outcome });
   });
 
+  it('remark (sessão 2.5): válido vem junto do outcome; fora do formato é ignorado (o aceite continua valendo)', async () => {
+    const { conn, sockets } = await ready();
+    const s = sockets[0]!;
+    const remarks = [
+      { remarkedUnread: true },
+      { remarkedUnread: 'unconfirmed' },
+      { remarkedUnread: false, code: 'CHAT_NOT_FOUND', message: 'Não consegui devolver a marca de não lida da conversa (CHAT_NOT_FOUND).' },
+    ];
+    for (const [i, remark] of remarks.entries()) {
+      const p = conn.sendAcceptDraft(draft);
+      s.onmessage!({ data: JSON.stringify({ type: 'accept_draft_result', id: 'm' + (i + 1), outcome, remark }) });
+      expect(await p).toEqual({ ok: true, outcome, remark });
+    }
+    for (const [i, bad] of [{ remarkedUnread: 'sim' }, { remarkedUnread: false, code: 'x'.repeat(65) }, 'ok', null].entries()) {
+      const p = conn.sendAcceptDraft(draft);
+      s.onmessage!({ data: JSON.stringify({ type: 'accept_draft_result', id: 'm' + (i + 4), outcome, remark: bad }) });
+      expect(await p).toEqual({ ok: true, outcome });
+    }
+  });
+
   it('outcome fora do formato: INVALID_RESPONSE', async () => {
     const { conn, sockets } = await ready();
     const p = conn.sendAcceptDraft(draft);

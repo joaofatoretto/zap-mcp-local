@@ -1,6 +1,7 @@
 // Fluxo do rascunho (sessões 2.1, 2.4 e 2.3): abrir a conversa, citar a mensagem (com quote), digitar e, se a digitação falhar sem
 // ter digitado nada, cancelar a citação que nós criamos. Um só fluxo para o draft_reply do MCP e para o aceite do painel (que a
-// bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Sem dependências de Node.
+// bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Uma falha depois de abrir a conversa
+// traz opened (sessão 2.5), para quem chama devolver a marca de não lida (remarkflow.ts). Sem dependências de Node.
 import { LIST_CHATS_MAX_LIMIT, contactNameSchema, draftTextSchema, foldChatName, listChatsResultSchema, messageIdSchema } from './index';
 import type {
   DraftFlowOutcome, ErrorCodeValue, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse, TypeDraftResult,
@@ -114,6 +115,9 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
     });
   if (!o.ok) return fail('open', o.error, thrown(o));
   const opened = o.result as OpenChatResult;
+  // Daqui em diante a conversa já foi aberta: toda falha leva opened (quem chama pode precisar devolver a marca de não lida).
+  const failOpened = (stage: 'quote' | 'type', error: ProtocolError, extra: Partial<Omit<DraftFailure, 'ok' | 'stage' | 'error'>> = {}): DraftFailure =>
+    fail(stage, error, { ...extra, opened });
 
   // Com quote: cita a mensagem antes de digitar. created: fomos nós que pusemos a citação na caixa (não alreadyQuoted).
   let created = false;
@@ -122,9 +126,9 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
     const q = await step('quote_message', { chat: opened.name, id: args.quote, ...allow });
     if (!q.ok) {
       // Sem resposta, ou QUOTE_LEFT_PENDING: uma citação nossa pode ter ficado na caixa.
-      if (q.thrown || UNKNOWN_CODES.has(q.error.code)) return fail('quote', q.error, { unknown: true, ...thrown(q), quote: 'maybe_left' });
-      if (q.error.code === 'QUOTE_LEFT_PENDING') return fail('quote', q.error, { quote: 'maybe_left' });
-      return fail('quote', q.error);
+      if (q.thrown || UNKNOWN_CODES.has(q.error.code)) return failOpened('quote', q.error, { unknown: true, ...thrown(q), quote: 'maybe_left' });
+      if (q.error.code === 'QUOTE_LEFT_PENDING') return failOpened('quote', q.error, { quote: 'maybe_left' });
+      return failOpened('quote', q.error);
     }
     const quoted = q.result as QuoteMessageResult;
     created = quoted.alreadyQuoted !== true;
@@ -141,13 +145,13 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   if (!t.ok) {
     // A digitação pode ter deixado texto na caixa: a citação que criamos fica (o texto pode estar com ela).
     const kept = created ? ('kept' as const) : ('none' as const);
-    if (t.thrown || UNKNOWN_CODES.has(t.error.code)) return fail('type', t.error, { unknown: true, ...thrown(t), quote: kept });
-    if (MAYBE_TYPED_CODES.has(t.error.code)) return fail('type', t.error, { quote: kept });
-    if (!created || args.quote === undefined) return fail('type', t.error);
+    if (t.thrown || UNKNOWN_CODES.has(t.error.code)) return failOpened('type', t.error, { unknown: true, ...thrown(t), quote: kept });
+    if (MAYBE_TYPED_CODES.has(t.error.code)) return failOpened('type', t.error, { quote: kept });
+    if (!created || args.quote === undefined) return failOpened('type', t.error);
     // Falhou sem digitar nada: tira a citação que nós criamos. A impressão digital (quoting sem o id) deixa a limpeza funcionar
     // mesmo se a mensagem saiu da tela.
     const c = await step('cancel_quote', { chat: opened.name, id: args.quote, quoting: fingerprint });
-    return c.ok ? fail('type', t.error, { quote: 'cancelled' }) : fail('type', t.error, { quote: 'left', quoteCleanupError: c.error });
+    return c.ok ? failOpened('type', t.error, { quote: 'cancelled' }) : failOpened('type', t.error, { quote: 'left', quoteCleanupError: c.error });
   }
   return { ok: true, opened, typed: t.result as TypeDraftResult };
 }

@@ -11,8 +11,8 @@ afterEach(async () => {
 const body = (method: string, params?: unknown) => JSON.stringify({ method, ...(params === undefined ? {} : { params }) });
 const call = (id: string, tool = 'read_messages') => ({ 'X-Zap-Call': id, 'X-Zap-Tool': tool });
 
-/** Bridge com limite baixo (7 por minuto: só 2 começos cabem com a folga de 6) e relógio controlado. */
-async function limited(perMinute = 7, perHour = 600) {
+/** Bridge com limite baixo (9 por minuto: só 2 começos cabem com a folga de 8) e relógio controlado. */
+async function limited(perMinute = 9, perHour = 600) {
   const c = { t: 1_000_000 };
   const logs: string[] = [];
   const s = await startBridge({ rateLimit: { perMinute, perHour }, clock: () => c.t, logger: (m) => logs.push(m) });
@@ -21,13 +21,13 @@ async function limited(perMinute = 7, perHour = 600) {
 }
 
 describe('limite de ritmo na bridge', () => {
-  it('os limites padrão são 30/min e 900/h; limite abaixo de 6 nem sobe', async () => {
+  it('os limites padrão são 30/min e 900/h; limite abaixo de 8 nem sobe', async () => {
     const s = await startBridge();
     bridge = s.bridge;
     expect(s.bridge.rateLimits).toEqual({ perMinute: 30, perHour: 900 });
-    await expect(startBridge({ rateLimit: { perMinute: 5 } })).rejects.toThrow(/inválido/);
-    await expect(startBridge({ rateLimit: { perMinute: 61 } })).rejects.toThrow(/inválido.*6 a 60/);
-    await expect(startBridge({ rateLimit: { perHour: 1801 } })).rejects.toThrow(/inválido.*6 a 1800/);
+    await expect(startBridge({ rateLimit: { perMinute: 7 } })).rejects.toThrow(/inválido/);
+    await expect(startBridge({ rateLimit: { perMinute: 61 } })).rejects.toThrow(/inválido.*8 a 60/);
+    await expect(startBridge({ rateLimit: { perHour: 1801 } })).rejects.toThrow(/inválido.*8 a 1800/);
   });
 
   it('começo sem folga: 429 RATE_LIMITED com janela, limite e segundos, Retry-After, e nada vai para a extensão', async () => {
@@ -42,7 +42,7 @@ describe('limite de ritmo na bridge', () => {
     expect(r.json.ok).toBe(false);
     expect(r.json.error.code).toBe('RATE_LIMITED');
     expect(r.json.error.message).toContain('minuto');
-    expect(r.json.error.message).toContain('7 ações por minuto');
+    expect(r.json.error.message).toContain('9 ações por minuto');
     expect(r.json.error.message).toContain('30 s');
     expect(r.json.error.message).toContain('Nada foi feito');
     expect(r.headers['retry-after']).toBe('30');
@@ -53,7 +53,7 @@ describe('limite de ritmo na bridge', () => {
   });
 
   it('método desconhecido conta e, recusado, aparece no log sem o nome', async () => {
-    const s = await limited(6);
+    const s = await limited(8);
     await countingExtension(s.port, s.bridge.token);
     expect((await rpc(s.port, s.bridge.token, {}, body('inventado'))).status).toBe(200);
     expect((await rpc(s.port, s.bridge.token, {}, body('inventado'))).status).toBe(429);
@@ -71,19 +71,19 @@ describe('limite de ritmo na bridge', () => {
   });
 
   it('janela da hora: a mensagem diz hora', async () => {
-    const s = await limited(60, 7);
+    const s = await limited(60, 9);
     await countingExtension(s.port, s.bridge.token);
     await rpc(s.port, s.bridge.token, {}, body('list_chats'));
     await rpc(s.port, s.bridge.token, {}, body('list_chats'));
     s.clock.t += 5 * 60_000;
     const r = await rpc(s.port, s.bridge.token, {}, body('list_chats'));
     expect(r.status).toBe(429);
-    expect(r.json.error.message).toContain('7 ações por hora');
+    expect(r.json.error.message).toContain('9 ações por hora');
     expect(r.headers['retry-after']).toBe(String(55 * 60));
   });
 
   it('ping e dom_probe nunca são recusados nem contados', async () => {
-    const s = await limited(6);
+    const s = await limited(8);
     const ext = await countingExtension(s.port, s.bridge.token);
     expect((await rpc(s.port, s.bridge.token, {}, body('list_chats'))).status).toBe(200);
     expect((await rpc(s.port, s.bridge.token, {}, body('list_chats'))).status).toBe(429);
@@ -98,7 +98,7 @@ describe('limite de ritmo na bridge', () => {
     const s = await limited();
     const ext = await countingExtension(s.port, s.bridge.token);
     expect((await rpc(s.port, s.bridge.token, call('chamada-1'), body('open_chat', { name: 'X' }))).status).toBe(200);
-    // 1 usada + 5 reservadas pela chamada-1: um começo sem id (6 passos) ou de um draft_reply (4) não cabe.
+    // 1 usada + 5 reservadas pela chamada-1: um começo sem id (8 passos) ou de um draft_reply (8) não cabe.
     expect((await rpc(s.port, s.bridge.token, {}, body('list_chats'))).status).toBe(429);
     expect((await rpc(s.port, s.bridge.token, call('chamada-2', 'draft_reply'), body('open_chat', { name: 'X' }))).status).toBe(429);
     // A chamada-1 faz os 5 passos que faltam (read_messages e quatro mark_unread)...
@@ -106,25 +106,27 @@ describe('limite de ritmo na bridge', () => {
     for (let i = 0; i < 4; i++) {
       expect((await rpc(s.port, s.bridge.token, call('chamada-1'), body('mark_unread', { name: 'X' }))).status).toBe(200);
     }
-    // ...e ainda uma 7ª (7 <= 7). Cheio: a 8ª não passa.
-    expect((await rpc(s.port, s.bridge.token, call('chamada-1'), body('mark_unread', { name: 'X' }))).status).toBe(200);
+    // ...e ainda mais três, até a 9ª (9 <= 9). Cheio: a 10ª não passa.
+    for (let i = 0; i < 3; i++) {
+      expect((await rpc(s.port, s.bridge.token, call('chamada-1'), body('mark_unread', { name: 'X' }))).status).toBe(200);
+    }
     const r = await rpc(s.port, s.bridge.token, call('chamada-1'), body('mark_unread', { name: 'X' }));
     expect(r.status).toBe(429);
     expect(r.json.error.code).toBe('RATE_LIMITED');
-    expect(ext.seen).toEqual(['open_chat', 'read_messages', ...Array<string>(5).fill('mark_unread')]);
+    expect(ext.seen).toEqual(['open_chat', 'read_messages', ...Array<string>(7).fill('mark_unread')]);
   });
 
   it('cancel_quote e clear_draft passam com a janela cheia (e contam); o resto é recusado', async () => {
-    const s = await limited(6);
+    const s = await limited(8);
     const ext = await countingExtension(s.port, s.bridge.token);
-    for (let i = 0; i < 6; i++) expect((await rpc(s.port, s.bridge.token, {}, body('clear_draft', { chat: 'X', text: 'y' }))).status).toBe(200);
+    for (let i = 0; i < 8; i++) expect((await rpc(s.port, s.bridge.token, {}, body('clear_draft', { chat: 'X', text: 'y' }))).status).toBe(200);
     expect((await rpc(s.port, s.bridge.token, call('nova', 'draft_reply'), body('open_chat', { name: 'X' }))).status).toBe(429);
     expect((await rpc(s.port, s.bridge.token, call('nova', 'draft_reply'), body('cancel_quote', { chat: 'X' }))).status).toBe(200);
-    expect(ext.seen).toEqual(['clear_draft', 'clear_draft', 'clear_draft', 'clear_draft', 'clear_draft', 'clear_draft', 'cancel_quote']);
+    expect(ext.seen).toEqual([...Array<string>(8).fill('clear_draft'), 'cancel_quote']);
   });
 
   it('não contam: extensão desconectada, corpo inválido, header inválido; conta: falha dentro da extensão', async () => {
-    const s = await limited(6);
+    const s = await limited(8);
     for (let i = 0; i < 5; i++) {
       const r = await rpc(s.port, s.bridge.token, {}, body('list_chats'));
       expect(r.status).toBe(503);
@@ -135,7 +137,7 @@ describe('limite de ritmo na bridge', () => {
       expect((await rpc(s.port, s.bridge.token, {}, JSON.stringify({ params: {} }))).status).toBe(400);
       expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Call': 'a b' }, body('list_chats'))).status).toBe(400);
     }
-    // Com 6 por minuto, só um começo cabe: o primeiro passa (e falha na extensão), o segundo é recusado.
+    // Com 8 por minuto, só um começo cabe: o primeiro passa (e falha na extensão), o segundo é recusado.
     const first = await rpc(s.port, s.bridge.token, {}, body('list_chats'));
     expect(first.status).toBe(200);
     expect(first.json.error.code).toBe('UNKNOWN_METHOD');
@@ -175,7 +177,7 @@ describe('limite de ritmo na bridge', () => {
   });
 
   it('GET /health nunca é limitado', async () => {
-    const s = await limited(6);
+    const s = await limited(8);
     await countingExtension(s.port, s.bridge.token);
     await rpc(s.port, s.bridge.token, {}, body('list_chats'));
     for (let i = 0; i < 5; i++) expect((await httpReq(s.port, { method: 'GET', path: '/health' })).status).toBe(200);

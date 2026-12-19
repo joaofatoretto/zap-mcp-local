@@ -189,7 +189,16 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   // Atalho "já aberta" só com o nome exato e sem index: com homônimas, o cabeçalho não diz qual delas está aberta.
   const current = page.headerTitle();
   if (current !== null && cleanText(current) === target && opts.index === undefined) {
-    return { name: cleanText(current), opened: false, ...(hidden ? { tabHidden: true as const } : {}) };
+    // Nada é clicado nem rolado: só olha as linhas montadas. Se exatamente uma tem o nome exato e mostra não lida (contagem ou
+    // bolinha), avisa (unreadRow): quem lê ou digita nesta conversa devolve a marca no fim. Homônimas montadas ou a linha fora da
+    // tela: não dá para saber, nada a dizer.
+    const same = page.rows().filter((r) => cleanText(r.item.name) === target);
+    const unreadRow = same.length === 1 && isUnread(same[0]!.item);
+    return {
+      name: cleanText(current), opened: false,
+      ...(hidden ? { tabHidden: true as const } : {}),
+      ...(unreadRow ? { unreadRow: true as const } : {}),
+    };
   }
 
   const found = await findChatRow(page, pace, { name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? OPEN_CHAT_BUDGET_MS });

@@ -145,6 +145,19 @@ describe('painel: lista', () => {
     expect(m.root.querySelector('.notice')!.textContent).toContain('confira o texto antes de enviar');
   });
 
+  it('remarcação no fim do aceite (sessão 2.5): o aviso diz como ficou a marca de não lida; falha em destaque', async () => {
+    const ok = mount({ conn: conn('connected'), drafts: [], lastAccept: { chat: 'Fulana Teste', ok: true, verified: true, at: NOW, remark: 'ok' } });
+    await ok.panel.refresh();
+    const n1 = ok.root.querySelector('.notice') as HTMLElement;
+    expect(n1.textContent).toContain('A conversa continua marcada como não lida.');
+    expect(n1.className).not.toContain('notice-warn');
+    const bad = mount({ conn: conn('connected'), drafts: [], lastAccept: { chat: 'Fulana Teste', ok: true, verified: true, at: NOW, remark: 'failed' } });
+    await bad.panel.refresh();
+    const n2 = bad.root.querySelector('.notice') as HTMLElement;
+    expect(n2.textContent).toContain('não consegui devolver a marca');
+    expect(n2.className).toContain('notice-warn');
+  });
+
   it('editar: textarea com contador, validação e salvar', async () => {
     const m = mount({ conn: conn('connected'), drafts: [draft()] });
     await m.panel.refresh();

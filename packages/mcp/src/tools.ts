@@ -1,7 +1,10 @@
-import { ErrorCode, LIST_CHATS_MAX_LIMIT, contactNameSchema, draftTextSchema, messageIdSchema, runDraftFlow } from '@zap/shared';
+import {
+  ErrorCode, LIST_CHATS_MAX_LIMIT, REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, contactNameSchema, draftTextSchema, messageIdSchema, runDraftFlow,
+  runRemarkFlow,
+} from '@zap/shared';
 import type {
   DomProbeParams, DraftFlowOutcome, DraftReplyToolInput, DraftRpc, ListChatsResult, ListChatsToolInput, MarkReadResult, MarkUnreadResult,
-  MarkUnreadToolInput, OpenChatResult, OpenChatToolInput, ProposeDraftResult, ProposeDraftToolInput, ReadMessagesResult, ReadMessagesToolInput,
+  MarkUnreadToolInput, OpenChatResult, OpenChatToolInput, RemarkTiming, ProposeDraftResult, ProposeDraftToolInput, ReadMessagesResult, ReadMessagesToolInput,
   TriageUnreadToolInput,
 } from '@zap/shared';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -292,15 +295,13 @@ export function keepReadFailedNote(code: string, message: string): string {
 }
 
 /**
- * Remarcação com conferência. Medido no WhatsApp real (2026-12-18): logo depois de abrir uma conversa não lida e descer até o fim,
- * o WhatsApp ainda pode tirar a marca que acabamos de pôr (o mark_unread viu o emblema e, 1,5 s depois, ele tinha sumido); remarcada
- * 2 a 8 s depois de abrir, ela ficou por pelo menos 10 s em 3 de 3 tentativas. Por isso, depois de remarcar, espera settleMs e
- * chama o mark_unread de novo: alreadyUnread confirma a marca (nada é clicado); se ela sumiu, essa chamada remarca e a conferência
- * se repete, até extraAttempts remarcações a mais. sleep é trocável nos testes.
+ * Tempos da remarcação conferida (runRemarkFlow, em @zap/shared): depois de remarcar, espera settleMs e chama o mark_unread de novo:
+ * alreadyUnread confirma a marca (nada é clicado); se ela sumiu, essa chamada remarca e a conferência se repete, até extraAttempts
+ * remarcações a mais (o porquê está em remarkflow.ts). sleep é trocável nos testes.
  */
-export const remarkTiming = {
-  settleMs: 3_000,
-  extraAttempts: 2,
+export const remarkTiming: RemarkTiming = {
+  settleMs: REMARK_SETTLE_MS,
+  extraAttempts: REMARK_EXTRA_ATTEMPTS,
   sleep: (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
@@ -310,49 +311,6 @@ export function remarkFailedWarning(code: string, message: string): string {
     'ATENÇÃO: esta conversa estava NÃO LIDA e agora está como LIDA: a tentativa de marcá-la como não lida de novo falhou (' + code + ': ' + message + '). ' +
     'Avise o usuário agora, com destaque, para ele não perder essa conversa de vista: ele pode marcá-la como não lida à mão, ou você pode tentar de novo com a tool mark_unread.'
   );
-}
-
-type Remark = { ok: true; result: MarkUnreadResult; unconfirmed?: true } | { ok: false; code: string; message: string };
-
-/**
- * Uma resposta do mark_unread que não confirma nada: o clique feito com a aba em segundo plano sem a linha mudar (confirmed: false),
- * ou, com a aba em segundo plano, a marca vista na lista (a lista pode estar velha: o WhatsApp só a redesenha com a aba na frente).
- */
-const remarkUnconfirmed = (r: MarkUnreadResult): boolean => r.confirmed === false || (r.tabHidden === true && r.alreadyUnread === true);
-
-/** Chama o mark_unread (com o seu próprio timeout de 30 s). Nunca lança: qualquer falha vira { ok: false }. */
-async function remarkUnread(client: BridgeClient, name: string, index: number | undefined): Promise<Remark> {
-  try {
-    const r = await client.rpc('mark_unread', { name, ...(index === undefined ? {} : { index }) });
-    return r.ok ? { ok: true, result: r.result as MarkUnreadResult } : { ok: false, code: r.error.code, message: r.error.message };
-  } catch (err) {
-    if (err instanceof BridgeError) return { ok: false, code: err.code, message: err.message };
-    return { ok: false, code: ErrorCode.INTERNAL, message: 'Erro inesperado: ' + (err as Error).message };
-  }
-}
-
-/**
- * Remarca e confere depois de assentar (veja remarkTiming). Só devolve ok com a marca vista na conferência. Com a aba em segundo plano
- * (remarkUnconfirmed), para na hora com unconfirmed: nem espera, nem confere, nem remarca de novo (a lista não muda até a aba vir para
- * a frente, e repetir o clique poderia desfazer a marca).
- */
-async function remarkConfirmed(client: BridgeClient, name: string, index: number | undefined): Promise<Remark> {
-  const first = await remarkUnread(client, name, index);
-  if (!first.ok) return first;
-  if (remarkUnconfirmed(first.result)) return { ...first, unconfirmed: true };
-  let remarks = first.result.alreadyUnread ? 0 : 1;
-  for (let check = 0; check <= remarkTiming.extraAttempts; check++) {
-    await remarkTiming.sleep(remarkTiming.settleMs);
-    const c = await remarkUnread(client, name, index);
-    if (!c.ok) return c;
-    if (remarkUnconfirmed(c.result)) return { ...c, unconfirmed: true };
-    if (c.result.alreadyUnread) return c;
-    remarks++;
-  }
-  return {
-    ok: false, code: ErrorCode.MARK_UNREAD_FAILED,
-    message: 'o WhatsApp tirou a marca de não lida de novo depois de ' + remarks + ' remarcações; não consegui confirmar que ela ficou',
-  };
 }
 
 type KeepRead = { ok: true; result: MarkReadResult } | { ok: false; code: string; message: string };
@@ -398,7 +356,7 @@ async function giveBackUnread(
     if (k.code === ErrorCode.CHAT_UNREAD) return { field: { keptRead: false }, top: [KEEP_READ_COUNT_NOTE], notes: [] };
     return { field: { keptRead: false }, top: [keepReadFailedNote(k.code, k.message)], notes: [] };
   }
-  const r = await remarkConfirmed(client, target.name, target.index);
+  const r = await runRemarkFlow(flowRpc(client), target, remarkTiming);
   if (r.ok) {
     // Também sem confirmação: uma próxima leitura desta conversa confere de novo (o menu diz o estado real; nunca desfaz a marca).
     for (const t of titles) remarkedChats.set(t, target.index);
@@ -424,8 +382,8 @@ const READ_NOTES = {
 } as const;
 
 /**
- * Abre uma conversa pelo nome (e index, para homônimas), clicando como uma pessoa. Se ela estava não lida (wasUnread), marca como
- * não lida de novo logo depois (mark_unread), a não ser com keep_read.
+ * Abre uma conversa pelo nome (e index, para homônimas), clicando como uma pessoa. Se ela estava não lida (wasUnread, ou unreadRow: já
+ * estava aberta com a linha não lida), marca como não lida de novo logo depois (mark_unread), a não ser com keep_read.
  */
 export async function openChatHandler(client: BridgeClient, args: OpenChatToolInput): Promise<CallToolResult> {
   try {
@@ -436,7 +394,9 @@ export async function openChatHandler(client: BridgeClient, args: OpenChatToolIn
     if (args.keep_read === true) remarkedChats.delete(result.name);
     // O mark_unread procura a linha pelo nome pedido (o da lista) e pelo index pedido, não pelo título do cabeçalho. Com keep_read,
     // uma conversa que remarcamos antes também passa pelo keep_read (a marca pode continuar lá).
-    const back = result.wasUnread === true || (args.keep_read === true && known)
+    // unreadRow: a conversa já estava aberta e a linha dela mostra não lida; nada foi clicado, mas ler ou digitar nela pode tirar a
+    // marca (e o mapa remarkedChats some quando o MCP reinicia): devolve como uma que estava não lida.
+    const back = result.wasUnread === true || result.unreadRow === true || (args.keep_read === true && known)
       ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, [result.name])
       : NO_REMARK;
     // O nome vem da tela (o de grupos é escolhido por terceiros): vai delimitado como o resto. O aviso de falha vai no topo.
@@ -448,7 +408,8 @@ export async function openChatHandler(client: BridgeClient, args: OpenChatToolIn
 
 /**
  * Lê as mensagens da conversa aberta (abrindo antes a conversa `chat`, se vier: cada RPC tem o seu timeout de 30 s). Se a leitura
- * deixou como lida uma conversa que estava não lida (o open_chat devolveu wasUnread, ou com allow_unread havia unreadBelow), ou se a
+ * deixou como lida uma conversa que estava não lida (o open_chat devolveu wasUnread, ou unreadRow: a conversa já aberta com a linha
+ * não lida; ou com allow_unread havia unreadBelow), ou se a
  * conversa é uma que este processo já remarcou (remarkedChats), marca como não lida de novo depois (mark_unread), a não ser com keep_read.
  */
 export async function readMessagesHandler(client: BridgeClient, args: ReadMessagesToolInput = {}): Promise<CallToolResult> {
@@ -466,7 +427,7 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
     });
     if (!r.ok) {
       // A leitura falhou, mas a conversa já foi aberta (e lida): devolve o sinal de não lida mesmo assim.
-      if (!opened?.wasUnread) return errorText(r.error);
+      if (!opened?.wasUnread && !opened?.unreadRow) return errorText(r.error);
       const back = await giveBackUnread(client, { name: args.chat ?? opened.name, index: args.index }, args.keep_read, [opened.name]);
       return text([...back.top, textOf(errorText(r.error)), ...back.notes].join('\n'), true);
     }
@@ -477,7 +438,7 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
     const known = titles.find((t) => remarkedChats.has(t));
     const knownIndex = known !== undefined ? remarkedChats.get(known) : undefined;
     if (args.keep_read === true) for (const t of titles) remarkedChats.delete(t);
-    const wasUnread = opened?.wasUnread === true || (args.allow_unread === true && (result.unreadBelow ?? 0) > 0) || known !== undefined;
+    const wasUnread = opened?.wasUnread === true || opened?.unreadRow === true || (args.allow_unread === true && (result.unreadBelow ?? 0) > 0) || known !== undefined;
     // Com chat, o nome e o index pedidos (os da lista); sem chat, o título do cabeçalho e o index da última remarcação, se houver.
     const target = args.chat !== undefined
       ? { name: args.chat, index: args.index }
@@ -495,7 +456,9 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
     ];
     const body = {
       ...result,
-      ...(opened ? { opened: opened.opened, ...(opened.wasUnread ? { wasUnread: true } : {}) } : {}),
+      ...(opened
+        ? { opened: opened.opened, ...(opened.wasUnread ? { wasUnread: true } : {}), ...(opened.unreadRow ? { unreadRow: true } : {}) }
+        : {}),
       ...back.field,
     };
     return untrusted(body, notes);
@@ -626,7 +589,8 @@ function draftFailureText(f: Extract<DraftFlowOutcome, { ok: false }>): CallTool
  * confere que a conversa aberta é a que o open_chat abriu (pelo nome do cabeçalho), recusa a caixa que já tem texto e a que tem uma
  * resposta pendente não pedida. Com quote, antes de digitar cita a mensagem (quote_message: menu da mensagem → "Responder") e o
  * type_draft confere que a citação na caixa é dela; se a digitação falhar sem ter digitado nada, cancela a citação que criou.
- * O fluxo é o runDraftFlow (@zap/shared), o mesmo do aceite do painel; aqui só se formata o resultado.
+ * O fluxo é o runDraftFlow (@zap/shared), o mesmo do aceite do painel. No fim, se a conversa estava não lida (wasUnread, unreadRow
+ * ou uma que já remarcamos), devolve a marca como o read_messages (giveBackUnread; keep_read só a pedido do usuário).
  */
 export async function draftReplyHandler(client: BridgeClient, args: DraftReplyToolInput): Promise<CallToolResult> {
   try {
@@ -640,7 +604,22 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
     const outcome = await runDraftFlow(flowRpc(client), {
       chat: args.chat, index: args.index, text: args.text, quote: args.quote, allowUnread: args.allow_unread,
     });
-    if (!outcome.ok) return draftFailureText(outcome);
+    // A marca de não lida volta SEMPRE depois do fluxo inteiro (depois da digitação e do cancel_quote, se houve): remarcar antes
+    // poderia ser desfeito pela digitação e, medido na sessão 1.4, logo depois de abrir o menu da linha falha. A remarcação usa o
+    // menu da linha na lista (o mark_unread passa o ponteiro na linha e clica só no item do menu; nunca clica na linha, nunca toca a
+    // caixa de texto, nunca aperta Escape depois do clique): o rascunho fica na caixa.
+    const at = outcome.opened;
+    const titles = at ? [...new Set([at.name, ...(outcome.ok ? [outcome.typed.chat] : [])])] : [];
+    const known = titles.some((t) => remarkedChats.has(t));
+    if (args.keep_read === true) for (const t of titles) remarkedChats.delete(t);
+    const needsBack = at !== undefined && (at.wasUnread === true || at.unreadRow === true || known);
+    const back = needsBack ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, titles) : NO_REMARK;
+    if (!outcome.ok) {
+      const failed = draftFailureText(outcome);
+      if (!needsBack) return failed;
+      // A conversa já foi aberta (e pode ter ficado lida): o aviso de falha da remarcação no topo, as notas depois do erro.
+      return text([...back.top, textOf(failed), ...back.notes].join('\n'), true);
+    }
     const { opened, typed: result } = outcome;
     const tabHidden = result.tabHidden === true || opened.tabHidden === true;
     const quoting = result.quoting ?? false;
@@ -653,12 +632,15 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
       verified: result.verified,
       quoting,
       ...(tabHidden ? { tabHidden: true } : {}),
+      ...back.field,
     };
     const notes = [
+      ...back.top,
       DRAFT_NOTE,
       quoting === false ? DRAFT_NOT_QUOTING_NOTE : DRAFT_QUOTING_NOTE,
       ...(result.verified ? [] : [DRAFT_NOT_VERIFIED]),
       ...(tabHidden ? [DRAFT_HIDDEN] : []),
+      ...back.notes,
     ];
     // O nome da conversa e a mensagem citada vêm da tela (texto de terceiros): delimitados; as notas, nossas, ficam fora.
     return untrusted(body, notes);

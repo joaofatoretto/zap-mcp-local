@@ -1,8 +1,8 @@
 import {
-  CLOSE_AUTH_FAILED, CLOSE_REPLACED, KEEPALIVE_INTERVAL_MS, PROTOCOL_VERSION, SEND_TIMEOUT_MS, WS_PATH, draftFlowOutcomeSchema,
+  CLOSE_AUTH_FAILED, CLOSE_REPLACED, KEEPALIVE_INTERVAL_MS, PROTOCOL_VERSION, SEND_TIMEOUT_MS, WS_PATH, acceptRemarkSchema, draftFlowOutcomeSchema,
   parseBridgeMessage, sendFlowOutcomeSchema,
 } from '@zap/shared';
-import type { DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage, SendFlowOutcome } from '@zap/shared';
+import type { AcceptRemark, DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage, SendFlowOutcome } from '@zap/shared';
 import { backoffDelay } from './logic';
 
 export type ConnectionState =
@@ -13,18 +13,20 @@ export interface ConnectionStatus {
 }
 
 /**
- * Prazo de segurança do aceite do painel: a bridge roda open_chat, quote_message, type_draft e talvez cancel_quote, cada um com o
- * seu prazo; passou disto sem resposta, desiste (sem saber como terminou).
+ * Prazo de segurança do aceite do painel: a bridge roda open_chat, quote_message, type_draft, talvez cancel_quote e, na conversa já
+ * aberta com a linha não lida, a remarcação conferida (até 4 mark_unread com 3 s entre eles; sessão 2.5), cada passo com o seu prazo
+ * (até 30 s): 8 × 30 s + 9 s, com folga. Passou disto sem resposta, desiste (sem saber como terminou).
  */
-export const ACCEPT_TIMEOUT_MS = 150_000;
+export const ACCEPT_TIMEOUT_MS = 270_000;
 
 /**
- * Como terminou um accept_draft mandado à bridge. ok: a bridge respondeu com um outcome válido. Falha local: NOT_CONNECTED (nada
+ * Como terminou um accept_draft mandado à bridge. ok: a bridge respondeu com um outcome válido (remark: como terminou a remarcação
+ * no fim, quando a conversa estava marcada como não lida; um remark fora do formato é ignorado). Falha local: NOT_CONNECTED (nada
  * foi mandado), DISCONNECTED (a conexão caiu depois de mandar), TIMEOUT (passou do prazo) e INVALID_RESPONSE (outcome fora do
  * formato): nos três últimos não dá para saber como o fluxo terminou.
  */
 export type AcceptReply =
-  | { ok: true; outcome: DraftFlowOutcome }
+  | { ok: true; outcome: DraftFlowOutcome; remark?: AcceptRemark }
   | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE' };
 
 /**
@@ -233,7 +235,11 @@ export class Connection {
         const pending = this.pendingAccepts.get(msg.id);
         if (!pending) return;
         const outcome = draftFlowOutcomeSchema.safeParse(msg.outcome);
-        pending.settle(outcome.success ? { ok: true, outcome: outcome.data } : { ok: false, code: 'INVALID_RESPONSE' });
+        // O remark é só informativo (o rascunho já está na caixa): fora do formato, é ignorado em vez de invalidar o aceite.
+        const remark = msg.remark === undefined ? undefined : acceptRemarkSchema.safeParse(msg.remark);
+        pending.settle(outcome.success
+          ? { ok: true, outcome: outcome.data, ...(remark?.success ? { remark: remark.data } : {}) }
+          : { ok: false, code: 'INVALID_RESPONSE' });
       } else if (msg.type === 'send_approved_result') {
         // Só a resposta de um envio nosso em andamento, conferida aqui.
         const pending = this.pendingSends.get(msg.id);

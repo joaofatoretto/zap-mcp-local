@@ -98,11 +98,11 @@ describe('log de auditoria', () => {
   });
 
   it('recusas também entram: RATE_LIMITED (com flow), BAD_REQUEST de header e de corpo, EXTENSION_NOT_CONNECTED', async () => {
-    const s = await audited({ perMinute: 6 });
+    const s = await audited({ perMinute: 8 });
     await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'list_chats' }, body('list_chats'));
     await countingExtension(s.port, s.bridge.token);
     await rpc(s.port, s.bridge.token, {}, body('list_chats'));
-    await rpc(s.port, s.bridge.token, { 'X-Zap-Call': 'outra', 'X-Zap-Tool': 'read_messages' }, body('read_messages'));
+    await rpc(s.port, s.bridge.token, { 'X-Zap-Call': 'outra', 'X-Zap-Tool': 'draft_reply' }, body('read_messages'));
     await rpc(s.port, s.bridge.token, { 'X-Zap-Call': 'com espaço', 'X-Zap-Tool': 'draft_reply' }, body('type_draft', { chat: 'Ana Exemplo', text: 'texto-secreto-do-rascunho' }));
     await rpc(s.port, s.bridge.token, {}, '{"params":{}}');
     await rpc(s.port, s.bridge.token, {}, 'não é json');
@@ -120,7 +120,7 @@ describe('log de auditoria', () => {
       ['desconhecido', 'RATE_LIMITED', 'start'],
     ]);
     expect(lines[0]).toMatchObject({ tool: 'list_chats' });
-    expect(lines[2]).toMatchObject({ tool: 'read_messages', call: 'outra' });
+    expect(lines[2]).toMatchObject({ tool: 'draft_reply', call: 'outra' });
     // Header inválido: o valor inválido não vai para o log; o válido vai.
     expect(lines[3]).toMatchObject({ tool: 'draft_reply', chat: 'Ana Exemplo' });
     expect(lines[3]).not.toHaveProperty('call');
@@ -128,14 +128,14 @@ describe('log de auditoria', () => {
   });
 
   it('limpezas entram como continuação, mesmo com a janela cheia', async () => {
-    const s = await audited({ perMinute: 6 });
+    const s = await audited({ perMinute: 8 });
     await countingExtension(s.port, s.bridge.token);
-    for (let i = 0; i < 7; i++) await rpc(s.port, s.bridge.token, {}, body('clear_draft', { chat: 'Ana Exemplo', text: 'texto-secreto-do-rascunho' }));
+    for (let i = 0; i < 9; i++) await rpc(s.port, s.bridge.token, {}, body('clear_draft', { chat: 'Ana Exemplo', text: 'texto-secreto-do-rascunho' }));
     await rpc(s.port, s.bridge.token, { 'X-Zap-Call': 'limpeza', 'X-Zap-Tool': 'draft_reply' }, body('cancel_quote', { chat: 'Ana Exemplo' }));
     const lines = s.lines();
-    expect(lines).toHaveLength(8);
+    expect(lines).toHaveLength(10);
     for (const l of lines) expect(l).toMatchObject({ result: 'ok', flow: 'continuation', chat: 'Ana Exemplo' });
-    expect(lines[7]).toMatchObject({ method: 'cancel_quote', call: 'limpeza', tool: 'draft_reply' });
+    expect(lines[9]).toMatchObject({ method: 'cancel_quote', call: 'limpeza', tool: 'draft_reply' });
     expect(readFileSync(s.bridge.auditPath, 'utf8')).not.toContain('texto-secreto-do-rascunho');
   });
 
