@@ -1,12 +1,12 @@
 // Filtro "Não lidas" da lista de conversas (sessão 1.5): liga o filtro como uma pessoa (um clique), percorre a lista filtrada e, no fim,
 // sempre volta ao filtro que estava (em geral "Tudo"), também em erro. Clicar num filtro não abre conversa nem marca nada como lido.
 // Só lê o DOM e clica nos botões de filtro; nunca toca numa linha da lista.
-import { ErrorCode, LIST_CHATS_FILTERED_BUDGET_MS, LIST_FILTER_WAIT_MS, listChatsParamsSchema } from '@zap/shared';
+import { ErrorCode, LIST_CHATS_FILTERED_BUDGET_MS, LIST_FILTER_WAIT_MS, REQUEST_TIMEOUT_MS, listChatsParamsSchema } from '@zap/shared';
 import type { ChatListItem, ListChatsParams, ListChatsResult, ProtocolError } from '@zap/shared';
-import { HUMAN_PACE, answerListChats, between, cleanText, collectChats, domChatListView, isUnread, readChatTotal, readVisibleChats, realPace } from './chatlist';
+import { HUMAN_PACE, SCAN_STEP_WORST_MS, answerListChats, between, cleanText, collectChats, domChatListView, isUnread, readChatTotal, readVisibleChats, realPace } from './chatlist';
 import type { ChatListView, ChatRow, Pace } from './chatlist';
 import { exclusive } from './lock';
-import { humanClick } from './openchat';
+import { CLICK_PACE, humanClick } from './openchat';
 import { CHAT_FILTER_SELECTORS, UNREAD_FILTER_LABELS, queryAllFirst, queryFirst } from './selectors';
 
 /** Um botão de filtro como a pessoa o vê: o rótulo e se está ligado. */
@@ -57,10 +57,13 @@ export const FILTER_PACE = {
 const signature = (rows: ChatRow[]): string => rows.map((r) => String(r.index) + ':' + r.item.name).join('|');
 
 /**
- * Espera o filtro de rótulo `label` aparecer ligado e, com `rowsCheck` (o "Não lidas"), a lista filtrada desenhada: as linhas montadas
- * são todas não lidas e iguais em duas conferências seguidas (a lista parou de mudar), ou nenhuma linha por algumas conferências
- * (lista filtrada vazia). Até LIST_FILTER_WAIT_MS. Não basta a lista mudar: o WhatsApp pode voltar a rolagem ao topo antes de trocar as
- * linhas, e ler a lista inteira como se fosse a filtrada misturaria posições.
+ * Espera o filtro de rótulo `label` aparecer ligado e, com `before` (o "Não lidas"; a lista de antes do clique), a lista filtrada
+ * desenhada: a lista mudou desde antes do clique (o total, aria-rowcount; sem total, as linhas montadas) e as linhas montadas são todas
+ * não lidas e iguais (linhas e total) em duas conferências seguidas, ou nenhuma linha por algumas conferências (lista filtrada vazia).
+ * Até LIST_FILTER_WAIT_MS. Só "todas não lidas" não basta: se o topo da lista inteira já é todo não lido, isso vale antes de o filtro
+ * aplicar. Só "as linhas mudaram" também não: o WhatsApp pode voltar a rolagem ao topo antes de trocar as linhas. Por isso a mudança
+ * é medida pelo total, que só muda quando a lista filtrada é desenhada; com todas as conversas não lidas (total igual nas duas), a
+ * espera acaba no prazo e a leitura cai para a lista inteira (not_applied), que nesse caso é a mesma.
  */
 async function waitFilter<E>(
   page: FilterPage<E>,
@@ -80,9 +83,9 @@ async function waitFilter<E>(
       const rows = page.rows();
       empty = rows.length === 0 ? empty + 1 : 0;
       if (empty >= FILTER_PACE.emptyPolls) return 'ok';
-      // Pendência (revisão da sessão 1.5): exigir também que a lista tenha mudado desde antes do clique (as linhas ou o total), para
-      // o caso de o topo da lista inteira já ser todo não lido; a primeira tentativa quebrou a continuação no teste e foi desfeita.
-      const sig = rows.length > 0 && rows.every((r) => isUnread(r.item)) ? signature(rows) : null;
+      const total = page.total();
+      const changed = total !== null && before.total !== null ? total !== before.total : signature(rows) !== before.sig;
+      const sig = changed && rows.length > 0 && rows.every((r) => isUnread(r.item)) ? signature(rows) + '#' + String(total) : null;
       if (sig !== null && sig === last) return 'ok';
       last = sig;
     }
@@ -106,6 +109,15 @@ async function switchBack<E>(page: FilterPage<E>, pace: Pace, label: string, ind
   return false;
 }
 
+/**
+ * Pior caso da volta ao filtro de antes, no finally: duas tentativas (pausa antes do clique, o clique e a espera inteira) ou uma que
+ * pega e a espera de a lista de antes ser desenhada, mais a pausa antes de voltar a rolagem.
+ */
+export const FILTER_RESTORE_WORST_MS =
+  2 * (FILTER_PACE.beforeClickMs[1] + CLICK_PACE.pressMs[1] + LIST_FILTER_WAIT_MS + FILTER_PACE.pollMs) + HUMAN_PACE.restorePauseMs[1];
+/** Prazo de uma chamada do list_chats com o filtro, com folga para a ida e a volta pela bridge (REQUEST_TIMEOUT_MS, 30 s). */
+export const FILTERED_CALL_DEADLINE_MS = REQUEST_TIMEOUT_MS - 1_500;
+
 export interface FilteredOutcome {
   result: ListChatsResult;
 }
@@ -122,12 +134,20 @@ export async function collectWithUnreadFilter<E>(
   pace: Pace,
   opts: { limit: number; debug?: boolean; isHidden: () => boolean; budgetMs?: number; startIndex?: number },
 ): Promise<ListChatsResult> {
-  // Recuo para a lista inteira. Depois de um clique que não pegou (not_applied), com o orçamento menor: as esperas do filtro já
+  const callStart = pace.now();
+  // Orçamento da rolagem depois de um clique no filtro: o menor entre o pedido (LIST_CHATS_FILTERED_BUDGET_MS) e o que ainda cabe no
+  // prazo da chamada, já descontados o passo mais longo que a rolagem pode começar no fim, a volta da rolagem e a volta ao filtro de
+  // antes no finally (FILTER_RESTORE_WORST_MS). Assim nenhum caminho passa dos 30 s da bridge.
+  const scanBudget = (): number => Math.max(0, Math.min(
+    opts.budgetMs ?? LIST_CHATS_FILTERED_BUDGET_MS,
+    FILTERED_CALL_DEADLINE_MS - (pace.now() - callStart) - SCAN_STEP_WORST_MS - HUMAN_PACE.restorePauseMs[1] - FILTER_RESTORE_WORST_MS,
+  ));
+  // Recuo para a lista inteira. Depois de um clique que não pegou (not_applied), com o orçamento que sobrou: as esperas do filtro já
   // gastaram parte dos 30 s da bridge.
   const plain = (fallback: 'missing' | 'not_applied'): Promise<ListChatsResult> =>
     collectChats(view, pace, {
       unreadOnly: true, limit: opts.limit, ...(opts.debug ? { debug: true } : {}), isHidden: opts.isHidden,
-      ...(fallback === 'not_applied' ? { budgetMs: LIST_CHATS_FILTERED_BUDGET_MS } : {}),
+      ...(fallback === 'not_applied' ? { budgetMs: scanBudget() } : {}),
     }).then((r) => ({ ...r, filterFallback: fallback }));
   const state = readFilterState(page.chips());
   if (!state) return plain('missing');
@@ -154,17 +174,18 @@ export async function collectWithUnreadFilter<E>(
       // O clique pode pegar atrasado (aba em segundo plano): o finally confere de novo e só clica se o "Não lidas" estiver ligado.
     } else {
       await pace.sleep(between(pace, FILTER_PACE.settleMs));
-      result = filtered(await collectChats(view, pace, scanOpts(opts)));
+      result = filtered(await collectChats(view, pace, scanOpts({ ...opts, budgetMs: scanBudget() })));
     }
   } finally {
     if (switched) {
       // A conferência final é a que vale: volta ao filtro de antes se ele não estiver ligado (sem clicar se já estiver).
       restoreFailed = !(await switchBack(page, pace, prev.label, prev.index));
-      if (!restoreFailed && startTop > 0 && !opts.isHidden()) {
-        // Quando a lista de antes voltar a ser desenhada (o total volta a ser o de antes), a rolagem volta para onde estava.
+      if (!restoreFailed && startTotal !== null && !opts.isHidden()) {
+        // Espera a lista de antes voltar a ser desenhada (o total volta a ser o de antes), para a próxima operação (outra passagem da
+        // triagem, um open_chat) não ler a lista filtrada como se fosse a inteira; aí a rolagem volta para onde estava.
         const t0 = pace.now();
         while (view.total() !== startTotal && pace.now() - t0 < LIST_FILTER_WAIT_MS) await pace.sleep(FILTER_PACE.pollMs);
-        if (view.total() === startTotal) {
+        if (startTop > 0 && view.total() === startTotal) {
           await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
           view.setTop(startTop);
         }

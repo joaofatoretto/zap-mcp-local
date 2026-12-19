@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { LIST_CHATS_FILTERED_BUDGET_MS, LIST_FILTER_WAIT_MS } from '@zap/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { answerListChatsWithFilter, collectWithUnreadFilter, domFilterPage, readFilterState } from '../src/chatfilter';
+import { FILTERED_CALL_DEADLINE_MS, answerListChatsWithFilter, collectWithUnreadFilter, domFilterPage, readFilterState } from '../src/chatfilter';
 import type { FilterChip, FilterPage } from '../src/chatfilter';
 import type { ChatListView, ChatRow, Pace } from '../src/chatlist';
 import { CHAT_FILTER_SELECTORS, UNREAD_FILTER_LABELS, queryFirst } from '../src/selectors';
@@ -179,6 +179,40 @@ describe('collectWithUnreadFilter', () => {
     // A passagem seguinte, de onde a anterior disse, continua de lá (nada pulado).
     const again = await collectWithUnreadFilter(w.view, w.page, w.pace, { limit: 200, isHidden: () => false, startIndex: r.nextIndex! });
     expect(again.chats[0]?.name).toBe('Conversa 300');
+  });
+
+  it('o WhatsApp demora a trocar as linhas e o topo da lista inteira é todo não lido: espera o total mudar antes de ler', async () => {
+    const w = fakeWhatsApp({ unread: (i) => i < 16 || i % 9 === 4, delaySleeps: 19 });
+    const r = await run(w);
+    expect(r).toMatchObject({ filtered: true, stop: 'end', total: w.unreadNames.length });
+    expect(r.chats.map((c) => c.name)).toEqual(w.unreadNames);
+    expect(w.pressed()).toBe('Tudo');
+  });
+
+  it('todas as conversas não lidas (o total não muda com o filtro): recua para a lista inteira, que é a mesma (not_applied)', async () => {
+    const w = fakeWhatsApp({ n: 40, unread: () => true });
+    const r = await run(w);
+    expect(r).toMatchObject({ filterFallback: 'not_applied', stop: 'end' });
+    expect(r.chats.map((c) => c.name)).toEqual(w.unreadNames);
+    expect(w.pressed()).toBe('Tudo');
+  });
+
+  it('no fim, espera a lista de antes ser desenhada de novo (a próxima operação não lê a lista filtrada como a inteira)', async () => {
+    const w = fakeWhatsApp({ delaySleeps: 5 });
+    await run(w);
+    expect(w.pressed()).toBe('Tudo');
+    expect(w.rendered()).toBe('Tudo');
+  });
+
+  it('pior caso de tempo (filtro lento, lista grande, a volta não pega): cabe no prazo da chamada, abaixo dos 30 s da bridge', async () => {
+    for (const seed of [1, 2, 3]) {
+      const w = fakeWhatsApp({ n: 900, unread: () => true, delaySleeps: 18, restoreDead: seed === 1 });
+      const n = w.unreadNames.length;
+      expect(n).toBe(900);
+      const r = await run(w);
+      expect(['time', 'limit']).toContain(r.stop);
+      expect(w.elapsed()).toBeLessThanOrEqual(FILTERED_CALL_DEADLINE_MS);
+    }
   });
 
   it('já estava no "Não lidas": não clica nada e não desfaz nada', async () => {
