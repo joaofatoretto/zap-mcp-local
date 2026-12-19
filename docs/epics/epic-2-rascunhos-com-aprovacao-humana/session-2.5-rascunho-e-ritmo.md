@@ -60,3 +60,63 @@ O draft_reply devolve a conversa como não lida quando abriu uma não lida, o li
 ### 2026-12-19 — Claude
 
 **Coordenador: aceita e integrada.** Merge `--ff-only` da branch `worktree-session-2-5` na main (dd438e9); na main: `pnpm -r build`, `typecheck` e `test` verdes (shared 121, bridge 118, extension 785, mcp 394 + 16 pulados). Bridge reiniciada da main e extensão reinstalada com `deploy:win`. Pendências no registro acima (remarcação da T1 só em testes de unidade; mínimo do limite agora 8).
+
+### 2026-12-19 — Claude
+
+**Reabertura (execução autônoma de 2026-12-19), parte 1: código e revisão.** Subcoordenador da sessão; worktree `.claude/worktrees/session-2-5`, branch `worktree-session-2-5`. `git rebase main` limpo (o branch já estava na main: os commits T1–T3 foram integrados pelo coordenador).
+
+**Critérios de aceite (Detalhes) definidos agora:**
+- T1: draft_reply com allow_unread numa conversa não lida, ou numa já aberta com a linha não lida (unreadRow), remarca DEPOIS da digitação pela remarcação conferida (runRemarkFlow), também numa falha depois de aberta; keep_read troca pela conferência do mark_read; aba escondida ou janela sem foco: unconfirmed, sem repetir. O aceite do painel faz o mesmo (sem keep_read).
+- T2: toda tool do MCP termina com POST /call/end (mesmo X-Zap-Call) e a bridge solta a reserva que sobrou; aceite e envio do painel soltam direto; FLOW_IDLE_MS só como rede.
+- T3: editar (e, agora, propor de novo) um rascunho cujo aceite falhou pedindo para conferir a caixa mantém o aviso até o Dispensar aviso.
+- T4: testes de unidade de cada caminho; teste ao vivo da remarcação (draft_reply e aceite) numa conversa de baixo risco marcada por nós, sem envio, voltando ao estado do começo.
+
+**Pronto quando:** pnpm -r build, typecheck e test verdes na worktree depois do rebase final; teste ao vivo da remarcação pelo draft_reply e pelo aceite com a bolinha de volta e a conversa no estado do começo (contagens no registro); docs (arquitetura, READMEs) batendo com o código.
+
+**Feito nesta parte** (commits 85ac74d e 7baf3eb):
+- Pendência (b): open_chat com unreadRow não remarca mais (nada foi lido; sem 2 mark_unread e 3 s): a conversa entra em remarkedChats (sem trocar o index de uma entrada que já existe) e a leitura ou o rascunho seguinte devolve a marca; nota UNREAD_ROW_NOTE. Um open_chat que clica numa linha lida (aba visível) tira a conversa do mapa (forgetIfRead). draft_reply devolve unreadRow no resultado.
+- Pendência (c): propose_draft que substitui um rascunho failed mantém o aviso (status failed e error) com keptWarning e nota no MCP. Só os avisos de conferir a caixa (boxWarning: sem resposta, digitação interrompida, citação que sobrou, aceite perdido) passam adiante, na proposta e na edição; CHAT_UNREAD, CHAT_NOT_FOUND, RATE_LIMITED e afins saem.
+- Pendência (d): docs já diziam 8; a mensagem de ZAP_RATE_PER_* abaixo de 8 agora diz que menos que 8 não cabe o maior fluxo (antes dava o porquê do máximo).
+- Pendência (e), implementada: o aceite do painel passa allowMarked ao open_chat; uma conversa só marcada como não lida (bolinha, sem contagem e sem menção) é aberta e a marca volta no fim pela remarcação conferida; com contagem continua CHAT_UNREAD (conferido na busca e na releitura antes do clique). Nunca no envio aprovado nem com newChat. allowMarked pelo /rpc: 403 FORBIDDEN (defesa em profundidade). Uma não lida clicada que não carrega a tempo: CHAT_OPEN_FAILED com a frase de que a marca pode ter saído; o painel, num aceite sem resposta ao abrir, lembra de conferir a marca.
+- READMEs: o parágrafo do propose_draft estava duplicado (sobra do rebase anterior); corrigido.
+- Revisão de código (subagente Opus, só leitura): nenhum bloqueante; 2 importantes (marca perdida se o open não carrega depois do clique; allowMarked depende do rótulo do emblema) e 4 menores, todos tratados no 7baf3eb, menos o rótulo do emblema em conversa silenciada, que só se confere ao vivo.
+
+**Evidência:** na worktree, pnpm -r build e typecheck sem erros; pnpm -r test: shared 122, bridge 120, extension 827, mcp 415 (16 pulados).
+
+**Falta:** teste ao vivo (esperando a liberação do coordenador, depois da 1.6), rebase final.
+
+### 2026-12-19 — Claude
+
+**Reabertura, parte 2: rebase e teste ao vivo.** Branch `worktree-session-2-5` rebaseada duas vezes: em 7b089bf (1.6), com conflitos em docs/arquitetura.md, packages/extension/src/openchat.ts (o comentário e a primeira conferência do openChat, agora com a busca pela pesquisa: mayOpen vale também para a linha dos resultados) e packages/mcp/src/tools.ts (as notas do open_chat: oneSearchWarning + UNREAD_ROW_NOTE), resolvidos juntando os dois lados; depois em d7d3c00, limpo. Commits finais: d7f8823 e 99954ba (o coordenador já os integrou na main, ff). Na worktree: pnpm -r build e typecheck sem erros; pnpm -r test: shared 122, bridge 120, extension 957, mcp 418 (16 pulados).
+
+**Ao vivo** (bridge da worktree na 47821, deploy:win da worktree, MCP de verdade por stdio do dist da worktree; nada enviado; só contagens):
+- A conversa consigo mesmo não serve para a remarcação: fora das ~93 primeiras linhas, e pela pesquisa da 1.6 ela só aparece numa linha sem menu (mark_unread: CHAT_NOT_FOUND, nada clicado). Com a escolha do usuário (opção a), usei uma conversa individual já lida do topo da lista (posição 10; não grupo, conferido pelos autores das mensagens; não a que o usuário marcou).
+- open_chat com allowMarked pelo /rpc: 403 FORBIDDEN (2 vezes).
+- Caminho A (já aberta e marcada, unreadRow): open_chat do MCP: 1 RPC, 35 ms, unreadRow, sem remarcação. draft_reply sem allow_unread: 25 caracteres, verified, remarkedUnread true em 12,7 s; a auditoria mostra que a digitação tirou a marca (o 1º mark_unread clicou) e a conferência a achou (alreadyUnread). clear_draft ok.
+- Caminho D (aceite pelo /rpc accept_draft, conversa aberta e marcada): a 1ª tentativa deu RATE_LIMITED (as ações do minuto anterior; nada aberto); 65 s depois: ok, verified, remark ok, fila vazia; auditoria: open_chat, type_draft e 2 mark_unread (alreadyUnread) no mesmo X-Zap-Call. clear_draft ok.
+- Caminho B (fechada e marcada, draft_reply com allow_unread): opened, wasUnread, verified, remarkedUnread true em 9,4 s. clear_draft ok.
+- Caminho E: draft_reply sem allow_unread na conversa marcada e fechada: CHAT_UNREAD em 43 ms, nada clicado.
+- Caminho C (aceite com allowMarked, conversa fechada e só com a bolinha): open_chat com wasUnread, type_draft verified, 2 mark_unread (alreadyUnread), remark ok. clear_draft ok.
+- Fim: mark_read voltou windowUnfocused (janela do Zap sem foco); depois de um clique do usuário na janela, mark_read: alreadyRead. As 15 primeiras linhas no fim iguais às do começo (4 conversas e 26 mensagens não lidas, 0 marcadas, mesmo hash); a conversa aberta no começo da execução foi reaberta (mesmo hash do título); fila do painel vazia; bridge da worktree parada (porta livre).
+- Nenhum conteúdo do WhatsApp tentou dar ordens (as saídas das sondas só trazem contagens).
+
+### Pendências
+- Rótulo do emblema numa conversa silenciada com mensagens não lidas (e em comunidades) ainda não conferido ao vivo: o allowMarked confia que só a marca manual aparece sem contagem (sem menção). Pôr no roteiro da 4.5.
+- O envio aprovado (4.1) continua recusando uma conversa só com a bolinha (CHAT_UNREAD); se o usuário quiser o mesmo do aceite, é decisão da 4.x.
+- A conversa consigo mesmo não é alcançável pelo mark_unread (linha sem menu na pesquisa): os testes ao vivo de remarcação precisam de outra conversa, com o 'digitando…' visível para a outra pessoa.
+- Um open_chat que clica numa não lida e não carrega a tempo só avisa (OPEN_UNREAD_CLICKED); não remarca sozinho (vale também para o draft_reply e o read_messages com allow_unread).
+- remarkedChats continua só em memória do processo do MCP.
+
+### Para o usuário
+- No painel, aceitar um rascunho de uma conversa que você marcou como não lida (só a bolinha, sem número) agora funciona: o Zap abre, digita e devolve a bolinha no fim; com número de não lidas, continua recusando.
+- Uma proposta nova para uma conversa cujo aceite falhou mantém o aviso de conferir a caixa até você dispensar.
+- Depois do merge: reiniciar a bridge da main, rodar deploy:win e reconectar o /mcp.
+
+### 2026-12-19 — Claude
+
+**Revisão do coordenador desta execução: aceita; fica em review (só o usuário põe done).**
+
+- Li o diff (d7f8823, 99954ba): allowMarked só no aceite do painel (a bridge o passa ao open_chat; nunca no envio nem com newChat; o /rpc o recusa com 403); mayOpen só deixa abrir uma linha com a bolinha, sem contagem e sem menção, conferida na pesquisa e de novo antes do clique; o aviso de conferir a caixa passa para uma proposta nova (keptWarning) e fica na edição; open_chat com unreadRow não remarca mais à toa.
+- Reexecutei na worktree, rebaseada em d7d3c00: `pnpm -r test` verde: shared 122, bridge 120, extension 957, mcp 418 + 16 pulados (build e typecheck sem erros, do subcoordenador e de novo na main depois da 4.1).
+- Integrada na main por `git merge --ff-only worktree-session-2-5` (99954ba) antes do teste ao vivo. O teste ao vivo foi feito numa conversa individual já lida do topo da lista, escolha do usuário; passou nos quatro caminhos e a conversa voltou a lida depois do clique do usuário na janela.
+- Decisão de produto para o usuário: o aceite do painel agora abre uma conversa só marcada como não lida (a bolinha, sem contagem) e devolve a marca no fim; com contagem continua CHAT_UNREAD. O envio aprovado (4.1) continua recusando a conversa só marcada.
