@@ -160,6 +160,7 @@ export async function approach(el: Element, pace: Pace): Promise<{ pointer: Mous
     pointer.move({ x: Math.round(start.x + (target.x - start.x) * t), y: Math.round(start.y + (target.y - start.y) * t) });
   }
   return { pointer, at: target };
+}
 
 /** Faixas de tempo do clique (ms): parar o olho na linha antes de clicar, e o tempo entre apertar e soltar o botão. */
 export const CLICK_PACE = {
@@ -179,5 +180,4 @@ export async function humanClick(el: Element, pace: Pace): Promise<void> {
   pointer.down(at, 0);
   await pace.sleep(between(pace, CLICK_PACE.pressMs));
   pointer.up(at, 0);
-}
 }
