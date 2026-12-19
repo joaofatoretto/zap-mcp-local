@@ -17,6 +17,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 3. [Sessão 4.3 — Iniciar conversa com número não salvo](./session-4.3-iniciar-conversa-com-numero-nao-salvo.md)
 4. [Sessão 4.4 — Salvar contato novo](./session-4.4-salvar-contato-novo.md)
 5. [Sessão 4.5 — Testes ao vivo do envio e do banco local](./session-4.5-testes-ao-vivo-do-envio-e.md)
+6. [Sessão 4.6 — Não lidas antes da conversa nova](./session-4.6-nao-lidas-antes-da-conversa-nova.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
