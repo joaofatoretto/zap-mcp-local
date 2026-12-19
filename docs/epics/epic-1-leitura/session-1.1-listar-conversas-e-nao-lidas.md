@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P0
 estimate: M
 depends_on: [session-0.2]
 assignee: claude
+done_at: 2026-12-18T19:06:01-03:00
 ---
 # Sessão 1.1 — Listar conversas e não lidas
 

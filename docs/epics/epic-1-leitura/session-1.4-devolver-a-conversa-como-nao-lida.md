@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P0
 estimate: M
 depends_on: [session-1.2]
 order: 1
+done_at: 2026-12-19T02:15:56-03:00
 ---
 # Sessão 1.4 — Devolver a conversa como não lida
 

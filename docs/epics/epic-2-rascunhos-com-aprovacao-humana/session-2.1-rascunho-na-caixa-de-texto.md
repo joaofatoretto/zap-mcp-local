@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 depends_on: [session-1.2]
 assignee: claude
+done_at: 2026-12-19T02:15:56-03:00
 ---
 # Sessão 2.1 — Rascunho na caixa de texto
 

@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: S
 depends_on: [session-1.2]
+done_at: 2026-12-19T02:15:56-03:00
 ---
 # Sessão 1.3 — Triagem das não lidas
 

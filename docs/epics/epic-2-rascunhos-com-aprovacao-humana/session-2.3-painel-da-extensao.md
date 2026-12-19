@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: M
 depends_on: [session-2.1]
 order: 4
+done_at: 2026-12-19T02:15:56-03:00
 ---
 # Sessão 2.3 — Painel da extensão
 
@@ -99,3 +100,11 @@ Um painel lateral da extensão mostra o status da conexão e a fila de rascunhos
 - Conversa aberta e não lidas do topo iguais antes e depois de cada ação, exceto 1 mensagem real que chegou numa conversa 1 a 1 do topo às 04:08–04:09Z (não aberta por nós; pausa de 2,5 min e estado estável antes de seguir).
 
 **Não testado:** o painel em si (cliques do usuário em Aceitar, Editar, Descartar), que fica com o usuário.
+
+### 2026-12-19 — Claude
+
+**Revisão do coordenador da execução autônoma de 2026-12-19: aceita para esta execução (libera a sessão 4.1); segue em review.**
+
+- Numa worktree limpa no commit b5a4d6f: `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` verdes (shared 60, bridge 75, extension 549, mcp 125).
+- Conferi que a extensão não usa `innerHTML`, `outerHTML` nem `insertAdjacentHTML` (o painel só põe texto), que `isPanelSender` só aceita mensagens da própria extensão fora de abas e com a URL do `panel.html`, e que o aceite recusa conversa com não lidas (`CHAT_UNREAD` em `draft.ts`, tratado em `drafts.ts`).
+- O clique de verdade em Aceitar, Editar e Descartar no painel continua com o usuário (Para o usuário acima).

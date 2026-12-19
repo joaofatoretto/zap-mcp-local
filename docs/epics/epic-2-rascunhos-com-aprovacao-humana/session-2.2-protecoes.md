@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: S
 depends_on: [session-2.1]
 order: 3
+done_at: 2026-12-19T02:15:56-03:00
 ---
 # Sessão 2.2 — Proteções
 
@@ -80,3 +81,11 @@ A extensão e a bridge limitam o ritmo de ações, registram tudo num log de aud
 ### 2026-12-19 — Claude
 
 **Mudança pedida pelo usuário (2026-12-19): limite por hora triplicado.** O limite por minuto continua 30 (máximo 60); o padrão por hora passou de 300 para 900 e o máximo aceito em `ZAP_RATE_PER_HOUR` de 600 para 1800 (a trava da extensão segue o dobro do máximo: 120 por minuto e 3600 por hora). Constantes em `packages/shared/src/index.ts`, testes e docs (CLAUDE.md, README en e pt-BR, arquitetura.md) atualizados; `pnpm -r build`, `typecheck` e `test` verdes (shared 60, bridge 75, extension 549, mcp 125); bridge reiniciada (diz 30 por minuto e 900 por hora) e extensão reinstalada com `deploy:win`. Os números foram escolhidos de forma conservadora, sem dado publicado pelo WhatsApp. Pendência que continua: a reserva de um fluxo só solta depois de 60 s parada (um aviso de fim de tool vindo do MCP resolveria).
+
+### 2026-12-19 — Claude
+
+**Revisão do coordenador da execução autônoma de 2026-12-19: aceita para esta execução (libera a sessão 4.1); segue em review.**
+
+- Numa worktree limpa no commit b5a4d6f (sem as mudanças não commitadas do checkout principal): `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` verdes (shared 60, bridge 75, extension 549, mcp 125).
+- Li `packages/bridge/src/audit.ts` (lista fechada de campos, nunca conteúdo, modo 600, rotação em 5 MB, falha de escrita engolida) e o começo de `packages/bridge/src/ratelimit.ts` (janelas de 1 min e 1 h, reserva por fluxo, limpezas nunca recusadas, limites validados). T1–T3 conferem com o registro acima.
+- O Pronto quando continua vazio no arquivo: os critérios ficaram só no registro.

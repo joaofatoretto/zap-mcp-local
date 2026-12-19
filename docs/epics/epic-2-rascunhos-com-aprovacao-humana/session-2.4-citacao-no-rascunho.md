@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 depends_on: [session-2.1]
 order: 2
+done_at: 2026-12-19T02:15:56-03:00
 ---
 # Sessão 2.4 — Citação no rascunho
 
