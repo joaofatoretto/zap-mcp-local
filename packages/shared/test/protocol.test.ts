@@ -142,9 +142,12 @@ describe('open_chat e read_messages', () => {
   });
 
   it('open_chat: allowUnread é false por padrão; nome obrigatório e limitado', () => {
-    expect(openChatParamsSchema.parse({ name: 'Ana' })).toEqual({ name: 'Ana', allowUnread: false, allowMarked: false });
-    expect(openChatParamsSchema.parse({ name: 'Ana', allowMarked: true })).toEqual({ name: 'Ana', allowUnread: false, allowMarked: true });
+    expect(openChatParamsSchema.parse({ name: 'Ana' })).toEqual({ name: 'Ana', allowUnread: false, allowMarked: false, verifyRow: false });
+    expect(openChatParamsSchema.parse({ name: 'Ana', allowMarked: true })).toEqual({ name: 'Ana', allowUnread: false, allowMarked: true, verifyRow: false });
     expect(openChatParamsSchema.safeParse({ name: 'Ana', allowMarked: 'sim' }).success).toBe(false);
+    // verifyRow (sessão 4.1, só o fluxo de envio): booleano, false por padrão.
+    expect(openChatParamsSchema.parse({ name: 'Ana', verifyRow: true })).toEqual({ name: 'Ana', allowUnread: false, allowMarked: false, verifyRow: true });
+    expect(openChatParamsSchema.safeParse({ name: 'Ana', verifyRow: 'sim' }).success).toBe(false);
     expect(openChatParamsSchema.safeParse({}).success).toBe(false);
     expect(openChatParamsSchema.safeParse({ name: '' }).success).toBe(false);
     expect(openChatParamsSchema.safeParse({ name: 'x'.repeat(201) }).success).toBe(false);
@@ -422,11 +425,18 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
     }
   });
 
-  it('send_draft no content script: {chat, text, quoting} estritos; texto como o do rascunho', () => {
+  it('send_draft no content script: {chat, text, quoting, quote?} estritos; texto como o do rascunho; quote se e só se quoting', () => {
     expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi\r\nTchau', quoting: false })).toEqual({ chat: 'Ana', text: 'Oi\nTchau', quoting: false });
+    expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002' }))
+      .toEqual({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002' });
     for (const bad of [
       { chat: 'Ana', text: 'Oi' }, { chat: 'Ana', text: 'a\tb', quoting: false }, { chat: 'Ana', text: ' ', quoting: true },
       { chat: 'Ana', text: 'Oi', quoting: false, ticket: TICKET }, { chat: '', text: 'Oi', quoting: false },
+      // Citação incoerente ou com id inválido.
+      { chat: 'Ana', text: 'Oi', quoting: true }, { chat: 'Ana', text: 'Oi', quoting: false, quote: 'MSGQUOTE0002' },
+      { chat: 'Ana', text: 'Oi', quoting: true, quote: '' }, { chat: 'Ana', text: 'Oi', quoting: true, quote: 'id com espaço' },
+      { chat: 'Ana', text: 'Oi', quoting: true, quote: 'x'.repeat(1000) }, { chat: 'Ana', text: 'Oi', quoting: true, quote: 42 },
+      { chat: 'Ana', text: 'Oi', quoting: true, quote: null },
     ]) {
       expect(sendDraftContentParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }

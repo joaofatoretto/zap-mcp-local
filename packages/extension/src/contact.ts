@@ -8,6 +8,7 @@
 // Não é tool do MCP: é o método open_contact da bridge, o primeiro passo do aceite e do envio de um rascunho com newChat.
 import { CONTACT_RESULTS_MAX, ErrorCode, OPEN_CONTACT_DEADLINE_MS, contactNameSchema, openContactParamsSchema } from '@zap/shared';
 import type { OpenContactResult, ProtocolError } from '@zap/shared';
+import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import { between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { TYPING_PACE, graphemes } from './draft';
@@ -448,5 +449,18 @@ export async function answerOpenContact(doc: Document, rawParams: unknown, pace:
       'Parâmetros inválidos para open_contact (name: o nome de um contato salvo, sem @, sem forma de telefone, sem caracteres de controle).',
     );
   }
-  return exclusive(() => openContact(domContactPage(doc), pace, { name: parsed.data.name }));
+  return exclusive(async () => {
+    // Marca de abertura do envio aprovado (baseline.ts): apagada no começo, anotada só no sucesso (só os fluxos do painel chamam o
+    // open_contact), depois de as linhas da conversa aberta agora assentarem.
+    clearOpenMark();
+    const start = pace.now();
+    const r = await openContact(domContactPage(doc), pace, { name: parsed.data.name });
+    if (!('ok' in r)) {
+      await markOpenedSettled(doc, r.name, pace, {
+        fresh: true, hidden: r.tabHidden === true || doc.visibilityState === 'hidden',
+        endBy: start + OPEN_CONTACT_DEADLINE_MS + OPEN_MARK_SETTLE.overDeadlineMs,
+      });
+    }
+    return r;
+  });
 }

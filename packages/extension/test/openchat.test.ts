@@ -422,3 +422,96 @@ describe('answerOpenChat (fixture)', () => {
     await list;
   });
 });
+
+describe('openChat com verifyRow (sessão 4.1, só o fluxo de envio): o atalho "já aberta" confere a linha', () => {
+  const verify = (name: string, extra: object = {}) => ({ name, allowUnread: false, verifyRow: true, ...extra });
+  /** A mensagem de erro nunca traz o nome da conversa. */
+  const noName = (r: unknown, name = 'Alvo') => expect(JSON.stringify(r)).not.toContain(name);
+
+  it('linha montada lida: opened false, sem clicar nem rolar', async () => {
+    const f = fakePage(names(20, { 3: { name: 'Alvo' } }), { header: 'Alvo' });
+    expect(await openChat(f.page, fakePace(), verify('Alvo'))).toEqual({ name: 'Alvo', opened: false });
+    expect(f.clicks).toEqual([]);
+    expect(f.tops).toEqual([]);
+  });
+
+  it('linha montada com contagem ou só com a bolinha (mesmo com allowMarked): CHAT_UNREAD, sem clicar nem rolar', async () => {
+    for (const [spec, extra] of [[{ name: 'Alvo', unread: 3 }, {}], [{ name: 'Alvo', marked: true }, {}], [{ name: 'Alvo', marked: true }, { allowMarked: true }]] as const) {
+      const f = fakePage(names(20, { 3: spec }), { header: 'Alvo' });
+      const r = await openChat(f.page, fakePace(), verify('Alvo', extra));
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD', message: expect.stringContaining('nada foi clicado, digitado nem enviado') } });
+      noName(r);
+      expect(f.clicks).toEqual([]);
+      expect(f.tops).toEqual([]);
+    }
+  });
+
+  it('com allowUnread do pedido, a linha montada não lida passa (unreadRow), como sem verifyRow', async () => {
+    const f = fakePage(names(20, { 3: { name: 'Alvo', unread: 2 } }), { header: 'Alvo' });
+    expect(await openChat(f.page, fakePace(), verify('Alvo', { allowUnread: true }))).toEqual({ name: 'Alvo', opened: false, unreadRow: true });
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('linha não montada e lida: procura na lista (sem pesquisa na página), nunca clica e volta a rolagem; opened false', async () => {
+    const f = fakePage(names(200, { 40: { name: 'Alvo' } }), { header: 'Alvo', top: 300 });
+    expect(await openChat(f.page, fakePace(), verify('Alvo'))).toEqual({ name: 'Alvo', opened: false });
+    expect(f.clicks).toEqual([]);
+    expect(f.tops.length).toBeGreaterThan(0);
+    expect(f.getTop()).toBe(300);
+  });
+
+  it('linha não montada e não lida (contagem ou bolinha): CHAT_UNREAD, nunca clica e volta a rolagem', async () => {
+    for (const spec of [{ name: 'Alvo', unread: 2 }, { name: 'Alvo', marked: true }]) {
+      const f = fakePage(names(200, { 40: spec }), { header: 'Alvo', top: 720 });
+      const r = await openChat(f.page, fakePace(), verify('Alvo', { allowMarked: true }));
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+      noName(r);
+      expect(f.clicks).toEqual([]);
+      expect(f.getTop()).toBe(720);
+    }
+  });
+
+  it('linha não montada com a aba em segundo plano: falha fechada (CHAT_OPEN_FAILED), sem rolar nem clicar', async () => {
+    const f = fakePage(names(200, { 150: { name: 'Alvo' } }), { header: 'Alvo', hidden: true });
+    const r = await openChat(f.page, fakePace(), verify('Alvo'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('segundo plano') } });
+    expect((r as { error: { message: string } }).error.message).toContain('Nada foi clicado, digitado nem enviado');
+    noName(r);
+    expect(f.clicks).toEqual([]);
+    expect(f.tops).toEqual([]);
+  });
+
+  it('a linha não está em lugar nenhum da lista: falha fechada (CHAT_OPEN_FAILED), rolagem de volta', async () => {
+    const f = fakePage(names(60), { header: 'Alvo' });
+    const r = await openChat(f.page, fakePace(), verify('Alvo'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('não consegui conferi-la') } });
+    noName(r);
+    expect(f.clicks).toEqual([]);
+    expect(f.getTop()).toBe(0);
+  });
+
+  it('homônimas montadas: CHAT_AMBIGUOUS; só uma com o nome escrito de outro jeito: CHAT_AMBIGUOUS também; nunca clica', async () => {
+    const twins = fakePage(names(20, { 3: { name: 'Alvo' }, 5: { name: 'Alvo' } }), { header: 'Alvo' });
+    expect(await openChat(twins.page, fakePace(), verify('Alvo'))).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    const loose = fakePage(names(20, { 4: { name: 'ALVO' } }), { header: 'Alvo' });
+    const r = await openChat(loose.page, fakePace(), verify('Alvo'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: expect.stringContaining('Nada foi clicado, digitado nem enviado') } });
+    for (const f of [twins, loose]) {
+      expect(f.clicks).toEqual([]);
+      expect(f.tops).toEqual([]);
+    }
+  });
+
+  it('sem verifyRow, nada muda: a linha não montada e não lida não é procurada (opened false, sem rolar)', async () => {
+    const f = fakePage(names(200, { 150: { name: 'Alvo', unread: 2 } }), { header: 'Alvo' });
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false, verifyRow: false })).toEqual({ name: 'Alvo', opened: false });
+    expect(f.tops).toEqual([]);
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('com index, verifyRow não muda nada (o atalho só vale sem index)', async () => {
+    const f = fakePage(names(20, { 3: { name: 'Alvo' } }), { header: 'Conversa 0' });
+    expect(await openChat(f.page, fakePace(), verify('Alvo', { index: 3 }))).toEqual({ name: 'Alvo', opened: true });
+    expect(f.clicks).toEqual([3]);
+  });
+});

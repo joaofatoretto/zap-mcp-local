@@ -1,4 +1,4 @@
-import { SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX, listSendsResultSchema } from '@zap/shared';
+import { SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX, listSendsResultSchema, sendDraftContentParamsSchema } from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { SendReply } from '../src/connection';
@@ -253,6 +253,20 @@ describe('fila de envios: authorize (o send_draft)', () => {
     expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
     expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
     expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+  });
+
+  it('envio que cita uma mensagem: devolve quoting e o id da mensagem citada (quote), os dois da fila', async () => {
+    const s = setup();
+    const p = await s.drafts.propose({ chat: 'Fulana Teste', text: SECRET, quote: 'XYZ123QUOTE01' });
+    if (!p.ok) throw new Error('propose');
+    expect((await s.sends.approve(p.value.id, SECRET)).ok).toBe(true);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect((await s.sends.tick(s.ctx())).started).toBeDefined();
+    expect(s.calls.at(-1)!.draft).toMatchObject({ quote: 'XYZ123QUOTE01' });
+    const r = await s.sends.authorize({ chat: 'Fulana Teste', ticket: s.calls.at(-1)!.ticket });
+    expect(r).toEqual({ ok: true, value: { chat: 'Fulana Teste', text: SECRET, quoting: true, quote: 'XYZ123QUOTE01' } });
+    // O que vai à aba passa no schema do content script.
+    if (r.ok) expect(sendDraftContentParamsSchema.safeParse(r.value).success).toBe(true);
   });
 
   it('contagem que não dá para guardar: recusa (nada vai à aba)', async () => {

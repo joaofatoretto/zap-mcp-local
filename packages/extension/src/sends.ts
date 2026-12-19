@@ -532,7 +532,11 @@ export function createSendQueue(opts: {
       } catch {
         return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para guardar a contagem de envios de hoje: nada foi enviado.');
       }
-      return { ok: true, value: { chat: parsed.data.chat, text: e.text, quoting: e.quote !== undefined } };
+      // A citação também vem da fila: o content script confere a pendente contra essa mensagem antes do Enter.
+      return {
+        ok: true,
+        value: { chat: parsed.data.chat, text: e.text, quoting: e.quote !== undefined, ...(e.quote !== undefined ? { quote: e.quote } : {}) },
+      };
     }),
 
     tick: (ctx) => serial(async (s): Promise<TickResult> => {

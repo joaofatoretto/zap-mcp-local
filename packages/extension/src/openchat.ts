@@ -3,6 +3,7 @@
 // dela. Só digita na caixa de pesquisa (search.ts, que sempre a limpa no fim); nunca na caixa de texto, e nunca clica em outra coisa.
 import { ErrorCode, OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS, OPEN_CHAT_WAIT_MS, openChatParamsSchema } from '@zap/shared';
 import type { OpenChatResult, ProtocolError } from '@zap/shared';
+import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import { SCAN_STEP_WORST_MS, between, cleanText, domChatListView, isUnread, readChatRow, readChatTotal, realPace, scanChatList } from './chatlist';
 import type { ChatListView, ChatRow, Pace } from './chatlist';
 import { exclusive } from './lock';
@@ -74,6 +75,11 @@ export interface OpenChatOptions {
   waitMs?: number;
   /** Prazo do open_chat inteiro, contado do começo (padrão OPEN_CHAT_DEADLINE_MS). */
   deadlineMs?: number;
+  /**
+   * Sessão 4.1, só o fluxo de envio: no atalho "já aberta", confere a linha da conversa na lista (verifyOpenRow) em vez de aceitar
+   * sem vê-la. Só mais restritivo.
+   */
+  verifyRow?: boolean | undefined;
 }
 
 /**
@@ -489,6 +495,7 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
       const where = same.map((r) => (r.index === null ? '?' : String(r.index))).join(', ');
       return fail(ErrorCode.CHAT_AMBIGUOUS, same.length + ' conversas com esse nome (index ' + where + '); passe o index da certa.');
     }
+    if (opts.verifyRow === true) return verifyOpenRow(page, pace, opts, { title: cleanText(current), mounted: same[0], hidden, deadline });
     const unreadRow = same.length === 1 && isUnread(same[0]!.item);
     return {
       name: cleanText(current), opened: false,
@@ -511,6 +518,57 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
     throw e;
   }
   // A pesquisa é limpa no fim, sempre; numa falha, a mensagem diz se ela ficou com texto.
+  return withSearchState(result, await found.clearSearch());
+}
+
+/** Começo das falhas do atalho "já aberta" com verifyRow quando a linha não pôde ser conferida (sem nomes). */
+const VERIFY_ROW_UNCHECKED =
+  'A conversa pedida já está aberta, mas a linha dela não está entre as montadas na lista e não consegui conferi-la: sem ver a linha, ' +
+  'não dá para saber se ela tem mensagens não lidas. Nada foi clicado, digitado nem enviado.';
+/** Atalho "já aberta" com verifyRow: a linha conferida está não lida. */
+const VERIFY_ROW_UNREAD =
+  'A conversa pedida já está aberta e a linha dela na lista mostra mensagens não lidas (contagem ou marca de não lida): nada foi ' +
+  'clicado, digitado nem enviado. Leia a conversa no WhatsApp antes.';
+/** Atalho "já aberta" com verifyRow: a linha achada não tem o nome exato do cabeçalho, ou há mais de uma. */
+const VERIFY_ROW_AMBIGUOUS =
+  'A conversa pedida já está aberta, mas a lista tem mais de uma conversa com esse nome (ou só uma com o nome escrito de outro jeito): ' +
+  'não dá para saber qual delas está aberta nem se ela tem mensagens não lidas. Nada foi clicado, digitado nem enviado.';
+
+/**
+ * O atalho "já aberta" com verifyRow (sessão 4.1, só o fluxo de envio): em vez de aceitar sem ver a linha da conversa, confere que ela
+ * não está não lida (mayOpen com o allowUnread do pedido e sem allowMarked). Com a linha montada (exatamente uma com o nome exato),
+ * confere ela. Sem nenhuma montada, procura a linha com findChatRow (sem index: a pesquisa da lista; aba escondida: só as montadas,
+ * então falha), exige o nome exato do cabeçalho, confere as não lidas, NUNCA clica e desfaz o que a busca mexeu (limpa a pesquisa e
+ * volta a rolagem). Não achou, ambígua ou aba escondida: falha fechada (CHAT_AMBIGUOUS para homônimas, CHAT_OPEN_FAILED para o resto).
+ */
+async function verifyOpenRow<E>(
+  page: OpenChatPage<E>, pace: Pace, opts: OpenChatOptions,
+  ctx: { title: string; mounted: ChatRowHandle<E> | undefined; hidden: boolean; deadline: number },
+): Promise<OpenChatResult | Failure> {
+  const allow = { allowUnread: opts.allowUnread };
+  const ok = (item: ChatRow['item']): OpenChatResult => ({
+    name: ctx.title, opened: false,
+    ...(ctx.hidden || page.isHidden() ? { tabHidden: true as const } : {}),
+    ...(isUnread(item) ? { unreadRow: true as const } : {}),
+  });
+  if (ctx.mounted !== undefined) return mayOpen(ctx.mounted.item, allow) ? ok(ctx.mounted.item) : fail(ErrorCode.CHAT_UNREAD, VERIFY_ROW_UNREAD);
+  if (ctx.hidden || page.isHidden()) {
+    return fail(ErrorCode.CHAT_OPEN_FAILED, VERIFY_ROW_UNCHECKED + ' A aba do WhatsApp está em segundo plano (a pesquisa precisa da aba visível).');
+  }
+  const found = await findChatRow(page, pace, {
+    name: ctx.title, budgetMs: opts.budgetMs ?? OPEN_CHAT_BUDGET_MS, deadlineAt: ctx.deadline, afterFindMs: 0,
+  });
+  if ('ok' in found) {
+    if (found.error.code === ErrorCode.CHAT_AMBIGUOUS) return fail(ErrorCode.CHAT_AMBIGUOUS, VERIFY_ROW_AMBIGUOUS + ' ' + found.error.message);
+    return fail(ErrorCode.CHAT_OPEN_FAILED, VERIFY_ROW_UNCHECKED + ' ' + found.error.message);
+  }
+  // Nunca clica: só olha a linha achada e desfaz a busca (a limpeza da pesquisa e a volta da rolagem), dê certo ou não.
+  const item = found.row.item;
+  let result: OpenChatResult | Failure;
+  if (cleanText(item.name) !== ctx.title) result = fail(ErrorCode.CHAT_AMBIGUOUS, VERIFY_ROW_AMBIGUOUS);
+  else if (!mayOpen(item, allow)) result = fail(ErrorCode.CHAT_UNREAD, VERIFY_ROW_UNREAD);
+  else result = ok(item);
+  await found.restore();
   return withSearchState(result, await found.clearSearch());
 }
 
@@ -807,5 +865,20 @@ export async function answerOpenChat(doc: Document, rawParams: unknown, pace: Pa
   if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_chat.');
   const page = domOpenChatPage(doc, editor);
   if (!page) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).');
-  return exclusive(() => openChat(page, pace, parsed.data));
+  const p = parsed.data;
+  return exclusive(async () => {
+    // Marca de abertura do envio aprovado (baseline.ts): todo open_chat a apaga no começo. Só é anotada no sucesso de um pedido do
+    // fluxo de envio (verifyRow, sem allowUnread nem allowMarked) com a conversa lida (sem unreadRow nem wasUnread): um open_chat do
+    // MCP ou do /rpc (que pode ler uma conversa não lida com allowUnread) no meio de um envio deixa o envio sem marca, e ele recusa.
+    clearOpenMark();
+    const start = pace.now();
+    const r = await openChat(page, pace, p);
+    if (!('ok' in r) && p.verifyRow && !p.allowUnread && !p.allowMarked && r.unreadRow !== true && r.wasUnread !== true) {
+      await markOpenedSettled(doc, r.name, pace, {
+        fresh: r.opened, hidden: r.tabHidden === true || doc.visibilityState === 'hidden',
+        endBy: start + OPEN_CHAT_DEADLINE_MS + OPEN_MARK_SETTLE.overDeadlineMs,
+      });
+    }
+    return r;
+  });
 }

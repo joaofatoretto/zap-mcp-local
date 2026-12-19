@@ -11,7 +11,7 @@ import { ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftPara
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
-import { clearBaseline, noteBaseline, readLastMessageId } from './baseline';
+import { clearBaseline, noteBaseline, openMarkAllows, readLastMessageId, takeOpenMark } from './baseline';
 import { exclusive } from './lock';
 import { readUnreadBelow } from './messages';
 import type { Quoted, RawMessage } from './messages';
@@ -492,9 +492,16 @@ export async function answerTypeDraft(doc: Document, rawParams: unknown, pace: P
   const page = domComposerPage(doc);
   if (!page) return fail(ErrorCode.CHAT_NOT_OPEN, NO_CHAT);
   return exclusive(() => {
-    // Um type_draft novo invalida a linha de base do envio anterior; a nova só é anotada quando a digitação vai começar.
+    // Um type_draft novo invalida a linha de base do envio anterior; a nova só é anotada quando a digitação vai começar, e só se a
+    // marca de abertura (do open_chat ou do open_contact) for recente, da mesma conversa e a última mensagem ainda for a dela: uma
+    // mensagem que chegou entre a abertura e agora deixa o envio sem linha de base (o send_draft recusa). A marca é de uso único:
+    // este type_draft a consome, comece a digitar ou não. O rascunho em si não muda (a linha de base só importa para o envio).
     clearBaseline();
-    const onStart = (chat: string): void => noteBaseline({ chat, lastId: readLastMessageId(doc), at: pace.now() });
+    const mark = takeOpenMark();
+    const onStart = (chat: string): void => {
+      const now = { chat, lastId: readLastMessageId(doc), at: pace.now() };
+      if (openMarkAllows(mark, now)) noteBaseline(now);
+    };
     return typeDraft(page, pace, { ...parsed.data, onStart });
   });
 }

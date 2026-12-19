@@ -2,10 +2,11 @@
 // Web (no WhatsApp Web, Enter ENVIA a mensagem). O service worker só manda este passo depois de autorizar o bilhete do envio que o
 // usuário aprovou no painel, com o texto da fila da extensão (nunca o do RPC).
 // Antes do Enter confere tudo, e de novo, de forma síncrona, logo antes de apertar: a conversa aberta é a aprovada, a caixa tem
-// exatamente o texto aprovado (nada a mais, nada a menos), a citação pendente está lá só se o envio cita uma mensagem, não há não
-// lidas abaixo da tela nem na linha da conversa na lista, e nenhuma mensagem nova chegou desde o começo da digitação (a linha de
+// exatamente o texto aprovado (nada a mais, nada a menos), a citação pendente está lá só se o envio cita uma mensagem (e, quando
+// cita, confere com a mensagem aprovada, que tem que estar montada: matchQuote), não há não lidas abaixo da tela nem na linha da
+// conversa na lista, e nenhuma mensagem nova chegou desde o começo da digitação (a linha de
 // base que o type_draft anotou, baseline.ts). Qualquer diferença: o Enter NÃO é apertado (SEND_MISMATCH). Depois do Enter, espera a caixa esvaziar (senão SEND_NOT_CONFIRMED) e procura a mensagem nova enviada por mim
-// no fim da conversa (verified).
+// no fim da conversa (verified), aceitando o texto desenhado sem os marcadores de formatação do WhatsApp (isSentBubble).
 // Nunca clica no botão de enviar, nunca manda o formulário, nunca digita: um único keydown/keyup de Enter (pressEnter), sem Shift.
 // Não sabe ver anexo ou prévia de mídia pendente (não há seletor para isso): o editor de mídia do WhatsApp tem a própria caixa de
 // legenda, e o Enter daqui vai só para a caixa de texto da conversa. A confirmar num teste ao vivo.
@@ -20,7 +21,7 @@ import { exclusive } from './lock';
 import { readMountedMessages, readUnreadBelow } from './messages';
 import type { Quoted, RawMessage } from './messages';
 import { foldName, humanClick, readHeaderTitle } from './openchat';
-import { quoteKey, readPendingQuote } from './quote';
+import { matchQuote, quoteKey, readMessageById, readPendingQuote } from './quote';
 import { COMPOSER_SELECTORS, CONVERSATION_SELECTORS, queryFirst, readComposerText } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
@@ -41,6 +42,8 @@ export interface SendPage {
   pendingQuote(): Quoted | null;
   /** As linhas de mensagem montadas da conversa aberta, de cima para baixo. */
   messages(): RawMessage[];
+  /** A mensagem montada (com balão) com esse data-id, lida; null se não estiver montada. */
+  message(id: string): RawMessage | null;
   /** As linhas MONTADAS agora da lista de conversas, lidas sem rolar nem clicar. */
   listRows(): ChatListItem[];
   /** A caixa tem o foco (e o cursor). */
@@ -80,6 +83,7 @@ const MSG = {
     'enviado. Confira a caixa de texto da conversa.',
   quoteMissing: 'O envio aprovado responde a uma mensagem, mas não há citação pendente na caixa: o Enter não foi apertado, nada foi enviado.',
   quotePending: 'Há uma citação pendente na caixa e o envio aprovado não responde a nenhuma mensagem: o Enter não foi apertado, nada foi enviado.',
+  quoteNoId: 'O envio aprovado não diz direito a que mensagem responde: o Enter não foi apertado, nada foi enviado.',
   quoteChanged: 'A citação pendente na caixa mudou durante a conferência: o Enter não foi apertado, nada foi enviado.',
   unread: 'A conversa tem mensagens não lidas abaixo da tela: o Enter não foi apertado, nada foi enviado.',
   rowUnread:
@@ -102,15 +106,42 @@ function bubbleComparable(s: string): string {
 const ELLIPSIS_END_RE = /\s*(?:…|\.\.\.)$/u;
 
 /**
+ * Prefixos de lista ("- ", "* ", "• ") e de citação ("> ") no começo de uma linha, um ou vários seguidos (lista dentro de citação).
+ * O WhatsApp desenha a lista e a citação sem eles no texto do balão.
+ */
+const LINE_PREFIX_RE = /^[ \t]*(?:[-*•][ \t]+|>[ \t]*)+/gmu;
+/** Marcadores de formatação (*negrito*, _itálico_, ~riscado~, `código` e ```mono```): o balão mostra o texto sem eles. */
+const FORMAT_MARK_RE = /[*_~`]/gu;
+
+/**
+ * Formas frouxas de comparar o texto aprovado com o balão (as duas aplicadas aos dois lados): sem os prefixos de lista e de citação
+ * e sem os marcadores de formatação; (a) com os espaços e as quebras de linha juntados num espaço (o balão mantém as quebras, ou
+ * as desenha como espaço); (b) sem as quebras de linha (com os espaços em volta) e com os outros espaços juntados (o balão desenha
+ * a lista ou a citação em blocos, sem quebra no texto). Só tiram espaços e pontuação de marcação: letras, números, emoji e o resto
+ * da pontuação ficam, na mesma ordem.
+ */
+function looseForms(s: string): [string, string] {
+  const bare = comparableDraft(s).replace(LINE_PREFIX_RE, '').replace(FORMAT_MARK_RE, '');
+  return [
+    bare.replace(/\s+/gu, ' ').trim(),
+    bare.replace(/[^\S\n]*\n\s*/gu, '').replace(/\s+/gu, ' ').trim(),
+  ];
+}
+
+/**
  * A mensagem do fim da conversa é a que acabou de sair? Tem que ser nova (id que não estava antes do Enter), enviada por mim e com
- * o texto aprovado. Com o balão cortado ("Ler mais" ou texto longo), basta o que aparece ser o começo do texto aprovado.
+ * o texto aprovado: igual (espaços juntados) ou, com a formatação do WhatsApp (marcadores, listas, citação), igual numa das formas
+ * frouxas (looseForms). Com o balão cortado ("Ler mais" ou texto longo), basta o que aparece ser o começo do texto aprovado (na
+ * forma estrita ou numa das frouxas).
  */
 export function isSentBubble(msg: RawMessage | undefined, before: ReadonlySet<string>, text: string): boolean {
   if (!msg || !msg.mounted || before.has(msg.id) || msg.dir !== 'out' || msg.text === null) return false;
-  const want = bubbleComparable(text);
-  if (!msg.truncated) return bubbleComparable(msg.text) === want;
-  const got = bubbleComparable(msg.text.replace(ELLIPSIS_END_RE, ''));
-  return got !== '' && want.startsWith(got);
+  const shown = msg.truncated ? msg.text.replace(ELLIPSIS_END_RE, '') : msg.text;
+  const pairs: [string, string][] = [[bubbleComparable(text), bubbleComparable(shown)]];
+  const wantLoose = looseForms(text);
+  const gotLoose = looseForms(shown);
+  for (let k = 0; k < wantLoose.length; k++) pairs.push([wantLoose[k]!, gotLoose[k]!]);
+  return pairs.some(([want, got]) => (msg.truncated ? got !== '' && want.startsWith(got) : want !== '' && got === want));
 }
 
 export interface SendDraftOptions {
@@ -120,6 +151,11 @@ export interface SendDraftOptions {
   text: string;
   /** O envio responde a uma mensagem: a citação pendente tem que estar na caixa. Sem ele, nenhuma pode estar. */
   quoting: boolean;
+  /**
+   * O id da mensagem que o envio aprovado cita (da fila da extensão). Vem se e só se quoting: a citação pendente tem que conferir
+   * com essa mensagem (matchQuote), montada na tela. Sem ele com quoting, ou com ele sem quoting: o Enter não é apertado.
+   */
+  quote?: string | undefined;
   /**
    * A linha de base que o type_draft anotou no começo da digitação (baseline.ts), já consumida. Sem ela, ou velha, ou de outra
    * conversa, ou com a última mensagem diferente da de agora: o Enter não é apertado.
@@ -153,6 +189,18 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
     const strip = page.pendingQuote();
     if (opts.quoting && strip === null) return fail(ErrorCode.SEND_MISMATCH, MSG.quoteMissing);
     if (!opts.quoting && strip !== null) return fail(ErrorCode.SEND_MISMATCH, MSG.quotePending);
+    if (opts.quoting !== (opts.quote !== undefined)) return fail(ErrorCode.SEND_MISMATCH, MSG.quoteNoId);
+    if (strip !== null && opts.quote !== undefined) {
+      // A citação pendente é a da mensagem aprovada (a mesma conferência do type_draft). O motivo é uma frase fixa, sem conteúdo.
+      const match = matchQuote(strip, page.message(opts.quote));
+      if (!match.ok) {
+        return fail(
+          ErrorCode.SEND_MISMATCH,
+          'A citação pendente na caixa não confere com a mensagem que o envio aprovado responde (' + match.why + '): o Enter não foi ' +
+            'apertado, nada foi enviado.',
+        );
+      }
+    }
     const below = page.unreadBelow();
     if (below !== null && below > 0) return fail(ErrorCode.SEND_MISMATCH, MSG.unread);
     // (e) A linha da conversa na lista (as montadas com o mesmo nome; homônimas também contam) não pode ter não lidas: com a janela
@@ -281,6 +329,7 @@ export function domSendPage(doc: Document): SendPage | null {
       const r = root();
       return r ? readMountedMessages(r) : [];
     },
+    message: (id) => readMessageById(doc, id),
     listRows: () => readVisibleChats(doc).map((r) => r.item),
     focused,
     async focus(pace) {
@@ -305,7 +354,7 @@ const NO_CHAT = 'Nenhuma conversa aberta: o Enter não foi apertado, nada foi en
 export async function answerSendDraft(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<SendDraftResult | Failure> {
   const parsed = sendDraftContentParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) {
-    return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para o envio (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle; quoting booleano): nada foi enviado.');
+    return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para o envio (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle; quoting booleano; quote, o id da mensagem citada, se e só se quoting): nada foi enviado.');
   }
   const page = domSendPage(doc);
   if (!page) return fail(ErrorCode.CHAT_NOT_OPEN, NO_CHAT);

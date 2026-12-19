@@ -8,6 +8,7 @@ import { CONN_STATUS_KEY, handlePanelMessage, isPanelSender } from './panelapi';
 import { SEND_COUNT_KEY, SEND_QUEUE_KEY, createSendQueue } from './sends';
 import type { ConnStatusRecord, PanelDeps } from './panelapi';
 import { createExtensionLimiter } from './ratelimit';
+import { createSendScheduler } from './scheduler';
 
 const tabsApi: TabsApi = {
   query: (url) => chrome.tabs.query({ url }),
@@ -25,9 +26,6 @@ const limiter = createExtensionLimiter({
     save: (stamps) => chrome.storage.session.set({ [RATE_STAMPS_KEY]: stamps }),
   },
 });
-
-/** O timer do agendador de envios (kickSends, abaixo). */
-let sendTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** O status publicado para o painel (storage.session, chave connStatus), com desde quando está nesse estado. */
 let connRecord: ConnStatusRecord | null = null;
@@ -101,35 +99,23 @@ const conn = new Connection({
   },
   onStatus: publishStatus,
 });
-publishStatus(conn.getStatus());
 
 /**
- * O agendador de envios: a fila decide se um envio começa agora (sends.tick). Roda num setTimeout até o próximo instante útil, a cada
- * alarme (RECONNECT_ALARM, a cada 30 s: acorda o worker), a cada mudança de status da conexão, a cada ação do painel e quando um
- * aceite ou envio termina.
+ * O agendador de envios (scheduler.ts): a fila decide se um envio começa agora (sends.tick); ele roda num setTimeout até o próximo
+ * instante útil, a cada alarme (RECONNECT_ALARM, a cada 30 s: acorda o worker), a cada mudança de status da conexão, a cada ação do
+ * painel e quando um aceite ou envio termina.
  */
-async function kickSends(): Promise<void> {
-  let r;
-  try {
-    r = await sends.tick({
-      connected: conn.getStatus().state === 'connected',
-      acceptBusy: () => queue.busy(),
-      send: (ticket, draft) => conn.sendApproved(ticket, draft),
-    });
-  } catch {
-    return;
-  }
-  if (r.started) void r.started.done.then(kickSends, () => {});
-  if (r.wakeAt !== undefined) {
-    if (sendTimer !== undefined) clearTimeout(sendTimer);
-    // Limita a espera: o alarme também acorda, e um timer longo morre com o worker.
-    const wait = Math.min(Math.max(0, r.wakeAt - Date.now()) + 250, 60_000);
-    sendTimer = setTimeout(() => {
-      sendTimer = undefined;
-      void kickSends();
-    }, wait);
-  }
-}
+const scheduler = createSendScheduler({
+  sends,
+  getStatus: () => conn.getStatus(),
+  acceptBusy: () => queue.busy(),
+  sendApproved: (ticket, draft) => conn.sendApproved(ticket, draft),
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as number),
+});
+const kickSends = (): Promise<void> => scheduler.kick();
+publishStatus(conn.getStatus());
 
 /** O aceite (botão do painel ou accept_draft da bridge): sem conexão, recusa sem mexer na fila; o resultado chega depois. */
 async function startAccept(id: unknown): Promise<{ ok: true; value: { started: true } } | { ok: false; error: { code: string; message: string } }> {

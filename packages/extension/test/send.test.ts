@@ -2,7 +2,7 @@
 import { SEND_DRAFT_DEADLINE_MS } from '@zap/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ChatListItem } from '@zap/shared';
-import { BASELINE_MAX_AGE_MS, noteBaseline, readLastMessageId, takeBaseline } from '../src/baseline';
+import { BASELINE_MAX_AGE_MS, markOpened, noteBaseline, readLastMessageId, takeBaseline } from '../src/baseline';
 import type { Baseline } from '../src/baseline';
 import { answerListChats } from '../src/chatlist';
 import { answerTypeDraft } from '../src/draft';
@@ -11,7 +11,9 @@ import type { Quoted, RawMessage } from '../src/messages';
 import { COMPOSER_SELECTORS, queryFirst, readComposerText } from '../src/selectors';
 import { SEND_ENTER_RESERVE_MS, SEND_PACE, answerSendDraft, isSentBubble, pressEnter, sendDraft } from '../src/send';
 import type { SendPage } from '../src/send';
-import { CHAT_ROWS, WHATSAPP_APP_HTML, chatRow, messageRow } from './fixtures/whatsapp-2026-12';
+import { insertQuoteStrip } from './fixtures/quote-2026-12';
+import { CHAT_ROWS, MESSAGES, WHATSAPP_APP_HTML, chatRow, messageRow } from './fixtures/whatsapp-2026-12';
+import { readMessageRow } from '../src/messages';
 
 // Vite junta os arquivos na hora do teste (import.meta.glob); o TypeScript só precisa da forma.
 declare global {
@@ -88,6 +90,7 @@ function fakeSendPage(o: FakeOptions = {}): Fake {
     text: () => read('text', f.box),
     pendingQuote: () => read('quote', f.quote),
     messages: () => read('messages', f.messages.slice()),
+    message: (id) => read('message', f.messages.find((m) => m.id === id && m.mounted) ?? null),
     listRows: () => read('rows', f.rows.slice()),
     focused: () => focused,
     async focus() {
@@ -131,6 +134,10 @@ const BASE: Baseline = { chat: CHAT, lastId: 'M2', at: 0 };
 const opts = (extra: object = {}) => ({ chat: CHAT, text: TEXT, quoting: false, baseline: BASE, ...extra });
 const row = (name: string, extra: Partial<ChatListItem> = {}): ChatListItem => ({ name, time: '10:42', preview: 'oi', ...extra });
 const QUOTE: Quoted = { author: 'Ana Exemplo', text: 'Mandei ontem à noite.' };
+/** A mensagem que QUOTE cita (Q1) e a conversa com ela montada; a última continua M2 (a linha de base). */
+const QMSG = raw('Q1', { text: 'Mandei ontem à noite.', preAuthor: 'Ana Exemplo' });
+const withQuoted = (): RawMessage[] => [QMSG, raw('M1'), raw('M2', { dir: 'out', text: 'Vi sim' })];
+const quoting = (extra: object = {}) => opts({ quoting: true, quote: 'Q1', ...extra });
 
 /** Nenhuma mensagem de erro repete o texto aprovado nem o nome da conversa. */
 const noContent = (r: unknown): void => {
@@ -177,7 +184,13 @@ describe('sendDraft (página falsa)', () => {
     ['texto a mais (outra linha)', { box: TEXT + '\nP.S.' }],
     ['texto a menos', { box: TEXT.slice(0, -1) }],
     ['texto diferente', { box: TEXT.replace('quinta', 'sexta') }],
-    ['citação pedida e ausente', {}, { quoting: true }],
+    ['citação pedida e ausente', { messages: withQuoted() }, { quoting: true, quote: 'Q1' }],
+    ['citação de outra mensagem (a pendente não é a da mensagem aprovada)', { quote: QUOTE, messages: withQuoted() }, { quoting: true, quote: 'M1' }],
+    ['a mensagem citada não está montada', { quote: QUOTE, messages: [raw('Q1', { mounted: false }), raw('M1'), raw('M2')] }, { quoting: true, quote: 'Q1' }],
+    ['a mensagem citada não está na conversa', { quote: QUOTE }, { quoting: true, quote: 'Q9' }],
+    ['citação de uma mensagem minha e a aprovada é de outra pessoa', { quote: { fromMe: true, text: 'Mandei ontem à noite.' }, messages: withQuoted() }, { quoting: true, quote: 'Q1' }],
+    ['quoting sem o id da mensagem citada', { quote: QUOTE, messages: withQuoted() }, { quoting: true }],
+    ['id da mensagem citada sem quoting', { messages: withQuoted() }, { quote: 'Q1' }],
     ['citação pendente sem ter sido pedida', { quote: QUOTE }],
     ['não lidas abaixo da tela', { unread: 2 }],
     ['sem conseguir o foco', { focused: false, focusOk: false }],
@@ -207,8 +220,10 @@ describe('sendDraft (página falsa)', () => {
     ['o usuário apagou a caixa', (f) => { f.box = ''; }],
     ['outra conversa abriu', (f) => { f.header = 'Bruno Teste'; }],
     ['apareceu uma citação', (f) => { f.quote = QUOTE; }],
-    ['a citação sumiu', (f) => { f.quote = null; }, { quote: QUOTE }, { quoting: true }],
-    ['a citação virou outra', (f) => { f.quote = { author: 'Bruno Teste', text: 'outra' }; }, { quote: QUOTE }, { quoting: true }],
+    ['a citação sumiu', (f) => { f.quote = null; }, { quote: QUOTE, messages: withQuoted() }, { quoting: true, quote: 'Q1' }],
+    ['a citação virou outra', (f) => { f.quote = { author: 'Bruno Teste', text: 'outra' }; }, { quote: QUOTE, messages: withQuoted() }, { quoting: true, quote: 'Q1' }],
+    ['a mensagem citada saiu da tela', (f) => { f.messages[0] = raw('Q1', { mounted: false }); }, { quote: QUOTE, messages: withQuoted() }, { quoting: true, quote: 'Q1' }],
+    ['a mensagem citada mudou (editada)', (f) => { f.messages[0] = { ...QMSG, text: 'Mandei hoje cedo.' }; }, { quote: QUOTE, messages: withQuoted() }, { quoting: true, quote: 'Q1' }],
     ['chegaram não lidas', (f) => { f.unread = 1; }],
     ['chegou uma mensagem nova', (f) => { f.messages.push(raw('M3')); }],
     ['a linha da conversa na lista ganhou não lidas', (f) => { f.rows = [row(CHAT, { unread: 1 })]; }, { rows: [row(CHAT)] }],
@@ -257,10 +272,30 @@ describe('sendDraft (página falsa)', () => {
     expect(f.enters).toBe(1);
   });
 
-  it('com citação pedida e presente (a mesma do começo ao fim): envia', async () => {
-    const f = fakeSendPage({ quote: QUOTE });
-    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ quoting: true }))).toMatchObject({ sent: true });
+  it('com citação pedida e presente, da mensagem aprovada (a mesma do começo ao fim): envia, e confere a mensagem logo antes do Enter', async () => {
+    const f = fakeSendPage({ quote: QUOTE, messages: withQuoted() });
+    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, quoting())).toMatchObject({ sent: true, verified: true });
     expect(f.enters).toBe(1);
+    expect(f.readsAtEnter).toContain('message');
+  });
+
+  it('citação de outra mensagem: a mensagem de erro diz o motivo (frase fixa) e que nada foi enviado, sem conteúdo', async () => {
+    const f = fakeSendPage({ quote: QUOTE, messages: withQuoted() });
+    const r = await sendDraft(f.page, fakePace({ fake: f }).pace, quoting({ quote: 'M1' }));
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH', message: expect.stringMatching(/não confere.*o texto da citação não é o da mensagem pedida.*nada foi enviado/) } });
+    expect(f.enters).toBe(0);
+    noContent(r);
+    expect(JSON.stringify(r)).not.toContain('Mandei');
+  });
+
+  it('a mensagem citada sai da tela durante o clique de foco (a última conferência, sem pausa antes do Enter): o Enter não é apertado', async () => {
+    const f = fakeSendPage({ quote: QUOTE, messages: withQuoted(), focused: false });
+    const focus = f.page.focus.bind(f.page);
+    f.page.focus = async (p) => { const ok = await focus(p); f.messages[0] = raw('Q1', { mounted: false }); return ok; };
+    const r = await sendDraft(f.page, fakePace({ fake: f }).pace, quoting());
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(f.focusClicks).toBe(1);
+    expect(f.enters).toBe(0);
   });
 
   it('prazo: a pausa demorou demais (aba congelada) e não sobra tempo para confirmar: o Enter não é apertado', async () => {
@@ -341,6 +376,67 @@ describe('isSentBubble', () => {
     expect(isSentBubble(raw('N', { dir: 'out', text: 'xy' }), before, 'x')).toBe(false);
     expect(isSentBubble(undefined, before, 'x')).toBe(false);
   });
+  it('formatação do WhatsApp: o balão mostra o texto sem os marcadores (negrito, itálico, riscado, código, mono)', () => {
+    const out = (text: string, o: Partial<RawMessage> = {}) => raw('N', { dir: 'out', text, ...o });
+    expect(isSentBubble(out('Oi, tudo bem?'), before, '*Oi*, _tudo_ ~bem~?')).toBe(true);
+    expect(isSentBubble(out('Use o comando npm test amanhã'), before, 'Use o comando `npm test` amanhã')).toBe(true);
+    expect(isSentBubble(out('bloco\nem mono'), before, '```bloco\nem mono```')).toBe(true);
+    expect(isSentBubble(out('Às 10h no consultório'), before, '*_Às 10h_* no ~consultório~')).toBe(true);
+    // Marcador que o WhatsApp não desenha (fica no balão como está): também confere.
+    expect(isSentBubble(out('2*3 = 6'), before, '2*3 = 6')).toBe(true);
+  });
+
+  it('listas ("- ", "* ") e citação ("> ") no começo da linha: com ou sem as quebras de linha no balão', () => {
+    const out = (text: string) => raw('N', { dir: 'out', text });
+    const list = 'Levar:\n- documento\n- exame de 2025\n* receita';
+    expect(isSentBubble(out('Levar:\ndocumento\nexame de 2025\nreceita'), before, list)).toBe(true);
+    expect(isSentBubble(out('Levar: documento exame de 2025 receita'), before, list)).toBe(true);
+    expect(isSentBubble(out('Levar:documentoexame de 2025receita'), before, list)).toBe(true);
+    // Mistura: o parágrafo mantém a quebra e a lista não.
+    expect(isSentBubble(out('Levar:\ndocumentoexame de 2025receita'), before, list)).toBe(true);
+    // A lista desenhada como está (com os marcadores): confere também.
+    expect(isSentBubble(out(list), before, list)).toBe(true);
+    const cited = '> Pode ser na terça?\nPode sim, às *9h*.';
+    expect(isSentBubble(out('Pode ser na terça?\nPode sim, às 9h.'), before, cited)).toBe(true);
+    expect(isSentBubble(out('Pode ser na terça?Pode sim, às 9h.'), before, cited)).toBe(true);
+    expect(isSentBubble(out('• um\n• dois'), before, '- um\n- dois')).toBe(true);
+  });
+
+  it('formatação: texto diferente em letras ou números, recebida, já existia ou sem balão continua recusando', () => {
+    const out = (text: string, o: Partial<RawMessage> = {}) => raw('N', { dir: 'out', text, ...o });
+    expect(isSentBubble(out('Oi, tudo bom?'), before, '*Oi*, _tudo_ ~bem~?')).toBe(false);
+    expect(isSentBubble(out('Às 11h no consultório'), before, '*Às 10h* no consultório')).toBe(false);
+    expect(isSentBubble(out('Levar:\ndocumento\nexame de 2024'), before, 'Levar:\n- documento\n- exame de 2025')).toBe(false);
+    expect(isSentBubble(out('Levar: documento'), before, 'Levar:\n- documento\n- exame')).toBe(false);
+    expect(isSentBubble(out('Levar: documento exame extra'), before, 'Levar:\n- documento\n- exame')).toBe(false);
+    expect(isSentBubble(out('Pode sim'), before, '> Pode ser na terça?\nPode sim')).toBe(false);
+    expect(isSentBubble(out('Oi, tudo bem?', { dir: 'in' }), before, '*Oi*, _tudo_ ~bem~?')).toBe(false);
+    expect(isSentBubble(out('Oi, tudo bem?', { dir: 'unknown' }), before, '*Oi*, _tudo_ ~bem~?')).toBe(false);
+    expect(isSentBubble(raw('M2', { dir: 'out', text: 'Oi, tudo bem?' }), before, '*Oi*, _tudo_ ~bem~?')).toBe(false);
+    expect(isSentBubble(out('Oi, tudo bem?', { mounted: false }), before, '*Oi*, _tudo_ ~bem~?')).toBe(false);
+    // Só marcadores dos dois lados: nada sobra para conferir.
+    expect(isSentBubble(out('**'), before, '*_*')).toBe(false);
+  });
+
+  it('formatação: nunca confere com letras ou números diferentes (forma frouxa só tira espaços e marcação)', () => {
+    const skeleton = (s: string) => (s.match(/[\p{L}\p{N}]/gu) ?? []).join('');
+    const texts = ['*Oi*, _tudo_ ~bem~?', 'Levar:\n- documento\n- exame de 2025', '> Pode ser?\nPode sim, às *9h*.', '```a_b``` c', 'x - y * z'];
+    const bubbles = ['Oi, tudo bem?', 'Oi tudo bem', 'Levar:documentoexame de 2025', 'Pode ser?Pode sim, às 9h.', 'a_b c', 'ab c', 'x - y * z', 'Oi, tudo bom?', 'Levar: documento exame de 2026'];
+    for (const t of texts) {
+      for (const b of bubbles) {
+        if (isSentBubble(raw('N', { dir: 'out', text: b }), before, t)) expect(skeleton(b), b + ' / ' + t).toBe(skeleton(t));
+        if (isSentBubble(raw('N', { dir: 'out', text: b + '…', truncated: true }), before, t)) expect(skeleton(t).startsWith(skeleton(b))).toBe(true);
+      }
+    }
+  });
+
+  it('formatação com o balão cortado: basta ser o começo, na forma frouxa', () => {
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Um texto longo que…', truncated: true }), before, '*Um texto longo* que continua')).toBe(true);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Levar:documentoexa…', truncated: true }), before, 'Levar:\n- documento\n- exame')).toBe(true);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Um texto curto…', truncated: true }), before, '*Um texto longo* que continua')).toBe(false);
+    expect(isSentBubble(raw('N', { dir: 'out', text: '*_…', truncated: true }), before, '*Um texto longo*')).toBe(false);
+  });
+
   it('balão cortado ("Ler mais"): basta ser o começo do texto aprovado', () => {
     expect(isSentBubble(raw('N', { dir: 'out', text: 'Um texto longo…', truncated: true }), before, 'Um texto longo que continua')).toBe(true);
     expect(isSentBubble(raw('N', { dir: 'out', text: 'Outro…', truncated: true }), before, 'Um texto longo')).toBe(false);
@@ -369,6 +465,8 @@ describe('domSendPage e pressEnter (fixture)', () => {
   /** O WhatsApp de mentira: no keydown Enter sem Shift na caixa, esvazia a caixa (whatsappClears) e põe a mensagem minha no fim (whatsappSends). */
   let whatsappSends: boolean;
   let whatsappClears: boolean;
+  /** Como o WhatsApp de mentira desenha o texto no balão (padrão: as quebras de linha viram <br>). */
+  let whatsappRenders: ((text: string) => string) | null;
   const box = (): HTMLElement => queryFirst(document, COMPOSER_SELECTORS.input) as HTMLElement;
   const messagesEl = (): Element => document.querySelector('[data-testid="conversation-panel-messages"] [data-tab="8"]')!;
   const setBox = (lines: string[]): void => {
@@ -383,7 +481,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
     if (whatsappClears) box().innerHTML = MANAGED_EMPTY;
     if (whatsappSends) {
       messagesEl().insertAdjacentHTML('beforeend', messageRow({
-        id: 'AC11C0DE0009BBBB0009CCCC0009DDDD', text: text.split('\n').join('<br>'), time: '10:00', out: true, first: true, author: 'Eu Mesmo',
+        id: 'AC11C0DE0009BBBB0009CCCC0009DDDD', text: whatsappRenders ? whatsappRenders(text) : text.split('\n').join('<br>'), time: '10:00', out: true, first: true, author: 'Eu Mesmo',
       }));
     }
   };
@@ -399,6 +497,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
     events = [];
     whatsappSends = true;
     whatsappClears = true;
+    whatsappRenders = null;
     document.addEventListener('keydown', fakeWhatsApp);
     const types = ['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'submit'];
     const listener = (e: Event): void => {
@@ -464,7 +563,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
     const p = () => fakePace().pace;
     expect(await answerSendDraft(document, { chat: 'Bruno Teste', text: TEXT, quoting: false }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     expect(await answerSendDraft(document, { chat: CHAT, text: TEXT + '!', quoting: false }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[1]!.id }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     document.querySelector('[data-testid="conversation-panel-body"] > div > div')!.insertAdjacentHTML(
       'afterbegin',
       '<div><span data-testid="icon-unread-count" aria-label="1 mensagem não lida"><span>1</span></span></div>',
@@ -474,6 +573,93 @@ describe('domSendPage e pressEnter (fixture)', () => {
     noContent(r);
     expect(events).toEqual([]);
     expect(readComposerText(box())).toBe(TEXT);
+  });
+
+  describe('citação conferida com a mensagem aprovada', () => {
+    // MESSAGES[1]: "Mandei ontem à noite.", de Ana Exemplo; MESSAGES[0]: outra mensagem dela.
+    const strip = () => insertQuoteStrip(document, { author: 'Ana Exemplo', text: 'Mandei ontem à noite.' });
+
+    it('a citação pendente é a da mensagem aprovada: um Enter', async () => {
+      strip();
+      const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[1]!.id }, fakePace().pace);
+      expect(r).toMatchObject({ sent: true, verified: true });
+      expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
+    });
+
+    it('a citação pendente é de outra mensagem: nenhum evento sai', async () => {
+      strip();
+      const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[0]!.id }, fakePace().pace);
+      expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      noContent(r);
+      expect(events).toEqual([]);
+      expect(readComposerText(box())).toBe(TEXT);
+    });
+
+    it('a mensagem citada não está montada (não está na página, ou virtualizada): nenhum evento sai', async () => {
+      strip();
+      const p = () => fakePace().pace;
+      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: '3A11C0DE0099AAAA0099' }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      noteBaseline({ chat: CHAT, lastId: readLastMessageId(document), at: 0 });
+      const row = document.querySelector(`[data-id="${MESSAGES[1]!.id}"] [data-virtualized]`)!;
+      row.setAttribute('data-virtualized', 'true');
+      row.innerHTML = '<div></div>';
+      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[1]!.id }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(events).toEqual([]);
+    });
+
+    it('parâmetros incoerentes (quoting sem quote, quote sem quoting, quote inválido): BAD_REQUEST, nada sai', async () => {
+      strip();
+      const p = () => fakePace().pace;
+      for (const params of [
+        { chat: CHAT, text: TEXT, quoting: true },
+        { chat: CHAT, text: TEXT, quoting: false, quote: MESSAGES[1]!.id },
+        { chat: CHAT, text: TEXT, quoting: true, quote: 'id com espaço' },
+        { chat: CHAT, text: TEXT, quoting: true, quote: '' },
+      ]) {
+        const r = await answerSendDraft(document, params, p());
+        expect(r, JSON.stringify(params)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+        noContent(r);
+      }
+      expect(events).toEqual([]);
+    });
+  });
+
+  describe('texto com formatação do WhatsApp (o leitor de verdade)', () => {
+    /** Balão desenhado como o WhatsApp Web (suposição: strong, em, del, code; lista e citação em blocos, sem <br>). */
+    const formatted = '<strong>Oi</strong>, <em>tudo</em> <del>bem</del>? Use <code>npm test</code>.';
+    const readBubble = (html: string) => {
+      const host = document.createElement('div');
+      host.innerHTML = messageRow({ id: 'AC11C0DE0010BBBB0010CCCC0010DDDD', text: html, time: '10:00', out: true, first: true, author: 'Eu Mesmo' });
+      return readMessageRow(host.querySelector('[role="row"]')!)!;
+    };
+
+    it('o leitor junta o texto dos elementos de formatação sem os marcadores, e o envio confere', () => {
+      const read = readBubble(formatted);
+      expect(read.text).toBe('Oi, tudo bem? Use npm test.');
+      expect(isSentBubble(read, new Set(), '*Oi*, _tudo_ ~bem~? Use `npm test`.')).toBe(true);
+      expect(isSentBubble(read, new Set(), '*Oi*, _tudo_ ~bom~? Use `npm test`.')).toBe(false);
+      expect(isSentBubble({ ...read, dir: 'in' }, new Set(), '*Oi*, _tudo_ ~bem~? Use `npm test`.')).toBe(false);
+      expect(isSentBubble(read, new Set([read.id]), '*Oi*, _tudo_ ~bem~? Use `npm test`.')).toBe(false);
+    });
+
+    it('lista e citação em blocos (sem <br>): o leitor perde as quebras e o envio confere mesmo assim', () => {
+      const list = readBubble('Levar:<br><ul><li>documento</li><li>exame</li></ul>');
+      expect(list.text).toBe('Levar:\ndocumentoexame');
+      expect(isSentBubble(list, new Set(), 'Levar:\n- documento\n- exame')).toBe(true);
+      expect(isSentBubble(list, new Set(), 'Levar:\n- documento\n- exames')).toBe(false);
+      const cited = readBubble('<blockquote>Pode ser na terça?</blockquote>Pode sim, às <strong>9h</strong>.');
+      expect(cited.text).toBe('Pode ser na terça?Pode sim, às 9h.');
+      expect(isSentBubble(cited, new Set(), '> Pode ser na terça?\nPode sim, às *9h*.')).toBe(true);
+    });
+
+    it('send_draft de um texto formatado: um Enter e verified true', async () => {
+      const text = '*Oi*, _tudo_ ~bem~? Use `npm test`.';
+      setBox([text]);
+      whatsappRenders = () => formatted;
+      const r = await answerSendDraft(document, { chat: CHAT, text, quoting: false }, fakePace().pace);
+      expect(r).toMatchObject({ sent: true, verified: true });
+      expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
+    });
   });
 
   it('mensagem nova chega durante a pausa: nenhum evento sai', async () => {
@@ -547,6 +733,8 @@ describe('domSendPage e pressEnter (fixture)', () => {
       (document as unknown as { execCommand: typeof fakeExecCommand }).execCommand = fakeExecCommand;
       box().innerHTML = MANAGED_EMPTY;
       takeBaseline();
+      // A marca de abertura que o open_chat teria anotado (relógio falso em 0): sem ela, o type_draft não anota a linha de base.
+      markOpened(document, CHAT, 0);
     });
     const enters = () => events.filter((e) => e.type === 'keydown' && e.key === 'Enter');
 

@@ -30,7 +30,33 @@ export interface DraftFlowArgs {
    * index, quote nem allowUnread.
    */
   newChat?: true | undefined;
+  /**
+   * Sessão 4.1, só o envio aprovado (runSendFlow): a conversa tem que estar lida. Vai ao open_chat (nunca ao open_contact), que no
+   * atalho "já aberta" confere a linha da conversa na lista em vez de aceitar sem vê-la; e, depois de abrir, um opened com unreadRow
+   * ou wasUnread (defesa em profundidade: o open_chat sem allowUnread nem allowMarked não os devolve) para o fluxo com CHAT_UNREAD
+   * antes de citar e digitar.
+   */
+  verifyRow?: true | undefined;
+  /**
+   * Sessão 4.1, só o envio aprovado com newChat (runSendFlow): a lista das não lidas que vem antes do open_contact não pode ter
+   * parado por aba em segundo plano (stop hidden: só as ~23 linhas montadas do topo foram vistas) nem ter sido lida noutro filtro
+   * (otherFilter): senão o fluxo para sem abrir nada (CHAT_OPEN_FAILED). Parar no tempo, na lista parada ou no limite segue, como no
+   * aceite (sessão 4.2): com a lista do tamanho da de um usuário real (centenas de conversas), o list_chats quase nunca chega ao fim
+   * no prazo, e exigir o fim faria todo envio para conversa nova falhar. Limite conhecido: uma conversa que já existe com não lidas
+   * além do trecho lido ainda pode ser aberta pelo clique no contato (veja docs/arquitetura.md).
+   */
+  strictUnreadList?: true | undefined;
 }
+
+/** O envio para conversa nova não conseguiu ler a lista das não lidas de um jeito que valha: nada foi aberto. */
+export const UNREAD_LIST_INCOMPLETE_MESSAGE =
+  'Para mandar a uma conversa nova, o Zap lê antes a lista das conversas não lidas (para não abrir uma conversa que já existe com ' +
+  'mensagens não lidas), e desta vez ela não pôde ser lida (aba do WhatsApp em segundo plano, ou outro filtro da lista ligado): nada ' +
+  'foi aberto, digitado nem enviado. Deixe a aba do WhatsApp visível, com o filtro "Tudo", e tente de novo.';
+
+/** O fluxo com verifyRow abriu (ou achou aberta) uma conversa com não lidas: para antes de citar e digitar. */
+export const VERIFY_ROW_UNREAD_MESSAGE =
+  'A conversa tem mensagens não lidas (a linha dela na lista mostra não lida): o fluxo parou antes de citar e digitar; nada foi digitado nem enviado.';
 
 type DraftFailure = Extract<DraftFlowOutcome, { ok: false }>;
 
@@ -111,6 +137,9 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
         message: 'Já existe uma conversa com esse nome com mensagens não lidas; nada foi aberto nem digitado.',
       });
     }
+    if (args.strictUnreadList === true && (list.data.stop === 'hidden' || list.data.otherFilter === true)) {
+      return fail('open', { code: 'CHAT_OPEN_FAILED', message: UNREAD_LIST_INCOMPLETE_MESSAGE });
+    }
   }
   const o = args.newChat === true
     ? await step('open_contact', { name: args.chat })
@@ -119,9 +148,13 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
       ...(args.index === undefined ? {} : { index: args.index }),
       ...allow,
       ...(args.allowMarked === true ? { allowMarked: true } : {}),
+      ...(args.verifyRow === true ? { verifyRow: true } : {}),
     });
   if (!o.ok) return fail('open', o.error, thrown(o));
   const opened = o.result as OpenChatResult;
+  if (args.verifyRow === true && (opened.unreadRow === true || opened.wasUnread === true)) {
+    return fail('open', { code: 'CHAT_UNREAD', message: VERIFY_ROW_UNREAD_MESSAGE }, { opened });
+  }
   // Daqui em diante a conversa já foi aberta: toda falha leva opened (quem chama pode precisar devolver a marca de não lida).
   const failOpened = (stage: 'quote' | 'type', error: ProtocolError, extra: Partial<Omit<DraftFailure, 'ok' | 'stage' | 'error'>> = {}): DraftFailure =>
     fail(stage, error, { ...extra, opened });

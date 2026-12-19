@@ -88,7 +88,7 @@ async function setup(opts: { perMinute?: number } = {}) {
 }
 
 describe('envio aprovado no painel (send_approved pelo WebSocket)', () => {
-  it('o fluxo inteiro: open_chat (sem allowUnread), type_draft e send_draft {chat: typed.chat, ticket}; send_approved_result ok', async () => {
+  it('o fluxo inteiro: open_chat (sem allowUnread, com verifyRow), type_draft e send_draft {chat: typed.chat, ticket}; send_approved_result ok', async () => {
     const s = await setup();
     const ext = await panelExtension(s.port, s.bridge.token, byMethod({ type_draft: { ok: true, result: { ...typed, chat: 'Ana Exemplo (cabeçalho)' } } }));
     const res = await ext.send('s1', { chat: 'ana exemplo', index: 2, text: SECRET_TEXT });
@@ -97,7 +97,7 @@ describe('envio aprovado no painel (send_approved pelo WebSocket)', () => {
     expect(sendFlowOutcomeSchema.safeParse(res.outcome).success).toBe(true);
     expect(res.outcome).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, sent });
     expect(ext.seen).toEqual([
-      { method: 'open_chat', params: { name: 'ana exemplo', index: 2 } },
+      { method: 'open_chat', params: { name: 'ana exemplo', index: 2, verifyRow: true } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: SECRET_TEXT } },
       { method: 'send_draft', params: { chat: 'Ana Exemplo (cabeçalho)', ticket: TICKET } },
     ]);
@@ -147,7 +147,7 @@ describe('envio aprovado no painel (send_approved pelo WebSocket)', () => {
     const ext = await panelExtension(s.port, s.bridge.token, byMethod({ open_chat: { ok: false, error: { code: 'CHAT_UNREAD', message: 'tem não lidas' } } }));
     const res = await ext.send('s6', { chat: 'Ana Exemplo', text: SECRET_TEXT, quote: 'MSG1' });
     expect(ext.methods()).toEqual(['open_chat']);
-    expect(ext.seen[0]!.params).toEqual({ name: 'Ana Exemplo' });
+    expect(ext.seen[0]!.params).toEqual({ name: 'Ana Exemplo', verifyRow: true });
     expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: 'tem não lidas' }, quote: 'none' });
   });
 
@@ -225,6 +225,24 @@ describe('envio aprovado no painel (send_approved pelo WebSocket)', () => {
     for (let i = 0; i < 100 && !s.logs.includes('envio do painel: EXTENSION_DISCONNECTED'); i++) await sleep(5);
     expect(s.logs).toContain('envio do painel: EXTENSION_DISCONNECTED');
     expect(s.lines().at(-1)).toMatchObject({ method: 'send_draft', result: 'EXTENSION_DISCONNECTED' });
+  });
+
+  it('open_contact pelo /rpc durante um envio do painel: BUSY (409), nada vai para a extensão; depois do envio, passa', async () => {
+    const s = await setup();
+    let release: () => void = () => {};
+    const gate = new Promise<object>((r) => { release = () => r({ ok: true, result: typed }); });
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ type_draft: gate }));
+    const pending = ext.send('s-busy', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    while (!ext.methods().includes('type_draft')) await sleep(5);
+    const busy = await rpc(s.port, s.bridge.token, {}, body('open_contact', { name: 'Bruno Teste' }));
+    expect(busy.status).toBe(409);
+    expect(busy.json).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    expect(ext.methods()).not.toContain('open_contact');
+    release();
+    expect((await pending).outcome.ok).toBe(true);
+    const after = await rpc(s.port, s.bridge.token, {}, body('open_contact', { name: 'Bruno Teste' }));
+    expect(after.status).toBe(200);
+    expect(ext.methods()).toContain('open_contact');
   });
 
   it('draft inválido: BAD_REQUEST sem fechar a conexão, sem repetir o texto e sem nada ir para a extensão', async () => {

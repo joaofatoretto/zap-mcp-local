@@ -837,3 +837,62 @@ describe('search_probe: marcas de não lida e seção por linha (sem nomes)', ()
     cleared();
   });
 });
+
+describe('open_chat com verifyRow e a conversa já aberta (sessão 4.1): a linha não montada é conferida pela pesquisa, sem clicar', () => {
+  const setHeader = (name: string): void => {
+    document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.textContent = name;
+  };
+  /** A mensagem de erro nunca traz o nome da conversa. */
+  const noName = (r: unknown, name: string) => expect(JSON.stringify(r)).not.toContain(name);
+
+  it('achada pela pesquisa e lida: opened false, nenhum clique em linha, pesquisa limpa', async () => {
+    const log = installFakeWhatsApp();
+    setHeader('Zeca Distante');
+    const r = await answerOpenChat(document, { name: 'Zeca Distante', verifyRow: true }, fakePace(), fakeEditor(document));
+    expect(r).toEqual({ name: 'Zeca Distante', opened: false });
+    expect(clicks(log)).toEqual(['click:search', 'search:0']);
+    expect(header()).toBe('Zeca Distante');
+    cleared();
+  });
+
+  it('achada e não lida (contagem; só a bolinha, mesmo com allowMarked): CHAT_UNREAD, nenhum clique em linha, pesquisa limpa', async () => {
+    for (const [name, extra] of [['Yara Longe', {}], ['Wanda Marcada', { allowMarked: true }]] as const) {
+      const log = installFakeWhatsApp();
+      setHeader(name);
+      const r = await answerOpenChat(document, { name, verifyRow: true, ...extra }, fakePace(), fakeEditor(document));
+      expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD', message: expect.stringContaining('nada foi clicado, digitado nem enviado') } });
+      noName(r, name);
+      expect(clicks(log)).toEqual(['click:search', 'search:0']);
+      cleared();
+    }
+  });
+
+  it('homônimas na pesquisa: CHAT_AMBIGUOUS; não achada: CHAT_OPEN_FAILED; nenhum clique em linha, pesquisa limpa', async () => {
+    for (const [name, code] of [['Xande Repetido', 'CHAT_AMBIGUOUS'], ['Ninguém Inventado', 'CHAT_OPEN_FAILED']] as const) {
+      const log = installFakeWhatsApp();
+      setHeader(name);
+      const r = await answerOpenChat(document, { name, verifyRow: true }, fakePace(), fakeEditor(document));
+      expect(r).toMatchObject({ ok: false, error: { code, message: expect.stringContaining('Nada foi clicado, digitado nem enviado') } });
+      noName(r, name);
+      expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+      cleared();
+    }
+  });
+
+  it('aba em segundo plano e a linha não montada: falha fechada sem pesquisar nem clicar', async () => {
+    const log = installFakeWhatsApp();
+    setHeader('Zeca Distante');
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    const r = await answerOpenChat(document, { name: 'Zeca Distante', verifyRow: true }, fakePace(), fakeEditor(document));
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('segundo plano') } });
+    noName(r, 'Zeca Distante');
+    expect(log).toEqual([]);
+  });
+
+  it('sem verifyRow, nada muda: a conversa já aberta com a linha não montada não é pesquisada (opened false)', async () => {
+    const log = installFakeWhatsApp();
+    setHeader('Yara Longe');
+    expect(await answerOpenChat(document, { name: 'Yara Longe' }, fakePace(), fakeEditor(document))).toEqual({ name: 'Yara Longe', opened: false });
+    expect(log).toEqual([]);
+  });
+});

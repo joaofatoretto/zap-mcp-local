@@ -171,7 +171,7 @@ describe('handleRequest: open_chat e read_messages', () => {
     const res = await handleRequest(rq('open_chat', { name: 'Ana', index: 3 }), tabs({
       sendMessage: async (_id, m) => ((sent = m), { name: 'Ana', opened: true, extra: 'descartado' }),
     }));
-    expect(sent).toEqual({ type: CONTENT_OPEN_CHAT, params: { name: 'Ana', index: 3, allowUnread: false, allowMarked: false } });
+    expect(sent).toEqual({ type: CONTENT_OPEN_CHAT, params: { name: 'Ana', index: 3, allowUnread: false, allowMarked: false, verifyRow: false } });
     expect(res).toEqual({ type: 'response', id: 'o1', ok: true, result: { name: 'Ana', opened: true } });
   });
 
@@ -493,7 +493,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
       authorize: async (p) => {
         authorized.push(p);
         return allow
-          ? { ok: true, value: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true } }
+          ? { ok: true, value: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, quote: 'XYZ123QUOTE01' } }
           : { ok: false, error: { code: 'SEND_NOT_AUTHORIZED', message: 'Envio sem autorização do painel: nada foi enviado.' } };
       },
       list: async () => ({ sends: [], today: { day: '2026-03-12', count: 2, cap: 20 } }),
@@ -557,7 +557,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
     const taken: (string | undefined)[] = [];
     const limiter = { take: async (m?: string) => (taken.push(m), { ok: true as const }) };
     const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), { ...sentOk, extra: 1 }) }), { scheduleReload: () => {}, sends }, limiter);
-    expect(sent).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true } });
+    expect(sent).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, quote: 'XYZ123QUOTE01' } });
     expect(taken).toEqual(['send_draft']);
     expect(res).toEqual({ type: 'response', id: 's1', ok: true, result: sentOk });
     for (const bad of [{ ...sentOk, sent: false }, { chat: 'Fulana Teste' }, { ...sentOk, tabHidden: false }]) {

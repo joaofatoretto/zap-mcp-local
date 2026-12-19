@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { draftFlowOutcomeSchema, runSendFlow, sendFlowOutcomeSchema } from '../src/index';
+import { UNREAD_LIST_INCOMPLETE_MESSAGE, VERIFY_ROW_UNREAD_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, runSendFlow, sendFlowOutcomeSchema } from '../src/index';
 import type { RpcResponse, SendFlowArgs } from '../src/index';
 
 // Fluxo do envio aprovado no painel (sessão 4.1). Dados inventados.
@@ -38,10 +38,10 @@ const coded = (code: string, message: string) => Object.assign(new Error(message
 const plain: SendFlowArgs = { chat: 'ana exemplo', index: 2, text: 'Oi, Ana!\nAté já', ticket: TICKET };
 const withQuote: SendFlowArgs = { chat: 'Ana Exemplo', text: 'Combinado', quote: 'MSG1', ticket: TICKET };
 
-/** Confere o resultado com o schema e que nenhum RPC levou allowUnread. */
+/** Confere o resultado com o schema e que nenhum RPC levou allowUnread nem allowMarked. */
 function checked(o: unknown, f: ReturnType<typeof fakeRpc>) {
   expect(sendFlowOutcomeSchema.safeParse(o).success).toBe(true);
-  expect(f.seen.every((s) => s.params === undefined || !('allowUnread' in s.params))).toBe(true);
+  expect(f.seen.every((s) => s.params === undefined || (!('allowUnread' in s.params) && !('allowMarked' in s.params)))).toBe(true);
   return o;
 }
 
@@ -50,7 +50,7 @@ describe('runSendFlow', () => {
     const f = fakeRpc({ type_draft: ok({ ...typed, chat: 'Ana Exemplo ✓' }) });
     const o = await runSendFlow(f.rpc, plain);
     expect(f.seen).toEqual([
-      { method: 'open_chat', params: { name: 'ana exemplo', index: 2 } },
+      { method: 'open_chat', params: { name: 'ana exemplo', index: 2, verifyRow: true } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: 'Oi, Ana!\nAté já' } },
       { method: 'send_draft', params: { chat: 'Ana Exemplo ✓', ticket: TICKET } },
     ]);
@@ -71,9 +71,37 @@ describe('runSendFlow', () => {
   it('open_chat nunca vai com allowUnread: CHAT_UNREAD para ali, nada mais é chamado', async () => {
     const f = fakeRpc({ open_chat: err('CHAT_UNREAD', 'tem não lidas') });
     const o = await runSendFlow(f.rpc, withQuote);
-    expect(f.seen).toEqual([{ method: 'open_chat', params: { name: 'Ana Exemplo' } }]);
+    expect(f.seen).toEqual([{ method: 'open_chat', params: { name: 'Ana Exemplo', verifyRow: true } }]);
     expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: 'tem não lidas' }, quote: 'none' });
     checked(o, f);
+  });
+
+  it('open_chat só com name, index e verifyRow: true, mesmo com allowUnread ou allowMarked no objeto de args por engano', async () => {
+    for (const args of [{ ...plain, allowUnread: true, allowMarked: true }, { ...withQuote, allowUnread: true, allowMarked: true, verifyRow: false }]) {
+      const f = fakeRpc();
+      const o = await runSendFlow(f.rpc, args as SendFlowArgs);
+      expect(o.ok).toBe(true);
+      const open = f.seen.find((s) => s.method === 'open_chat')!;
+      expect(Object.keys(open.params).sort()).toEqual('index' in args ? ['index', 'name', 'verifyRow'] : ['name', 'verifyRow']);
+      expect(open.params.verifyRow).toBe(true);
+      // Nenhum passo leva allowUnread nem allowMarked (nem o quote_message, nem o type_draft).
+      checked(o, f);
+    }
+  });
+
+  it('o open_chat devolve a conversa com não lidas (unreadRow ou wasUnread): CHAT_UNREAD no passo open, antes de citar e digitar', async () => {
+    for (const opened of [{ name: 'Ana Exemplo', opened: false, unreadRow: true }, { name: 'Ana Exemplo', opened: true, wasUnread: true }]) {
+      for (const args of [plain, withQuote]) {
+        const f = fakeRpc({ open_chat: ok(opened) });
+        const o = await runSendFlow(f.rpc, args);
+        expect(f.methods()).toEqual(['open_chat']);
+        expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: VERIFY_ROW_UNREAD_MESSAGE }, quote: 'none', opened });
+        expect(o).not.toHaveProperty('typedLeft');
+        // A mensagem não traz nome nenhum.
+        expect(VERIFY_ROW_UNREAD_MESSAGE).not.toContain('Ana');
+        checked(o, f);
+      }
+    }
   });
 
   it('texto ou quote inválido: BAD_REQUEST sem nenhum RPC e sem repetir o texto', async () => {
@@ -224,6 +252,41 @@ describe('runSendFlow com newChat (sessão 4.2: conversa nova com um contato sal
     checked(o, f);
   });
 
+  it('lista das não lidas lida com a aba escondida (stop hidden) ou noutro filtro: CHAT_OPEN_FAILED, sem open_contact', async () => {
+    const partial = (extra: object) => ok({ chats: [], total: 40, scanned: 20, ...extra });
+    for (const extra of [{ stop: 'hidden', tabHidden: true }, { stop: 'end', filterFallback: 'missing', otherFilter: true }, { stop: 'time', otherFilter: true }]) {
+      const f = fakeRpc({ list_chats: partial(extra), open_contact: contact });
+      const o = await runSendFlow(f.rpc, newChat);
+      expect(f.methods(), JSON.stringify(extra)).toEqual(['list_chats']);
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_OPEN_FAILED', message: UNREAD_LIST_INCOMPLETE_MESSAGE }, quote: 'none' });
+      checked(o, f);
+    }
+  });
+
+  it('uma não lida com o mesmo nome numa lista escondida: CHAT_UNREAD (e não CHAT_OPEN_FAILED)', async () => {
+    const f = fakeRpc({ list_chats: ok({ chats: [{ name: 'Ana Exemplo', time: '10:00', preview: 'x', unread: 2 }], total: 40, scanned: 20, stop: 'hidden', tabHidden: true }), open_contact: contact });
+    const o = await runSendFlow(f.rpc, newChat);
+    expect(f.methods()).toEqual(['list_chats']);
+    expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD' } });
+  });
+
+  it('lista que parou no tempo, parada ou no limite (aba visível, filtro Tudo) segue, como no aceite; e a lida até o fim também', async () => {
+    for (const extra of [{ stop: 'time' }, { stop: 'stalled' }, { stop: 'limit' }, { stop: 'end', filterFallback: 'not_applied' }]) {
+      const f = fakeRpc({ list_chats: ok({ chats: [], total: 400, scanned: 130, ...extra }), open_contact: contact });
+      const o = await runSendFlow(f.rpc, newChat);
+      expect(f.methods(), JSON.stringify(extra)).toEqual(['list_chats', 'open_contact', 'type_draft', 'send_draft']);
+      expect(o.ok).toBe(true);
+      checked(o, f);
+    }
+  });
+
+  it('o aceite (runDraftFlow sem strictUnreadList) segue mesmo com a lista escondida, como na sessão 4.2', async () => {
+    const f = fakeRpc({ list_chats: ok({ chats: [], total: 40, scanned: 20, stop: 'hidden', tabHidden: true }), open_contact: contact });
+    const o = await runDraftFlow(f.rpc, { chat: 'ana exemplo', text: 'Oi, Ana!', newChat: true });
+    expect(f.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
+    expect(o.ok).toBe(true);
+  });
+
   it('list_chats com erro: para, nada aberto nem enviado', async () => {
     const f = fakeRpc({ list_chats: err('TIMEOUT'), open_contact: contact });
     const o = await runSendFlow(f.rpc, newChat);
@@ -263,5 +326,28 @@ describe('runSendFlow com newChat (sessão 4.2: conversa nova com um contato sal
       expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
       expect(sendFlowOutcomeSchema.safeParse(o).success).toBe(true);
     }
+  });
+});
+
+describe('runDraftFlow com verifyRow (sessão 4.1)', () => {
+  it('sem verifyRow (draft_reply, aceite do painel): nada muda; a conversa já aberta com a linha não lida segue para a digitação', async () => {
+    const f = fakeRpc({ open_chat: ok({ name: 'Ana Exemplo', opened: false, unreadRow: true }) });
+    const o = await runDraftFlow(f.rpc, { chat: 'Ana Exemplo', text: 'Oi', allowMarked: true });
+    expect(f.seen[0]).toEqual({ method: 'open_chat', params: { name: 'Ana Exemplo', allowMarked: true } });
+    expect(f.methods()).toEqual(['open_chat', 'type_draft']);
+    expect(o.ok).toBe(true);
+  });
+
+  it('verifyRow vai só ao open_chat (nunca ao quote_message, ao type_draft nem ao open_contact)', async () => {
+    const f = fakeRpc({ type_draft: ok({ ...typed, quoting }) });
+    await runDraftFlow(f.rpc, { chat: 'Ana Exemplo', text: 'Oi', quote: 'MSG1', verifyRow: true });
+    expect(f.methods()).toEqual(['open_chat', 'quote_message', 'type_draft']);
+    expect(f.seen.filter((s) => 'verifyRow' in s.params).map((s) => s.method)).toEqual(['open_chat']);
+    const g = fakeRpc({
+      list_chats: ok({ chats: [], total: 0, scanned: 0, stop: 'end' }), open_contact: ok({ name: 'Ana Exemplo', opened: true }),
+    });
+    await runDraftFlow(g.rpc, { chat: 'Ana Exemplo', text: 'Oi', newChat: true, verifyRow: true });
+    expect(g.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
+    expect(g.seen[1]).toEqual({ method: 'open_contact', params: { name: 'Ana Exemplo' } });
   });
 });

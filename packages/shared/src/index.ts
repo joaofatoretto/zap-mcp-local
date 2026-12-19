@@ -598,6 +598,13 @@ export const openChatParamsSchema = z.object({
    * lidas continua dando CHAT_UNREAD.
    */
   allowMarked: z.boolean().default(false),
+  /**
+   * Sessão 4.1, só o fluxo de envio (runSendFlow) passa; é só mais restritivo, então pode vir de qualquer um. No atalho "já aberta"
+   * (o cabeçalho já mostra o nome exato, sem index), confere a linha da conversa na lista em vez de aceitar sem vê-la: a linha
+   * montada com esse nome não pode estar não lida (sem allowMarked); sem linha montada, procura pela pesquisa da lista sem clicar e
+   * desfaz a busca. Não achou, ambígua ou aba em segundo plano: falha fechada, nada clicado.
+   */
+  verifyRow: z.boolean().default(false),
 });
 export type OpenChatParams = z.infer<typeof openChatParamsSchema>;
 
@@ -1418,13 +1425,18 @@ export const sendDraftParamsSchema = z.object({
 export type SendDraftParams = z.infer<typeof sendDraftParamsSchema>;
 /**
  * O que o service worker manda ao content script depois de autorizar o bilhete: a conversa, o texto aprovado (da fila da
- * extensão, nunca dos parâmetros do RPC) e se a caixa deve ter uma citação.
+ * extensão, nunca dos parâmetros do RPC), se a caixa deve ter uma citação e, quando deve, o id da mensagem citada (quote, também
+ * da fila), para conferir a citação contra a mensagem antes do Enter. quoting true se e só se quote vier.
  */
 export const sendDraftContentParamsSchema = z.object({
   chat: z.string().min(1).max(CHAT_NAME_MAX),
   text: draftTextSchema,
   quoting: z.boolean(),
-}).strict();
+  quote: messageIdSchema.optional(),
+}).strict().superRefine((d, ctx) => {
+  if (d.quoting && d.quote === undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quoting sem o id da mensagem citada' });
+  if (!d.quoting && d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote sem quoting' });
+});
 export type SendDraftContentParams = z.infer<typeof sendDraftContentParamsSchema>;
 export const sendDraftResultSchema = z.object({
   /** Título do cabeçalho da conversa em que o Enter foi apertado. */

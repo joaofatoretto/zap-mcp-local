@@ -242,6 +242,15 @@ export function createBridge(options: BridgeOptions): Bridge {
         body: fail(ErrorCode.FORBIDDEN, 'allowMarked só vale no aceite do painel; pelo /rpc, use allowUnread com autorização explícita do usuário. Nada foi aberto.'),
       };
     }
+    // O open_contact (sessão 4.2) anota a marca de abertura do envio (baseline.ts, na extensão): pelo /rpc, no meio de um aceite ou
+    // envio do painel, ele poderia reabrir a conversa do envio e regravar a marca depois de uma mensagem nova. Espera o fluxo acabar.
+    if (parsed.data.method === Method.open_contact && panelFlowBusy) {
+      log('/rpc: open_contact recusado durante um fluxo do painel');
+      return {
+        status: 409,
+        body: fail(ErrorCode.BUSY, 'Um aceite ou envio do painel está em andamento: o open_contact pelo /rpc espera ele terminar. Nada foi aberto.'),
+      };
+    }
     const call = readCallHeaders(req);
     if (!call.ok) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, call.message) };
     return dispatch(parsed.data.method, parsed.data.params, call.callId, call.tool, ctx);

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { CONTACT_RESULTS_MAX, OPEN_CONTACT_DEADLINE_MS } from '@zap/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { noteOpenMark, readLastMessageId, takeOpenMark } from '../src/baseline';
 import type { Pace } from '../src/chatlist';
 import {
   CONTACT_RESULTS_WAIT, answerOpenContact, domContactPage, isContactSection, matchContacts, openContact,
@@ -765,6 +766,18 @@ describe('answerOpenContact (fixture de ponta a ponta)', () => {
     expect(recorded.filter((x) => x.type === 'keydown' || x.type === 'keyup')).toEqual([]);
     expect((document.querySelector('#side input') as HTMLInputElement).value).toBe('');
     noEnter();
+  });
+
+  it('marca de abertura do envio (sessão 4.1): anotada no sucesso com o nome devolvido; uma falha apaga a anterior', async () => {
+    mount();
+    const pace = fakePace();
+    noteOpenMark({ chat: 'Outra Inventada', lastId: null, at: 0 });
+    expect(await answerOpenContact(document, { name: BRUNO }, pace)).toEqual({ name: BRUNO, opened: true });
+    expect(takeOpenMark()).toEqual({ chat: BRUNO, lastId: readLastMessageId(document), at: pace.now() });
+    mount({ results: () => [{ header: 'Contatos' }, { contact: 'Ana Exemplo' }] });
+    noteOpenMark({ chat: BRUNO, lastId: null, at: 0 });
+    expect(await answerOpenContact(document, { name: BRUNO }, fakePace())).toMatchObject({ ok: false, error: { code: 'CONTACT_NOT_FOUND' } });
+    expect(takeOpenMark()).toBeNull();
   });
 
   it('nenhum contato: CONTACT_NOT_FOUND, fecha pelo voltar, nenhuma linha clicada', async () => {

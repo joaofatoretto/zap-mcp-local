@@ -31,7 +31,9 @@ const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
 ]);
 
 /**
- * Roda o fluxo de envio e diz como terminou (sendFlowOutcomeSchema). Nunca abre conversa não lida (o open_chat vai sem allowUnread).
+ * Roda o fluxo de envio e diz como terminou (sendFlowOutcomeSchema). Nunca abre conversa não lida (o open_chat vai sem allowUnread
+ * nem allowMarked, com verifyRow: a conversa já aberta também tem a linha conferida; uma aberta com não lidas para o fluxo antes de
+ * citar e digitar, com CHAT_UNREAD no passo open).
  * O send_draft só é chamado se o type_draft digitou e conferiu a caixa (verified); senão o Enter não é apertado.
  */
 export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<SendFlowOutcome> {
@@ -40,7 +42,11 @@ export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<Se
     chat: args.chat, text: args.text,
     ...(args.index === undefined ? {} : { index: args.index }),
     ...(quoting ? { quote: args.quote } : {}),
-    ...(args.newChat === true ? { newChat: true as const } : {}),
+    // A conversa tem que estar lida: o open_chat confere a linha mesmo no atalho "já aberta" (verifyRow; nunca com allowUnread nem
+    // allowMarked, que este objeto nunca leva). O open_contact não recebe verifyRow.
+    // Conversa nova: a lista das não lidas antes do open_contact não pode ter sido lida com a aba escondida nem noutro filtro
+    // (strictUnreadList).
+    ...(args.newChat === true ? { newChat: true as const, strictUnreadList: true as const } : { verifyRow: true as const }),
   });
   if (!draft.ok) {
     const typedLeft = draft.stage === 'type' && (draft.unknown === true || draft.error.code === 'DRAFT_INTERRUPTED');
