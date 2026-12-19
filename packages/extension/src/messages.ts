@@ -403,6 +403,8 @@ export const HISTORY_PACE = {
    * no máximo restoreRetries vezes.
    */
   restoreSettleMs: 400,
+  /** Passos, no máximo, para preencher uma lacuna da página abaixo da tela (fillGapBelow). */
+  gapFillSteps: 12,
   restoreRetries: 2,
 } as const;
 
@@ -524,7 +526,7 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
    * buraco de ilha entre elas e a before; um aviso do sistema no meio não conta). null: a própria before não foi desenhada (só um
    * invólucro dela não garante que as anteriores lidas são as vizinhas).
    */
-  const pageInfo = (before: string): { page: string[]; cut: 'hole' | 'wrapper' | 'start' | null } | null => {
+  const pageInfo = (before: string): { page: string[]; cut: 'hole' | 'wrapper' | 'start' | null; cutId?: string } | null => {
     const i = order.indexOf(before);
     if (i < 0 || !byId.get(before)!.mounted) return null;
     const page: string[] = [];
@@ -537,7 +539,7 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       else if (!blanks.has(id)) { cut = 'wrapper'; break; }
     }
     if (k < 0 && page.length < opts.limit) cut = 'start';
-    return { page: page.reverse(), cut };
+    return { page: page.reverse(), cut, ...(cut === 'wrapper' ? { cutId: order[k]! } : {}) };
   };
   const pageBefore = (before: string): string[] | null => pageInfo(before)?.page ?? null;
   const enough = (): boolean =>
@@ -664,6 +666,62 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   const atOrigin = (o: ParkOrigin): boolean => {
     const at = originTop(o);
     return at !== null && Math.abs(view.getTop() - at) <= 2;
+  };
+
+  /**
+   * Preenche uma lacuna da página abaixo da tela. Ao vivo (2026-12-19, trace só com posições): passando de ~100 mensagens, o
+   * WhatsApp carrega um lote de antigas por cima e descarrega as mais novas embaixo (guarda uma janela de ~100), e a tela não fica
+   * no mesmo conteúdo: ela pula várias telas para cima. As linhas entre a tela nova e as já lidas (logo acima da página) ficam só
+   * como invólucro, abaixo da tela, e subindo nunca seriam desenhadas: a página parava nelas (corte "wrapper"), e a leitura subia
+   * até o tempo acabar (página vazia ou curta, "top"/"time", e MESSAGE_NOT_FOUND na seguinte). Aqui: se a página corta num
+   * invólucro abaixo da tela, desce até ele (fica perto do pé da tela, e as linhas acima dele são desenhadas), sobe em passos de
+   * pessoa até a lacuna fechar ou encostar na região de onde a subida estava, e volta para lá (pela posição das linhas lidas ali).
+   * Descer aqui é seguro: a lacuna fica acima da before, no histórico antigo, longe das mensagens novas do fim. false: não havia
+   * lacuna abaixo da tela.
+   */
+  let gapFillOff = false;
+  const fillGapBelow = async (): Promise<boolean> => {
+    if (opts.before === undefined || gapFillOff) return false;
+    const before = opts.before;
+    const h = view.clientHeight();
+    const cutOff = (): number | null => {
+      const nx = pageInfo(before);
+      if (!nx || nx.cut !== 'wrapper' || !nx.cutId || nx.page.length >= opts.limit) return null;
+      const off = view.offsetOf(nx.cutId);
+      const bOff = view.offsetOf(before);
+      // Só acima da before (sempre é, pela ordem; a conferência protege de posições erradas).
+      return off !== null && (bOff === null || off < bOff) ? off : null;
+    };
+    const top0 = view.getTop();
+    const first = cutOff();
+    if (first === null || first < top0 + h) return false;
+    const back = anchorOf(lastRead);
+    const backTop = (): number => anchorTop(back) ?? top0;
+    await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+    const pageBefore0 = pageInfo(before)?.page.length ?? 0;
+    view.setTop(Math.max(0, Math.round(first - h * 0.85)));
+    moved = true;
+    await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+    take();
+    // As posições não batem (o invólucro não foi desenhado e a página não cresceu): não tenta de novo nesta leitura.
+    if ((pageInfo(before)?.page.length ?? 0) <= pageBefore0) gapFillOff = true;
+    for (let i = 0; !gapFillOff && i < HISTORY_PACE.gapFillSteps && pace.now() - t0 < budgetMs && !view.isHidden(); i++) {
+      const off = cutOff();
+      // Fechou, ou a lacuna que sobra já está na região de onde a subida estava (ela segue dali).
+      if (off === null || off <= backTop() + h) break;
+      // Ainda abaixo da tela: põe o invólucro perto do pé da tela de novo; senão, sobe um passo de pessoa.
+      if (off >= view.getTop() + h) view.setTop(Math.max(0, Math.round(off - h * 0.85)));
+      else await humanStep(view, pace, -1);
+      await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+      take();
+    }
+    if (!enough() && Math.abs(view.getTop() - backTop()) > 2) {
+      await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+      view.setTop(backTop());
+      await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+      take();
+    }
+    return true;
   };
 
   /**
@@ -807,6 +865,11 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     let idleSteps = 0;
     for (;;) {
       if (enough()) { stop = 'limit'; break; }
+      // Lacuna abaixo da tela (ao vivo, 2026-12-19): veja fillGapBelow.
+      if (opts.before !== undefined && !hidden0 && !view.isHidden() && pace.now() - t0 < budgetMs && (await fillGapBelow())) {
+        idleSteps = 0;
+        continue;
+      }
       // Sem poder descer (sem allowUnread), uma before abaixo da tela não vai aparecer: nem começa a subir.
       if (notAtBottom && beforeBelowView()) { beforeBelow = true; stop = 'limit'; break; }
       if (hidden0 || view.isHidden()) { stop = 'hidden'; break; }

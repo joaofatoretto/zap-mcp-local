@@ -35,6 +35,11 @@ interface FakeOpts {
    * delas e descarrega as mais antigas por cima (a rolagem sobe junto, como a ancoragem do navegador).
    */
   window?: number;
+  /**
+   * Depois de carregar um lote de antigas por cima, a tela não fica no mesmo conteúdo: pula tantos px para cima (ao vivo,
+   * 2026-12-19, com a janela de ~100 mensagens: várias telas), e as linhas entre ela e as já lidas ficam só como invólucro.
+   */
+  loadJump?: number;
 }
 
 /**
@@ -60,6 +65,7 @@ function fakeChat(o: FakeOpts) {
         start -= add;
         top += add * H;
         if (o.window !== undefined && end - start > o.window) end = start + o.window;
+        if (o.loadJump) top = Math.max(0, top - o.loadJump);
       }
       pendingLoad = false;
       if (o.window !== undefined && end < o.n && top + height >= (end - start) * H - 2) {
@@ -657,6 +663,27 @@ describe('collectMessages', () => {
         const last = ok(await collectMessages(chat.view, clock.pace, { limit: 5, allowUnread: false, parking }));
         expect(last.notAtBottom, 'seed ' + seed + ' wrappers ' + wrappers).toBeUndefined();
         expect(last.messages.map((m) => m.id)).toEqual(ids(995, 1000));
+      }
+    }
+  });
+
+  it('a tela pula para cima depois de carregar antigas (lacuna de invólucros abaixo da tela): a página desce, preenche a lacuna e segue', async () => {
+    for (const seed of [1, 7, 13]) {
+      const chat = fakeChat({ n: 1000, loaded: 100, window: 100, batch: 90, loadJump: 3000, offsetsMountedOnly: false });
+      let parked: Parked | null = null;
+      const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+      const clock = fakePace(seed);
+      const first = ok(await collectMessages(chat.view, clock.pace, { limit: 25, allowUnread: false, parking }));
+      let before = first.messages[0]!.id;
+      for (let p = 0; p < 8; p++) {
+        const t = clock.elapsed();
+        const r = ok(await collectMessages(chat.view, clock.pace, { limit: 25, before, allowUnread: false, parking, debug: true }));
+        const from = Number(before.slice(1));
+        expect(r.messages.map((m) => m.id), 'seed ' + seed + ' página ' + (p + 1)).toEqual(ids(from - 25, from));
+        expect(r.stop).toBe('limit');
+        expect(clock.elapsed() - t, 'seed ' + seed + ' página ' + (p + 1)).toBeLessThan(18_000);
+        // Nunca abaixo da before ao preencher a lacuna (só no histórico antigo).
+        before = r.messages[0]!.id;
       }
     }
   });
