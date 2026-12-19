@@ -127,6 +127,16 @@ describe('tagContact', () => {
     expect(raw().prepare('SELECT count(*) AS n FROM contact_tags').get()).toEqual({ n: 2 });
   });
 
+  it('sessão 4.5: o nome com o FE0F de um lado só acha o contato gravado (antes da comparação sem acentos); outro emoji não', () => {
+    const LIST = 'Lia Inventada \u{2764}\u{fe0f}';
+    store.recordChatList({ chats: [chat(LIST), chat('LIA INVENTADA \u{2764}\u{fe0f}', { index: 1 })], total: 2, scanned: 2, stop: 'end' });
+    expect(store.tagContact('Lia Inventada \u{2764}', ['amigo'], []).contact).toBe(LIST);
+    expect(store.setNote('Lia Inventada \u{2764}\u{fe0e}', 'Nota inventada').contact).toBe(LIST);
+    // Sem nenhum igual a menos do FE0F, a comparação sem acentos e maiúsculas segue como antes (duas: AMBIGUOUS).
+    expect(thrown(() => store.tagContact('lia inventada \u{2764}', ['a'], [])).code).toBe('AMBIGUOUS');
+    expect(thrown(() => store.tagContact('Lia Inventada \u{1f499}', ['a'], [])).code).toBe('NOT_FOUND');
+  });
+
   it('no máximo 20 por contato: passar disso não muda nada (TOO_MANY_TAGS)', () => {
     const many = Array.from({ length: TAGS_PER_CONTACT_MAX }, (_, i) => 'e' + String(i).padStart(2, '0'));
     store.tagContact('Ana Exemplo', many.slice(0, 10), []);

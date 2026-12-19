@@ -294,4 +294,58 @@ describe('recordChatList', () => {
     expect(s.counts().chats).toBe(1);
     expect(row('SELECT list_preview FROM chats')).toEqual({ list_preview: 'Primeira' });
   });
+
+  describe('sessão 4.5: nomes que só diferem pelo FE0E/FE0F (a lista traz o FE0F, o cabeçalho do read_messages não)', () => {
+    const LIST = 'Lia Inventada \u{2764}\u{fe0f}';
+    const HEAD = 'Lia Inventada \u{2764}';
+
+    it('lista e leitura casam na mesma linha, que mantém o nome que já estava (nos dois sentidos)', async () => {
+      for (const [first, second] of [[LIST, HEAD], [HEAD, LIST]] as const) {
+        const s = await open(join(dir, 'fe0f-' + first.length + '.db'));
+        s.recordChatList(list([{ name: first, index: 0, time: '10:42', preview: 'Oi' }]));
+        clock = new Date('2026-12-01T10:05:00.000Z');
+        s.recordMessages(read(second, [{ id: 'l1-' + first.length, fromMe: true, text: 'Oi' }]));
+        s.recordChatList(list([{ name: second, index: 0, time: '10:50', preview: 'De novo' }]));
+        expect(s.counts()).toEqual({ chats: 1, contacts: 0, messages: 1 });
+        const db = raw(join(dir, 'fe0f-' + first.length + '.db'));
+        expect(db.prepare('SELECT name, list_preview, last_read_at FROM chats').get()).toEqual({
+          name: first, list_preview: 'De novo', last_read_at: '2026-12-01T10:05:00.000Z',
+        });
+        clock = new Date('2026-12-01T10:00:00.000Z');
+      }
+    });
+
+    it('na mesma lista, as duas grafias são homônimas: uma linha só (a de cima)', async () => {
+      const s = await open();
+      s.recordChatList(list([{ name: LIST, index: 0, time: '10:42', preview: 'Primeira' }, { name: HEAD, index: 3, time: 'ontem', preview: 'Segunda' }]));
+      expect(s.counts().chats).toBe(1);
+      expect(row('SELECT name, list_preview FROM chats')).toEqual({ name: LIST, list_preview: 'Primeira' });
+    });
+
+    it('autor de grupo com a outra grafia: o contato fica com o nome já gravado (o da conversa, ou o do contato)', async () => {
+      const s = await open();
+      s.recordChatList(list([{ name: LIST, index: 0, time: '10:42', preview: 'Oi' }]));
+      s.recordMessages(read('Grupo Inventado', [{ id: 'g1', fromMe: false, author: HEAD, text: 'Oi' }, { id: 'g2', fromMe: false, author: LIST, text: 'Tchau' }]));
+      expect(s.counts()).toEqual({ chats: 2, contacts: 1, messages: 2 });
+      expect(row('SELECT name FROM contacts')).toEqual({ name: LIST });
+    });
+
+    it('outro emoji, emoji a menos, maiúscula ou acento continuam outra conversa', async () => {
+      const s = await open();
+      s.recordChatList(list([{ name: LIST, index: 0, time: '10:42', preview: 'Oi' }]));
+      for (const [i, other] of ['Lia Inventada \u{1f499}', 'Lia Inventada', 'lia inventada \u{2764}', 'Lía Inventada \u{2764}'].entries()) {
+        s.recordMessages(read(other, [{ id: 'o' + i, fromMe: true, text: 'Oi' }]));
+      }
+      expect(s.counts().chats).toBe(5);
+    });
+
+    it('duplicatas gravadas antes ficam como estão: o nome igual continua indo para a linha dele', async () => {
+      const s = await open();
+      s.recordChatList(list([{ name: LIST, index: 0, time: '10:42', preview: 'Oi' }]));
+      raw().prepare("INSERT INTO chats (name, name_norm, first_seen_at, last_seen_at) VALUES (?, ?, 'x', 'x')").run(HEAD, norm(HEAD));
+      s.recordMessages(read(HEAD, [{ id: 'd1', fromMe: true, text: 'Oi' }]));
+      expect(s.counts().chats).toBe(2);
+      expect(row('SELECT c.name FROM messages m JOIN chats c ON c.id = m.chat_id')).toEqual({ name: HEAD });
+    });
+  });
 });

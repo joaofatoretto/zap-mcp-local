@@ -555,6 +555,17 @@ describe('domSendPage e pressEnter (fixture)', () => {
     expect(events).toEqual([]);
   });
 
+  it('sessão 4.5 (regressão): o cabeçalho "Ana Exemplo" + outro emoji (ou img sem alt) e a conversa pedida "Ana Exemplo": SEND_MISMATCH, nenhum evento', async () => {
+    for (const img of ['<img class="emoji" alt="\u{1f499}">', '<img class="emoji">', '<img class="emoji" alt="">']) {
+      document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML =
+        '<span data-testid="conversation-info-header-chat-title" dir="auto">' + CHAT + ' ' + img + '</span>';
+      takeBaseline();
+      noteBaseline({ chat: CHAT, lastId: readLastMessageId(document), at: 0 });
+      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace), img).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    }
+    expect(events).toEqual([]);
+  });
+
   it('caixa sem o foco: clique de pessoa na caixa (nunca num botão) e depois o Enter', async () => {
     (document.querySelector('[data-testid="chat-list-search-container"] input') as HTMLInputElement).focus();
     const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace);

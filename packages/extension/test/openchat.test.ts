@@ -423,6 +423,22 @@ describe('answerOpenChat (fixture)', () => {
     }
   });
 
+  it('sessão 4.5 (regressão): cabeçalho "Ana Exemplo" + emoji de outro tipo (ou img sem alt) e o pedido "Ana Exemplo" com verifyRow: o atalho "já aberta" não é tomado', async () => {
+    for (const img of ['<img class="emoji" alt="\u{1f499}">', '<img class="emoji">']) {
+      const events = load();
+      document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML =
+        '<span data-testid="conversation-info-header-chat-title" dir="auto">Ana Exemplo ' + img + '</span>';
+      const r = await answerOpenChat(document, { name: 'Ana Exemplo', verifyRow: true }, fakePace());
+      // Clicou na linha (a fixture troca o cabeçalho para o nome dela): nunca o opened false da conversa errada.
+      expect(r, img).toEqual({ name: 'Ana Exemplo', opened: true });
+      expect(events).toContain('click');
+      load(false);
+      document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML =
+        '<span data-testid="conversation-info-header-chat-title" dir="auto">Ana Exemplo ' + img + '</span>';
+      expect(await answerOpenChat(document, { name: 'Ana Exemplo', verifyRow: true }, fakePace()), img).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    }
+  });
+
   it('a conversa não troca depois do clique: CHAT_OPEN_FAILED no fim do prazo', async () => {
     load(false);
     expect(await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace())).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
@@ -612,6 +628,16 @@ describe('readHeaderTitle (sessão 4.5)', () => {
     header('<span data-testid="conversation-info-header-chat-title" dir="auto" title="Bruno Teste ' + LIST_EMOJI + '">Bruno Teste <img alt="' + HEADER_EMOJI_ALT + '"></span>');
     expect(readHeaderTitle(document)).toBe('Bruno Teste ' + LIST_EMOJI);
     header('<span data-testid="conversation-info-header-chat-title" dir="auto"> <img alt=""> </span>');
+    expect(readHeaderTitle(document)).toBeNull();
+  });
+
+  it('sem title, uma img sem o texto que o plainText leria (sem alt, alt vazio ou só espaço, data-plain-text vazio): null, nunca o nome sem ela', () => {
+    for (const img of ['<img>', '<img alt="">', '<img data-plain-text="" alt="' + HEADER_EMOJI_ALT + '">', '<img alt="   ">']) {
+      header('<span data-testid="conversation-info-header-chat-title" dir="auto">Alvo ' + img + '</span>');
+      expect(readHeaderTitle(document), img).toBeNull();
+    }
+    // Uma img boa e outra sem texto: null também.
+    header('<span data-testid="conversation-info-header-chat-title" dir="auto">Alvo <img alt="' + HEADER_EMOJI_ALT + '"><img></span>');
     expect(readHeaderTitle(document)).toBeNull();
   });
 });

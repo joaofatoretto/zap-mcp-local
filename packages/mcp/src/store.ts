@@ -4,6 +4,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
+import { chatNameKey } from '@zap/shared';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 
 /** Versão do esquema (PRAGMA user_version). */
@@ -685,17 +686,36 @@ class SqliteMessageStore implements MessageStore {
     }
   }
 
+  /**
+   * O nome com que o banco já guarda este nome (sessão 4.5): o igual; senão um que só difere pelos seletores de variação U+FE0E e
+   * U+FE0F (chatNameKey igual; o title da lista traz o FE0F e o cabeçalho, de onde vem o read_messages, não), procurado pelo
+   * name_norm (que já não tem o FE0F) e, entre vários, o mais antigo. Primeiro na tabela do registro, depois na outra (o mesmo nome
+   * nas duas é um contato só). Nada assim: o próprio nome. Duplicatas gravadas antes continuam como estão.
+   */
+  private storedName(name: string, first: 'chats' | 'contacts'): string {
+    const key = chatNameKey(name);
+    for (const table of first === 'chats' ? ['chats', 'contacts'] : ['contacts', 'chats']) {
+      if (this.stmt('SELECT 1 FROM ' + table + ' WHERE name = ?').get(name)) return name;
+      const rows = this.stmt('SELECT name FROM ' + table + ' WHERE name_norm = ? ORDER BY id').all(norm(name)) as { name: string }[];
+      const hit = rows.find((r) => chatNameKey(r.name) === key);
+      if (hit) return hit.name;
+    }
+    return name;
+  }
+
   recordChatList(result: ListChatsResult): void {
     const now = this.now().toISOString();
-    // A identidade da conversa é o nome como a lista mostra (o index é só a posição). Homônimas na mesma lista viram uma linha:
-    // fica o retrato da primeira (a mais acima, a de atividade mais recente).
+    // A identidade da conversa é o nome como a lista mostra (o index é só a posição). Homônimas na mesma lista (também as que só
+    // diferem pelo FE0E/FE0F) viram uma linha: fica o retrato da primeira (a mais acima, a de atividade mais recente).
     const seen = new Set<string>();
     this.transaction(() => {
       for (const c of result.chats) {
-        if (seen.has(c.name)) continue;
-        seen.add(c.name);
+        const key = chatNameKey(c.name);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const name = this.storedName(c.name, 'chats');
         this.stmt(UPSERT_LISTED_CHAT).run({
-          name: c.name, name_norm: norm(c.name), now,
+          name, name_norm: norm(name), now,
           time: c.time, preview: c.preview, sender: nullable(c.sender), from_me: bool01(c.fromMe), unread: c.unread ?? 0,
           marked_unread: bool01(c.markedUnread), muted: bool01(c.muted), pinned: bool01(c.pinned), mention: bool01(c.mention),
           media: bool01(c.media),
@@ -707,7 +727,8 @@ class SqliteMessageStore implements MessageStore {
   recordMessages(result: ReadMessagesResult, read: ReadInfo = {}): void {
     const now = this.now().toISOString();
     this.transaction(() => {
-      const chat = this.stmt(UPSERT_READ_CHAT).get({ name: result.chat, name_norm: norm(result.chat), now }) as { id: number };
+      const name = this.storedName(result.chat, 'chats');
+      const chat = this.stmt(UPSERT_READ_CHAT).get({ name, name_norm: norm(name), now }) as { id: number };
       for (const m of result.messages) this.recordMessage(chat.id, m, now);
       // As mensagens vêm da mais antiga para a mais nova (readMessagesResultSchema): a última é a mais nova da tela. Só uma leitura
       // que chegou ao fim (sem before e sem notAtBottom) sabe qual é a mais nova da conversa; leitura vazia não muda nada.
@@ -721,7 +742,8 @@ class SqliteMessageStore implements MessageStore {
   private recordMessage(chatId: number, m: ChatMessage, now: string): void {
     let contactId: number | null = null;
     if (m.author !== undefined && m.fromMe !== true) {
-      const c = this.stmt(UPSERT_CONTACT).get({ name: m.author, name_norm: norm(m.author), now }) as { id: number };
+      const name = this.storedName(m.author, 'contacts');
+      const c = this.stmt(UPSERT_CONTACT).get({ name, name_norm: norm(name), now }) as { id: number };
       contactId = c.id;
     }
     const params: Record<string, SQLInputValue> = {
@@ -779,7 +801,10 @@ class SqliteMessageStore implements MessageStore {
     return { messages: rows.map(toHit), total };
   }
 
-  /** O nome como está no banco: igual ao pedido; senão o único igual sem acentos nem maiúsculas. */
+  /**
+   * O nome como está no banco: igual ao pedido; senão o único que só difere pelo FE0E/FE0F (chatNameKey igual, sessão 4.5); senão o
+   * único igual sem acentos nem maiúsculas.
+   */
   private resolveContact(input: string): string {
     const exact = 'SELECT name FROM chats WHERE name = $name UNION SELECT name FROM contacts WHERE name = $name';
     const trimmed = input.trim();
@@ -791,6 +816,8 @@ class SqliteMessageStore implements MessageStore {
       'SELECT name FROM chats WHERE name_norm = $key UNION SELECT name FROM contacts WHERE name_norm = $key',
     ).all({ key }) as { name: string }[];
     if (key === '' || rows.length === 0) throw new ContactError('NOT_FOUND');
+    const same = rows.filter((r) => chatNameKey(r.name) === chatNameKey(trimmed));
+    if (same.length === 1) return same[0]!.name;
     if (rows.length > 1) throw new ContactError('AMBIGUOUS', { count: rows.length });
     return rows[0]!.name;
   }
