@@ -29,6 +29,12 @@ interface FakeOpts {
   margin?: number;
   /** false: o DOM não guarda os invólucros das linhas não desenhadas (read só devolve as desenhadas). */
   wrappers?: boolean;
+  /**
+   * Janela do WhatsApp (ao vivo, 2026-12-19: ~100 mensagens no DOM): ao carregar antigas por cima, descarrega as mais novas embaixo
+   * para ficar com no máximo `window`; ao chegar no fim do que está carregado (com mais novas descarregadas), carrega `batch`
+   * delas e descarrega as mais antigas por cima (a rolagem sobe junto, como a ancoragem do navegador).
+   */
+  window?: number;
 }
 
 /**
@@ -40,6 +46,8 @@ function fakeChat(o: FakeOpts) {
   const height = o.height ?? 600;
   const batch = o.batch ?? 30;
   let start = o.n - Math.min(o.n, o.loaded ?? 40);
+  /** Fim (exclusivo) do que está carregado: com window, as mais novas podem estar descarregadas (end < o.n). */
+  let end = o.n;
   let top = o.top ?? Math.max(0, (o.n - start) * H - height);
   let pendingLoad = false;
   let emptyReads = o.emptyReads ?? 0;
@@ -51,19 +59,28 @@ function fakeChat(o: FakeOpts) {
         const add = Math.min(batch, start);
         start -= add;
         top += add * H;
+        if (o.window !== undefined && end - start > o.window) end = start + o.window;
       }
       pendingLoad = false;
+      if (o.window !== undefined && end < o.n && top + height >= (end - start) * H - 2) {
+        // No fim do carregado, com mais novas descarregadas: carrega as seguintes e descarrega as mais antigas por cima.
+        const add = Math.min(batch, o.n - end);
+        end += add;
+        const drop = Math.max(0, end - start - o.window);
+        start += drop;
+        top = Math.max(0, top - drop * H);
+      }
       const t = o.frozen ? 0 : top;
       const margin = (o.margin ?? 1) * height;
       const first = start + Math.floor(Math.max(0, t - margin) / H);
       const last = start + Math.ceil((t + height + margin) / H);
       const rows: RawMessage[] = [];
-      for (let i = start; i < o.n; i++) if (o.wrappers !== false || (i >= first && i <= last)) rows.push(msg(i, i >= first && i <= last));
+      for (let i = start; i < end; i++) if (o.wrappers !== false || (i >= first && i <= last)) rows.push(msg(i, i >= first && i <= last));
       return rows;
     },
     offsetOf(id) {
       const i = Number(id.slice(1));
-      if (o.offsets === 'none' || !/^m\d+$/.test(id) || i < start || i >= o.n) return null;
+      if (o.offsets === 'none' || !/^m\d+$/.test(id) || i < start || i >= end) return null;
       if (o.offsetsMountedOnly) {
         const margin = (o.margin ?? 1) * height;
         if (i < start + Math.floor(Math.max(0, top - margin) / H) || i > start + Math.ceil((top + height + margin) / H)) return null;
@@ -72,18 +89,18 @@ function fakeChat(o: FakeOpts) {
     },
     getTop: () => top,
     setTop(t) {
-      top = Math.max(0, Math.min(t, (o.n - start) * H - height));
+      top = Math.max(0, Math.min(t, (end - start) * H - height));
       tops.push(top);
       if (top <= 0 && start > 0) pendingLoad = true;
     },
     clientHeight: () => height,
-    scrollHeight: () => (o.n - start) * H,
+    scrollHeight: () => (end - start) * H,
     unreadBelow: () => o.unread ?? null,
     olderHistoryButton: () => start === 0,
     isHidden: () => o.hidden ?? false,
   };
   return {
-    view, tops, height, getTop: () => top, fromBottom: () => (o.n - start) * H - top,
+    view, tops, height, getTop: () => top, fromBottom: () => (end - start) * H - top,
     /**
      * O WhatsApp entrega `rows` antigas carregadas antes: entram por cima, sem mexer no scrollTop (a tela fica acima do fim). anchored:
      * como o navegador com a ancoragem da rolagem, o scrollTop desce junto e a tela continua mostrando as mesmas linhas.
@@ -94,9 +111,9 @@ function fakeChat(o: FakeOpts) {
       if (anchored) top += add * H;
     },
     /** Chega uma mensagem nova no fim (a mais nova passa a ser m{n}). */
-    append() { o.n++; },
+    append() { if (end === o.n) end++; o.n++; },
     /** O WhatsApp descarrega as k mais novas (somem do DOM e a altura encolhe embaixo); append() as traz de volta, uma a uma. */
-    dropTail(k: number) { o.n -= k; },
+    dropTail(k: number) { o.n -= k; end = Math.min(end, o.n); },
     setUnread(n: number | null) { o.unread = n; },
   };
 }
@@ -613,6 +630,34 @@ describe('collectMessages', () => {
       const r = ok(await collectMessages(chat.view, fakePace().pace, { limit: 5, allowUnread: false, parking }));
       expect(r.notAtBottom, change).toBe(true);
       expect(chat.getTop(), change).toBeLessThanOrEqual(top);
+    }
+  });
+
+  it('janela de ~100 mensagens no DOM (o WhatsApp descarrega as mais novas ao carregar antigas): 8 páginas seguidas, sem buraco, e a volta ao fim', async () => {
+    for (const seed of [1, 7, 13]) {
+      for (const wrappers of [true, false]) {
+        const chat = fakeChat({ n: 1000, loaded: 100, window: 100, batch: 30, offsetsMountedOnly: true, wrappers });
+        let parked: Parked | null = null;
+        const parking = { get: () => parked, set: (p: Parked | null) => { parked = p; } };
+        const clock = fakePace(seed);
+        const first = ok(await collectMessages(chat.view, clock.pace, { limit: 25, allowUnread: false, parking }));
+        expect(first.messages.map((m) => m.id)).toEqual(ids(975, 1000));
+        let before = first.messages[0]!.id;
+        for (let p = 0; p < 8; p++) {
+          const t = clock.elapsed();
+          const r = ok(await collectMessages(chat.view, clock.pace, { limit: 25, before, allowUnread: false, parking }));
+          const from = Number(before.slice(1));
+          expect(r.messages.map((m) => m.id), 'seed ' + seed + ' wrappers ' + wrappers + ' página ' + (p + 1)).toEqual(ids(from - 25, from));
+          expect(r.stop).toBe('limit');
+          expect(r.notAtBottom).toBeUndefined();
+          expect(clock.elapsed() - t).toBeLessThan(18_000);
+          before = r.messages[0]!.id;
+        }
+        // Sem before: volta ao fim (o WhatsApp recarrega as mais novas no caminho) e lê as últimas.
+        const last = ok(await collectMessages(chat.view, clock.pace, { limit: 5, allowUnread: false, parking }));
+        expect(last.notAtBottom, 'seed ' + seed + ' wrappers ' + wrappers).toBeUndefined();
+        expect(last.messages.map((m) => m.id)).toEqual(ids(995, 1000));
+      }
     }
   });
 

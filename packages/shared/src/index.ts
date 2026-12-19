@@ -777,6 +777,21 @@ export const readMessagesResultSchema = z.object({
     mounted: z.number().int(), fresh: z.number().int(), hidden: z.boolean(),
     /** Leitura depois de um puxão rápido da aproximação da before (não é um passo de leitura). */
     fast: z.literal(true).optional(),
+    // Diagnóstico da junção das leituras (sessão 1.6, T4), só posições e contagens, nunca ids nem conteúdo: onde as linhas desta
+    // leitura ficaram na ordem juntada (primeira e última posição, e se ficaram contíguas), quantas já eram conhecidas, se foi uma
+    // ilha (nenhuma conhecida), quantos buracos há, o tamanho da ordem, a posição da before (-1 fora dela) e se ela foi desenhada,
+    // e o tamanho da página antes dela até aqui, com o motivo de ela parar antes do limite (buraco, invólucro não lido, começo).
+    spanFirst: z.number().int().optional(),
+    spanLast: z.number().int().optional(),
+    contiguous: z.boolean().optional(),
+    known: z.number().int().optional(),
+    island: z.literal(true).optional(),
+    holes: z.number().int().optional(),
+    orderLen: z.number().int().optional(),
+    beforeAt: z.number().int().optional(),
+    beforeDrawn: z.boolean().optional(),
+    page: z.number().int().optional(),
+    cut: z.enum(['hole', 'wrapper', 'start']).optional(),
   })).optional(),
 });
 export type ReadMessagesResult = z.infer<typeof readMessagesResultSchema>;

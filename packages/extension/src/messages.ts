@@ -463,6 +463,7 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     lastRead = rows;
     let fresh = 0;
     const firstKnown = rows.find((r) => byId.has(r.id));
+    const knownBefore = opts.debug ? rows.reduce((n, r) => n + (byId.has(r.id) ? 1 : 0), 0) : 0;
     // Uma leitura sem nada já visto (ilha solta, depois de um puxão) entra no topo, com um buraco entre ela e o resto.
     if (!firstKnown && rows.length > 0 && order.length > 0) holes.add(order[0]!);
     // Linhas novas antes da primeira conhecida entram logo acima dela (subindo, são as mais antigas).
@@ -501,9 +502,18 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     rows.forEach((r, k) => { if (r.mounted) lastDrawnRow = k; });
     for (let k = firstDrawn + 1; k < lastDrawnRow; k++) if (!rows[k]!.mounted) blanks.add(rows[k]!.id);
     if (opts.debug) {
+      const spanFirst = rows.length > 0 ? order.indexOf(rows[0]!.id) : -1;
+      const spanLast = rows.length > 0 ? order.indexOf(rows.at(-1)!.id) : -1;
+      const b = opts.before !== undefined ? order.indexOf(opts.before) : -1;
+      const info = opts.before !== undefined ? pageInfo(opts.before) : null;
       trace.push({
         top: view.getTop(), clientHeight: view.clientHeight(), scrollHeight: view.scrollHeight(), mounted: rows.length, fresh,
         hidden: view.isHidden(), ...(fast ? { fast: true as const } : {}),
+        spanFirst, spanLast, contiguous: rows.length === 0 || spanLast - spanFirst + 1 === rows.length, known: knownBefore,
+        ...(!firstKnown && rows.length > 0 && knownBefore === 0 && order.length > rows.length ? { island: true as const } : {}),
+        holes: holes.size, orderLen: order.length,
+        ...(opts.before !== undefined ? { beforeAt: b, beforeDrawn: b >= 0 && byId.get(opts.before)!.mounted } : {}),
+        ...(info ? { page: info.page.length, ...(info.cut ? { cut: info.cut } : {}) } : {}),
       });
     }
     return fresh;
@@ -514,18 +524,22 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
    * buraco de ilha entre elas e a before; um aviso do sistema no meio não conta). null: a própria before não foi desenhada (só um
    * invólucro dela não garante que as anteriores lidas são as vizinhas).
    */
-  const pageBefore = (before: string): string[] | null => {
+  const pageInfo = (before: string): { page: string[]; cut: 'hole' | 'wrapper' | 'start' | null } | null => {
     const i = order.indexOf(before);
     if (i < 0 || !byId.get(before)!.mounted) return null;
     const page: string[] = [];
-    for (let k = i - 1; k >= 0 && page.length < opts.limit; k--) {
-      if (holes.has(order[k + 1]!)) break;
+    let cut: 'hole' | 'wrapper' | 'start' | null = null;
+    let k = i - 1;
+    for (; k >= 0 && page.length < opts.limit; k--) {
+      if (holes.has(order[k + 1]!)) { cut = 'hole'; break; }
       const id = order[k]!;
       if (byId.get(id)!.mounted) page.push(id);
-      else if (!blanks.has(id)) break;
+      else if (!blanks.has(id)) { cut = 'wrapper'; break; }
     }
-    return page.reverse();
+    if (k < 0 && page.length < opts.limit) cut = 'start';
+    return { page: page.reverse(), cut };
   };
+  const pageBefore = (before: string): string[] | null => pageInfo(before)?.page ?? null;
   const enough = (): boolean =>
     opts.before === undefined ? mountedCount(order) >= opts.limit : (pageBefore(opts.before)?.length ?? 0) >= opts.limit;
   /** A before está na página, mas abaixo de tudo o que está desenhado (só subindo, nunca chega nela). */
