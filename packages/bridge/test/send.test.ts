@@ -227,22 +227,28 @@ describe('envio aprovado no painel (send_approved pelo WebSocket)', () => {
     expect(s.lines().at(-1)).toMatchObject({ method: 'send_draft', result: 'EXTENSION_DISCONNECTED' });
   });
 
-  it('open_contact pelo /rpc durante um envio do painel: BUSY (409), nada vai para a extensão; depois do envio, passa', async () => {
-    const s = await setup();
-    let release: () => void = () => {};
-    const gate = new Promise<object>((r) => { release = () => r({ ok: true, result: typed }); });
-    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ type_draft: gate }));
-    const pending = ext.send('s-busy', { chat: 'Ana Exemplo', text: SECRET_TEXT });
-    while (!ext.methods().includes('type_draft')) await sleep(5);
-    const busy = await rpc(s.port, s.bridge.token, {}, body('open_contact', { name: 'Bruno Teste' }));
-    expect(busy.status).toBe(409);
-    expect(busy.json).toMatchObject({ ok: false, error: { code: 'BUSY' } });
-    expect(ext.methods()).not.toContain('open_contact');
-    release();
-    expect((await pending).outcome.ok).toBe(true);
-    const after = await rpc(s.port, s.bridge.token, {}, body('open_contact', { name: 'Bruno Teste' }));
-    expect(after.status).toBe(200);
-    expect(ext.methods()).toContain('open_contact');
+  it('open_contact e check_new_chat pelo /rpc durante um envio do painel: BUSY (409), nada vai para a extensão; depois do envio, passam', async () => {
+    for (const method of ['open_contact', 'check_new_chat']) {
+      const s = await setup();
+      let release: () => void = () => {};
+      const gate = new Promise<object>((r) => { release = () => r({ ok: true, result: typed }); });
+      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ type_draft: gate, check_new_chat: { ok: true, result: { existing: false } } }));
+      const pending = ext.send('s-busy', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+      while (!ext.methods().includes('type_draft')) await sleep(5);
+      const busy = await rpc(s.port, s.bridge.token, {}, body(method, { name: 'Bruno Teste' }));
+      expect(busy.status, method).toBe(409);
+      expect(busy.json).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+      expect(busy.json.error.message).not.toContain('Bruno');
+      expect(ext.methods()).not.toContain(method);
+      expect(s.logs).toContain('/rpc: ' + method + ' recusado durante um fluxo do painel');
+      release();
+      expect((await pending).outcome.ok).toBe(true);
+      const after = await rpc(s.port, s.bridge.token, {}, body(method, { name: 'Bruno Teste' }));
+      expect(after.status).toBe(200);
+      expect(ext.methods()).toContain(method);
+      ext.ws.close();
+      await ext.closed;
+    }
   });
 
   it('draft inválido: BAD_REQUEST sem fechar a conexão, sem repetir o texto e sem nada ir para a extensão', async () => {
@@ -365,41 +371,49 @@ describe('send_draft pelo /rpc', () => {
   });
 });
 
-describe('envio aprovado de uma conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
-  // As não lidas da lista (o list_chats antes do open_contact): uma de outra pessoa, que não para o fluxo e nunca vai para a auditoria.
-  const OTHER = 'Grupo Inventado Nao Lido';
-  const unreadList = (name = OTHER) => ({ ok: true, result: { chats: [{ name, time: '10:00', preview: 'previa-secreta', unread: 2 }], total: 30, scanned: 30, stop: 'end' } });
-  const contact = { list_chats: unreadList(), open_contact: { ok: true, result: { name: 'Ana Exemplo', opened: true } } };
-  const LIST = { method: 'list_chats', params: { unreadOnly: true, limit: 200 } };
+describe('envio aprovado de uma conversa nova com um contato salvo (newChat, sessões 4.2 e 4.6)', () => {
+  const contact = { check_new_chat: { ok: true, result: { existing: true } }, open_contact: { ok: true, result: { name: 'Ana Exemplo', opened: true } } };
 
-  it('o fluxo: list_chats das não lidas, open_contact {name}, type_draft e send_draft {chat, ticket}; contado e auditado com tool send_approved', async () => {
+  it('o fluxo: check_new_chat {name}, open_contact {name}, type_draft e send_draft {chat, ticket}; contado e auditado com tool send_approved', async () => {
     const s = await setup();
     const ext = await panelExtension(s.port, s.bridge.token, byMethod(contact));
     const res = await ext.send('n1', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
     expect(res.outcome).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, sent });
     expect(ext.seen).toEqual([
-      LIST,
+      { method: 'check_new_chat', params: { name: 'Ana Exemplo' } },
       { method: 'open_contact', params: { name: 'Ana Exemplo' } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: SECRET_TEXT } },
       { method: 'send_draft', params: { chat: 'Ana Exemplo', ticket: TICKET } },
     ]);
     const lines = s.lines();
-    expect(lines.map((l) => l.method)).toEqual(['list_chats', 'open_contact', 'type_draft', 'send_draft']);
+    expect(lines.map((l) => l.method)).toEqual(['check_new_chat', 'open_contact', 'type_draft', 'send_draft']);
     expect(lines.every((l) => l.tool === 'send_approved' && l.result === 'ok')).toBe(true);
-    expect(lines[0].chat).toBeUndefined();
-    expect(lines.slice(1).every((l) => l.chat === 'Ana Exemplo')).toBe(true);
+    expect(lines.every((l) => l.chat === 'Ana Exemplo')).toBe(true);
     // 4 dos 5 passos do send_approved.
     expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation', 'continuation']);
     expect(new Set(lines.map((l) => l.call)).size).toBe(1);
-    for (const secret of [SECRET_TEXT, TICKET, OTHER, 'previa-secreta']) expect(s.raw()).not.toContain(secret);
+    for (const secret of [SECRET_TEXT, TICKET]) expect(s.raw()).not.toContain(secret);
     expect(s.logs).toContain('envio do painel: ok');
+  });
+
+  it('a conferência pela pesquisa recusa (uma não lida além do trecho que a lista mostra, homônimas, aba escondida): nada aberto nem enviado', async () => {
+    const s = await setup();
+    for (const code of ['CHAT_UNREAD', 'CHAT_AMBIGUOUS', 'TAB_HIDDEN', 'SEARCH_NOT_EMPTY']) {
+      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, check_new_chat: { ok: false, error: { code, message: '1 conversa' } } }));
+      const res = await ext.send('c-' + code, { chat: 'ana exemplo', text: SECRET_TEXT, newChat: true });
+      expect(ext.methods(), code).toEqual(['check_new_chat']);
+      expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code, message: '1 conversa' }, quote: 'none' });
+      expect(s.logs).toContain('envio do painel: ' + code);
+      ext.ws.close();
+      await ext.closed;
+    }
   });
 
   it('erro da pesquisa do contato: para no open_contact; nada digitado, nenhum send_draft', async () => {
     const s = await setup();
     const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, open_contact: { ok: false, error: { code: 'CONTACT_AMBIGUOUS', message: '2 contatos' } } }));
     const res = await ext.send('n2', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
-    expect(ext.methods()).toEqual(['list_chats', 'open_contact']);
+    expect(ext.methods()).toEqual(['check_new_chat', 'open_contact']);
     expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code: 'CONTACT_AMBIGUOUS', message: '2 contatos' }, quote: 'none' });
     expect(s.logs).toContain('envio do painel: CONTACT_AMBIGUOUS');
   });
@@ -408,17 +422,8 @@ describe('envio aprovado de uma conversa nova com um contato salvo (newChat, ses
     const s = await setup();
     const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, type_draft: { ok: true, result: { ...typed, verified: false } } }));
     const res = await ext.send('n3', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
-    expect(ext.methods()).toEqual(['list_chats', 'open_contact', 'type_draft']);
+    expect(ext.methods()).toEqual(['check_new_chat', 'open_contact', 'type_draft']);
     expect(res.outcome).toMatchObject({ ok: false, stage: 'type', error: { code: 'SEND_MISMATCH' } });
-  });
-
-  it('uma não lida com o mesmo nome (dobrado) na lista: CHAT_UNREAD, sem open_contact nem send_draft', async () => {
-    const s = await setup();
-    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...contact, list_chats: unreadList('Ana\u{a0}Exemplo') }));
-    const res = await ext.send('u1', { chat: 'ana exemplo', text: SECRET_TEXT, newChat: true });
-    expect(ext.methods()).toEqual(['list_chats']);
-    expect(res.outcome).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_UNREAD' }, quote: 'none' });
-    expect(s.logs).toContain('envio do painel: CHAT_UNREAD');
   });
 
   it('newChat inválido (com quote, com index, com número, com @): BAD_REQUEST sem nenhum passo', async () => {

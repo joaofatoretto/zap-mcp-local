@@ -220,6 +220,9 @@ export const Method = {
   // Sessão 4.2: abre a conversa com um contato salvo pela pesquisa do painel "Nova conversa" (o primeiro passo do aceite e do envio
   // de um rascunho com newChat). Não é tool do MCP.
   open_contact: 'open_contact',
+  // Sessão 4.6: antes do open_contact, procura o nome pela pesquisa da lista de conversas, sem clicar em nada, para não abrir pelo
+  // "Nova conversa" uma conversa que já existe com não lidas (o segundo passo do aceite e do envio com newChat). Não é tool do MCP.
+  check_new_chat: 'check_new_chat',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -653,6 +656,26 @@ export const openContactResultSchema = z.object({
   tabHidden: z.literal(true).optional(),
 });
 export type OpenContactResult = z.infer<typeof openContactResultSchema>;
+
+// Método check_new_chat (sessão 4.6) ----------------------------------------------------------
+/**
+ * Prazo do check_new_chat inteiro (digitar o nome na pesquisa da lista, esperar os resultados, ler e limpar), abaixo dos 30 s da
+ * bridge. Pior caso, aba visível: digitação até FIND_SEARCH.typeMaxMs (13 s) + resultados 3 s + limpeza ~2 s.
+ */
+export const CHECK_NEW_CHAT_DEADLINE_MS = 25_000;
+export const checkNewChatParamsSchema = z.object({
+  /** O nome do contato salvo da conversa nova (contactNameSchema), o mesmo que vai depois ao open_contact. */
+  name: contactNameSchema,
+}).strict();
+export type CheckNewChatParams = z.infer<typeof checkNewChatParamsSchema>;
+/**
+ * Resultado do check_new_chat: nenhuma conversa não lida com esse nome (sem maiúsculas nem acentos) nas linhas montadas nem nos
+ * resultados da pesquisa, no máximo uma conversa com ele na seção "Conversas", e a seção inteira conferida. existing: a pesquisa mostrou
+ * uma conversa (lida) com esse nome. Não lida: CHAT_UNREAD; homônimas ou seção sem prova de estar inteira: CHAT_AMBIGUOUS; aba em
+ * segundo plano: TAB_HIDDEN; sem a pesquisa: SEARCH_NOT_FOUND; pesquisa com texto: SEARCH_NOT_EMPTY. Nunca clica numa linha.
+ */
+export const checkNewChatResultSchema = z.object({ existing: z.boolean() });
+export type CheckNewChatResult = z.infer<typeof checkNewChatResultSchema>;
 
 export const openChatResultSchema = z.object({
   /** Título do cabeçalho depois de abrir. */

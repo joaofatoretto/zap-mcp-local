@@ -6,7 +6,7 @@ import {
   menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
   quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
-  searchProbeParamsSchema, searchProbeResultSchema,
+  searchProbeParamsSchema, searchProbeResultSchema, checkNewChatParamsSchema, checkNewChatResultSchema,
 } from '@zap/shared';
 import type {
   DomProbeResult, ListDraftsResult, ListSendsResult, PingResult, ProposeDraftResult, ProtocolError, RequestMessage, ResponseMessage,
@@ -37,6 +37,11 @@ export const CONTENT_OPEN_SELF_CHAT = 'zap:openSelfChat';
  * (sessão 4.2; o primeiro passo do aceite e do envio de um rascunho com newChat).
  */
 export const CONTENT_OPEN_CONTACT = 'zap:openContact';
+/**
+ * Mensagem interna service worker -> content script: procura o nome de um contato pela pesquisa da lista de conversas, sem clicar em
+ * nada, e limpa a pesquisa (sessão 4.6; o passo do aceite e do envio com newChat antes do open_contact).
+ */
+export const CONTENT_CHECK_NEW_CHAT = 'zap:checkNewChat';
 /** Mensagem interna service worker -> content script: sonda do menu da conversa (abre e fecha com Escape; nunca clica num item). */
 export const CONTENT_MENU_PROBE = 'zap:menuProbe';
 /** Mensagem interna service worker -> content script: marca uma conversa como não lida pelo menu da linha (como uma pessoa). */
@@ -229,6 +234,14 @@ export async function handleRequest(
     }
     message = { type: CONTENT_OPEN_CONTACT, params: params.data };
     resultSchema = openContactResultSchema;
+  } else if (req.method === Method.check_new_chat) {
+    // O nome nunca vai para a mensagem de erro.
+    const params = checkNewChatParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) {
+      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para check_new_chat (name: o nome de um contato salvo, sem @, sem forma de telefone).');
+    }
+    message = { type: CONTENT_CHECK_NEW_CHAT, params: params.data };
+    resultSchema = checkNewChatResultSchema;
   } else if (req.method === Method.menu_probe) {
     const params = menuProbeParamsSchema.safeParse(req.params ?? {});
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para menu_probe.');

@@ -159,6 +159,12 @@ export const CONTACT_FAILURES: Readonly<Record<string, string>> = {
   [ErrorCode.CONTACT_SEARCH_FAILED]:
     'Conversa nova: a pesquisa de "Nova conversa" do WhatsApp não funcionou desta vez (o painel ou a pesquisa não apareceram, ou o tempo acabou); nada foi aberto. Deixe a aba do WhatsApp visível e tente de novo.',
 };
+/**
+ * CHAT_AMBIGUOUS de uma conversa nova (sessão 4.6): a conferência pela pesquisa da lista, antes do contato, achou mais de uma conversa
+ * com esse nome ou resultados que não deu para conferir inteiros (sem index: uma conversa nova não tem).
+ */
+export const NEW_CHAT_AMBIGUOUS =
+  'Conversa nova: a pesquisa da lista do WhatsApp mostrou mais de uma conversa com esse nome (ou resultados demais para conferir), e o Zap não sabe se uma delas tem mensagens não lidas; nada foi aberto.';
 /** O que fazer depois de CONTACT_NOT_FOUND ou CONTACT_AMBIGUOUS. */
 export const CONTACT_WHAT_TO_DO =
   'Confira como o contato está salvo no celular e peça ao Claude uma proposta nova com o nome exato (número não salvo não vale aqui).';
@@ -230,7 +236,8 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
         message = 'A conversa não está na lista do WhatsApp (o nome mudou?); nada foi digitado.';
         break;
       case ErrorCode.CHAT_AMBIGUOUS:
-        message = 'Há mais de uma conversa com esse nome; nada foi digitado. Peça ao Claude para propor de novo indicando qual (index).';
+        message = newChat ? NEW_CHAT_AMBIGUOUS + ' Nada foi digitado. ' + CONTACT_WHAT_TO_DO
+          : 'Há mais de uma conversa com esse nome; nada foi digitado. Peça ao Claude para propor de novo indicando qual (index).';
         break;
       case ErrorCode.DRAFT_INTERRUPTED:
         message = 'A digitação foi interrompida: pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX;

@@ -437,6 +437,11 @@ describe('sendFailure', () => {
     expect(sendFailure(out('RATE_LIMITED'), false).message).toMatch(/^Limite de ritmo: mensagem da bridge/);
     expect(sendFailure(out('CHAT_NOT_FOUND'), false).message).toMatch(/não está na lista/);
     expect(sendFailure(out('CHAT_AMBIGUOUS'), false).message).toMatch(/mais de uma conversa/);
+    // Sessão 4.6: conversa nova, sem index a pedir.
+    const amb = sendFailure(out('CHAT_AMBIGUOUS'), false, true).message;
+    expect(amb).toMatch(/^Conversa nova: a pesquisa da lista do WhatsApp.*Nada foi digitado nem enviado\. Confira como o contato/);
+    expect(amb).not.toContain('index');
+    expect(sendFailure(out('TAB_HIDDEN'), false, true).message).toBe('mensagem da bridge Nada foi enviado.');
     expect(sendFailure(out('SEND_MISMATCH', { stage: 'send', typedLeft: true }), false).message)
       .toMatch(/Enter não foi apertado.*O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo/);
     expect(sendFailure(out('SEND_DAILY_CAP', { stage: 'send', typedLeft: true }), false).message).toMatch(/teto de 20 envios/);

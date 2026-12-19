@@ -2,7 +2,7 @@
 // ter digitado nada, cancelar a citação que nós criamos. Um só fluxo para o draft_reply do MCP e para o aceite do painel (que a
 // bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Uma falha depois de abrir a conversa
 // traz opened (sessão 2.5), para quem chama devolver a marca de não lida (remarkflow.ts). Sem dependências de Node.
-import { LIST_CHATS_MAX_LIMIT, contactNameSchema, draftTextSchema, foldChatName, listChatsResultSchema, messageIdSchema } from './index';
+import { checkNewChatResultSchema, contactNameSchema, draftTextSchema, messageIdSchema } from './index';
 import type {
   DraftFlowOutcome, ErrorCodeValue, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse, TypeDraftResult,
 } from './index';
@@ -26,8 +26,8 @@ export interface DraftFlowArgs {
   allowMarked?: true | undefined;
   /**
    * Sessão 4.2: chat é um contato salvo (pelo nome que o usuário deu); a conversa é aberta com open_contact (pesquisa do painel
-   * "Nova conversa") em vez do open_chat, depois de um list_chats das não lidas (uma com esse nome: CHAT_UNREAD, nada aberto). Sem
-   * index, quote nem allowUnread.
+   * "Nova conversa") em vez do open_chat, depois do check_new_chat (sessão 4.6: o nome pela pesquisa da lista, sem clicar; uma
+   * conversa com esse nome não lida: CHAT_UNREAD, nada aberto). Sem index, quote nem allowUnread.
    */
   newChat?: true | undefined;
   /**
@@ -37,22 +37,7 @@ export interface DraftFlowArgs {
    * antes de citar e digitar.
    */
   verifyRow?: true | undefined;
-  /**
-   * Sessão 4.1, só o envio aprovado com newChat (runSendFlow): a lista das não lidas que vem antes do open_contact não pode ter
-   * parado por aba em segundo plano (stop hidden: só as ~23 linhas montadas do topo foram vistas) nem ter sido lida noutro filtro
-   * (otherFilter): senão o fluxo para sem abrir nada (CHAT_OPEN_FAILED). Parar no tempo, na lista parada ou no limite segue, como no
-   * aceite (sessão 4.2): com a lista do tamanho da de um usuário real (centenas de conversas), o list_chats quase nunca chega ao fim
-   * no prazo, e exigir o fim faria todo envio para conversa nova falhar. Limite conhecido: uma conversa que já existe com não lidas
-   * além do trecho lido ainda pode ser aberta pelo clique no contato (veja docs/arquitetura.md).
-   */
-  strictUnreadList?: true | undefined;
 }
-
-/** O envio para conversa nova não conseguiu ler a lista das não lidas de um jeito que valha: nada foi aberto. */
-export const UNREAD_LIST_INCOMPLETE_MESSAGE =
-  'Para mandar a uma conversa nova, o Zap lê antes a lista das conversas não lidas (para não abrir uma conversa que já existe com ' +
-  'mensagens não lidas), e desta vez ela não pôde ser lida (aba do WhatsApp em segundo plano, ou outro filtro da lista ligado): nada ' +
-  'foi aberto, digitado nem enviado. Deixe a aba do WhatsApp visível, com o filtro "Tudo", e tente de novo.';
 
 /** O fluxo com verifyRow abriu (ou achou aberta) uma conversa com não lidas: para antes de citar e digitar. */
 export const VERIFY_ROW_UNREAD_MESSAGE =
@@ -116,29 +101,19 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   const allow = args.allowUnread === undefined ? {} : { allowUnread: args.allowUnread };
 
   if (args.newChat === true) {
-    // Conversa nova (sessão 4.2): o open_contact só vê as não lidas de uma conversa que já existe se a linha dela estiver montada na
-    // lista (cerca de uma tela). Antes dele, a lista das não lidas (o list_chats do triage_unread: percorre a lista sem abrir nada);
-    // uma com o mesmo nome (sem maiúsculas nem acentos) para o fluxo com CHAT_UNREAD. Falha fechada: sem a lista, nada é aberto. Uma
-    // lista incompleta (stop time, stalled ou hidden: com a aba escondida, só as do topo) segue: o open_contact ainda confere as linhas
-    // montadas. Conversas arquivadas não estão na lista.
-    const l = await step('list_chats', { unreadOnly: true, limit: LIST_CHATS_MAX_LIMIT });
-    if (!l.ok) return fail('open', l.error, thrown(l));
-    const list = listChatsResultSchema.safeParse(l.result);
-    if (!list.success) {
+    // Conversa nova (sessões 4.2 e 4.6): o open_contact só vê as não lidas de uma conversa que já existe se a linha dela estiver
+    // montada na lista (cerca de uma tela), e o clique no contato abriria uma conversa com não lidas fora da tela. Antes dele, o
+    // check_new_chat procura o nome pela pesquisa da lista, sem clicar em nada, e sempre a limpa: uma conversa com esse nome não lida
+    // (em qualquer posição da lista) para o fluxo com CHAT_UNREAD; homônimas ou resultados que não dá para conferir inteiros, com
+    // CHAT_AMBIGUOUS; aba em segundo plano, pesquisa com texto do usuário ou sem resultados a tempo, com o erro dele. Falha fechada:
+    // sem a resposta certa, nada é aberto. Lida ou nenhuma: segue para o open_contact.
+    const c = await step('check_new_chat', { name: args.chat });
+    if (!c.ok) return fail('open', c.error, thrown(c));
+    if (!checkNewChatResultSchema.safeParse(c.result).success) {
       return fail('open', {
         code: 'INVALID_RESPONSE',
-        message: 'A lista das conversas não lidas veio fora do formato: não dá para saber se a conversa já existe com não lidas. Nada foi aberto nem digitado.',
+        message: 'A conferência das conversas não lidas pela pesquisa veio fora do formato: não dá para saber se a conversa já existe com não lidas. Nada foi aberto nem digitado.',
       });
-    }
-    const want = foldChatName(args.chat);
-    if (list.data.chats.some((c) => foldChatName(c.name) === want)) {
-      return fail('open', {
-        code: 'CHAT_UNREAD',
-        message: 'Já existe uma conversa com esse nome com mensagens não lidas; nada foi aberto nem digitado.',
-      });
-    }
-    if (args.strictUnreadList === true && (list.data.stop === 'hidden' || list.data.otherFilter === true)) {
-      return fail('open', { code: 'CHAT_OPEN_FAILED', message: UNREAD_LIST_INCOMPLETE_MESSAGE });
     }
   }
   const o = args.newChat === true

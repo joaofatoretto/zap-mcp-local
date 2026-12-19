@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 // Sessão 1.6, fase 2: open_chat, mark_unread e mark_read acham conversas fora das linhas montadas pela pesquisa da lista (hipóteses
 // A1/A2 do openchat.ts), sempre limpando a pesquisa; e homônimas sem index são sempre CHAT_AMBIGUOUS. Nomes todos inventados.
-import { MARK_UNREAD_DEADLINE_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
+import { CHECK_NEW_CHAT_DEADLINE_MS, MARK_UNREAD_DEADLINE_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { answerListChats, readChatRow } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import { MENU_AFTER_FIND_MS, answerMarkUnread, answerMenuProbe } from '../src/chatmenu';
+import { CHECK_MSG, answerCheckNewChat, checkNewChat } from '../src/chatcheck';
 import { answerMarkRead } from '../src/markread';
 import { FIND_SEARCH, answerOpenChat, domOpenChatPage, openChat, readSearchResults, searchTypingWorstMs } from '../src/openchat';
 import { answerSearchProbe } from '../src/searchprobe';
@@ -894,5 +895,195 @@ describe('open_chat com verifyRow e a conversa já aberta (sessão 4.1): a linha
     setHeader('Yara Longe');
     expect(await answerOpenChat(document, { name: 'Yara Longe' }, fakePace(), fakeEditor(document))).toEqual({ name: 'Yara Longe', opened: false });
     expect(log).toEqual([]);
+  });
+});
+
+describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pela pesquisa, sem clicar', () => {
+  const check = (name: string, pace = fakePace(), ed = fakeEditor(document)) => answerCheckNewChat(document, { name }, pace, ed);
+  /** Nada além da caixa de pesquisa foi clicado, nenhuma tecla, nenhum menu: o registro tem só o clique na caixa e a limpeza. */
+  const onlySearch = (log: string[]): void => expect(clicks(log)).toEqual(['click:search', 'search:0']);
+  const noName = (r: unknown, name: string) => expect(JSON.stringify(r)).not.toContain(name);
+
+  it('uma conversa não lida além das linhas montadas (contagem, só a bolinha): CHAT_UNREAD, só a pesquisa tocada, limpa no fim', async () => {
+    // (A página falsa só ignora maiúsculas na pesquisa; se o WhatsApp ignora acentos nela, fica para o teste ao vivo.)
+    for (const name of ['Yara Longe', 'Wanda Marcada', 'yara longe', 'YARA LONGE']) {
+      const log = installFakeWhatsApp();
+      const before = header();
+      const r = await check(name);
+      expect(r, name).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } });
+      noName(r, 'Yara');
+      onlySearch(log);
+      expect(header()).toBe(before);
+      cleared();
+    }
+  });
+
+  it('uma conversa lida além das linhas montadas: existing true; nenhuma com o nome: existing false; só a pesquisa tocada, limpa no fim', async () => {
+    for (const [name, existing] of [['Zeca Distante', true], ['zeca distante', true], ['Ninguém Inventado', false]] as const) {
+      const log = installFakeWhatsApp();
+      const before = header();
+      expect(await check(name), name).toEqual({ existing });
+      onlySearch(log);
+      expect(header()).toBe(before);
+      cleared();
+    }
+  });
+
+  it('homônimas na seção "Conversas": CHAT_AMBIGUOUS, sem clicar, pesquisa limpa', async () => {
+    const log = installFakeWhatsApp();
+    const r = await check('Xande Repetido');
+    expect(r).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.homonyms(2) } });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('a seção "Conversas" passa das linhas desenhadas (com ou sem a conversa entre elas): CHAT_AMBIGUOUS (falha fechada), pesquisa limpa', async () => {
+    for (const name of ['Vera Teste', 'Ninguém Inventado']) {
+      const log = installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.twinBeyondMounted, mountedUpTo: 20, rowCountFromResults: true });
+      const r = await check(name);
+      expect(r, name).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.incomplete } });
+      onlySearch(log);
+      cleared();
+    }
+  });
+
+  it('uma não lida numa seção de rótulo desconhecido também para (CHAT_UNREAD); uma linha em "Mensagens" com o nome não conta', async () => {
+    const odd = (): SearchSectionSpec[] => [
+      { label: 'Conversas', rows: [] },
+      { label: 'Grupos Inventados', rows: [{ spec: { title: 'Olga Fictícia', time: '01/11/2026', preview: 'x', unreadLabel: '1 mensagem não lida', unreadText: '1' } }] },
+      { label: 'Mensagens', rows: [] },
+    ];
+    let log = installFakeWhatsApp({ results: odd });
+    expect(await check('Olga Fictícia')).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    onlySearch(log);
+    cleared();
+    log = installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.onlyInMessages });
+    expect(await check('Ulisses Só Mensagem')).toEqual({ existing: false });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('uma menção (@) na linha dos resultados, mesmo sem contagem, conta como não lida', async () => {
+    const log = installFakeWhatsApp({
+      results: () => [
+        { label: 'Conversas', rows: [{ spec: { title: 'Paula Inventada', time: '01/11/2026', preview: 'x', mention: true } }] },
+        { label: 'Mensagens', rows: [] },
+      ],
+    });
+    expect(await check('Paula Inventada')).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('uma linha montada da lista com o nome e não lida: CHAT_UNREAD sem digitar nada (também com a aba em segundo plano)', async () => {
+    for (const hidden of [false, true]) {
+      const log = installFakeWhatsApp();
+      if (hidden) Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      const ed = fakeEditor(document);
+      expect(await check('carla modelo', fakePace(), ed)).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } });
+      expect(ed.inserted).toEqual([]);
+      expect(log).toEqual([]);
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('uma linha montada lida com o nome ainda é pesquisada (uma homônima não lida pode estar além dela)', async () => {
+    const log = installFakeWhatsApp({ extraRows: [] });
+    expect(await check('Ana Exemplo')).toEqual({ existing: true });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('aba em segundo plano: TAB_HIDDEN sem digitar nem rolar (a pesquisa precisa da aba visível)', async () => {
+    const log = installFakeWhatsApp();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    const ed = fakeEditor(document);
+    const r = await check('Yara Longe', fakePace(), ed);
+    expect(r).toEqual({ ok: false, error: { code: 'TAB_HIDDEN', message: CHECK_MSG.hidden } });
+    expect(ed.inserted).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it('pesquisa com texto do usuário: SEARCH_NOT_EMPTY sem tocar em nada (nem na caixa)', async () => {
+    const log = installFakeWhatsApp();
+    input().value = 'texto do usuário';
+    const ed = fakeEditor(document);
+    expect(await check('Yara Longe', fakePace(), ed)).toEqual({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: CHECK_MSG.searchNotEmpty } });
+    expect(ed.inserted).toEqual([]);
+    expect(log).toEqual([]);
+    expect(input().value).toBe('texto do usuário');
+  });
+
+  it('sem como digitar na pesquisa (sem execCommand): SEARCH_NOT_FOUND, nada tocado', async () => {
+    const log = installFakeWhatsApp();
+    expect(await answerCheckNewChat(document, { name: 'Yara Longe' }, fakePace())).toEqual({ ok: false, error: { code: 'SEARCH_NOT_FOUND', message: CHECK_MSG.noSearch } });
+    expect(log).toEqual([]);
+  });
+
+  it('os resultados não vêm: SEARCH_INTERRUPTED, pesquisa limpa; o foco sai da caixa duas vezes: SEARCH_INTERRUPTED, caixa vazia', async () => {
+    let log = installFakeWhatsApp({ frozen: true });
+    expect(await check('Yara Longe')).toMatchObject({ ok: false, error: { code: 'SEARCH_INTERRUPTED', message: expect.stringContaining('não vieram') } });
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    cleared();
+    log = installFakeWhatsApp();
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    const ed = fakeEditor(document, (n) => { if (n === 3 || n === 6) other.focus(); });
+    expect(await check('Yara Longe', fakePace(), ed)).toMatchObject({ ok: false, error: { code: 'SEARCH_INTERRUPTED', message: expect.stringContaining('Nada foi clicado nem aberto') } });
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    expect(input().value).toBe('');
+  });
+
+  it('a pesquisa não fica vazia no fim: o sucesso vira CHAT_OPEN_FAILED (o contato não é aberto) e a falha diz como a caixa ficou; só contagens', async () => {
+    const noDelete = () => ({ ...fakeEditor(document), delete: () => false });
+    installFakeWhatsApp();
+    let r = await check('Zeca Distante', fakePace(), noDelete());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('ATENÇÃO') } });
+    expect(JSON.stringify(r)).toContain(String('Zeca Distante'.length) + ' caracteres');
+    noName(r, 'Zeca');
+    expect(input().value).toBe('Zeca Distante');
+    installFakeWhatsApp();
+    r = await check('Yara Longe', fakePace(), noDelete());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD', message: expect.stringContaining('ATENÇÃO') } });
+    noName(r, 'Yara');
+    // Com o botão de limpar, a caixa esvazia e o resultado é o de sempre.
+    installFakeWhatsApp({ clearButton: true });
+    expect(await check('Zeca Distante', fakePace(), noDelete())).toEqual({ existing: true });
+    cleared();
+  });
+
+  it('exceção no meio da digitação ou na leitura dos resultados: a exceção sobe, mas a pesquisa é limpa antes', async () => {
+    installFakeWhatsApp();
+    await expect(check('Zeca Distante', fakePace(), fakeEditor(document, (n) => { if (n === 4) throw new Error('falha inventada'); })))
+      .rejects.toThrow('falha inventada');
+    cleared();
+    installFakeWhatsApp();
+    const page = domOpenChatPage(document, fakeEditor(document))!;
+    page.search!.results = () => { throw new Error('leitura falhou'); };
+    await expect(checkNewChat(page, fakePace(), { name: 'Zeca Distante' })).rejects.toThrow('leitura falhou');
+    cleared();
+  });
+
+  it('parâmetros inválidos (número, @, sem nome, campos a mais): BAD_REQUEST sem tocar em nada e sem repetir o nome', async () => {
+    const log = installFakeWhatsApp();
+    for (const params of [{ name: '+55 (11) 9999-0000' }, { name: '@ana' }, {}, { name: 'Yara Longe', allowUnread: true }]) {
+      const r = await answerCheckNewChat(document, params, fakePace(), fakeEditor(document));
+      expect(r, JSON.stringify(params)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      noName(r, '9999');
+    }
+    expect(log).toEqual([]);
+  });
+
+  it('prazo com timers lentos (o dobro), com o nome mais longo da pesquisa e a nova tentativa: cabe no prazo, com a limpeza', async () => {
+    installFakeWhatsApp();
+    const pace = fakePace(13, 2);
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    const long = 'Nome Inventado Bem Comprido Para O Teste De Prazo Da Pesquisa';
+    const ed = fakeEditor(document, (n) => { if (n === 3) other.focus(); });
+    const r = await check(long, pace, ed);
+    expect('ok' in r ? r.error.code : 'ok').not.toBe('INTERNAL');
+    expect(pace.now()).toBeLessThanOrEqual(CHECK_NEW_CHAT_DEADLINE_MS);
+    expect(input().value).toBe('');
   });
 });

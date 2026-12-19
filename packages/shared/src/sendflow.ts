@@ -43,10 +43,9 @@ export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<Se
     ...(args.index === undefined ? {} : { index: args.index }),
     ...(quoting ? { quote: args.quote } : {}),
     // A conversa tem que estar lida: o open_chat confere a linha mesmo no atalho "já aberta" (verifyRow; nunca com allowUnread nem
-    // allowMarked, que este objeto nunca leva). O open_contact não recebe verifyRow.
-    // Conversa nova: a lista das não lidas antes do open_contact não pode ter sido lida com a aba escondida nem noutro filtro
-    // (strictUnreadList).
-    ...(args.newChat === true ? { newChat: true as const, strictUnreadList: true as const } : { verifyRow: true as const }),
+    // allowMarked, que este objeto nunca leva). O open_contact não recebe verifyRow: na conversa nova, o check_new_chat (sessão 4.6)
+    // confere antes, pela pesquisa da lista, que não há conversa com esse nome não lida.
+    ...(args.newChat === true ? { newChat: true as const } : { verifyRow: true as const }),
   });
   if (!draft.ok) {
     const typedLeft = draft.stage === 'type' && (draft.unknown === true || draft.error.code === 'DRAFT_INTERRUPTED');

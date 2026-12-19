@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   CONTACT_NAME_MAX, CONTACT_NAME_MAX_DIGITS, CONTACT_RESULTS_MAX, ErrorCode, FLOW_STEPS_BY_TOOL, KNOWN_METHODS, Method, OPEN_CONTACT_DEADLINE_MS,
   REQUEST_TIMEOUT_MS, UNCOUNTED_METHODS, contactNameSchema, draftPayloadSchema, draftSummarySchema, foldChatName, isCountedAction, openContactParamsSchema,
-  openContactResultSchema, proposeDraftParamsSchema, proposeDraftToolInputSchema, sendSummarySchema,
+  openContactResultSchema, proposeDraftParamsSchema, proposeDraftToolInputSchema, sendSummarySchema, CHECK_NEW_CHAT_DEADLINE_MS,
+  checkNewChatParamsSchema, checkNewChatResultSchema,
 } from '../src/index';
 
 // Sessão 4.2: conversa nova com um contato salvo (contrato). Dados inventados.
@@ -44,6 +45,33 @@ describe('contactNameSchema', () => {
     ]) {
       expect(ok(name), JSON.stringify(name)).toBe(false);
     }
+  });
+});
+
+describe('check_new_chat (contrato, sessão 4.6)', () => {
+  it('método conhecido, contado no limite de ritmo, sem teto próprio de tool, prazo abaixo do da bridge', () => {
+    expect(Method.check_new_chat).toBe('check_new_chat');
+    expect(KNOWN_METHODS.has('check_new_chat')).toBe(true);
+    expect(UNCOUNTED_METHODS.has('check_new_chat')).toBe(false);
+    expect(isCountedAction('check_new_chat')).toBe(true);
+    expect(Object.hasOwn(FLOW_STEPS_BY_TOOL, 'check_new_chat')).toBe(false);
+    expect(CHECK_NEW_CHAT_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
+    // O aceite de conversa nova faz 3 passos (check_new_chat, open_contact, type_draft) e o envio 4 (mais o send_draft).
+    expect(FLOW_STEPS_BY_TOOL.accept_draft).toBeGreaterThanOrEqual(3);
+    expect(FLOW_STEPS_BY_TOOL.send_approved).toBeGreaterThanOrEqual(4);
+  });
+
+  it('params estritos: só name, validado pelo contactNameSchema', () => {
+    expect(checkNewChatParamsSchema.safeParse({ name: 'Ana Exemplo' }).success).toBe(true);
+    for (const bad of [{ name: 'Ana Exemplo', index: 1 }, { name: 'Ana Exemplo', allowUnread: true }, { name: '+55 (11) 9999-0000' }, { name: '@ana' }, {}]) {
+      expect(checkNewChatParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('resultado: existing booleano', () => {
+    expect(checkNewChatResultSchema.safeParse({ existing: true }).success).toBe(true);
+    expect(checkNewChatResultSchema.safeParse({ existing: false }).success).toBe(true);
+    for (const bad of [{}, { existing: 'sim' }, { existing: 1 }, null, undefined]) expect(checkNewChatResultSchema.safeParse(bad).success).toBe(false);
   });
 });
 

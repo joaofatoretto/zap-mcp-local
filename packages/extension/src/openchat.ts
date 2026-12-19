@@ -129,6 +129,12 @@ export interface ChatSearchAccess<E = unknown> {
    * linhas desenhadas, e uma candidata única não prova nada.
    */
   complete(): boolean;
+  /**
+   * Sessão 4.6 (check_new_chat): o que se lê de todas as linhas de resultado fora da seção "Mensagens" (as conversas, as de outras
+   * seções e as sem cabeçalho), para nenhuma não lida com o nome passar só por estar numa seção de rótulo desconhecido. Sem isto
+   * (páginas de teste antigas), só as conversas.
+   */
+  nonMessageItems?(): ChatRow['item'][];
 }
 
 /** Orçamento da busca pela pesquisa (ms), dentro dos 25 s do open_chat e do mark_unread. */
@@ -201,7 +207,7 @@ const SEARCH_NOT_EMPTY_MESSAGE =
   'conversas, então não li nenhuma linha nem mexi em nada. Peça ao usuário para limpar a pesquisa do WhatsApp e tente de novo.';
 
 /** A caixa de pesquisa da lista existe e tem texto (de quem for). */
-function searchHasText<E>(page: Pick<OpenChatPage<E>, 'search' | 'searchText'>): boolean {
+export function searchHasText<E>(page: Pick<OpenChatPage<E>, 'search' | 'searchText'>): boolean {
   const v = page.searchText ? page.searchText() : page.search ? page.search.box.value() : null;
   return v !== null && v !== '';
 }
@@ -238,6 +244,31 @@ export function searchTypingWorstMs(graphemes: number): number {
 }
 
 /**
+ * Digita a consulta na pesquisa da lista (findBySearch e o check_new_chat da sessão 4.6). Nenhum grafema começa depois de
+ * t0 + FIND_SEARCH.typeBudgetMs (nem de typeEnd) na primeira tentativa; a nova tentativa (o foco saiu da caixa) vai até typeEnd.
+ * 'typed': o nosso texto está na caixa (quem chamou limpa); 'unavailable': a caixa não está na página, nada foi tocado; falha: nada
+ * nosso ficou na caixa (a digitação que parou no meio já limpou o que era nosso, e a mensagem diz como a caixa ficou).
+ */
+export async function typeSearchQuery(
+  box: SearchPage, pace: Pace, query: string, t0: number, typeEnd: number,
+): Promise<'typed' | 'unavailable' | Failure> {
+  let typed = await typeInSearch(box, pace, query, { deadlineAt: Math.min(t0 + FIND_SEARCH.typeBudgetMs, typeEnd) });
+  // Logo depois de uma conversa abrir, o WhatsApp move o foco para a caixa de texto dela (sonda de 2026-12-19): a digitação para na
+  // conferência do foco. Uma nova tentativa, depois de ~1,5 s, se a caixa ficou vazia e o prazo da digitação ainda cabe a pausa e
+  // o nome inteiro no ritmo mais lento (com o prazo do método: qualquer nome, que a pesquisa corta em 40 grafemas).
+  if (!typed.ok && typed.reason === 'focus' && typed.cleanup?.empty === true
+    && typeEnd - pace.now() >= FIND_SEARCH.retryPauseMs + searchTypingWorstMs(splitGraphemes(query).length)) {
+    await pace.sleep(FIND_SEARCH.retryPauseMs);
+    typed = await typeInSearch(box, pace, query, { deadlineAt: typeEnd });
+  }
+  if (typed.ok) return 'typed';
+  if (typed.touched) return fail(typed.error.code, 'Não consegui pesquisar a conversa na lista: ' + typed.error.message);
+  if (typed.error.code === ErrorCode.SEARCH_NOT_FOUND) return 'unavailable';
+  if (typed.error.code === ErrorCode.SEARCH_NOT_EMPTY) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
+  return fail(typed.error.code, typed.error.message);
+}
+
+/**
  * Acha a linha pela pesquisa da lista (sem index): digita o nome, espera os resultados e fica com os de nome exato (na falta, sem
  * maiúsculas/acentos) da seção "Conversas": nenhum, CHAT_NOT_FOUND; mais de um, CHAT_AMBIGUOUS (na pesquisa não dá para saber a
  * posição na lista); um só, mas com a seção "Conversas" passando das linhas montadas, CHAT_AMBIGUOUS também (uma homônima pode estar
@@ -270,23 +301,8 @@ async function findBySearch<E>(
   /** Limpa a pesquisa e falha, dizendo na mensagem como a caixa ficou. */
   const failCleared = async (code: string, message: string): Promise<Failure> => fail(code, message + searchStateTail(await clear()));
   try {
-    const typeEnd = opts.typeEndAt ?? t0 + FIND_SEARCH.typeBudgetMs;
-    let typed = await typeInSearch(box, pace, query, { deadlineAt: Math.min(t0 + FIND_SEARCH.typeBudgetMs, typeEnd) });
-    // Logo depois de uma conversa abrir, o WhatsApp move o foco para a caixa de texto dela (sonda de 2026-12-19): a digitação para na
-    // conferência do foco. Uma nova tentativa, depois de ~1,5 s, se a caixa ficou vazia e o prazo da digitação ainda cabe a pausa e
-    // o nome inteiro no ritmo mais lento (com o prazo do método: qualquer nome, que a pesquisa corta em 40 grafemas).
-    if (!typed.ok && typed.reason === 'focus' && typed.cleanup?.empty === true
-      && typeEnd - pace.now() >= FIND_SEARCH.retryPauseMs + searchTypingWorstMs(splitGraphemes(query).length)) {
-      await pace.sleep(FIND_SEARCH.retryPauseMs);
-      typed = await typeInSearch(box, pace, query, { deadlineAt: typeEnd });
-    }
-    if (!typed.ok) {
-      // A digitação que parou no meio já limpou o que era nosso (a mensagem diz como a caixa ficou).
-      if (typed.touched) return fail(typed.error.code, 'Não consegui pesquisar a conversa na lista: ' + typed.error.message);
-      if (typed.error.code === ErrorCode.SEARCH_NOT_FOUND) return 'unavailable';
-      if (typed.error.code === ErrorCode.SEARCH_NOT_EMPTY) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
-      return fail(typed.error.code, typed.error.message);
-    }
+    const typed = await typeSearchQuery(box, pace, query, t0, opts.typeEndAt ?? t0 + FIND_SEARCH.typeBudgetMs);
+    if (typed !== 'typed') return typed;
     typedOurs = true;
     const waited = await waitSearchResults(box, pace, { before: sigBefore, timeoutMs: FIND_SEARCH.resultsWaitMs });
     if (waited.reason !== 'changed') {
@@ -771,6 +787,7 @@ function domChatSearch(doc: Document, editor?: SearchEditor): ChatSearchAccess<E
     // A2: o list-item-N dos resultados não é a posição na lista; sai como null (nunca casa com o index pedido).
     results: () => readSearchResults(doc).chats,
     complete: () => readSearchResults(doc).complete,
+    nonMessageItems: () => readSearchResults(doc).rows.flatMap((r) => (r.header || r.section === 'messages' || r.read === null ? [] : [r.read.item])),
   };
 }
 

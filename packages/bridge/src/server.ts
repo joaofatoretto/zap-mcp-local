@@ -244,11 +244,14 @@ export function createBridge(options: BridgeOptions): Bridge {
     }
     // O open_contact (sessão 4.2) anota a marca de abertura do envio (baseline.ts, na extensão): pelo /rpc, no meio de um aceite ou
     // envio do painel, ele poderia reabrir a conversa do envio e regravar a marca depois de uma mensagem nova. Espera o fluxo acabar.
-    if (parsed.data.method === Method.open_contact && panelFlowBusy) {
-      log('/rpc: open_contact recusado durante um fluxo do painel');
+    // O check_new_chat (sessão 4.6) também espera: ele digita na pesquisa da lista, e no meio de um fluxo do painel a lista com os
+    // resultados (ou a pesquisa que não ficou limpa) atrapalharia as conferências dos passos seguintes.
+    if ((parsed.data.method === Method.open_contact || parsed.data.method === Method.check_new_chat) && panelFlowBusy) {
+      const m = parsed.data.method;
+      log('/rpc: ' + m + ' recusado durante um fluxo do painel');
       return {
         status: 409,
-        body: fail(ErrorCode.BUSY, 'Um aceite ou envio do painel está em andamento: o open_contact pelo /rpc espera ele terminar. Nada foi aberto.'),
+        body: fail(ErrorCode.BUSY, 'Um aceite ou envio do painel está em andamento: o ' + m + ' pelo /rpc espera ele terminar. Nada foi aberto.'),
       };
     }
     const call = readCallHeaders(req);

@@ -4,7 +4,7 @@ import {
 } from '@zap/shared';
 import type { DraftPayload, ListSendsResult, ProtocolError, SendDraftContentParams, SendStatus, SendSummary } from '@zap/shared';
 import type { SendReply } from './connection';
-import { CONTACT_FAILURES, CONTACT_WHAT_TO_DO } from './drafts';
+import { CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
 
@@ -268,7 +268,8 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false)
         message = 'A conversa não está na lista do WhatsApp (o nome mudou?); nada foi enviado.';
         break;
       case ErrorCode.CHAT_AMBIGUOUS:
-        message = 'Há mais de uma conversa com esse nome; nada foi enviado. Peça ao Claude para propor de novo indicando qual (index).';
+        message = newChat ? NEW_CHAT_AMBIGUOUS + ' Nada foi digitado nem enviado. ' + CONTACT_WHAT_TO_DO
+          : 'Há mais de uma conversa com esse nome; nada foi enviado. Peça ao Claude para propor de novo indicando qual (index).';
         break;
       case ErrorCode.SEND_MISMATCH:
         message = 'Antes do Enter, a conversa ou a caixa de texto não conferiam com a mensagem aprovada: o Enter não foi apertado (nada foi enviado).';

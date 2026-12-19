@@ -1,9 +1,10 @@
+import { answerCheckNewChat } from './chatcheck';
 import { answerListChatsWithFilter } from './chatfilter';
 import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerOpenContact } from './contact';
 import { answerClearDraft, answerTypeDraft } from './draft';
 import {
-  CONTENT_CANCEL_QUOTE, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, HELLO,
+  CONTENT_CANCEL_QUOTE, CONTENT_CHECK_NEW_CHAT, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, HELLO,
   answerPing, answerProbe,
 } from './logic';
 import { answerMarkRead } from './markread';
@@ -23,6 +24,10 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
   [CONTENT_CLEAR_DRAFT]: { run: (p) => answerClearDraft(document, p), failure: 'Falha ao apagar o rascunho.' },
   [CONTENT_OPEN_SELF_CHAT]: { run: (p) => answerOpenSelfChat(document, p), failure: 'Falha ao abrir a conversa consigo mesmo.' },
   [CONTENT_OPEN_CONTACT]: { run: (p) => answerOpenContact(document, p), failure: 'Falha ao abrir a conversa com o contato (nada foi digitado na conversa).' },
+  [CONTENT_CHECK_NEW_CHAT]: {
+    run: (p) => answerCheckNewChat(document, p),
+    failure: 'Falha na conferência das conversas não lidas pela pesquisa (nada foi aberto; confira se a caixa de pesquisa ficou vazia).',
+  },
   [CONTENT_MENU_PROBE]: { run: (p) => answerMenuProbe(document, p), failure: 'Falha na sonda do menu.' },
   [CONTENT_MARK_UNREAD]: { run: (p) => answerMarkUnread(document, p), failure: 'Falha ao marcar a conversa como não lida.' },
   [CONTENT_MARK_READ]: { run: (p) => answerMarkRead(document, p), failure: 'Falha ao marcar a conversa como lida.' },
