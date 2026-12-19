@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
-  PROPOSE_NEW_CHAT_NOTE, PROPOSE_NOTE, PROPOSE_QUOTE_NOTE, PROPOSE_REPLACED_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN, escapeJsonForTags,
+  PROPOSE_KEPT_WARNING_NOTE, PROPOSE_NEW_CHAT_NOTE, PROPOSE_NOTE, PROPOSE_QUOTE_NOTE, PROPOSE_REPLACED_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN, escapeJsonForTags,
   proposeDraftHandler,
 } from '../src/tools';
 
@@ -101,6 +101,14 @@ describe('propose_draft', () => {
     const { before, inner } = unwrap(textOf(await proposeDraftHandler(client, { chat: 'Ana Exemplo', text: 'Oi' })));
     expect(inner).toMatchObject({ replaced: true, queued: 4 });
     expect(before).toContain(PROPOSE_REPLACED_NOTE);
+  });
+
+  it('keptWarning: nota de que o aviso do aceite que falhou continua no painel (sessão 2.5)', async () => {
+    const { client } = await fakeBridge(() => queued({ replaced: true, keptWarning: true, queued: 2 }));
+    const { before, inner } = unwrap(textOf(await proposeDraftHandler(client, { chat: 'Ana Exemplo', text: 'Oi' })));
+    expect(inner).toMatchObject({ replaced: true, keptWarning: true });
+    expect(before).toContain(PROPOSE_REPLACED_NOTE);
+    expect(before).toContain(PROPOSE_KEPT_WARNING_NOTE);
   });
 
   it('o nome da conversa é texto de terceiros: um "<" nele vira escape e não fecha o delimitador', async () => {

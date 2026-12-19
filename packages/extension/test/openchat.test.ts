@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { answerListChats } from '../src/chatlist';
 import type { ChatListView, ChatRow, Pace } from '../src/chatlist';
 import { OPEN_CHAT_BUDGET_MS, OPEN_CHAT_DEADLINE_MS } from '@zap/shared';
-import { CLICK_PACE, answerOpenChat, foldName, openChat, pickChat } from '../src/openchat';
+import { CLICK_PACE, answerOpenChat, foldName, mayOpen, openChat, pickChat } from '../src/openchat';
 import type { ChatRowHandle, OpenChatPage } from '../src/openchat';
 import { WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
 
@@ -147,6 +147,38 @@ describe('openChat', () => {
     const f = fakePage(names(30, { 5: { name: 'Alvo', unread: 2 } }));
     expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: true })).toEqual({ name: 'Alvo', opened: true, wasUnread: true });
     expect(f.clicks).toEqual([5]);
+  });
+
+  it('allowMarked (só o aceite do painel, sessão 2.5): abre a linha só com a bolinha (wasUnread); com contagem, CHAT_UNREAD', async () => {
+    const f = fakePage(names(30, { 5: { name: 'Alvo', marked: true } }));
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false, allowMarked: true })).toEqual({ name: 'Alvo', opened: true, wasUnread: true });
+    expect(f.clicks).toEqual([5]);
+    const g = fakePage(names(200, { 40: { name: 'Alvo', unread: 2 } }), { top: 700 });
+    expect(await openChat(g.page, fakePace(), { name: 'Alvo', allowUnread: false, allowMarked: true })).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    expect(g.clicks).toEqual([]);
+    expect(g.getTop()).toBe(700);
+    // Lida: abre como sempre (sem wasUnread).
+    const h = fakePage(names(30, { 5: { name: 'Alvo' } }));
+    expect(await openChat(h.page, fakePace(), { name: 'Alvo', allowUnread: false, allowMarked: true })).toEqual({ name: 'Alvo', opened: true });
+  });
+
+  it('allowMarked: a bolinha vira contagem (mensagem nova) entre a busca e o clique: a releitura pega e não clica', async () => {
+    const specs = names(30, { 5: { name: 'Alvo', marked: true } });
+    const f = fakePage(specs);
+    const reread = f.page.reread;
+    f.page.reread = (row) => { specs[5] = { name: 'Alvo', unread: 1 }; return reread(row); };
+    expect(await openChat(f.page, fakePace(), { name: 'Alvo', allowUnread: false, allowMarked: true })).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    expect(f.clicks).toEqual([]);
+  });
+
+  it('mayOpen: lida sempre; contagem só com allowUnread; só a bolinha com allowUnread ou allowMarked', () => {
+    const base = { name: 'X', index: 0, time: '10:00', preview: 'oi' };
+    const read = base;
+    const count = { ...base, unread: 3 };
+    const dot = { ...base, markedUnread: true as const };
+    expect([read, count, dot].map((i) => mayOpen(i, { allowUnread: false }))).toEqual([true, false, false]);
+    expect([read, count, dot].map((i) => mayOpen(i, { allowUnread: false, allowMarked: true }))).toEqual([true, false, true]);
+    expect([read, count, dot].map((i) => mayOpen(i, { allowUnread: true }))).toEqual([true, true, true]);
   });
 
   it('mensagem nova chega entre a busca e o clique: a releitura pega e não clica', async () => {

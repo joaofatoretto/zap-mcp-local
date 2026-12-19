@@ -592,6 +592,12 @@ export const openChatParamsSchema = z.object({
   index: z.number().int().nonnegative().optional(),
   /** Só true quando o usuário autorizou explicitamente abrir ESTA conversa não lida (abrir marca como lida). */
   allowUnread: z.boolean().default(false),
+  /**
+   * Sessão 2.5, só o aceite do painel (a bridge passa; o MCP nunca): abre também uma conversa só marcada como não lida (a bolinha,
+   * sem contagem: não há mensagem não lida a perder), e o aceite devolve a marca no fim (wasUnread). Uma linha com contagem de não
+   * lidas continua dando CHAT_UNREAD.
+   */
+  allowMarked: z.boolean().default(false),
 });
 export type OpenChatParams = z.infer<typeof openChatParamsSchema>;
 
@@ -1252,7 +1258,7 @@ export const draftIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9-]+$/);
 
 /**
  * O rascunho que o aceite digita: a conversa (o nome como o list_chats mostra, e o index para homônimas), o texto (as mesmas regras
- * do draft_reply) e, se ele responde a uma mensagem, o id dela (quote). Sem allowUnread: o aceite nunca abre conversa não lida.
+ * do draft_reply) e, se ele responde a uma mensagem, o id dela (quote). Sem allowUnread: o aceite nunca abre conversa com contagem de não lidas (só a marcada com a bolinha, sem contagem, e devolve a marca no fim; sessão 2.5).
  */
 export const draftPayloadSchema = z.object({
   chat: z.string().min(1).max(CHAT_NAME_MAX),
@@ -1282,10 +1288,15 @@ export const proposeDraftResultSchema = z.object({
   queued: z.number().int().nonnegative(),
   /** Substituiu um rascunho pendente da mesma conversa. */
   replaced: z.literal(true).optional(),
+  /**
+   * Sessão 2.5: o rascunho substituído tinha o aviso de um aceite que falhou (conferir a caixa de texto do WhatsApp): o aviso passa
+   * para o rascunho novo e fica até o usuário dispensá-lo no painel (ou aceitar de novo), como na edição.
+   */
+  keptWarning: z.literal(true).optional(),
 });
 export type ProposeDraftResult = z.infer<typeof proposeDraftResultSchema>;
 
-/** Entrada da tool propose_draft no MCP (snake_case como as outras; sem allow_unread: o aceite nunca abre conversa não lida). */
+/** Entrada da tool propose_draft no MCP (snake_case como as outras; sem allow_unread: o aceite nunca abre conversa com contagem de não lidas). */
 export const proposeDraftToolInputSchema = z.object({
   chat: draftReplyToolInputSchema.shape.chat,
   index: draftReplyToolInputSchema.shape.index,

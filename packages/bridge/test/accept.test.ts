@@ -85,8 +85,9 @@ describe('aceite do painel (accept_draft pelo WebSocket)', () => {
     expect(res.id).toBe('a1');
     expect(draftFlowOutcomeSchema.safeParse(res.outcome).success).toBe(true);
     expect(res.outcome).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, typed });
+    // allowMarked (sessão 2.5): o aceite pode abrir uma conversa só com a bolinha; só no open_chat, nunca allowUnread.
     expect(ext.seen).toEqual([
-      { method: 'open_chat', params: { name: 'Ana Exemplo', index: 2 } },
+      { method: 'open_chat', params: { name: 'Ana Exemplo', index: 2, allowMarked: true } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: SECRET_TEXT } },
     ]);
     expect(s.logs).toContain('aceite do painel: ok');
@@ -279,6 +280,36 @@ describe('aceite do painel numa conversa já aberta com a linha não lida (sess�
     expect(res.outcome).toMatchObject({ ok: false, stage: 'type', quote: 'cancelled', opened: { unreadRow: true } });
     expect(res.remark).toEqual({ remarkedUnread: true });
     expect(ext.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote', 'mark_unread', 'mark_unread']);
+  });
+
+  it('conversa só marcada como não lida (a bolinha, sem contagem), aberta pelo aceite (wasUnread): digita e devolve a marca no fim', async () => {
+    const s = await setup();
+    const mark = sticky();
+    const ext = await panelExtension(s.port, s.bridge.token, (m) => (m.method === 'mark_unread' ? mark()
+      : byMethod({ open_chat: { ok: true, result: { name: 'Ana Exemplo', opened: true, wasUnread: true } } })(m)));
+    const res = await ext.accept('w1', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(res.outcome).toMatchObject({ ok: true, opened: { opened: true, wasUnread: true } });
+    expect(res.remark).toEqual({ remarkedUnread: true });
+    expect(ext.methods()).toEqual(['open_chat', 'type_draft', 'mark_unread', 'mark_unread']);
+    expect(ext.seen[0]!.params).toEqual({ name: 'Ana Exemplo', allowMarked: true });
+    expect(ext.seen[1]!.params).not.toHaveProperty('allowMarked');
+    expect(ext.seen[2]!.params).toEqual({ name: 'Ana Exemplo' });
+    expect(s.logs).toContain('aceite do painel: ok (remarcada)');
+  });
+
+  it('allowMarked pelo /rpc (o MCP): FORBIDDEN, nada vai para a extensão nem conta; sem ele (ou false), o open_chat passa', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token);
+    for (const v of [true, 'sim', 1, null]) {
+      const r = await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'open_chat' }, body('open_chat', { name: 'Ana Exemplo', allowMarked: v }));
+      expect(r.status).toBe(403);
+      expect(r.json).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    }
+    expect(ext.seen).toEqual([]);
+    expect(s.logs).toContain('/rpc: open_chat com allowMarked recusado');
+    expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'open_chat' }, body('open_chat', { name: 'Ana Exemplo', allowMarked: false }))).status).toBe(200);
+    expect((await rpc(s.port, s.bridge.token, { 'X-Zap-Tool': 'open_chat' }, body('open_chat', { name: 'Ana Exemplo' }))).status).toBe(200);
+    expect(ext.methods()).toEqual(['open_chat', 'open_chat']);
   });
 
   it('outro aceite no meio da remarcação é recusado com BUSY', async () => {

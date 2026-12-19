@@ -73,6 +73,11 @@ function tokensEqual(a: string, b: string): boolean {
   return timingSafeEqual(digest(a), digest(b));
 }
 
+/** Os params de um open_chat pedem allowMarked (qualquer valor diferente de false/ausente conta, para não deixar passar nada estranho). */
+function hasAllowMarked(params: unknown): boolean {
+  return typeof params === 'object' && params !== null && 'allowMarked' in params && (params as { allowMarked?: unknown }).allowMarked !== false;
+}
+
 function fail(code: string, message: string): RpcResponse {
   return { ok: false, error: { code, message } };
 }
@@ -227,6 +232,15 @@ export function createBridge(options: BridgeOptions): Bridge {
         body: fail(ErrorCode.FORBIDDEN, 'send_draft não é aceito pelo /rpc: só o usuário, no painel do Zap, aprova o envio de um rascunho. Nada foi enviado.'),
       };
     }
+    // allowMarked (abrir uma conversa só marcada como não lida, sessão 2.5) é só do aceite do painel, que a própria bridge roda
+    // depois do clique do usuário: pelo /rpc, nunca (o MCP abre não lidas só com allowUnread, com autorização explícita).
+    if (parsed.data.method === Method.open_chat && hasAllowMarked(parsed.data.params)) {
+      log('/rpc: open_chat com allowMarked recusado');
+      return {
+        status: 403,
+        body: fail(ErrorCode.FORBIDDEN, 'allowMarked só vale no aceite do painel; pelo /rpc, use allowUnread com autorização explícita do usuário. Nada foi aberto.'),
+      };
+    }
     const call = readCallHeaders(req);
     if (!call.ok) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, call.message) };
     return dispatch(parsed.data.method, parsed.data.params, call.callId, call.tool, ctx);
@@ -353,8 +367,9 @@ export function createBridge(options: BridgeOptions): Bridge {
    * passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool accept_draft e um X-Zap-Call novo por aceite; uma linha do
    * log de auditoria por passo) e responde accept_draft_result com o mesmo id, se a conexão ainda for a atual. O texto do rascunho
    * nunca vai para log nem para mensagem de erro.
-   * Sessão 2.5: o aceite nunca passa allowUnread, então só a conversa JÁ ABERTA com a linha não lida (opened.unreadRow) chega a
-   * ser digitada; no fim (sucesso, ou falha depois de aberta), a bridge devolve a marca de não lida com a remarcação conferida
+   * Sessão 2.5: o aceite nunca passa allowUnread: uma conversa com contagem de não lidas nunca é aberta (CHAT_UNREAD). Passa
+   * allowMarked: uma conversa só marcada como não lida (a bolinha, sem contagem; opened.wasUnread) é aberta, e a conversa JÁ ABERTA
+   * com a linha não lida (opened.unreadRow) é digitada; no fim (sucesso, ou falha depois de aberta), a bridge devolve a marca de não lida com a remarcação conferida
    * (runRemarkFlow, pelo mesmo caminho dos outros passos, com o mesmo X-Zap-Call) e manda o resultado em remark. A remarcação usa
    * o menu da linha na lista (nunca clica na linha nem toca a caixa de texto): o rascunho fica na caixa. Não há keep_read no painel.
    */
@@ -385,7 +400,9 @@ export function createBridge(options: BridgeOptions): Bridge {
       return r.body;
     };
     try {
-      outcome = await runDraftFlow(step, draft.data);
+      // Uma conversa só marcada como não lida (a bolinha, sem contagem) pode ser aberta pelo aceite (o clique do usuário no painel é
+      // sobre ela, e não há mensagem não lida a perder); a marca volta no fim, abaixo. Com contagem, o open_chat dá CHAT_UNREAD.
+      outcome = await runDraftFlow(step, draft.data.newChat === true ? draft.data : { ...draft.data, allowMarked: true });
       // Depois de tudo (da digitação e do cancel_quote, se houve): remarcar antes poderia ser desfeito pela digitação.
       const opened = outcome.opened;
       if (opened && (opened.wasUnread === true || opened.unreadRow === true)) {

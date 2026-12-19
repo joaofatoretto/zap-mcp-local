@@ -142,7 +142,9 @@ describe('open_chat e read_messages', () => {
   });
 
   it('open_chat: allowUnread é false por padrão; nome obrigatório e limitado', () => {
-    expect(openChatParamsSchema.parse({ name: 'Ana' })).toEqual({ name: 'Ana', allowUnread: false });
+    expect(openChatParamsSchema.parse({ name: 'Ana' })).toEqual({ name: 'Ana', allowUnread: false, allowMarked: false });
+    expect(openChatParamsSchema.parse({ name: 'Ana', allowMarked: true })).toEqual({ name: 'Ana', allowUnread: false, allowMarked: true });
+    expect(openChatParamsSchema.safeParse({ name: 'Ana', allowMarked: 'sim' }).success).toBe(false);
     expect(openChatParamsSchema.safeParse({}).success).toBe(false);
     expect(openChatParamsSchema.safeParse({ name: '' }).success).toBe(false);
     expect(openChatParamsSchema.safeParse({ name: 'x'.repeat(201) }).success).toBe(false);

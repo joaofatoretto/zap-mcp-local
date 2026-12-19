@@ -54,6 +54,27 @@ describe('fila de rascunhos: propose', () => {
     expect(s.drafts.map((d) => [d.id, d.text])).toEqual([['id-2', 'outra homônima'], ['id-3', 'versão nova']]);
   });
 
+  it('substituir um que falhou mantém o aviso (status failed e error) no rascunho novo, com keptWarning (sessão 2.5)', async () => {
+    const { queue, tick } = setup();
+    await queue.propose(fulana);
+    const r = await queue.accept('id-1', async () => ({ ok: false, code: 'TIMEOUT' }));
+    if (r.ok) await r.value.done;
+    const before = (await queue.state()).drafts[0]!;
+    expect(before).toMatchObject({ id: 'id-1', status: 'failed', error: { code: 'TIMEOUT' } });
+    tick(1000);
+    const p = await queue.propose({ ...fulana, text: 'versão nova' });
+    expect(p).toEqual({ ok: true, value: { id: 'id-2', chat: 'Fulana Teste', queued: 1, replaced: true, keptWarning: true } });
+    const after = (await queue.state()).drafts;
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: 'id-2', text: 'versão nova', status: 'failed', error: before.error });
+    // O aviso sai só pelo usuário (dismiss); depois disso, uma proposta nova volta a ser pendente, sem keptWarning.
+    expect(await queue.dismiss('id-2')).toEqual({ ok: true, value: { dismissed: true } });
+    const again = await queue.propose({ ...fulana, text: 'terceira' });
+    expect(again).toEqual({ ok: true, value: { id: 'id-3', chat: 'Fulana Teste', queued: 1, replaced: true } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ status: 'pending' });
+    expect((await queue.state()).drafts[0]!.error).toBeUndefined();
+  });
+
   it('conversa em aceite: BUSY', async () => {
     const { queue } = setup();
     await queue.propose(fulana);

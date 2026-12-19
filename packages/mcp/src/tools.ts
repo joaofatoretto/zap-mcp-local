@@ -385,6 +385,14 @@ export const remarkTiming: RemarkTiming = {
   sleep: (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
+/**
+ * open_chat numa conversa que já estava aberta com a linha não lida (unreadRow): nada foi clicado nem lido, a marca continua lá
+ * (sessão 2.5).
+ */
+export const UNREAD_ROW_NOTE =
+  'Nota: a conversa já estava aberta e a linha dela na lista mostra não lida (unreadRow); nada foi clicado nem lido, então a marca ' +
+  'continua lá. Ler (read_messages) ou deixar um rascunho (draft_reply) nesta conversa devolve a marca no fim.';
+
 /** Aviso em destaque, no topo da resposta, quando a remarcação falhou. */
 export function remarkFailedWarning(code: string, message: string): string {
   return (
@@ -517,15 +525,22 @@ export async function openChatHandler(client: BridgeClient, args: OpenChatToolIn
     if (args.keep_read === true) remarkedChats.delete(result.name);
     // O mark_unread procura a linha pelo nome pedido (o da lista) e pelo index pedido, não pelo título do cabeçalho. Com keep_read,
     // uma conversa que remarcamos antes também passa pelo keep_read (a marca pode continuar lá).
-    // unreadRow: a conversa já estava aberta e a linha dela mostra não lida; nada foi clicado, mas ler ou digitar nela pode tirar a
-    // marca (e o mapa remarkedChats some quando o MCP reinicia): devolve como uma que estava não lida.
-    const back = result.wasUnread === true || result.unreadRow === true || (args.keep_read === true && known)
+    // unreadRow: a conversa já estava aberta e a linha dela mostra não lida. Nada foi clicado nem lido, então a marca continua lá e
+    // não há o que devolver agora (sem a conferência de 2 mark_unread e 3 s); mas ler ou digitar nela depois pode tirar a marca: ela
+    // entra em remarkedChats, e o read_messages (mesmo sem chat) ou o draft_reply seguinte remarca no fim. Com keep_read, o usuário
+    // quer a conversa lida: passa pelo keep_read.
+    const rowOnly = result.unreadRow === true && result.wasUnread !== true && args.keep_read !== true;
+    const back = result.wasUnread === true || (args.keep_read === true && (known || result.unreadRow === true))
       ? await giveBackUnread(client, { name: args.chat, index: args.index }, args.keep_read, [result.name])
       : NO_REMARK;
+    if (rowOnly) remarkedChats.set(result.name, args.index);
     // O nome vem da tela (o de grupos é escolhido por terceiros): vai delimitado como o resto. O aviso de falha vai no topo.
     return untrusted(
       { ...result, ...back.field },
-      oneSearchWarning([...searchLeftWarning(result), ...back.top, ...back.notes, ...(result.tabHidden ? [READ_NOTES.openHidden] : [])]),
+      oneSearchWarning([
+        ...searchLeftWarning(result), ...back.top, ...back.notes, ...(rowOnly ? [UNREAD_ROW_NOTE] : []),
+        ...(result.tabHidden ? [READ_NOTES.openHidden] : []),
+      ]),
     );
   } catch (err) {
     return failure(err);
@@ -756,6 +771,7 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
       chat: result.chat,
       opened: opened.opened,
       ...(opened.wasUnread ? { wasUnread: true } : {}),
+      ...(opened.unreadRow ? { unreadRow: true } : {}),
       typed: result.typed,
       lines: result.lines,
       verified: result.verified,
@@ -790,6 +806,10 @@ export const PROPOSE_NOTE =
 /** A proposta substituiu a que estava pendente para a mesma conversa (um rascunho por conversa). */
 export const PROPOSE_REPLACED_NOTE =
   'Nota: este rascunho substituiu o que estava pendente na fila para esta conversa (a fila guarda um rascunho por conversa).';
+/** O rascunho substituído tinha o aviso de um aceite que falhou: o aviso continua no painel (sessão 2.5). */
+export const PROPOSE_KEPT_WARNING_NOTE =
+  'Nota: o rascunho anterior desta conversa tinha um aceite que falhou; o aviso para o usuário conferir a caixa de texto dessa conversa ' +
+  'no WhatsApp continua no cartão do painel, até ele dispensá-lo ou aceitar de novo. Lembre o usuário de conferir a caixa antes de aceitar.';
 /** Com quote: o aceite (e o envio aprovado) cita a mensagem antes de digitar. */
 export const PROPOSE_QUOTE_NOTE =
   'Nota: o rascunho responde à mensagem citada (quote): no aceite ou no envio aprovado, ela precisa estar na tela da conversa; se não estiver, nada é digitado nem enviado e o painel mostra o erro ao usuário.';
@@ -852,6 +872,7 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
     const notes = [
       PROPOSE_NOTE,
       ...(result.replaced ? [PROPOSE_REPLACED_NOTE] : []),
+      ...(result.keptWarning ? [PROPOSE_KEPT_WARNING_NOTE] : []),
       ...(args.quote === undefined ? [] : [PROPOSE_QUOTE_NOTE]),
       ...(newChat ? [PROPOSE_NEW_CHAT_NOTE] : []),
     ];

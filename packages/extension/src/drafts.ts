@@ -250,7 +250,8 @@ export function acceptedNotice(last: LastAccept): string {
 
 export interface DraftQueue {
   /**
-   * Põe um rascunho na fila (propose_draft). Um por conversa (nome + index): substitui o pendente (ou que falhou) dessa conversa. Uma
+   * Põe um rascunho na fila (propose_draft). Um por conversa (nome + index): substitui o pendente (ou que falhou) dessa conversa; o
+   * aviso de um que falhou passa para o novo (keptWarning) até o usuário dispensá-lo, como na edição (sessão 2.5). Uma
    * proposta de conversa nova (newChat, sessão 4.2) tem a mesma chave de um rascunho sem newChat e sem index para o mesmo nome: uma
    * substitui a outra, como qualquer proposta nova da mesma conversa (o cartão mostra o modo).
    */
@@ -380,10 +381,21 @@ export function createDraftQueue(opts: {
         return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila do painel está cheia (' + DRAFT_QUEUE_MAX + ' rascunhos); peça ao usuário para aceitar ou descartar alguns.');
       }
       const t = now();
-      const entry: DraftEntry = { id: newId(), ...p, status: 'pending', createdAt: t, updatedAt: t };
+      // Uma proposta nova não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou passa para o rascunho novo e
+      // fica até o usuário dispensá-lo ou aceitar de novo, como na edição (sessão 2.5).
+      const warning = old?.status === 'failed' && old.error ? old.error : undefined;
+      const entry: DraftEntry = warning
+        ? { id: newId(), ...p, status: 'failed', error: { ...warning }, createdAt: t, updatedAt: t }
+        : { id: newId(), ...p, status: 'pending', createdAt: t, updatedAt: t };
       s.drafts = [...s.drafts.filter((d) => d !== old), entry];
       await save(s);
-      return { ok: true, value: { id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(old ? { replaced: true as const } : {}) } };
+      return {
+        ok: true,
+        value: {
+          id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(old ? { replaced: true as const } : {}),
+          ...(warning ? { keptWarning: true as const } : {}),
+        },
+      };
     }),
 
     state: () => serial((s) => ({ drafts: s.drafts.map((d) => ({ ...d })), ...(s.lastAccept ? { lastAccept: { ...s.lastAccept } } : {}) })),

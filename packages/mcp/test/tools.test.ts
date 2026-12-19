@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { BridgeClient, BridgeError } from '../src/client';
 import {
-  DRAFT_NOTE, DRAFT_NOT_QUOTING_NOTE, DRAFT_QUOTING_NOTE, DRAFT_UNKNOWN_NOTE, QUOTE_CANCELLED_NOTE, QUOTE_KEPT_NOTE, QUOTE_UNKNOWN_NOTE, KEEP_READ_COUNT_NOTE, KEEP_READ_NOTE, KEEP_READ_UNMARKED_NOTE, REMARK_OK_NOTE,
+  DRAFT_NOTE, DRAFT_NOT_QUOTING_NOTE, DRAFT_QUOTING_NOTE, DRAFT_UNKNOWN_NOTE, QUOTE_CANCELLED_NOTE, QUOTE_KEPT_NOTE, QUOTE_UNKNOWN_NOTE, KEEP_READ_COUNT_NOTE, KEEP_READ_NOTE, KEEP_READ_UNMARKED_NOTE, REMARK_OK_NOTE, UNREAD_ROW_NOTE,
   GREEN_DOT_NOTE, KEEP_READ_UNCONFIRMED_NOTE, KEEP_READ_UNFOCUSED_NOTE, MARK_UNREAD_UNCONFIRMED_NOTE, REMARK_UNCONFIRMED_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, bridgeStatusHandler, domProbeHandler, draftReplyHandler,
   escapeJsonForTags, listChatsHandler, markUnreadHandler, openChatHandler, pingHandler, readMessagesHandler, keepReadFailedNote, remarkFailedWarning, remarkTiming, remarkedChats, triageUnreadHandler,
   TRIAGE_HINTS_NOTE, TRIAGE_FILTERED_NOTE, TRIAGE_FILTER_FALLBACK_NOTES, TRIAGE_NO_FILTER_NOTE, FILTER_RESTORE_FAILED_NOTE, TRIAGE_HIDDEN_NOTE,
@@ -1831,18 +1831,28 @@ describe('draft_reply devolve a marca de não lida; unreadRow no open_chat e no 
     expect(methods(ext.seen)).toEqual(['open_chat']);
   });
 
-  it('open_chat com unreadRow (já aberta, linha não lida): remarca e confere; unreadRow e remarkedUnread no resultado', async () => {
+  it('open_chat com unreadRow (já aberta, linha não lida): nada lido, nenhum mark_unread; a leitura seguinte (sem chat) remarca', async () => {
     const { port, client } = await start();
     const ext = await scriptedExtension(port, bridge!.token, byMethod({ open_chat: rowOpen }));
     const r = await openChatHandler(client, { chat: 'Ana Exemplo' });
-    expect(methods(ext.seen)).toEqual(['open_chat', 'mark_unread', 'mark_unread']);
+    expect(methods(ext.seen)).toEqual(['open_chat']);
+    expect(sleeps).toEqual([]);
     const { before, inner } = unwrap(textOf(r as any));
-    expect(inner).toEqual({ name: 'Ana Exemplo', opened: false, unreadRow: true, remarkedUnread: true });
-    expect(before).toContain(REMARK_OK_NOTE);
-    // keep_read: mark_read no lugar.
-    const n = ext.seen.length;
+    expect(inner).toEqual({ name: 'Ana Exemplo', opened: false, unreadRow: true });
+    expect(before).toContain(UNREAD_ROW_NOTE);
+    expect(before).not.toContain(REMARK_OK_NOTE);
+    expect(remarkedChats.has('Ana Exemplo')).toBe(true);
+    // A leitura da conversa aberta (sem chat) pode tirar a marca: remarca e confere no fim.
+    let n = ext.seen.length;
+    const rd = await readMessagesHandler(client, {});
+    expect(methods(ext.seen.slice(n))).toEqual(['read_messages', 'mark_unread', 'mark_unread']);
+    expect(ext.seen[n + 1].params).toEqual({ name: 'Ana Exemplo' });
+    expect(unwrap(textOf(rd as any)).inner).toMatchObject({ remarkedUnread: true });
+    // keep_read: mark_read no lugar, e a conversa sai do mapa.
+    n = ext.seen.length;
     await openChatHandler(client, { chat: 'Ana Exemplo', keep_read: true });
     expect(methods(ext.seen.slice(n))).toEqual(['open_chat', 'mark_read']);
+    expect(remarkedChats.has('Ana Exemplo')).toBe(false);
   });
 
   it('read_messages com chat e unreadRow: remarca depois de ler (e também quando a leitura falha)', async () => {

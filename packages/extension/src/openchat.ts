@@ -68,10 +68,22 @@ export interface OpenChatOptions {
   name: string;
   index?: number | undefined;
   allowUnread: boolean;
+  /** Só o aceite do painel (sessão 2.5): abre também uma linha só marcada como não lida (bolinha sem contagem). */
+  allowMarked?: boolean | undefined;
   budgetMs?: number;
   waitMs?: number;
   /** Prazo do open_chat inteiro, contado do começo (padrão OPEN_CHAT_DEADLINE_MS). */
   deadlineMs?: number;
+}
+
+/**
+ * Pode clicar nesta linha? Lida: sim. Não lida: só com allowUnread; só marcada como não lida (a bolinha, sem contagem: nenhuma
+ * mensagem não lida a perder), também com allowMarked (o aceite do painel, que devolve a marca no fim). Com contagem, nunca sem
+ * allowUnread.
+ */
+export function mayOpen(item: ChatRow['item'], opts: Pick<OpenChatOptions, 'allowUnread' | 'allowMarked'>): boolean {
+  if (!isUnread(item) || opts.allowUnread) return true;
+  return opts.allowMarked === true && item.markedUnread === true && !((item.unread ?? 0) > 0);
 }
 
 /** Abaixo disto de prazo restante, não clica: a conversa não teria tempo de carregar antes do timeout da bridge. */
@@ -436,7 +448,7 @@ export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts:
 /**
  * Abre a conversa `name`. Acha a linha com findChatRow (montadas; sem index, a pesquisa da lista; com index, a lista rolada do
  * topo). Antes de clicar, relê a linha: com não lidas e sem allowUnread, devolve CHAT_UNREAD e não clica (vale igual para uma linha
- * dos resultados da pesquisa). Aba escondida: só as linhas montadas, sem rolar nem pesquisar. Se a linha veio da pesquisa, a
+ * dos resultados da pesquisa; com allowMarked, uma linha só com a bolinha, sem contagem e sem menção, passa: mayOpen). Aba escondida: só as linhas montadas, sem rolar nem pesquisar. Se a linha veio da pesquisa, a
  * pesquisa é limpa no fim, sempre: nas falhas antes de voltar, e depois do clique e da espera (também quando a espera acaba sem a
  * conversa abrir, ou numa exceção).
  */
@@ -508,7 +520,7 @@ async function clickFound<E>(
   const restore = found.restore;
   let row = found.row;
   // Primeira conferência (a da leitura da lista ou dos resultados): não lida sem autorização nunca chega a ser clicada.
-  if (isUnread(row.item) && !opts.allowUnread) {
+  if (!mayOpen(row.item, opts)) {
     await restore();
     return unreadFailure();
   }
@@ -528,7 +540,7 @@ async function clickFound<E>(
   }
   row = { ...row, item: fresh.item };
   const wasUnread = isUnread(row.item);
-  if (wasUnread && !opts.allowUnread) {
+  if (!mayOpen(row.item, opts)) {
     await restore();
     return unreadFailure();
   }

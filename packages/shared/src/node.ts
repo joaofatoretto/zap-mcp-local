@@ -25,10 +25,13 @@ function parseRate(env: NodeJS.ProcessEnv, name: string, fallback: number, max: 
   if (raw === undefined || raw.trim() === '') return fallback;
   const n = Number(raw.trim());
   if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(n) || n < MIN_RATE_LIMIT || n > max) {
-    throw new Error(
-      name + ' inválida: ' + JSON.stringify(raw) + ' (use um número inteiro de ações de ' + MIN_RATE_LIMIT + ' a ' + max +
-        '; mais que isso deixaria pouca folga para a trava da extensão)',
-    );
+    // Diz o porquê do lado que passou: abaixo do mínimo, o maior fluxo de uma tool não cabe; acima do máximo, sobra pouca folga.
+    const why = /^\d+$/.test(raw.trim()) && n < MIN_RATE_LIMIT
+      ? '; menos que ' + MIN_RATE_LIMIT + ' não cabe o maior fluxo de uma tool (o draft_reply ou o aceite do painel com a remarcação da conversa)'
+      : /^\d+$/.test(raw.trim()) && n > max
+        ? '; mais que isso deixaria pouca folga para a trava da extensão'
+        : '';
+    throw new Error(name + ' inválida: ' + JSON.stringify(raw) + ' (use um número inteiro de ações de ' + MIN_RATE_LIMIT + ' a ' + max + why + ')');
   }
   return n;
 }

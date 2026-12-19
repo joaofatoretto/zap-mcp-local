@@ -171,7 +171,7 @@ describe('handleRequest: open_chat e read_messages', () => {
     const res = await handleRequest(rq('open_chat', { name: 'Ana', index: 3 }), tabs({
       sendMessage: async (_id, m) => ((sent = m), { name: 'Ana', opened: true, extra: 'descartado' }),
     }));
-    expect(sent).toEqual({ type: CONTENT_OPEN_CHAT, params: { name: 'Ana', index: 3, allowUnread: false } });
+    expect(sent).toEqual({ type: CONTENT_OPEN_CHAT, params: { name: 'Ana', index: 3, allowUnread: false, allowMarked: false } });
     expect(res).toEqual({ type: 'response', id: 'o1', ok: true, result: { name: 'Ana', opened: true } });
   });
 

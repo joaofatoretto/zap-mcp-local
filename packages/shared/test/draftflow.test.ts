@@ -62,6 +62,16 @@ describe('runDraftFlow', () => {
     expect(g.seen.every((s) => !('allowUnread' in s.params))).toBe(true);
   });
 
+  it('allowMarked (só o aceite do painel, sessão 2.5) vai só para o open_chat; ignorado com newChat', async () => {
+    const f = fakeRpc({ type_draft: ok({ ...typed, quoting }) });
+    await runDraftFlow(f.rpc, { ...withQuote, allowMarked: true });
+    expect(f.seen[0]!.params).toEqual({ name: 'Ana Exemplo', allowMarked: true });
+    expect(f.seen.slice(1).every((s) => !('allowMarked' in s.params) && !('allowUnread' in s.params))).toBe(true);
+    const g = fakeRpc({ list_chats: ok({ chats: [], scanned: 0, total: 0, stop: 'end' }), open_contact: ok({ name: 'Ana Exemplo', opened: true }) });
+    await runDraftFlow(g.rpc, { chat: 'Ana Exemplo', text: 'Oi', newChat: true, allowMarked: true });
+    expect(g.seen.every((s) => !('allowMarked' in s.params))).toBe(true);
+  });
+
   it('CHAT_UNREAD no open_chat: para ali, nada mais é chamado', async () => {
     const f = fakeRpc({ open_chat: err('CHAT_UNREAD', 'tem não lidas') });
     const o = await runDraftFlow(f.rpc, withQuote);

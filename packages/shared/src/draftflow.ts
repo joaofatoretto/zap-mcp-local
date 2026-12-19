@@ -19,6 +19,12 @@ export interface DraftFlowArgs {
   /** Só o draft_reply do MCP (com autorização explícita do usuário); o aceite do painel nunca passa. */
   allowUnread?: boolean | undefined;
   /**
+   * Sessão 2.5, só o aceite do painel: o open_chat abre também uma conversa só marcada como não lida (a bolinha, sem contagem); quem
+   * chama devolve a marca no fim (opened.wasUnread). Vai só ao open_chat (o quote_message e o type_draft continuam recusando não
+   * lidas abaixo da tela). Ignorado com newChat.
+   */
+  allowMarked?: true | undefined;
+  /**
    * Sessão 4.2: chat é um contato salvo (pelo nome que o usuário deu); a conversa é aberta com open_contact (pesquisa do painel
    * "Nova conversa") em vez do open_chat, depois de um list_chats das não lidas (uma com esse nome: CHAT_UNREAD, nada aberto). Sem
    * index, quote nem allowUnread.
@@ -112,6 +118,7 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
       name: args.chat,
       ...(args.index === undefined ? {} : { index: args.index }),
       ...allow,
+      ...(args.allowMarked === true ? { allowMarked: true } : {}),
     });
   if (!o.ok) return fail('open', o.error, thrown(o));
   const opened = o.result as OpenChatResult;

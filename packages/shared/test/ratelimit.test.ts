@@ -145,6 +145,10 @@ describe('resolveRateLimits', () => {
     }
     expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: '61' })).toThrow(/ZAP_RATE_PER_MINUTE inválida.*de 8 a 60;.*trava da extensão/);
     expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '2' })).toThrow(/ZAP_RATE_PER_HOUR inválida/);
+    // Abaixo do mínimo, o porquê é o maior fluxo (e não a folga da trava, que é o porquê do máximo).
+    expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: '6' })).toThrow(/de 8 a 60; menos que 8 não cabe o maior fluxo/);
+    expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: '6' })).not.toThrow(/trava da extensão/);
+    expect(() => resolveRateLimits({ ZAP_RATE_PER_MINUTE: 'abc' })).toThrow(/de 8 a 60\)$/);
     expect(() => resolveRateLimits({ ZAP_RATE_PER_HOUR: '1801' })).toThrow(/ZAP_RATE_PER_HOUR inválida.*de 8 a 1800/);
   });
 });
