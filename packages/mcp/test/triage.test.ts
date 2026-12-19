@@ -97,10 +97,59 @@ describe('buildTriage', () => {
     expect(t).toMatchObject({ unreadChats: 3, unreadMessages: 5, shown: 3, omitted: 0, scanned: 40, total: 100, stop: 'end', complete: true, orderedBy: 'time' });
   });
 
-  it('o fromMe não aparece nas conversas (já está na lista em que ela entrou); as outras chaves ficam', () => {
-    const t = buildTriage(list([chat('x', '10:00', { fromMe: true, index: 7, muted: true, sender: 'Você' })]), budget, NOW);
-    expect(t.waiting[0]).toEqual({ name: 'x', index: 7, time: '10:00', preview: 'prévia de x', unread: 1, muted: true, sender: 'Você' });
+  it('o fromMe não aparece em toReply e waiting (já está na lista em que ela entrou); as outras chaves ficam; waiting não tem reply', () => {
+    const t = buildTriage(list([chat('x', '10:00', { fromMe: true, index: 7, pinned: true, sender: 'Você' })]), budget, NOW);
+    expect(t.waiting[0]).toEqual({ name: 'x', index: 7, time: '10:00', preview: 'prévia de x', unread: 1, pinned: true, sender: 'Você' });
     expect(JSON.stringify(t)).not.toContain('fromMe');
+  });
+
+  it('toReply traz reply e replyWhy; ruído vai para likelyNoise, no fim, com os motivos (e fromMe quando é do usuário)', () => {
+    const l = list([
+      chat('pergunta', '14:00', { index: 0, preview: 'Você vem amanhã?' }),
+      chat('silenciada-minha', '13:00', { index: 1, muted: true, fromMe: true, markedUnread: true, unread: undefined }),
+      chat('promo', '12:00', { index: 2, preview: 'Cupom de 20% OFF só hoje' }),
+      chat('obrigado', '11:00', { index: 3, preview: 'Muito obrigado!' }),
+      chat('grupo-silenciado', 'ontem', { index: 4, muted: true, unread: 30, mention: true, preview: '@todos bom dia' }),
+      chat('varias', 'ontem', { index: 5, unread: 3, preview: 'Valeu!' }),
+    ]);
+    const t = buildTriage(l, budget, NOW);
+    expect(t.toReply).toEqual([
+      { name: 'varias', index: 5, time: 'ontem', preview: 'Valeu!', unread: 3, reply: 'incerto', replyWhy: 'varias_nao_lidas' },
+      { name: 'obrigado', index: 3, time: '11:00', preview: 'Muito obrigado!', unread: 1, reply: 'provavelmente_nao', replyWhy: 'fecho' },
+      { name: 'pergunta', index: 0, time: '14:00', preview: 'Você vem amanhã?', unread: 1, reply: 'precisa', replyWhy: 'pergunta' },
+    ]);
+    expect(t.waiting).toEqual([]);
+    // Da mais antiga para a mais nova também entre as de ruído; a menção não tira do ruído.
+    expect(names(t.likelyNoise)).toEqual(['grupo-silenciado', 'promo', 'silenciada-minha']);
+    expect(t.likelyNoise[0]).toMatchObject({ noise: ['silenciada'], mention: true, reply: 'incerto', replyWhy: 'varias_nao_lidas' });
+    expect(t.likelyNoise[1]).toMatchObject({ noise: ['promocao'], reply: 'provavelmente_nao', replyWhy: 'aviso' });
+    expect(t.likelyNoise[2]).toEqual({ name: 'silenciada-minha', index: 1, time: '13:00', preview: 'prévia de silenciada-minha', muted: true, markedUnread: true, fromMe: true, noise: ['silenciada'] });
+    expect(t).toMatchObject({ unreadChats: 6, likelyNoiseChats: 3, shown: 6, omitted: 0 });
+  });
+
+  it('os palpites usam a prévia inteira, mesmo com preview_chars 0 ou curto', () => {
+    const l = list([chat('a', '10:00', { preview: 'Bom dia! Tudo bem por aí? Queria saber uma coisa: aproveite a promoção' })]);
+    const none = buildTriage(l, { ...budget, previewChars: 0 }, NOW);
+    expect(none.likelyNoise[0]).toMatchObject({ noise: ['promocao'], reply: 'provavelmente_nao' });
+    expect(none.likelyNoise[0]).not.toHaveProperty('preview');
+  });
+
+  it('orçamento: as de ruído saem antes das outras, e em cada parte as mais novas primeiro', () => {
+    const l = list([
+      chat('ruido-novo', '14:00', { index: 0, muted: true }),
+      chat('nova', '13:00', { index: 1 }),
+      chat('ruido-velho', 'ontem', { index: 2, muted: true }),
+      chat('velha', 'ontem', { index: 3 }),
+    ]);
+    const three = buildTriage(l, { ...budget, maxChats: 3 }, NOW);
+    expect(names(three.toReply)).toEqual(['velha', 'nova']);
+    expect(names(three.likelyNoise)).toEqual(['ruido-velho']);
+    expect(three).toMatchObject({ shown: 3, omitted: 1, likelyNoiseChats: 2 });
+    const two = buildTriage(l, { ...budget, maxChats: 2 }, NOW);
+    expect(names(two.toReply)).toEqual(['velha', 'nova']);
+    expect(two.likelyNoise).toEqual([]);
+    const one = buildTriage(l, { ...budget, maxChats: 1 }, NOW);
+    expect(names(one.toReply)).toEqual(['velha']);
   });
 
   it('só entram as não lidas, mesmo que a lista traga outras', () => {
@@ -148,7 +197,7 @@ describe('buildTriage', () => {
   });
 
   it('lista vazia: triagem vazia', () => {
-    expect(buildTriage(list([]), budget, NOW)).toMatchObject({ unreadChats: 0, shown: 0, omitted: 0, toReply: [], waiting: [] });
+    expect(buildTriage(list([]), budget, NOW)).toMatchObject({ unreadChats: 0, likelyNoiseChats: 0, shown: 0, omitted: 0, toReply: [], waiting: [], likelyNoise: [] });
   });
 
   it('padrões do orçamento', () => {

@@ -1,18 +1,31 @@
 // Triagem das não lidas: só reorganiza o que o list_chats devolveu (nome, prévia, hora, contagem, menção). Nunca abre uma conversa.
 import { TRIAGE_DEFAULT_MAX_CHARS, TRIAGE_DEFAULT_MAX_CHATS, TRIAGE_DEFAULT_PREVIEW_CHARS } from '@zap/shared';
 import type { ChatListItem, ListChatsResult, ListChatsStop, TriageUnreadToolInput } from '@zap/shared';
+import { noiseReasons, replyNeed } from './triagehints';
+import type { NoiseReason, ReplyNeed, ReplyWhy } from './triagehints';
 
-/** Uma conversa da triagem: o que a lista mostra, sem o fromMe (já está em qual lista ela entrou). */
-export type TriageChat = Omit<ChatListItem, 'fromMe' | 'preview'> & { preview?: string };
+/**
+ * Uma conversa da triagem: o que a lista mostra e os palpites (triagehints.ts). fromMe só aparece em likelyNoise (em toReply e
+ * waiting a lista já diz quem mandou a última). reply e replyWhy só quando a última mensagem é de outra pessoa; noise só em likelyNoise.
+ */
+export type TriageChat = Omit<ChatListItem, 'fromMe' | 'preview'> & {
+  preview?: string;
+  fromMe?: true;
+  reply?: ReplyNeed;
+  replyWhy?: ReplyWhy;
+  noise?: NoiseReason[];
+};
 
 export interface TriageResult {
   /** Conversas não lidas vistas na lista (antes do orçamento). */
   unreadChats: number;
   /** Soma das contagens de não lidas (as só "marcadas como não lida" não têm contagem e não entram). */
   unreadMessages: number;
-  /** Quantas conversas vieram abaixo (toReply + waiting). */
+  /** Quantas das não lidas vistas parecem ruído (antes do orçamento). */
+  likelyNoiseChats: number;
+  /** Quantas conversas vieram abaixo (toReply + waiting + likelyNoise). */
   shown: number;
-  /** Conversas não lidas que ficaram de fora pelo orçamento (as mais novas). */
+  /** Conversas não lidas que ficaram de fora pelo orçamento: as que parecem ruído saem antes, e as mais novas antes das mais antigas. */
   omitted: number;
   /** Quantas conversas a rolagem da lista viu e o total da lista. */
   scanned: number;
@@ -23,10 +36,15 @@ export interface TriageResult {
   tabHidden?: true;
   /** Como a ordem foi decidida: pela hora que a lista mostra, ou (hora ilegível) pela posição na lista, de baixo para cima. */
   orderedBy: 'time' | 'list';
-  /** O usuário deve resposta: a última mensagem é de outra pessoa. Da mais antiga para a mais nova. */
+  /** Não parecem ruído e a última mensagem é de outra pessoa (com reply e replyWhy). Da mais antiga para a mais nova. */
   toReply: TriageChat[];
-  /** Esperam o outro: a última mensagem é do usuário. Da mais antiga para a mais nova. */
+  /** Não parecem ruído e esperam o outro: a última mensagem é do usuário. Da mais antiga para a mais nova. */
   waiting: TriageChat[];
+  /**
+   * Parecem ruído (noise traz os motivos), mas vêm todas, para o Claude julgar: silenciadas, conta do WhatsApp, eventos do sistema,
+   * promoção, aviso automático, nome de empresa, número com prévia de vendas, só um link. Da mais antiga para a mais nova.
+   */
+  likelyNoise: TriageChat[];
 }
 
 export interface TriageBudget {
@@ -131,16 +149,24 @@ export function cutText(s: string, max: number): string {
   return s.slice(0, end).trimEnd() + '…';
 }
 
-function toTriageChat(c: ChatListItem, previewChars: number): TriageChat {
-  const { fromMe: _fromMe, preview, ...rest } = c;
+/** Os palpites são calculados com a prévia inteira; o corte de preview_chars vem depois. */
+function toTriageChat(c: ChatListItem, previewChars: number, noise: NoiseReason[]): TriageChat {
+  const { fromMe, preview, ...rest } = c;
   const cut = cutText(preview, previewChars);
-  return cut === '' ? rest : { ...rest, preview: cut };
+  return {
+    ...rest,
+    ...(cut === '' ? {} : { preview: cut }),
+    ...(fromMe === true && noise.length > 0 ? { fromMe: true as const } : {}),
+    ...(fromMe === true ? {} : replyNeed(c)),
+    ...(noise.length > 0 ? { noise } : {}),
+  };
 }
 
 /**
- * Monta a triagem a partir do que o list_chats devolveu (com unreadOnly): ordena da mais antiga para a mais nova, separa as
- * que esperam resposta do usuário (última mensagem recebida) das que esperam o outro (última dele) e corta no orçamento:
- * no máximo maxChats conversas, prévias de previewChars caracteres e, se o JSON ainda passar de maxChars, as mais novas saem.
+ * Monta a triagem a partir do que o list_chats devolveu (com unreadOnly): ordena da mais antiga para a mais nova, põe as que
+ * parecem ruído no fim (likelyNoise), separa as outras entre as que esperam resposta do usuário (toReply: última mensagem recebida)
+ * e as que esperam o outro (waiting: última dele) e corta no orçamento: no máximo maxChats conversas, prévias de previewChars
+ * caracteres e, se o JSON ainda passar de maxChars, sai uma por vez, primeiro as de ruído e, em cada parte, as mais novas.
  * measure é o tamanho de um valor já serializado (a tool usa o JSON com os escapes de < e >).
  */
 export function buildTriage(
@@ -151,11 +177,18 @@ export function buildTriage(
 ): TriageResult {
   const unread = list.chats.filter(isUnread);
   const { sorted, orderedBy } = sortOldestFirst(unread, now);
+  const withNoise = sorted.map((chat) => ({ chat, noise: noiseReasons(chat) }));
+  // Prioridade do orçamento: primeiro as que não parecem ruído, depois as de ruído; em cada parte, da mais antiga para a mais nova.
+  const noisy = withNoise.filter((x) => x.noise.length > 0);
+  const queue = [...withNoise.filter((x) => x.noise.length === 0), ...noisy];
+  const noiseCount = noisy.length;
   const make = (k: number): TriageResult => {
-    const kept = sorted.slice(0, k);
+    const kept = queue.slice(0, k).map((x) => ({ ...x, out: toTriageChat(x.chat, budget.previewChars, x.noise) }));
+    const clean = kept.filter((x) => x.noise.length === 0);
     return {
       unreadChats: unread.length,
       unreadMessages: unread.reduce((n, c) => n + (c.unread ?? 0), 0),
+      likelyNoiseChats: noiseCount,
       shown: kept.length,
       omitted: unread.length - kept.length,
       scanned: list.scanned,
@@ -164,12 +197,13 @@ export function buildTriage(
       complete: list.stop === 'end' || (list.total !== null && list.scanned >= list.total),
       ...(list.tabHidden ? { tabHidden: true as const } : {}),
       orderedBy,
-      toReply: kept.filter((c) => c.fromMe !== true).map((c) => toTriageChat(c, budget.previewChars)),
-      waiting: kept.filter((c) => c.fromMe === true).map((c) => toTriageChat(c, budget.previewChars)),
+      toReply: clean.filter((x) => x.chat.fromMe !== true).map((x) => x.out),
+      waiting: clean.filter((x) => x.chat.fromMe === true).map((x) => x.out),
+      likelyNoise: kept.filter((x) => x.noise.length > 0).map((x) => x.out),
     };
   };
-  let k = Math.min(sorted.length, budget.maxChats);
-  // A mais antiga é a que mais importa: se o JSON passar do orçamento, a mais nova sai primeiro.
+  let k = Math.min(queue.length, budget.maxChats);
+  // Sai primeiro o fim da fila: as de ruído mais novas, depois as outras mais novas; a mais antiga que não é ruído fica por último.
   let result = make(k);
   while (k > 0 && measure(result) > budget.maxChars) result = make(--k);
   return result;

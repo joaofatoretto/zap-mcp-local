@@ -16,7 +16,7 @@ A tool triage_unread devolve as conversas não lidas da mais antiga para a mais 
 - [x] **T1 — Tool triage_unread.** Junta list_chats e read_messages, ordena da mais antiga para a mais nova e corta no essencial.
 - [x] **T2 — Orçamento de tokens.** Limite de mensagens e caracteres por conversa, configurável.
 - [x] **T3 — Quem mandou a última.** Campo fromMe no list_chats, lido dos tiques de status na prévia da lista.
-- [ ] **T4 — Teste real.** Rodar com as conversas do usuário e ajustar o formato com ele.
+- [x] **T4 — Teste real.** Rodar com as conversas do usuário e ajustar o formato com ele.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
@@ -82,3 +82,31 @@ A tool triage_unread devolve as conversas não lidas da mais antiga para a mais 
 - Desvio aceito: a T1 fala em juntar `read_messages`, mas os Detalhes mandam não abrir conversas; a triagem fica só com a lista, e o limite de mensagens por conversa é 1 (a prévia).
 - Privacidade: procurei no diff e nos arquivos novos telefones, caminhos do Windows e o usuário; nada.
 - Status `review` com a T4 sem marcar: ela é o ajuste do formato com o usuário, que cabe na revisão dele (ver Para o usuário acima).
+
+### 2026-12-19 — Claude
+
+**T4 — formato ajustado com o usuário** (ele rodou o `triage_unread` ao vivo hoje e decidiu os ajustes abaixo).
+
+**Feito:**
+- **Palpites, nunca filtro** (`packages/mcp/src/triagehints.ts`, módulo novo com as regras e todas as listas de palavras num lugar só, comparadas sem acentos e em minúsculas): `noiseReasons` (ruído: `silenciada`, `conta_whatsapp`, `evento_sistema`, `promocao`, `aviso_automatico`, `nome_empresa`, `numero_vendas`, `so_link`) e `replyNeed` (`reply`: `precisa` / `provavelmente_nao` / `incerto`, com `replyWhy`: `pergunta`, `pedido`, `fecho`, `aviso`, `varias_nao_lidas`, `sem_contagem`, `sem_sinal`). Os palpites usam a prévia inteira, antes do corte de `preview_chars`.
+- **Formato** (`packages/mcp/src/triage.ts`): três partes, da mais antiga para a mais nova em cada uma: `toReply`, `waiting` e, por último, `likelyNoise` (com `noise`; `fromMe` só aparece ali, quando vale). `reply`/`replyWhy` só quando a última mensagem é de outra pessoa. Campo novo `likelyNoiseChats`. Orçamento coerente: a fila é "não ruído, depois ruído", e o que passa de `max_chats`/`max_chars` sai pelo fim (as de ruído mais novas primeiro); a nota de omitidas diz isso.
+- **Notas e descrição** (`tools.ts`, `server.ts`): nota fixa `TRIAGE_HINTS_NOTE`, fora do delimitador, e a descrição da tool dizem que os palpites são heurísticas só com a lista, que nada foi filtrado, que o Claude decide e pede autorização ao usuário antes de ler qualquer não lida (`allow_unread`, em geral só as `incerto`), e que ler zera a contagem do WhatsApp (a remarcação devolve só a bolinha verde). Todo o JSON continua dentro do delimitador de conteúdo não confiável.
+- **read_messages** (barato, feito): quando a leitura não devolve nenhuma mensagem, uma nota fora do delimitador diz que o histórico carregado só tem avisos do sistema (que não são devolvidos) ou ainda não foi desenhado, em vez de `messages: []` calado.
+- Docs: `docs/arquitetura.md` (triagem e read_messages), README en e pt-BR (tabela das tools).
+
+**Decisões do usuário:** silenciada é sinal forte de ruído; menção não tira do ruído nem conta como sinal de resposta (as empresas abusam do @todos); ruído é só palpite, tudo vai para o Claude julgar; `provavelmente_nao` só com exatamente 1 não lida e prévia de fecho, promoção ou aviso; com mais de 1 não lida, `incerto` (as anteriores podem ter perguntas que a prévia não mostra); o Claude decide o que a lista permite e pede para ler só as `incerto`.
+
+**Decisões minhas:** promoção, aviso automático e evento do sistema vêm antes da pergunta no `replyNeed` ("Quer 50% de desconto?" não é pergunta de verdade); fecho vem antes de pedido ("pode deixar" e "pode ser" são fechos); evento do sistema só vale sem remetente e sem mídia; número não salvo sozinho não é ruído (só com prévia de promoção ou de vendas); nome de empresa só por palavra inteira; motivos e porquês como códigos curtos para gastar poucos tokens.
+
+**Evidência:**
+- `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` na raiz: shared 61, extension 563, bridge 75, mcp 204 testes, todos passando; typecheck sem erros. Testes novos: `test/triagehints.test.ts` (25, uma ou mais por regra, só dados inventados), 4 novos em `test/triage.test.ts` (grupos, ordem, palpites com `preview_chars` 0, orçamento tirando ruído primeiro) e 2 em `test/tools.test.ts` (triagem com ruído e notas fora do delimitador; nota do `read_messages` vazio). Antes, um `pnpm install --frozen-lockfile` na raiz (o `zod` da 3.1 não estava instalado no `packages/mcp` do main).
+- `triage_unread` ao vivo pelo MCP de `dist/` (stdio, bridge no ar, só essa tool): 246 ms; aba em segundo plano (`stop: hidden`, 22 de 530 conversas montadas, `complete: false`); 10 não lidas (44 mensagens), `orderedBy: time`; 4 em `toReply`, 0 em `waiting`, 6 em `likelyNoise`. `reply`: 2 `precisa` (2 `pergunta`), 2 `provavelmente_nao` (2 `aviso`), 6 `incerto` (3 `varias_nao_lidas`, 2 `sem_sinal`, 1 `sem_contagem`). Motivos de ruído: 3 `aviso_automatico`, 2 `evento_sistema`, 1 `so_link`, 1 `nome_empresa`; 2 das de ruído com menção. 0 silenciadas entre as 10. JSON de 2736 caracteres (4513 com as notas). Nada foi aberto, lido nem marcado.
+- Privacidade: testes e docs só com dados inventados; a saída ao vivo ficou só em contagens (script no scratchpad).
+
+**Pendências:**
+- Nenhuma das 10 não lidas veio com `muted`: conferir no WhatsApp real se o ícone de silenciada é detectado na lista (seletor da 1.1), já que é o sinal mais forte de ruído.
+- Rodar de novo com a aba visível (lista inteira) e o usuário conferir se os palpites batem; ajustar as listas em `triagehints.ts` conforme os erros.
+- `read_messages`: a extensão poderia contar os avisos do sistema da parte lida (ex.: `notices: n`), para a nota distinguir "só avisos" de "ainda não desenhou"; hoje a nota cobre os dois casos.
+- As pendências anteriores continuam (filtro "Não lidas" da lista, `skip` na triagem).
+
+**Para o usuário:** reconecte o servidor `zap` em /mcp para pegar a versão nova (o `dist/` foi recompilado; a bridge não foi reiniciada nem a extensão reinstalada, porque só o MCP mudou). Nada foi commitado.

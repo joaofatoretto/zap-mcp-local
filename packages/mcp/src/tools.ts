@@ -192,9 +192,17 @@ export async function listChatsHandler(client: BridgeClient, args: ListChatsTool
 }
 
 /** Sempre vai junto da triagem: ela só olha a lista. */
-const TRIAGE_NOTE =
+export const TRIAGE_NOTE =
   'Nota: triagem só com o que a lista mostra (nome, hora, prévia da última mensagem, contagem); nenhuma conversa foi aberta e nada foi marcado como lido. ' +
   'Para ler o histórico de uma conversa não lida (read_messages), só com autorização explícita do usuário para ela (allow_unread: true).';
+/** Sempre vai junto da triagem: os palpites (ruído, reply) são heurísticas, e ler uma não lida tem custo para o usuário. */
+export const TRIAGE_HINTS_NOTE =
+  'Nota: likelyNoise (com os motivos em noise), reply e replyWhy são palpites heurísticos só com a lista (a prévia é só a última mensagem): ' +
+  'nada foi filtrado, toda não lida vista está em toReply, waiting ou likelyNoise, e a decisão final é sua. reply: precisa (a prévia pergunta ' +
+  'ou pede algo), provavelmente_nao (1 não lida só, e ela é um fecho, promoção ou aviso), incerto (várias não lidas, cujas anteriores podem ' +
+  'ter perguntas que a prévia não mostra, ou nada decide). Decida o que a lista permite e peça ao usuário autorização para ler, uma a uma, só ' +
+  'as que precisarem (em geral as incerto): ler uma conversa não lida zera a contagem de não lidas no WhatsApp, e a remarcação devolve só a ' +
+  'bolinha verde, sem o número.';
 
 /**
  * Triagem das não lidas: roda o list_chats só com as não lidas (sem abrir nenhuma conversa), ordena da mais antiga para a mais nova,
@@ -209,9 +217,11 @@ export async function triageUnreadHandler(client: BridgeClient, args: TriageUnre
     const note = triage.tabHidden ? STOP_NOTES.hidden : triage.complete ? undefined : STOP_NOTES[triage.stop];
     const notes = [
       TRIAGE_NOTE,
+      TRIAGE_HINTS_NOTE,
       ...(note ? ['Nota: ' + note] : []),
       ...(triage.omitted > 0
-        ? ['Nota: ' + triage.omitted + ' conversa(s) não lida(s) mais nova(s) ficaram de fora do orçamento (max_chats, max_chars); aumente o orçamento se precisar delas.']
+        ? ['Nota: ' + triage.omitted + ' conversa(s) não lida(s) ficaram de fora do orçamento (max_chats, max_chars): saem primeiro as que parecem ruído e, ' +
+          'em cada parte, as mais novas; aumente o orçamento se precisar delas.']
         : []),
       ...(triage.complete || triage.tabHidden || STOP_NOTES[triage.stop]
         ? []
@@ -399,6 +409,10 @@ async function giveBackUnread(
 const READ_NOTES = {
   time: 'Nota: parou no tempo máximo antes de juntar todas as mensagens pedidas; para continuar, chame de novo com before = id da mais antiga devolvida.',
   top: 'Nota: chegou ao começo do histórico carregado no WhatsApp Web; mensagens mais antigas, se houver, só no celular.',
+  empty:
+    'Nota: nenhuma mensagem foi devolvida (messages vazio): a parte carregada do histórico só tem avisos do sistema (entradas e saídas, mudança de ' +
+    'imagem ou nome do grupo, criptografia, mensagens temporárias), que o read_messages não devolve, ou o WhatsApp Web ainda não tinha desenhado ' +
+    'as mensagens. Não conclua que a conversa está vazia: diga isso ao usuário; pode tentar de novo em alguns segundos, com a aba visível.',
   stalled: 'Nota: o histórico parou de carregar ao rolar (aba do WhatsApp Web em segundo plano?); deixe a aba visível e tente de novo.',
   hidden: 'Nota: a aba do WhatsApp Web está em segundo plano: só as mensagens já montadas na tela foram lidas, sem rolar. Para ler mais, deixe a janela do Chrome visível com a aba do WhatsApp na frente.',
   openHidden: 'Nota: a aba do WhatsApp Web está em segundo plano: só as conversas já montadas no topo da lista podem ser abertas.',
@@ -475,6 +489,7 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
         ? [READ_NOTES.notAtBottom + (result.unreadBelow ? ' (O botão de rolar até o fim mostrava ' + result.unreadBelow + ' não lida(s).)' : '')]
         : []),
       ...(note ? [note] : []),
+      ...(result.messages.length === 0 ? [READ_NOTES.empty] : []),
     ];
     const body = {
       ...result,
