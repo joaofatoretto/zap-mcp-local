@@ -920,7 +920,8 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
 
   it('uma conversa lida além das linhas montadas: existing true; nenhuma com o nome: existing false; só a pesquisa tocada, limpa no fim', async () => {
     for (const [name, existing] of [['Zeca Distante', true], ['zeca distante', true], ['Ninguém Inventado', false]] as const) {
-      const log = installFakeWhatsApp();
+      // Durante a pesquisa, o aria-rowcount é o total de resultados (ao vivo, 2026-12-19): 0 prova "nenhum resultado".
+      const log = installFakeWhatsApp({ rowCountFromResults: true });
       const before = header();
       expect(await check(name), name).toEqual({ existing });
       onlySearch(log);
@@ -1129,6 +1130,11 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
     cleared();
     log = installFakeWhatsApp({ results: () => [], rowCountFromResults: true });
     expect(await check('Ninguém Inventado')).toEqual({ existing: false });
+    onlySearch(log);
+    cleared();
+    // Só cabeçalhos, sem nenhuma linha de resultado: igual (sem a contagem 0, pode estar carregando).
+    log = installFakeWhatsApp({ results: () => [{ label: 'Mensagens', rows: [] }] });
+    expect(await check('Ninguém Inventado')).toEqual({ ok: false, error: { code: 'SEARCH_INTERRUPTED', message: CHECK_MSG.noResults } });
     onlySearch(log);
     cleared();
   });

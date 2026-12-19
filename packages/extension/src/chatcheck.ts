@@ -133,7 +133,8 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
       if (chats.some((r) => unreadItem(r.item)) || elsewhere.some(unreadItem)) verdict = fail(ErrorCode.CHAT_UNREAD, CHECK_MSG.unread);
       else if (seen !== undefined && seen.unreadable > 0) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.unreadable(seen.unreadable));
       else if (named > 1) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.homonyms(named));
-      // Grid vazio: só vale como "nenhum resultado" com a contagem do grid em 0 (senão pode ser um estado de carregamento).
+      // Nenhuma linha de resultado (só cabeçalhos, ou nada): só vale como "nenhum resultado" com a contagem do grid em 0 (senão pode
+      // ser um estado de carregamento).
       else if (seen !== undefined && seen.rows === 0) verdict = seen.total === 0 ? { existing: false } : fail(ErrorCode.SEARCH_INTERRUPTED, CHECK_MSG.noResults);
       else if (!search.complete()) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.incomplete);
       else verdict = { existing: named === 1 };

@@ -142,7 +142,7 @@ export interface SearchInspection {
   items: ChatRow['item'][];
   /** Linhas de resultado fora de "Mensagens" (sem contar a conversa consigo mesmo) que o readChatRow não leu: podem ser a conversa. */
   unreadable: number;
-  /** Linhas montadas no grid durante a pesquisa (cabeçalhos inclusive). */
+  /** Linhas de resultado montadas no grid durante a pesquisa (sem os cabeçalhos de seção). */
   rows: number;
   /** O aria-rowcount do grid (durante a pesquisa, o total de resultados sem os cabeçalhos), ou null. */
   total: number | null;
@@ -806,7 +806,7 @@ function domChatSearch(doc: Document, editor?: SearchEditor): ChatSearchAccess<E
       return {
         items: others.flatMap((r) => (r.read === null ? [] : [r.read.item])),
         unreadable: others.filter((r) => r.read === null && !r.selfRow).length,
-        rows: rows.length,
+        rows: rows.filter((r) => !r.header).length,
         total: readChatTotal(doc),
         chatsHeader: rows.some((r) => r.header && r.section === 'chats'),
       };
