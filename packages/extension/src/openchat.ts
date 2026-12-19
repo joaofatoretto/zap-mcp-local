@@ -628,8 +628,8 @@ function scrollerAtBottom(doc: Document): boolean {
  * (o N delas é a posição nos resultados, nunca a da lista); a linha sem cell-frame-container (a conversa consigo mesmo) sai com
  * noMenu. A seção "Conversas" está inteira (`complete`) se for provável que nenhuma linha dela ficou sem montar:
  * - 'header': há um cabeçalho de outra seção montado depois dela;
- * - 'rowcount': a linha de maior list-item-N montada é a última do grid (N + 1 >= aria-rowcount; a conferir ao vivo se o
- *   aria-rowcount muda com a pesquisa e se conta os cabeçalhos);
+ * - 'rowcount': o trecho montado começa no list-item-0 e tem pelo menos aria-rowcount linhas de resultado (sem os cabeçalhos: ao
+ *   vivo, o aria-rowcount da pesquisa não conta os cabeçalhos);
  * - 'bottom': a lista está rolada até o fim (tudo o que sobra está na tela, então montado).
  * Sem prova, uma candidata única não basta (findBySearch: CHAT_AMBIGUOUS).
  */
@@ -642,9 +642,12 @@ export function readSearchResults(doc: Document): SearchResultsView {
   let section: SearchSection = 'none';
   let headerAfterChats = false;
   let maxItem: number | null = null;
+  let minItem: number | null = null;
+  let mountedResults = 0;
   for (const { el } of els) {
     const listItem = listItemPosition(el);
     if (listItem !== null && (maxItem === null || listItem > maxItem)) maxItem = listItem;
+    if (listItem !== null && (minItem === null || listItem < minItem)) minItem = listItem;
     const head = queryFirst(el, SEARCH_RESULT_SELECTORS.sectionHeader);
     if (head) {
       const label = cleanText(head.textContent ?? '');
@@ -658,6 +661,7 @@ export function readSearchResults(doc: Document): SearchResultsView {
     const selfRow = queryFirst(el, SEARCH_RESULT_SELECTORS.selfRow) !== null;
     const withMenu = !selfRow && queryFirst(el, SEARCH_RESULT_SELECTORS.withMenu) !== null;
     rows.push({ el, section, header: false, read, selfRow, withMenu, listItem });
+    if (listItem !== null) mountedResults++;
     if (read === null) continue;
     if (section === 'none' ? !queryFirst(el, SEARCH_RESULT_SELECTORS.chatTarget) : section !== 'chats') continue;
     const { index: _index, ...item } = read.item;
@@ -667,7 +671,10 @@ export function readSearchResults(doc: Document): SearchResultsView {
   if (headerAfterChats) proof = 'header';
   else {
     const total = readChatTotal(doc);
-    if (total !== null && maxItem !== null && maxItem + 1 >= total) proof = 'rowcount';
+    // Ao vivo (2026-12-19): durante a pesquisa o aria-rowcount do grid conta só os resultados, sem os cabeçalhos (1 conversa e 1
+    // cabeçalho: aria-rowcount 1, list-item-0 e list-item-1). Então a prova é contar as linhas de resultado montadas a partir do
+    // list-item-0 (a virtualização monta um trecho contínuo): todas montadas se forem pelo menos o aria-rowcount.
+    if (total !== null && minItem === 0 && mountedResults >= total) proof = 'rowcount';
     else if (scrollerAtBottom(doc)) proof = 'bottom';
   }
   return { rows, chats, complete: proof !== null, proof };

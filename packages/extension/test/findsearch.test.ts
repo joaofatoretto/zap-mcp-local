@@ -590,6 +590,13 @@ describe('seções dos resultados (readSearchResults)', () => {
     expect(readSearchResults(document).complete).toBe(false);
     show(SEARCH_SCENARIOS.noHeader, { rowCount: true });
     expect(readSearchResults(document)).toMatchObject({ complete: true, proof: 'rowcount' });
+    // Com cabeçalho, o aria-rowcount não conta os cabeçalhos (ao vivo): a última linha de "Conversas" fora das montadas não pode
+    // passar por inteira só porque N + 1 (que conta o cabeçalho) chega ao aria-rowcount.
+    const onlyChats = [{ label: 'Conversas', rows: [0, 1, 2, 3, 4].map((i) => ({ spec: { title: 'Conversa Teste ' + (i + 1), time: '01/10/2026', preview: 'Texto inventado' } })) }];
+    show(onlyChats, { mountedUpTo: 5, rowCount: true });
+    expect(readSearchResults(document)).toMatchObject({ complete: false, proof: null });
+    show(onlyChats, { rowCount: true });
+    expect(readSearchResults(document)).toMatchObject({ complete: true, proof: 'rowcount' });
     show(SEARCH_SCENARIOS.noHeader);
     const pane = document.querySelector('#pane-side')!;
     Object.defineProperty(pane, 'clientHeight', { configurable: true, value: 600 });

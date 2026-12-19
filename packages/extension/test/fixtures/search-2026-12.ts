@@ -41,11 +41,13 @@ export function searchResultRow(r: SearchResultSpec, n: number): string {
 
 /**
  * O grid dos resultados: cada seção com o seu cabeçalho (se houver) e as linhas, numeradas (list-item-N) na ordem. mountedUpTo: só
- * as linhas com N menor que ele ficam montadas (a lista é virtualizada). rowCount: o total de linhas (cabeçalhos inclusive).
+ * as linhas com N menor que ele ficam montadas (a lista é virtualizada). rowCount: o total de resultados, sem os cabeçalhos (como o
+ * aria-rowcount do grid durante a pesquisa, medido ao vivo em 2026-12-19: 1 cabeçalho e 1 conversa dão aria-rowcount 1).
  */
 export function searchResultsHtml(sections: SearchSectionSpec[], o: { mountedUpTo?: number } = {}): { html: string; rowCount: number } {
   const parts: string[] = [];
   let n = 0;
+  let results = 0;
   for (const s of sections) {
     if (s.label !== null) {
       if (o.mountedUpTo === undefined || n < o.mountedUpTo) parts.push(searchHeaderRow(s.label, n));
@@ -54,9 +56,10 @@ export function searchResultsHtml(sections: SearchSectionSpec[], o: { mountedUpT
     for (const r of s.rows) {
       if (o.mountedUpTo === undefined || n < o.mountedUpTo) parts.push(searchResultRow(r, n));
       n++;
+      results++;
     }
   }
-  return { html: parts.join(''), rowCount: n };
+  return { html: parts.join(''), rowCount: results };
 }
 
 const filler = (i: number): SearchResultSpec => ({ spec: { title: 'Conversa Teste ' + (i + 1), time: '01/10/2026', preview: 'Texto inventado' } });

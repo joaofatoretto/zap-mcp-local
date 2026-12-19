@@ -340,7 +340,25 @@ export interface CollectMessagesOptions {
   allowUnread: boolean;
   budgetMs?: number;
   debug?: boolean;
+  /**
+   * Onde a leitura anterior desta conversa deixou a tela, quando ela foi uma página (before) que começou no fim e ficou parada na
+   * página, em vez de voltar ao fim (veja collectMessages). Sem isso (testes), toda leitura que começou no fim volta ao fim.
+   */
+  parking?: { get(): Parked | null; set(p: Parked | null): void };
 }
+
+/** Onde uma página deixou a tela: o scrollTop e a altura do conteúdo naquela hora. */
+export interface Parked {
+  top: number;
+  height: number;
+  /** Linhas desenhadas na hora, com a distância até o topo da tela (como a âncora da leitura). */
+  rows?: { id: string; gap: number }[];
+}
+
+/** As telas paradas numa página, por conversa (título do cabeçalho), na memória do content script; no máximo 32. */
+const PARKED = new Map<string, Parked>();
+/** Quantas vezes a leitura sem before desce de volta ao fim depois de uma página parada (cada uma com a pausa de HUMAN_PACE). */
+const PARK_DESCENT_TRIES = 6;
 
 export type MessagesTraceEntry = NonNullable<ReadMessagesResult['trace']>[number];
 export type CollectedMessages = Omit<ReadMessagesResult, 'chat'>;
@@ -499,17 +517,34 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   const atBottom = (): boolean => view.getTop() + view.clientHeight() >= view.scrollHeight() - 4;
 
   /** Uma linha desenhada e a distância do topo da tela até ela: põe a tela de novo no mesmo lugar do conteúdo (offsetOf + gap). */
-  type Anchor = { id: string; gap: number };
-  /** A última linha desenhada de uma leitura, com a posição da tela; null se ela não dá posição. */
+  type Anchor = { id: string; gap: number }[];
+  /** Quantas linhas uma âncora guarda (espalhadas pela tela). */
+  const ANCHOR_ROWS = 6;
+  /**
+   * As linhas desenhadas de uma leitura (da mais nova para a mais antiga), cada uma com a distância até o topo da tela; null se
+   * nenhuma dá posição. Várias, e não só a última: o WhatsApp desmonta as linhas longe da tela (ao vivo, 2026-12-19, depois de
+   * subir umas 150 mensagens a última linha sumia do DOM), e qualquer uma delas que esteja montada na volta acha o mesmo lugar.
+   */
   const anchorOf = (rows: RawMessage[]): Anchor | null => {
-    const last = rows.filter((r) => r.mounted).at(-1);
-    const off = last ? view.offsetOf(last.id) : null;
-    return last && off !== null ? { id: last.id, gap: view.getTop() - off } : null;
+    const top = view.getTop();
+    const drawn = rows.filter((x) => x.mounted).reverse();
+    // No máximo ANCHOR_ROWS linhas espalhadas pela tela (a mais nova primeiro): cada posição custa uma medida no DOM.
+    const step = Math.max(1, Math.ceil(drawn.length / ANCHOR_ROWS));
+    const out: Anchor = [];
+    for (let k = 0; k < drawn.length && out.length < ANCHOR_ROWS; k += step) {
+      const r = drawn[k]!;
+      const off = view.offsetOf(r.id);
+      if (off !== null) out.push({ id: r.id, gap: top - off });
+    }
+    return out.length > 0 ? out : null;
   };
   /** Onde pôr a tela para voltar ao lugar da âncora (as antigas que entraram por cima empurram tudo); null sem a posição. */
   const anchorTop = (a: Anchor | null): number | null => {
-    const off = a ? view.offsetOf(a.id) : null;
-    return a && off !== null ? Math.max(0, Math.round(off + a.gap)) : null;
+    for (const p of a ?? []) {
+      const off = view.offsetOf(p.id);
+      if (off !== null) return Math.max(0, Math.round(off + p.gap));
+    }
+    return null;
   };
 
   /**
@@ -558,7 +593,7 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       let best: Anchor | null = null;
       let bestAt = Infinity;
       for (const a of bi < 0 ? [] : anchors) {
-        const k = order.indexOf(a.id);
+        const k = order.indexOf(a[0]!.id);
         if (k > bi && k < bestAt) { best = a; bestAt = k; }
       }
       const maxTop = Math.max(0, view.scrollHeight() - view.clientHeight());
@@ -583,7 +618,16 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
     const target = (): number => {
       const bottom = Math.max(0, view.scrollHeight() - view.clientHeight());
       if (opts.allowUnread) return bottom;
-      if (anchor) return Math.min(bottom, anchorTop(anchor) ?? view.getTop());
+      if (anchor) {
+        const at = anchorTop(anchor);
+        if (at !== null) return Math.min(bottom, at);
+        // Nenhuma linha da âncora está no DOM (ao vivo, 2026-12-19: depois de subir umas 150 mensagens o WhatsApp desmonta as mais
+        // novas e não as monta de novo a tempo, e a tela ficava lá em cima, com notAtBottom na leitura seguinte). Volta para o mesmo
+        // lugar contado do fim, que é o fim: a leitura começou no fim, onde o próprio WhatsApp já mostra (e dá como lida) uma
+        // mensagem que chega com a conversa aberta, então voltar ao fim devolve o estado de antes. Na próxima conferência, com uma
+        // linha da âncora montada, acerta pelo lugar exato. Nunca sobe por causa disso.
+        return Math.min(bottom, Math.max(view.getTop(), view.scrollHeight() - startFromBottom));
+      }
       return view.unreadBelow() === null && view.scrollHeight() === startHeight ? bottom : Math.min(bottom, view.getTop());
     };
     if (Math.abs(view.getTop() - target()) > 2) {
@@ -609,16 +653,40 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   // A leitura começou no fim: no fim ela volta para o fim (e não para "o mesmo lugar contado do fim", que fica errado se o
   // WhatsApp ainda trouxer as antigas depois da volta). Guarda a última linha desenhada e a distância dela até o topo da tela:
   // sem allowUnread, a volta para nela (o ponto de início), sem descer mais (uma mensagem nova abaixo fica fora da tela).
-  const startedAtBottom = !hidden0 && atBottom();
-  const anchor = startedAtBottom ? anchorOf(view.read()) : null;
+  // A tela está onde a nossa página anterior desta conversa a deixou (parking: a leitura começou no fim, ninguém rolou depois).
+  // Com before, é a continuação: segue dali, sem notAtBottom. Sem before, desce de volta ao fim antes de ler as últimas (o estado
+  // de antes da paginação; no fim o próprio WhatsApp já mostra uma mensagem que chega com a conversa aberta), a não ser com não
+  // lidas abaixo (a contagem do botão): aí lê dali e avisa, como sempre.
+  const parked = opts.parking?.get() ?? null;
+  opts.parking?.set(null);
+  // A mesma tela: as mesmas linhas no mesmo lugar da tela (o WhatsApp ainda pode trazer antigas por cima depois da página, e aí
+  // o scrollTop e a altura mudam) ou, sem a posição delas, o mesmo scrollTop ou a mesma distância até o fim.
+  const parkedAt = parked?.rows ? anchorTop(parked.rows) : null;
+  const ours = !hidden0 && parked !== null && !atBottom()
+    && (parkedAt !== null ? Math.abs(view.getTop() - parkedAt) <= 4
+      : Math.abs(view.getTop() - parked.top) <= 2 || Math.abs(view.scrollHeight() - view.getTop() - (parked.height - parked.top)) <= 2);
+  let moved = false;
+  if (ours && opts.before === undefined && unreadBelow === null) {
+    await pace.sleep(between(pace, HUMAN_PACE.restorePauseMs));
+    // O WhatsApp descarregou as mais novas enquanto a tela estava lá em cima: ao chegar no fim ele as monta de novo e o fim se
+    // afasta (ao vivo, 2026-12-19, ~2,7 mil px). Repete até ficar no fim (até PARK_DESCENT_TRIES vezes, dentro do orçamento),
+    // parando se a contagem de não lidas aparecer.
+    for (let i = 0; i < PARK_DESCENT_TRIES && !atBottom() && view.unreadBelow() === null && pace.now() - t0 < budgetMs; i++) {
+      view.setTop(Math.max(0, view.scrollHeight() - view.clientHeight()));
+      moved = true;
+      await pace.sleep(between(pace, HUMAN_PACE.pauseMs));
+    }
+  }
+  const continuing = ours && opts.before !== undefined;
+  const startedAtBottom = !hidden0 && (atBottom() || continuing);
+  const anchor = startedAtBottom && atBottom() ? anchorOf(view.read()) : null;
   // Só conta se a linha estiver montada: um invólucro virtualizado pode estar longe da tela (acima ou abaixo).
   const beforeMounted = opts.before !== undefined && view.read().some((r) => r.id === opts.before && r.mounted);
-  let moved = false;
   let notAtBottom = false;
   let beforeBelow = false;
   let stop: ReadMessagesStop;
   try {
-    if (!hidden0 && !beforeMounted && !atBottom()) {
+    if (!hidden0 && !beforeMounted && !continuing && !atBottom()) {
       // Ler "as últimas" começa do fim. Mas rolar para baixo pode marcar como lidas mensagens novas abaixo da tela, e a
       // contagem do botão de rolar até o fim é um seletor não confirmado: sem allowUnread, NUNCA rola para baixo. Lê de onde
       // a tela está para cima e avisa (notAtBottom). Depois do open_chat e das nossas leituras a tela já fica no fim.
@@ -674,7 +742,13 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
       }
     }
   } finally {
-    if (moved && startedAtBottom) {
+    if (startedAtBottom && opts.before !== undefined && opts.parking && !view.isHidden() && !atBottom()) {
+      // Página (before) que começou no fim: a tela fica parada na página, e a próxima página continua dali. Voltar ao fim faria o
+      // WhatsApp descarregar o histórico antigo (ao vivo, 2026-12-19: a altura do conteúdo encolhia de novo), e cada página subiria
+      // tudo outra vez desde o fim até acabar o tempo. A próxima leitura sem before desce de volta ao fim (veja parking acima).
+      const rows = anchorOf(view.read());
+      opts.parking.set({ top: view.getTop(), height: view.scrollHeight(), ...(rows ? { rows } : {}) });
+    } else if (moved && startedAtBottom) {
       await returnToBottom();
     } else if (moved) {
       // Volta para o mesmo lugar contado do fim (e não para o mesmo scrollTop): as mensagens antigas que o WhatsApp carregou
@@ -765,7 +839,16 @@ export async function answerReadMessages(doc: Document, rawParams: unknown, pace
   const view = domMessagesView(doc, new Date(pace.now()));
   if (!view) return fail(ErrorCode.CHAT_NOT_OPEN, 'Nenhuma conversa aberta no WhatsApp Web.');
   return exclusive(async () => {
-    const r = await collectMessages(view, pace, parsed.data);
+    const title = readHeaderTitle(doc) ?? '';
+    const parking = {
+      get: (): Parked | null => PARKED.get(title) ?? null,
+      set(p: Parked | null): void {
+        PARKED.delete(title);
+        if (p && title !== '') PARKED.set(title, p);
+        while (PARKED.size > 32) PARKED.delete(PARKED.keys().next().value!);
+      },
+    };
+    const r = await collectMessages(view, pace, { ...parsed.data, parking });
     if ('ok' in r) return r;
     return { chat: readHeaderTitle(doc) ?? '', ...r };
   });
