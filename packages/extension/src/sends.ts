@@ -215,6 +215,7 @@ function parseLastSend(raw: unknown): LastSend | undefined {
     ...(typeof r.code === 'string' ? { code: r.code } : {}),
     ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
     ...(typeof r.contactSaved === 'boolean' ? { contactSaved: r.contactSaved } : {}),
+    ...(r.contactUnknown === true && typeof r.contactSaved !== 'boolean' ? { contactUnknown: true as const } : {}),
     ...(r.contactSaved === true && contactNameSchema.safeParse(r.contactName).success ? { contactName: r.contactName as string } : {}),
   };
 }
@@ -414,6 +415,7 @@ export function sentNotice(last: LastSend): string {
     : 'Mensagem enviada para "' + last.chat + '".';
   if (last.contactSaved === true) return base + (last.contactName !== undefined ? ' Contato salvo como "' + last.contactName + '".' : ' Contato salvo.');
   if (last.contactSaved === false) return base + ' O contato não foi salvo: veja o aviso de envios parados.';
+  if (last.contactUnknown === true) return base + ' Não dá para saber se o contato foi salvo: confira os contatos no WhatsApp antes de salvar à mão.';
   return base;
 }
 
@@ -561,9 +563,12 @@ export function createSendQueue(opts: {
             ok: false, error: { code: ErrorCode.CONTACT_SAVE_SKIPPED, message: 'A bridge não fez o passo de salvar o contato.' },
           }
           : undefined;
+        // Sem resposta do salvar (unknown), não dá para dizer que salvou nem que não: contactSaved fica ausente e vale contactUnknown.
+        const contactUnknown = contact !== undefined && !contact.ok && contact.unknown === true;
         s.lastSend = {
           chat, ok: true, verified, at: t,
-          ...(contact ? { contactSaved: contact.ok } : {}),
+          ...(contact && !contactUnknown ? { contactSaved: contact.ok } : {}),
+          ...(contactUnknown ? { contactUnknown: true as const } : {}),
           ...(contact?.ok && e?.saveContact !== undefined ? { contactName: e.saveContact } : {}),
         };
         const contactError = contact && !contact.ok ? contactFailure(contact) : undefined;

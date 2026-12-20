@@ -1082,7 +1082,17 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
       const st = await s.sends.state();
       expect(st.halted, code).toEqual({ code, message: CONTACT_SAVE_MAYBE, at: T0 + SEND_FIRST_DELAY_MAX_MS });
       expect(CONTACT_SAVE_MAYBE).toBe('A mensagem saiu, mas não dá para saber se o contato foi salvo; confira os contatos no WhatsApp antes de salvar à mão.');
-      expect(st.lastSend).toMatchObject({ contactSaved: false });
+      // Sem saber: nem salvo nem "não salvo" (contactSaved ausente) e o aviso do painel não diz que não salvou.
+      expect(st.lastSend, code).toEqual({ chat: UK, ok: true, verified: true, at: T0 + SEND_FIRST_DELAY_MAX_MS, contactUnknown: true });
+      expect(sentNotice(st.lastSend!), code).toBe(
+        'Mensagem enviada para "' + UK + '". Não dá para saber se o contato foi salvo: confira os contatos no WhatsApp antes de salvar à mão.',
+      );
+      expect(sentNotice(st.lastSend!), code).not.toContain('não foi salvo');
+      const sum = await s.sends.summaries();
+      expect(sum.lastSend, code).toEqual({ chat: UK, ok: true, verified: true, at: T0 + SEND_FIRST_DELAY_MAX_MS, contactUnknown: true });
+      expect(listSendsResultSchema.safeParse(sum).success, code).toBe(true);
+      expect(parseSendState(s.sendSaves.at(-1)).lastSend, code).toMatchObject({ contactUnknown: true });
+      expect(parseSendState(s.sendSaves.at(-1)).lastSend!.contactSaved, code).toBeUndefined();
     }
   });
 
@@ -1129,6 +1139,10 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
     expect(parseSendState({ lastSend: { ...last, contactSaved: true, contactName: NAME } }).lastSend).toEqual({ ...last, contactSaved: true, contactName: NAME });
     expect(parseSendState({ lastSend: { ...last, contactSaved: false, contactName: NAME } }).lastSend).toEqual({ ...last, contactSaved: false });
     expect(parseSendState({ lastSend: { ...last, contactSaved: true, contactName: 'a@b' } }).lastSend).toEqual({ ...last, contactSaved: true });
+    // contactUnknown só vale como true e sem contactSaved.
+    expect(parseSendState({ lastSend: { ...last, contactUnknown: true } }).lastSend).toEqual({ ...last, contactUnknown: true });
+    expect(parseSendState({ lastSend: { ...last, contactUnknown: false } }).lastSend).toEqual(last);
+    expect(parseSendState({ lastSend: { ...last, contactUnknown: true, contactSaved: false } }).lastSend).toEqual({ ...last, contactSaved: false });
     expect(sentNotice({ ...last, contactSaved: true })).toBe('Mensagem enviada para "' + UK + '". Contato salvo.');
   });
 });

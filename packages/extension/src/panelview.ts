@@ -1,4 +1,4 @@
-import { DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_DAILY_CAP, SEND_QUEUE_MAX, chatNameKey, formatPhoneForDisplay } from '@zap/shared';
+import { DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_DAILY_CAP, SEND_QUEUE_MAX, foldChatName, formatPhoneForDisplay } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
@@ -183,13 +183,19 @@ export const SAVE_CONTACT_PROFILE_WARNING =
 export const SAVE_CONTACT_ACCEPT_NOTE = 'Aceitar só digita: o contato só é salvo no envio aprovado.';
 
 /**
- * Sessão 4.4: o nome a salvar contém o título do perfil da consulta (chatNameKey, sem diferença de maiúsculas)? Um título que é só o
- * número (perfil sem nome) nunca cabe num nome válido (no máximo 5 dígitos).
+ * Sessão 4.4: o nome a salvar contém o título ou a linha de baixo do perfil da consulta (foldChatName: sem acentos nem maiúsculas)?
+ * Num número comum o título é o próprio número e o nome que o dono do perfil escolheu fica na linha de baixo, às vezes com um "~" na
+ * frente (tirado, com os espaços do começo). Um título ou linha de baixo sem letra (vazio ou com forma de telefone) nunca conta: um
+ * número não cabe num nome válido (no máximo 5 dígitos) e comparar com ele só daria falso aviso.
  */
 export function nameRepeatsProfile(name: string, profile: NumberProfile | undefined): boolean {
   if (!profile) return false;
-  const title = chatNameKey(profile.title).toLocaleLowerCase('pt-BR');
-  return title !== '' && chatNameKey(name).toLocaleLowerCase('pt-BR').includes(title);
+  const folded = foldChatName(name);
+  return [profile.title, profile.subtitle].some((text) => {
+    if (text === undefined) return false;
+    const shown = foldChatName(text).replace(/^[~\s]+/, '');
+    return /\p{L}/u.test(shown) && folded.includes(shown);
+  });
 }
 
 /** Envios a números novos hoje (sessão 4.3), como o painel os conta; sem a contagem, o teto (falha fechada, como no service worker). */
@@ -751,7 +757,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const last = sendsView().lastSend;
     const show = !!last && last.ok && last.at > ui.sendDismissedAt && now() - last.at < NOTICE_TTL_MS;
     sendNotice.hidden = !show;
-    sendNotice.className = 'notice' + (last?.verified === false || last?.contactSaved === false ? ' notice-warn' : '');
+    sendNotice.className = 'notice' + (last?.verified === false || last?.contactSaved === false || last?.contactUnknown === true ? ' notice-warn' : '');
     sendNoticeText.textContent = show && last ? sentNotice(last) : '';
   }
 

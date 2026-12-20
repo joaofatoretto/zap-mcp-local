@@ -382,7 +382,7 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
     expect(SEND_GAP_MIN_MS).toBeLessThan(SEND_GAP_MAX_MS);
     // O prazo do content script fica abaixo do timeout de um RPC da bridge; o do service worker cobre os passos somados.
     expect(SEND_DRAFT_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
-    // 5 RPCs de 30 s; com o save_contact (sessão 4.4, timeout próprio de 45 s na bridge), 4 de 30 s e ele: 165 s.
+    // 5 RPCs de 30 s; com o save_contact (sessão 4.4, timeout próprio de 45 s na bridge), 4 de 30 s e ele: 165 s; o SEND_TIMEOUT_MS de 210 s dá 45 s de folga.
     expect(SEND_TIMEOUT_MS).toBeGreaterThan(5 * REQUEST_TIMEOUT_MS);
     expect(SEND_TIMEOUT_MS).toBeGreaterThan(4 * REQUEST_TIMEOUT_MS + SAVE_CONTACT_RPC_TIMEOUT_MS);
     expect(FLOW_STEPS_BY_TOOL.send_approved).toBe(5);

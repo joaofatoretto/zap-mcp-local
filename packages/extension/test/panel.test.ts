@@ -984,6 +984,42 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
     expect(nameRepeatsProfile(NAME, { title: '+44 7700 900123' })).toBe(false);
   });
 
+  it('o nome que repete a linha de baixo do perfil (o nome do dono, com "~") também ganha o aviso', async () => {
+    const number = { title: '+44 7700 900123', subtitle: '~Fulano Golpista' };
+    expect(nameRepeatsProfile('Fulano Golpista Dentista', number)).toBe(true);
+    expect(nameRepeatsProfile('Fulano Golpista', { ...number, subtitle: '~ Fulano Golpista' })).toBe(true);
+    // Sem acentos nem maiúsculas.
+    expect(nameRepeatsProfile('JOSÉ golpista dentista', { title: '+44 7700 900123', subtitle: '~José Golpista' })).toBe(true);
+    expect(nameRepeatsProfile('Jose Golpista Dentista', { title: '+44 7700 900123', subtitle: '~José Golpista' })).toBe(true);
+    expect(nameRepeatsProfile('José Golpista', { title: '+44 7700 900123', subtitle: '~Jose Golpista' })).toBe(true);
+    // O título com nome e a linha de baixo com o recado: qualquer um dos dois.
+    expect(nameRepeatsProfile('Atendimento de segunda a sexta', PROFILE)).toBe(true);
+    // Nome que não repete, título ou linha de baixo só com número (ou vazia) nunca dispara.
+    expect(nameRepeatsProfile(NAME, number)).toBe(false);
+    expect(nameRepeatsProfile(NAME, { title: '+44 7700 900123' })).toBe(false);
+    expect(nameRepeatsProfile(NAME, { title: '+44 7700 900123', subtitle: '+44 7700 900456' })).toBe(false);
+    expect(nameRepeatsProfile(NAME, { title: '+44 7700 900123', subtitle: '~' })).toBe(false);
+    expect(nameRepeatsProfile(NAME, { title: '+44 7700 900123', subtitle: '' })).toBe(false);
+    expect(nameRepeatsProfile('Fulano 7700', { title: '+44 7700 900123', subtitle: '7700' })).toBe(false);
+  });
+
+  it('com a linha de baixo "~Fulano Golpista" e o nome "Fulano Golpista Dentista", o cartão mostra o aviso', async () => {
+    const m = mount({
+      conn: conn('connected'),
+      drafts: [num({ saveContact: 'Fulano Golpista Dentista', profile: { title: '+44 7700 900123', subtitle: '~Fulano Golpista' } })],
+      sends: sendsView(),
+    });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.save-contact-warn')!.textContent).toBe(SAVE_CONTACT_PROFILE_WARNING);
+    const ok = mount({
+      conn: conn('connected'),
+      drafts: [num({ saveContact: NAME, profile: { title: '+44 7700 900123', subtitle: '~Fulano Golpista' } })],
+      sends: sendsView(),
+    });
+    await ok.panel.refresh();
+    expect(ok.root.querySelector('.save-contact-warn')).toBeNull();
+  });
+
   it('a confirmação do envio repete "e salvar o contato como", com a nota da agenda, antes do Confirmar envio', async () => {
     const m = mount({ conn: conn('connected'), drafts: [num({ saveContact: 'Clínica Exemplo Dentista' })], sends: sendsView({ newNumbers: { count: 0, cap: 3 } }) });
     await m.panel.refresh();
@@ -1031,6 +1067,21 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
     expect(n.textContent).toContain('O contato não foi salvo');
     expect(n.classList.contains('notice-warn')).toBe(true);
     expect(f.root.querySelector('.halt-text')!.textContent).toContain('o contato não foi salvo');
+    // Sem saber se salvou: o aviso não diz "não foi salvo" e também fica em destaque.
+    const u = mount({
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({
+        lastSend: { chat: '+447700900456', ok: true, verified: true, at: NOW, contactUnknown: true },
+        halted: { code: 'TIMEOUT', message: 'A mensagem saiu, mas não dá para saber se o contato foi salvo; confira os contatos no WhatsApp antes de salvar à mão.', at: NOW },
+        today: { day: 'd', count: 1, cap: 20 },
+      }),
+    });
+    await u.panel.refresh();
+    const un = ([...u.root.querySelectorAll('.notice')] as HTMLElement[]).find((x) => !x.hidden)!;
+    expect(un.querySelector('.notice-text')!.textContent).toBe(
+      'Mensagem enviada para "+447700900456". Não dá para saber se o contato foi salvo: confira os contatos no WhatsApp antes de salvar à mão.',
+    );
+    expect(un.classList.contains('notice-warn')).toBe(true);
   });
 
   it('o nome entra só como texto: nenhum elemento criado a partir dele', async () => {

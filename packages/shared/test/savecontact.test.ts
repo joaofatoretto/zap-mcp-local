@@ -41,10 +41,11 @@ describe('save_contact (contrato)', () => {
     expect(SAVE_CONTACT_CONFIRM_MS).toBeGreaterThan(0);
     expect(SAVE_CONTACT_CONFIRM_MS).toBeLessThan(SAVE_CONTACT_DEADLINE_MS);
     // A bridge espera cada RPC no máximo REQUEST_TIMEOUT_MS (o save_contact, SAVE_CONTACT_RPC_TIMEOUT_MS); o envio faz no máximo
-    // send_approved RPCs, e com saveContact o último é o save_contact: 4 × 30 s + 45 s = 165 s (com folga).
+    // send_approved RPCs, e com saveContact o último é o save_contact: 4 × 30 s + 45 s = 165 s (com folga de 45 s no SEND_TIMEOUT_MS de 210 s).
     const steps = FLOW_STEPS_BY_TOOL.send_approved!;
     expect(SEND_TIMEOUT_MS).toBeGreaterThan(steps * REQUEST_TIMEOUT_MS);
     expect(SEND_TIMEOUT_MS).toBeGreaterThan((steps - 1) * REQUEST_TIMEOUT_MS + SAVE_CONTACT_RPC_TIMEOUT_MS);
+    expect(SEND_TIMEOUT_MS).toBe(210_000);
   });
 
   it('params da bridge: {chat, ticket}, estrito (nunca número nem nome)', () => {
@@ -178,5 +179,11 @@ describe('resumos e lastSend com saveContact', () => {
       expect(listSendsResultSchema.parse(full)).toEqual(full);
     }
     expect(listSendsResultSchema.safeParse({ ...res, lastSend: { chat: UK, ok: true, at: 3, contactSaved: 'sim' } }).success).toBe(false);
+    // Sem saber se salvou: contactUnknown true (e contactSaved ausente); só o literal true vale.
+    const unknown = { ...res, lastSend: { chat: UK, ok: true, verified: true, at: 3, contactUnknown: true } };
+    expect(listSendsResultSchema.parse(unknown)).toEqual(unknown);
+    for (const bad of [false, 'sim', 1]) {
+      expect(listSendsResultSchema.safeParse({ ...res, lastSend: { chat: UK, ok: true, at: 3, contactUnknown: bad } }).success).toBe(false);
+    }
   });
 });

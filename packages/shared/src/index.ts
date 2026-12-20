@@ -1797,9 +1797,9 @@ export const SEND_DRAFT_DEADLINE_MS = 20_000;
  * Quanto o service worker espera o send_approved_result (os passos somados, com folga): a bridge espera cada RPC no máximo
  * REQUEST_TIMEOUT_MS (30 s), menos o save_contact (SAVE_CONTACT_RPC_TIMEOUT_MS, 45 s), e o envio faz no máximo
  * FLOW_STEPS_BY_TOOL.send_approved (5) RPCs: 5 × 30 s = 150 s sem salvar contato; com o save_contact da sessão 4.4 (check_new_chat,
- * open_number, type_draft, send_draft e save_contact), 4 × 30 s + 45 s = 165 s. Os dois com folga (30 s e 15 s).
+ * open_number, type_draft, send_draft e save_contact), 4 × 30 s + 45 s = 165 s. Os dois com folga (60 s e 45 s).
  */
-export const SEND_TIMEOUT_MS = 180_000;
+export const SEND_TIMEOUT_MS = 210_000;
 /** Uma aprovação vale por isto (e só no dia local em que foi dada): passou sem a mensagem sair, o envio vence e não sai mais. */
 export const SEND_APPROVAL_TTL_MS = 60 * 60_000;
 
@@ -1955,10 +1955,14 @@ export const listSendsResultSchema = z.object({
   today: z.object({ day: z.string(), count: z.number().int().nonnegative(), cap: z.number().int().positive() }),
   /** O próximo envio não começa antes disto (intervalo depois do último). */
   nextSendAt: z.number().optional(),
-  /** O último envio que terminou (sem texto). contactSaved (sessão 4.4, só com saveContact): o contato foi salvo (true) ou não (false). */
+  /**
+   * O último envio que terminou (sem texto). Sessão 4.4, só com saveContact: contactSaved diz que o contato foi salvo (true) ou não
+   * (false); sem resposta do salvar, contactSaved fica ausente e contactUnknown é true (pode ter salvo: conferir os contatos).
+   */
   lastSend: z.object({
     chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number(),
     contactSaved: z.boolean().optional(),
+    contactUnknown: z.literal(true).optional(),
   }).optional(),
 });
 export type ListSendsResult = z.infer<typeof listSendsResultSchema>;
