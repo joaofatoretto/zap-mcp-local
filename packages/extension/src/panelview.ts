@@ -886,12 +886,26 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       statusDetail.hidden, statusDetail.textContent,
       notice.hidden, noticeText.textContent, sendNotice.hidden, sendNoticeText.textContent,
       halt.hidden, haltText.textContent, haltError.hidden, haltError.textContent, capBanner.hidden, capBanner.textContent,
-      sendsBox.hidden, sendsWait.hidden, sendsWait.textContent, view.sends.map((e) => [e.id, sendRows.get(e.id)?.sig ?? null]),
+      sendsBox.hidden, sendsWait.hidden, sendsWait.textContent,
+      // O rótulo de estado de cada envio entra pela forma (os números da contagem regressiva não contam: "Sai em ~8 s" e "~7 s" têm a
+      // mesma altura; "sai depois de HH:MM" virar "Sai em ~5 s" muda).
+      view.sends.map((e) => {
+        const r = sendRows.get(e.id);
+        return [e.id, r?.sig ?? null, r ? (r.state.textContent ?? '').replace(/\d+/g, '#') : null];
+      }),
       lostLine.hidden, listHead.hidden, blockLine.hidden, blockLine.textContent, empty.hidden,
       data.drafts.map((d) => [d.id, rows.get(d.id)?.sig ?? null]),
     ]);
   }
   let lastLayout = '';
+  /** Qualquer mudança no lugar dos cartões renova a trava dos botões Enviar (SEND_CLICK_LOCK_MS, relógio do painel). */
+  function checkLayout(): void {
+    const layout = layoutSignature();
+    if (layout !== lastLayout) {
+      lastLayout = layout;
+      ui.sendLockUntil = Math.max(ui.sendLockUntil, now() + SEND_CLICK_LOCK_MS);
+    }
+  }
 
   function render(): void {
     renderStatus();
@@ -899,12 +913,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     renderSendNotice();
     renderSends();
     renderList();
-    // Qualquer mudança no lugar dos cartões renova a trava dos botões Enviar (SEND_CLICK_LOCK_MS, relógio do painel).
-    const layout = layoutSignature();
-    if (layout !== lastLayout) {
-      lastLayout = layout;
-      ui.sendLockUntil = Math.max(ui.sendLockUntil, now() + SEND_CLICK_LOCK_MS);
-    }
+    checkLayout();
     const target = focusEl;
     focusNext = null;
     focusEl = null;
@@ -937,6 +946,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     },
     clock() {
       updateSendStates();
+      // O relógio também muda rótulos (um "sai depois de HH:MM" que vira "Sai em ~5 s"): confere a assinatura aqui também.
+      checkLayout();
     },
   };
 }

@@ -586,7 +586,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     await approved(s, 'Bruno Teste');
     s.advance(SEND_FIRST_DELAY_MAX_MS);
     expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: T0 - 60_000 + SEND_HOUR_WINDOW_MS });
-    expect((await s.sends.state()).sends[0]).toMatchObject({ hourHeld: true });
+    expect((await s.sends.state()).sends[0]).toMatchObject({ hourHeldUntil: T0 - 60_000 + SEND_HOUR_WINDOW_MS });
     // A janela abre e enche de novo (outras conversas, que já tinham contado, saíram antes): ele continua segurado.
     s.setNow(T0 + 50 * 60_000);
     s.setCount(await record(SEND_HOURLY_CAP, () => s.now() - 1000));
@@ -608,6 +608,22 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect((await plain.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
   });
 
+  it('segurado pela hora e depois a bridge caída por horas: vence 60 min depois de a janela abrir (a espera da hora não gasta o prazo, a da bridge sim)', async () => {
+    const s = setup({ count: await record(SEND_HOURLY_CAP, () => T0 - 60_000) });
+    await approved(s, 'Bruno Teste');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const opens = T0 - 60_000 + SEND_HOUR_WINDOW_MS;
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: opens });
+    // A bridge cai antes de a janela abrir e fica fora por horas (o alarme continua chamando o tick).
+    s.setNow(opens + SEND_APPROVAL_TTL_MS);
+    await s.sends.tick(s.ctx({ connected: false }));
+    expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'approved', hourHeldUntil: opens });
+    s.setNow(opens + SEND_APPROVAL_TTL_MS + 1);
+    await s.sends.tick(s.ctx({ connected: false }));
+    expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
+    expect(s.calls).toHaveLength(0);
+  });
+
   it('a virada do dia do envio (08:00) vence um envio segurado pela hora', async () => {
     const late = new Date(2026, 2, 13, 7, 40).getTime();
     const s = setup({ count: await record(SEND_HOURLY_CAP, () => late - 60_000, sendDay(late)) });
@@ -615,7 +631,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     await approved(s, 'Bruno Teste');
     s.advance(SEND_FIRST_DELAY_MAX_MS);
     expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
-    expect((await s.sends.state()).sends[0]).toMatchObject({ hourHeld: true, status: 'approved' });
+    expect((await s.sends.state()).sends[0]).toMatchObject({ hourHeldUntil: late - 60_000 + SEND_HOUR_WINDOW_MS, status: 'approved' });
     s.setNow(new Date(2026, 2, 13, 8, 0).getTime());
     expect(await s.sends.tick(s.ctx())).toEqual({});
     expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
@@ -655,7 +671,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(s.calls).toHaveLength(0);
     const st = await s.sends.state();
     expect(st.halted).toBeUndefined();
-    expect(st.sends.every((e) => e.status === 'approved' && e.hourHeld === true)).toBe(true);
+    expect(st.sends.every((e) => e.status === 'approved' && typeof e.hourHeldUntil === 'number')).toBe(true);
     // A previsão: as 5 primeiras seguradas pela hora; a 6ª já não cabe no dia (50).
     expect(st.sends.map((e) => [e.heldUntil !== undefined, e.dayCapped === true])).toEqual([
       [true, false], [true, false], [true, false], [true, false], [true, false], [true, true],

@@ -587,6 +587,38 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     expect(m.root.querySelectorAll('.send-warn')).toHaveLength(0);
   });
 
+  it('revisão de segurança: o relógio que muda o estado de um envio (sai depois de HH:MM vira Sai em) renova a trava; a contagem regressiva não', async () => {
+    const until = NOW + 60_000;
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: [sendItem({ heldUntil: until, notBefore: NOW - 1000 })] }) });
+    await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
+    const state = () => m.root.querySelector('.send-item .send-state')!.textContent;
+    expect(state()).toMatch(/^Limite de 10 conversas por hora: sai depois de/);
+    // Passou a hora: o rótulo muda pelo clock(), sem render; um clique logo depois é ignorado.
+    m.advance(until - NOW);
+    m.panel.clock();
+    expect(state()).toBe('Saindo…');
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(approvals(m)).toHaveLength(0);
+    m.advance(SEND_CLICK_LOCK_MS);
+    m.panel.clock();
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(approvals(m)).toHaveLength(1);
+    // A contagem regressiva ("Sai em ~8 s", "~7 s") não trava.
+    const c = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: [sendItem()] }) });
+    await c.panel.refresh();
+    c.advance(SEND_CLICK_LOCK_MS);
+    c.panel.clock();
+    c.advance(1000);
+    c.panel.clock();
+    expect(c.root.querySelector('.send-item .send-state')!.textContent).toMatch(/^Sai em ~\d+ s$/);
+    c.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(approvals(c)).toHaveLength(1);
+  });
+
   it('revisão de segurança: um cartão que chega, sai, anda ou é refeito por algo que o usuário não fez renova a trava de todos os Enviar', async () => {
     const second = draft({ id: 'd2', chat: 'Bruno Teste', text: 'Outro texto.' });
     const m = mount({ conn: conn('connected'), drafts: [draft(), second], sends: sendsView() });

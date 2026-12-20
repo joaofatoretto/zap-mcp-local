@@ -72,10 +72,11 @@ export interface SendEntry {
   notBefore: number;
   updatedAt: number;
   /**
-   * Sessão 4.5: o agendador já segurou este envio pelo teto por hora. Guardado: a aprovação dele não vence em SEND_APPROVAL_TTL_MS,
-   * só na virada do dia em que foi aprovada.
+   * Sessão 4.5: o fim da última espera deste envio pelo teto por hora (quando a janela abre para ele), guardado. A aprovação vence em
+   * max(approvedAt, hourHeldUntil) + SEND_APPROVAL_TTL_MS, sempre limitada pela virada do dia do envio: esperar pela hora não gasta a
+   * validade, mas outros atrasos (bridge caída, fila parada) depois que a janela abriu gastam.
    */
-  hourHeld?: true;
+  hourHeldUntil?: number;
   /** Só na visão (state/summaries), nunca guardado: segurado pelo teto por hora, não sai antes disto (sessão 4.5). */
   heldUntil?: number;
   /** Só na visão: conversa nova com o teto do dia atingido (não sai hoje). */
@@ -269,7 +270,7 @@ function parseEntry(raw: unknown): SendEntry | null {
     id: id.data, ...payload.data, status: r.status as SendStatus,
     createdAt: r.createdAt as number, approvedAt: r.approvedAt as number, notBefore: r.notBefore as number, updatedAt: r.updatedAt as number,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
-    ...(r.hourHeld === true ? { hourHeld: true as const } : {}),
+    ...(typeof r.hourHeldUntil === 'number' && Number.isFinite(r.hourHeldUntil) ? { hourHeldUntil: r.hourHeldUntil } : {}),
   };
 }
 
@@ -1069,19 +1070,23 @@ export function createSendQueue(opts: {
     }),
 
     tick: (ctx) => serial(async (s): Promise<TickResult> => {
-      // Aprovações vencidas (mais de SEND_APPROVAL_TTL_MS, ou de outro dia) não saem mais: viram failed, sem parar a fila. Sessão 4.5:
-      // um envio que o teto por hora segurou (hourHeld, guardado) não vence pelo prazo, só na virada do dia em que foi aprovado.
+      // Aprovações vencidas (mais de SEND_APPROVAL_TTL_MS, ou de outro dia do envio) não saem mais: viram failed, sem parar a fila.
+      // Sessão 4.5: a espera pelo teto por hora não gasta a validade: o prazo conta do fim da última espera (hourHeldUntil, guardado),
+      // e a virada do dia do envio continua vencendo.
       const t0 = now();
       let expired = false;
       const held = await planCaps(s, t0);
       for (const e of s.sends) {
-        if (e.status === 'approved' && !e.hourHeld && held?.holds.get(e.id)?.now === 'hour' && sendDay(e.approvedAt) === sendDay(t0)) {
-          e.hourHeld = true;
+        const h = held?.holds.get(e.id);
+        if (e.status !== 'approved' || h?.now !== 'hour') continue;
+        const until = h.heldUntil ?? t0;
+        if (e.hourHeldUntil === undefined || until > e.hourHeldUntil) {
+          e.hourHeldUntil = until;
           expired = true;
         }
       }
       for (const e of s.sends) {
-        const ttlOver = !e.hourHeld && t0 - e.approvedAt > SEND_APPROVAL_TTL_MS;
+        const ttlOver = t0 - Math.max(e.approvedAt, e.hourHeldUntil ?? 0) > SEND_APPROVAL_TTL_MS;
         if (e.status === 'approved' && (ttlOver || sendDay(e.approvedAt) !== sendDay(t0))) {
           e.status = 'failed';
           e.error = { code: SEND_EXPIRED, message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' };

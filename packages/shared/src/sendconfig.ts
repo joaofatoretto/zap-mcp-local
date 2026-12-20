@@ -62,9 +62,10 @@ export const SEND_SAME_CHAT_GAP_MIN_MS = 3_000;
 export const SEND_SAME_CHAT_GAP_MAX_MS = 8_000;
 /**
  * Validade de uma aprovação, em ms: passou disto (ou virou o dia do envio, às SEND_DAY_START_HOUR) sem a mensagem sair, o envio vence (SEND_EXPIRED) e não sai
- * mais; o usuário aprova de novo. Aumentar deixa aprovações antigas saírem mais tarde. Decisão do usuário (sessão 4.5, (2)): um envio
- * que o teto por hora segurou não vence por este prazo; a validade dele vai até o fim do dia do envio em que foi aprovado (a virada,
- * às SEND_DAY_START_HOUR, continua vencendo).
+ * mais; o usuário aprova de novo. Aumentar deixa aprovações antigas saírem mais tarde. Decisão do usuário (sessão 4.5, (2), ajustada na
+ * revisão de segurança): a espera pelo teto por hora não gasta a validade: o prazo é max(aprovação, fim da última espera pela hora)
+ * + este valor, sempre limitado pela virada do dia do envio (às SEND_DAY_START_HOUR). Outros atrasos (bridge caída, fila parada)
+ * depois que a janela abriu continuam gastando o prazo.
  */
 export const SEND_APPROVAL_TTL_MS = 60 * 60_000;
 
