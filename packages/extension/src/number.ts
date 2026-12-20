@@ -20,6 +20,7 @@ import { cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { MSG as CONTACT_MSG, clickResultAndWait, domContactPage, isContactSection, searchInPanel, startPanelRun } from './contact';
 import type { ContactItem, ContactPage, ContactResults, Failure, PanelOpenMessages, PanelSearchMessages } from './contact';
+import { domListPrepPage, prepareChatList } from './listprep';
 import { exclusive } from './lock';
 import { CLICK_PACE } from './openchat';
 import { CHAT_LIST_SELECTORS, queryAllFirst } from './selectors';
@@ -138,7 +139,7 @@ export const NUMBER_MSG = {
 /** As falhas do painel antes da conferência: as do open_contact, com "número" no lugar de "nome" onde importa. */
 const PANEL_MSG: PanelSearchMessages = {
   noButton: CONTACT_MSG.noButton, disabled: CONTACT_MSG.disabled, noSearch: CONTACT_MSG.noSearch, noFocus: CONTACT_MSG.noFocus,
-  rejected: CONTACT_MSG.rejected, notTyped: NUMBER_MSG.notTyped, lateTyping: NUMBER_MSG.lateTyping, panelGone: CONTACT_MSG.panelGone,
+  notCleared: CONTACT_MSG.notCleared, rejected: CONTACT_MSG.rejected, notTyped: NUMBER_MSG.notTyped, lateTyping: NUMBER_MSG.lateTyping, panelGone: CONTACT_MSG.panelGone,
   unstable: CONTACT_MSG.unstable,
 };
 const OPEN_MSG: PanelOpenMessages = {
@@ -276,7 +277,15 @@ export async function answerLookupNumber(doc: Document, rawParams: unknown, pace
   if (!parsed.success) {
     return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para lookup_number (number: o número na forma canônica, + e os dígitos).');
   }
-  return exclusive(() => lookupNumber(domNumberPage(doc), pace, { number: parsed.data.number }));
+  return exclusive(async () => {
+    // Sessão 4.5: como no open_contact, antes de abrir o "Nova conversa" a lista fica como uma pessoa a deixaria (um painel aberto por
+    // cima dela, inclusive um "Nova conversa" já aberto, é fechado pelo Voltar dele; o texto da pesquisa da lista é apagado). Se não
+    // der, nada é consultado. O tempo disso sai do prazo.
+    const start = pace.now();
+    const prep = await prepareChatList(domListPrepPage(doc), pace);
+    if ('ok' in prep) return fail(prep.error.code, prep.error.message + ' Nada foi consultado.');
+    return lookupNumber(domNumberPage(doc), pace, { number: parsed.data.number, deadlineMs: LOOKUP_NUMBER_DEADLINE_MS - (pace.now() - start) });
+  });
 }
 
 /** Resposta do content script ao open_number (não é tool do MCP). Uma operação por aba de cada vez (BUSY). */
@@ -293,7 +302,13 @@ export async function answerOpenNumber(doc: Document, rawParams: unknown, pace: 
     // as linhas da conversa aberta agora assentarem.
     clearOpenMark();
     const start = pace.now();
-    const r = await openNumber(domNumberPage(doc), pace, { number: parsed.data.number, profile: parsed.data.profile });
+    // Sessão 4.5: a mesma preparação da lista do open_contact (painel por cima fechado, pesquisa da lista apagada: a conferência das
+    // não lidas, listedUnread/listedUnreadPhone, lê as linhas da lista). Se não der, nada é aberto. O tempo disso sai do prazo.
+    const prep = await prepareChatList(domListPrepPage(doc), pace);
+    if ('ok' in prep) return fail(prep.error.code, prep.error.message + ' Nada foi aberto.');
+    const r = await openNumber(domNumberPage(doc), pace, {
+      number: parsed.data.number, profile: parsed.data.profile, deadlineMs: OPEN_NUMBER_DEADLINE_MS - (pace.now() - start),
+    });
     if (!('ok' in r)) {
       // Sessão 4.3: a marca diz que a conversa foi aberta pelo open_number com este número; o último passo do envio aprovado de um
       // item newNumber só sai com essa origem (o título do cabeçalho, sozinho, pode ser só o nome de um perfil comercial).

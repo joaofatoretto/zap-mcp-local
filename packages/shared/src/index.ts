@@ -955,7 +955,8 @@ export type CheckNewChatParams = z.infer<typeof checkNewChatParamsSchema>;
  * Resultado do check_new_chat: nenhuma conversa não lida com esse nome (sem maiúsculas nem acentos) nas linhas montadas nem nos
  * resultados da pesquisa, no máximo uma conversa com ele na seção "Conversas", e a seção inteira conferida. existing: a pesquisa mostrou
  * uma conversa (lida) com esse nome. Não lida: CHAT_UNREAD; homônimas ou seção sem prova de estar inteira: CHAT_AMBIGUOUS; aba em
- * segundo plano: TAB_HIDDEN; sem a pesquisa: SEARCH_NOT_FOUND; pesquisa com texto: SEARCH_NOT_EMPTY. Nunca clica numa linha.
+ * segundo plano: TAB_HIDDEN; sem a pesquisa: SEARCH_NOT_FOUND; pesquisa com texto que o Zap não conseguiu apagar (sessão 4.5):
+ * SEARCH_NOT_EMPTY; painel por cima da lista que não fechou pelo voltar dele: CHAT_LIST_NOT_FOUND. Nunca clica numa linha.
  */
 export const checkNewChatResultSchema = z.object({ existing: z.boolean() });
 export type CheckNewChatResult = z.infer<typeof checkNewChatResultSchema>;

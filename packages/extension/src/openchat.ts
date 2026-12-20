@@ -6,6 +6,8 @@ import type { OpenChatResult, ProtocolError } from '@zap/shared';
 import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import { SCAN_STEP_WORST_MS, between, cleanText, domChatListView, isUnread, readChatRow, readChatTotal, realPace, scanChatList } from './chatlist';
 import type { ChatListView, ChatRow, Pace } from './chatlist';
+import { domListPrepPage, prepareChatList, preparedPage } from './listprep';
+import type { ListPrepPage } from './listprep';
 import { exclusive } from './lock';
 import { CLICK_PACE, humanClick } from './pointer';
 import {
@@ -63,9 +65,14 @@ export interface OpenChatPage<E = unknown> {
   search?: ChatSearchAccess<E>;
   /**
    * O texto da caixa de pesquisa, ou null se ela não está na página (vale também sem acesso à pesquisa). Com texto, o grid mostra os
-   * resultados da pesquisa, não a lista: a busca recusa com SEARCH_NOT_EMPTY antes de ler qualquer linha.
+   * resultados da pesquisa, não a lista: sem `prep`, a busca recusa com SEARCH_NOT_EMPTY antes de ler qualquer linha.
    */
   searchText?(): string | null;
+  /**
+   * Sessão 4.5: a preparação da lista (listprep.ts) antes de ler qualquer linha: fecha um painel aberto por cima dela pelo botão de
+   * voltar dele e apaga o texto da pesquisa da lista. Sem ela (páginas de teste antigas), vale a recusa com SEARCH_NOT_EMPTY.
+   */
+  prep?: ListPrepPage;
 }
 
 export interface OpenChatOptions {
@@ -177,7 +184,7 @@ export const FIND_SEARCH = {
 } as const;
 
 /** O que a busca de uma linha precisa da página (o open_chat, o mark_unread e o mark_read usam a mesma). */
-export type FindChatRowPage<E> = Pick<OpenChatPage<E>, 'list' | 'rows' | 'isHidden' | 'search' | 'searchText'>;
+export type FindChatRowPage<E> = Pick<OpenChatPage<E>, 'list' | 'rows' | 'isHidden' | 'search' | 'searchText' | 'prep'>;
 
 export interface FindChatRowOptions {
   name: string;
@@ -217,15 +224,30 @@ export interface FoundChatRow<E> {
 const noop = async (): Promise<void> => {};
 const noSearch = async (): Promise<null> => null;
 
-/** Mensagem do SEARCH_NOT_EMPTY quando a caixa de pesquisa já tem texto: com ela, o grid mostra os resultados, não a lista. */
+/**
+ * Mensagem do SEARCH_NOT_EMPTY numa página sem a preparação da lista (sem `prep`, só páginas de teste) quando a caixa de pesquisa tem
+ * texto: com ela, o grid mostra os resultados, não a lista.
+ */
 const SEARCH_NOT_EMPTY_MESSAGE =
-  'A caixa de pesquisa do WhatsApp tem texto (o usuário pode estar usando): com ela, a lista mostra os resultados da pesquisa e não as ' +
-  'conversas, então não li nenhuma linha nem mexi em nada. Peça ao usuário para limpar a pesquisa do WhatsApp e tente de novo.';
+  'A caixa de pesquisa do WhatsApp tem texto e não tenho como apagá-lo nesta página: com ela, a lista mostra os resultados da pesquisa e ' +
+  'não as conversas, então não li nenhuma linha nem mexi em nada.';
 
 /** A caixa de pesquisa da lista existe e tem texto (de quem for). */
 export function searchHasText<E>(page: Pick<OpenChatPage<E>, 'search' | 'searchText'>): boolean {
   const v = page.searchText ? page.searchText() : page.search ? page.search.box.value() : null;
   return v !== null && v !== '';
+}
+
+/**
+ * Antes de ler qualquer linha (sessão 4.5): com `prep`, prepareChatList (fecha o painel aberto por cima da lista e apaga o texto da
+ * pesquisa da lista; numa falha, nada foi lido nem clicado); sem ele, a caixa com texto dá SEARCH_NOT_EMPTY. null: pode ler.
+ */
+export async function readyChatList<E>(page: Pick<OpenChatPage<E>, 'search' | 'searchText' | 'prep'>, pace: Pace): Promise<Failure | null> {
+  if (page.prep) {
+    const r = await prepareChatList(page.prep, pace);
+    return 'ok' in r ? r : null;
+  }
+  return searchHasText(page) ? fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE) : null;
 }
 
 /** Frase sobre como a caixa de pesquisa ficou, para as mensagens de erro (só contagens; nunca o texto dela). */
@@ -382,7 +404,9 @@ async function findBySearch<E>(
  */
 export async function findChatRow<E>(page: FindChatRowPage<E>, pace: Pace, opts: FindChatRowOptions): Promise<FoundChatRow<E> | Failure> {
   const start = pace.now();
-  if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
+  // O tempo da preparação (painel fechado, pesquisa apagada) sai do budgetMs e do prazo da busca.
+  const notReady = await readyChatList(page, pace);
+  if (notReady) return notReady;
   const key = chatNameKey(opts.name);
   const folded = foldName(opts.name);
   const hidden = page.isHidden();
@@ -513,8 +537,12 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   const hidden = page.isHidden();
   const titleMatches = (title: string): boolean => chatNameKey(title) === key || foldName(title) === folded;
   // Com texto na pesquisa, o grid mostra os resultados dela (linhas de mensagem sem bolinha, list-item-N que não é a posição na
-  // lista): nem o atalho "já aberta" nem a busca leem linha nenhuma.
-  if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, SEARCH_NOT_EMPTY_MESSAGE);
+  // lista), e um painel aberto cobre a lista: antes do atalho "já aberta" e da busca, a lista é preparada (sessão 4.5: o painel
+  // fechado pelo botão de voltar dele, o texto da pesquisa apagado); se não der, nenhuma linha é lida. O tempo disso sai do prazo
+  // e do budgetMs da busca.
+  const notReady = await readyChatList(page, pace);
+  if (notReady) return notReady;
+  const budgetMs = Math.max(0, (opts.budgetMs ?? OPEN_CHAT_BUDGET_MS) - (pace.now() - t0));
 
   // Atalho "já aberta" só com o nome exato e sem index: com homônimas, o cabeçalho não diz qual delas está aberta. Se as linhas
   // montadas mostram duas ou mais com esse nome, é ambíguo (nunca diz que "a" conversa já está aberta).
@@ -528,7 +556,7 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
       const where = same.map((r) => (r.index === null ? '?' : String(r.index))).join(', ');
       return fail(ErrorCode.CHAT_AMBIGUOUS, same.length + ' conversas com esse nome (index ' + where + '); passe o index da certa.');
     }
-    if (opts.verifyRow === true) return verifyOpenRow(page, pace, opts, { title: cleanText(current), mounted: same[0], hidden, deadline });
+    if (opts.verifyRow === true) return verifyOpenRow(page, pace, { ...opts, budgetMs }, { title: cleanText(current), mounted: same[0], hidden, deadline });
     const unreadRow = same.length === 1 && isUnread(same[0]!.item);
     return {
       name: cleanText(current), opened: false,
@@ -538,7 +566,7 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   }
 
   const found = await findChatRow(page, pace, {
-    name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? OPEN_CHAT_BUDGET_MS, deadlineAt: deadline, afterFindMs: OPEN_AFTER_FIND_MS,
+    name: opts.name, index: opts.index, budgetMs, deadlineAt: deadline, afterFindMs: OPEN_AFTER_FIND_MS,
   });
   if ('ok' in found) return found;
   // A limpeza da pesquisa tem a sua reserva no fim do prazo.
@@ -839,6 +867,7 @@ export function domOpenChatPage(doc: Document, editor?: SearchEditor): OpenChatP
   return {
     ...(search ? { search } : {}),
     searchText: () => readSearchText(doc),
+    prep: domListPrepPage(doc, editor),
     list,
     rows: () => mountedRows(doc),
     reread(row) {
@@ -919,8 +948,6 @@ export function waitForOpen(
 export async function answerOpenChat(doc: Document, rawParams: unknown, pace: Pace = realPace, editor?: SearchEditor): Promise<OpenChatResult | Failure> {
   const parsed = openChatParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_chat.');
-  const page = domOpenChatPage(doc, editor);
-  if (!page) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).');
   const p = parsed.data;
   return exclusive(async () => {
     // Marca de abertura do envio aprovado (baseline.ts): todo open_chat a apaga no começo. Só é anotada no sucesso de um pedido do
@@ -928,7 +955,15 @@ export async function answerOpenChat(doc: Document, rawParams: unknown, pace: Pa
     // MCP ou do /rpc (que pode ler uma conversa não lida com allowUnread) no meio de um envio deixa o envio sem marca, e ele recusa.
     clearOpenMark();
     const start = pace.now();
-    const r = await openChat(page, pace, p);
+    // Sessão 4.5: a preparação da lista (painel fechado, pesquisa apagada) e só depois a página (a lista e o scroller); o tempo dela
+    // sai do prazo e do orçamento da busca.
+    const ready = await preparedPage(doc, pace, editor, () => domOpenChatPage(doc, editor),
+      'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).');
+    if ('ok' in ready) return ready;
+    const s = ready.spentMs;
+    const r = await openChat(ready.page, pace, s > 0
+      ? { ...p, deadlineMs: OPEN_CHAT_DEADLINE_MS - s, budgetMs: Math.max(0, OPEN_CHAT_BUDGET_MS - s) }
+      : p);
     if (!('ok' in r) && p.verifyRow && !p.allowUnread && !p.allowMarked && r.unreadRow !== true && r.wasUnread !== true) {
       await markOpenedSettled(doc, r.name, pace, {
         fresh: r.opened, hidden: r.tabHidden === true || doc.visibilityState === 'hidden',

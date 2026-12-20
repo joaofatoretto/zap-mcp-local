@@ -186,6 +186,11 @@ const CLEAR_BUTTON_POLLS = 5;
 export interface ClearSearchOptions {
   /** O texto que nós digitamos (ou íamos digitar). Só apagamos se a caixa tiver ele inteiro ou um começo dele. */
   ours: string;
+  /**
+   * Sessão 4.5 (a preparação da lista): se a caixa não esvaziar, tira o foco dela mesmo assim (se estiver nela), para o que o usuário
+   * digitar depois não cair na pesquisa. Sem isto, numa falha o foco fica como está.
+   */
+  blurOnFailure?: boolean;
 }
 
 /**
@@ -216,7 +221,7 @@ export async function clearSearch(page: SearchPage, pace: Pace, opts: ClearSearc
     }
   }
   const left = page.value();
-  if (left === '') page.blur();
+  if (left === '' || opts.blurOnFailure) page.blur();
   return {
     empty: left === '', valueLength: left === null ? -1 : left.length, ours: true, focused: page.isFocused(), ...(via ? { via } : {}),
   };

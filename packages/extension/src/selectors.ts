@@ -396,9 +396,19 @@ export const COMPOSER_SELECTORS = {
 /** Caixa de pesquisa da lista de conversas (um input de verdade, diferente do compositor). */
 export const SEARCH_SELECTORS = {
   container: entry('[data-testid="chat-list-search-container"]'),
+  /**
+   * A pesquisa da LISTA. Sessão 4.5 (sonda ao vivo): ela é um input type=text (data-tab=3, tabindex=0) que pode vir sem role=textbox, e
+   * o painel "Nova conversa" (new-chat-drawer, dentro do drawer-left) tem OUTRO chat-list-search-container com um input type=text
+   * data-tab=3. Por isso nenhuma alternativa vale dentro de um painel da coluna da esquerda (notInside): a pesquisa do painel nunca é
+   * tomada pela da lista.
+   */
   input: entry(
     '[data-testid="chat-list-search-container"] input[role="textbox"]',
-    ['#side input[type="text"][data-tab="3"]', 'input[aria-label^="Pesquisar ou"]', 'input[aria-label^="Search or"]'],
+    [
+      '#side [data-testid="chat-list-search-container"] input[type="text"]', '#side input[type="text"][data-tab="3"]',
+      'input[aria-label^="Pesquisar ou"]', 'input[aria-label^="Search or"]',
+    ],
+    '[data-testid="drawer-left"], [data-testid="new-chat-drawer"]',
   ),
   /**
    * Painel lateral inteiro (pesquisa, filtros e lista): a raiz da sonda da pesquisa (search_probe, sessão 1.6). Onde os resultados
@@ -438,6 +448,29 @@ export const SEARCH_CLEAR_SELECTORS = {
     '[data-testid="chat-list-search-container"] button[aria-label="Clear search"]',
   ]),
 } as const;
+/**
+ * Painel aberto na coluna da esquerda, por cima da lista de conversas (sessão 4.5): o "Nova conversa" (new-chat-drawer) e os outros
+ * que o WhatsApp monta no drawer-left (Perfil, Configurações, Arquivadas...; só o "Nova conversa" foi sondado). Antes de ler ou
+ * mexer na lista, o Zap fecha o painel como uma pessoa, pelo botão de voltar DELE (listprep.ts): nunca Escape, nunca clique fora.
+ * Um painel conta como aberto se o new-chat-drawer está montado, ou se o drawer-left tem um botão de voltar. Fora do SELECTOR_GROUPS
+ * porque a fixture da página não tem painel aberto.
+ */
+export const LEFT_PANEL_SELECTORS = {
+  /** A coluna onde os painéis são montados (o mesmo NEW_CHAT_SELECTORS.host). */
+  host: entry('[data-testid="drawer-left"]'),
+  /** O painel "Nova conversa" (o mesmo NEW_CHAT_SELECTORS.drawer), procurado na página inteira. */
+  newChat: entry('[data-testid="new-chat-drawer"]'),
+  /**
+   * Relativo ao painel (ou ao drawer-left): o botão de voltar do cabeçalho dele. Nunca um botão da lista (#side) nem de uma caixa de
+   * pesquisa (a seta de voltar que a pesquisa pode mostrar).
+   */
+  back: entry(
+    'button[aria-label="Voltar"]',
+    ['button[aria-label="Back"]', '[role="button"][aria-label="Voltar"]', '[role="button"][aria-label="Back"]'],
+    '#side, [data-testid="chat-list-search-container"]',
+  ),
+} as const;
+
 /** Textos dos cabeçalhos de seção dos resultados: a de conversas (a única que conta) e a de mensagens. */
 export const SEARCH_CHATS_SECTION_LABELS: ReadonlySet<string> = new Set(['Conversas', 'Chats']);
 export const SEARCH_MESSAGES_SECTION_LABELS: ReadonlySet<string> = new Set(['Mensagens', 'Messages']);
@@ -512,23 +545,39 @@ export const NEW_CHAT_SELECTORS = {
   search: entry('[data-testid="chat-list-search-container"] input[type="text"]', [
     '[data-testid="chat-list-search-container"] input', 'input[placeholder^="Pesquisar nome"]', 'input[placeholder^="Search name"]',
   ]),
-  /** Relativo ao painel: a lista de contatos / resultados da pesquisa (sonda: o mesmo contêiner, sem e com texto na pesquisa?). */
+  /**
+   * Relativo ao painel: a lista de contatos / resultados da pesquisa. O mesmo contêiner sem e com texto na pesquisa (sonda de
+   * 2026-12-20 com o nome digitado: new-chat-drawer > div > network_directory_slide_picker > new_chat_contact_picker_contents >
+   * div > contact-list-key > div > div (com a altura no style) > itens).
+   */
   contactList: entry('[data-testid="contact-list-key"]'),
   /**
    * Relativo à lista: os itens, em ordem pelo N de list-item-N (sonda sem pesquisa: list-item-0 é a linha "(você)", list-item-1 um
-   * cabeçalho "#"). Cada item é um cabeçalho de seção ou uma linha.
+   * cabeçalho "#"; sonda de 2026-12-20 com o nome de um contato digitado: um item só, list-item-0, a linha do contato). Cada item
+   * é um cabeçalho de seção ou uma linha.
    */
   resultItem: entry('[data-testid^="list-item-"]', ['[role="listitem"]']),
-  /** Relativo ao item: o cabeçalho de seção (o texto é rótulo fixo da interface: "#", uma letra, "Contatos"...). */
+  /**
+   * Relativo ao item: o cabeçalho de seção (o texto é rótulo fixo da interface: "#", uma letra...). Na sonda de 2026-12-20 com o
+   * nome digitado (1 resultado), nenhum section-header em lugar nenhum da lista: nem "Contatos" nem letra.
+   */
   sectionHeader: entry('[data-testid="section-header"]'),
   /**
-   * Relativo ao item: o nome da linha (atributo title), como na linha "(você)". Sem a alternativa de um span[title] qualquer: o
-   * subtítulo da linha (recado do contato) também pode ter title. A forma exata de uma linha de contato não foi vista (a sonda
-   * colapsou os nós repetidos): a confirmar ao vivo.
+   * Relativo ao item: o nome da linha (atributo title, com o emoji; o texto traz o emoji como img alt), como na linha "(você)".
+   * Sonda de 2026-12-20 (linha de contato com o nome digitado): cell-frame-container > div > div[aria-colindex=2] >
+   * div[data-testid=cell-frame-title] > div > span > div > div > span[title][dir=auto]. Sem a alternativa de um span[title]
+   * qualquer: o subtítulo (cell-frame-secondary, o recado: span[data-testid=selectable-text][title]) também tem title.
    */
   resultTitle: entry('[data-testid="cell-frame-title"] span[title]', ['[data-testid="cell-frame-title"] span[dir="auto"]']),
-  /** Relativo ao item: onde a pessoa clica (o [role=button] filho do item, como na linha "(você)"). */
-  resultClickTarget: entry(':scope > [role="button"]', ['[role="button"]']),
+  /**
+   * Relativo ao item: onde a pessoa clica. Sonda de 2026-12-20: list-item-N > div[tabindex=-1] >
+   * div[data-testid=cell-frame-container] (avatar, título, recado), sem [role=button] no item. Alternativas: o cell-frame-container
+   * filho de qualquer div do item, o [role=button] filho do item (a forma da linha "(você)" na sonda de 2026-12-18) e um
+   * [role=button] dentro dele; sem nenhum, o open_contact clica no próprio item. Vale também para o open_number (sessão 4.3).
+   */
+  resultClickTarget: entry(':scope > [tabindex] > [data-testid="cell-frame-container"]', [
+    ':scope > div > [data-testid="cell-frame-container"]', ':scope > [role="button"]', '[role="button"]',
+  ]),
   /**
    * Relativo ao item: a linha de baixo da linha de resultado (sessão 4.3: o recado de um contato; para um número digitado, talvez o
    * nome do perfil ou o recado). SUPOSIÇÃO de confiança baixa: segue a linha "(você)" da sonda de 2026-12-18 e a linha da lista de
@@ -541,7 +590,9 @@ export const NEW_CHAT_SELECTORS = {
 /**
  * Cabeçalhos da seção de contatos na lista de resultados do painel "Nova conversa" (texto fixo da interface, pt-BR e en; a
  * comparação é sem maiúsculas nem acentos). Além destes, um cabeçalho de uma letra só ou "#" (o índice alfabético) também é
- * de contatos. A confirmar ao vivo: quais cabeçalhos a pesquisa mostra.
+ * de contatos. Só valem quando a lista tem algum cabeçalho: na sonda de 2026-12-20 a pesquisa com o nome de um contato (1
+ * resultado) não mostrou cabeçalho nenhum, e aí as linhas contam como contatos (contact.ts, matchContacts). Se outros cabeçalhos
+ * aparecerem com mais resultados, ainda a ver.
  */
 export const CONTACT_SECTION_LABELS: ReadonlySet<string> = new Set(['Contatos', 'Contacts', 'Contatos no WhatsApp', 'Contacts on WhatsApp']);
 

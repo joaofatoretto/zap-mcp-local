@@ -8,6 +8,7 @@ import { ErrorCode, MARK_UNREAD_BUDGET_MS, MARK_UNREAD_DEADLINE_MS, markUnreadPa
 import type { DomNode, MarkUnreadResult, MenuProbeResult, ProtocolError } from '@zap/shared';
 import { HUMAN_PACE, between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
+import { preparedPage } from './listprep';
 import { exclusive } from './lock';
 import { CLICK_PACE, FIND_SEARCH, domOpenChatPage, findChatRow, humanClick, readHeaderTitle, withSearchState } from './openchat';
 import type { ChatRowHandle, OpenChatPage } from './openchat';
@@ -217,7 +218,7 @@ export interface MenuItem<M> {
 }
 
 /** O que o mark_unread precisa da página. Fácil de imitar nos testes (E: linha; M: elementos do menu). */
-export interface MarkUnreadPage<E = unknown, M = unknown> extends Pick<OpenChatPage<E>, 'list' | 'rows' | 'reread' | 'isHidden' | 'bringIntoView' | 'search' | 'searchText'> {
+export interface MarkUnreadPage<E = unknown, M = unknown> extends Pick<OpenChatPage<E>, 'list' | 'rows' | 'reread' | 'isHidden' | 'bringIntoView' | 'search' | 'searchText' | 'prep'> {
   /** Passa o ponteiro por cima do miolo da linha (sem apertar nada). false se não achou o miolo. */
   hover(row: ChatRowHandle<E>, pace: Pace): boolean;
   /** O ponteiro sai de cima do miolo em que o hover passou (pointerout/leave, mouseout/leave; nada mais). */
@@ -488,6 +489,7 @@ export function domMarkUnreadPage(doc: Document, editor?: SearchEditor): MarkUnr
   return {
     ...(base.search ? { search: base.search } : {}),
     ...(base.searchText ? { searchText: base.searchText } : {}),
+    ...(base.prep ? { prep: base.prep } : {}),
     list: base.list,
     rows: () => base.rows(),
     reread: (row) => base.reread(row),
@@ -531,7 +533,14 @@ export function domMarkUnreadPage(doc: Document, editor?: SearchEditor): MarkUnr
 export async function answerMarkUnread(doc: Document, rawParams: unknown, pace: Pace = realPace, editor?: SearchEditor): Promise<MarkUnreadResult | Failure> {
   const parsed = markUnreadParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_unread (name com 1–200 caracteres; index opcional).');
-  const page = domMarkUnreadPage(doc, editor);
-  if (!page) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).');
-  return exclusive(() => markUnread(page, pace, parsed.data));
+  return exclusive(async () => {
+    // Sessão 4.5: a preparação da lista e só depois a página (a lista e o scroller); o tempo dela sai do prazo e do orçamento.
+    const ready = await preparedPage(doc, pace, editor, () => domMarkUnreadPage(doc, editor),
+      'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).');
+    if ('ok' in ready) return ready;
+    const s = ready.spentMs;
+    return markUnread(ready.page, pace, s > 0
+      ? { ...parsed.data, deadlineMs: MARK_UNREAD_DEADLINE_MS - s, budgetMs: Math.max(0, MARK_UNREAD_BUDGET_MS - s) }
+      : parsed.data);
+  });
 }

@@ -586,6 +586,20 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
     expect(drawerOpen()).toBe(false);
   });
 
+  it('sessão 4.5: um "Nova conversa" já aberto por cima da lista é fechado pelo Voltar antes (lookup e open), e o resto segue igual', async () => {
+    mount();
+    document.querySelector('[data-zap-slot="drawer"]')!.innerHTML = numberDrawerHtml();
+    expect(await answerLookupNumber(document, { number: NUMBER }, fakePace())).toEqual({ number: NUMBER, profile: PROFILE });
+    expect(clicked()).toEqual(['voltar', 'botão', 'pesquisa', 'voltar']);
+    expect(drawerOpen()).toBe(false);
+    noKeys();
+    mount();
+    document.querySelector('[data-zap-slot="drawer"]')!.innerHTML = numberDrawerHtml();
+    expect(await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, fakePace())).toEqual({ name: SHOWN, opened: true });
+    expect(clicked()).toEqual(['voltar', 'botão', 'pesquisa', 'list-item-1']);
+    noKeys();
+  });
+
   it('open: clica só na linha conferida, abre a conversa e anota a marca de abertura com o título aberto', async () => {
     mount();
     const pace = fakePace();

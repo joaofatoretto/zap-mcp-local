@@ -16,6 +16,7 @@ import {
   MIN_TIME_TO_OPEN_MENU_MS, domMarkUnreadPage,
 } from './chatmenu';
 import type { MarkUnreadPage, MenuItem } from './chatmenu';
+import { preparedPage } from './listprep';
 import { exclusive } from './lock';
 import { CLICK_PACE, FIND_SEARCH, findChatRow, withSearchState } from './openchat';
 import type { ClearSearchResult, SearchEditor } from './search';
@@ -45,9 +46,13 @@ async function waitFor<T>(probe: () => T | null, timeoutMs: number, pace: Pace):
   }
 }
 
-export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opts: { name: string; index?: number | undefined }): Promise<MarkReadResult | Failure> {
+export async function markRead<E, M>(
+  page: MarkUnreadPage<E, M>, pace: Pace,
+  opts: { name: string; index?: number | undefined; deadlineMs?: number; budgetMs?: number },
+): Promise<MarkReadResult | Failure> {
   // Pela pesquisa, como no mark_unread: o prazo do resto fica FIND_SEARCH.clearReserveMs (2 s) menor, para a limpeza no fim (~25,4 s).
-  let deadline = pace.now() + MARK_UNREAD_DEADLINE_MS;
+  // deadlineMs/budgetMs: menores quando a preparação da lista (sessão 4.5) já gastou parte do prazo.
+  let deadline = pace.now() + (opts.deadlineMs ?? MARK_UNREAD_DEADLINE_MS);
   const hidden = page.isHidden();
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));
   const startTop = page.list.getTop();
@@ -58,7 +63,7 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
   /** Limpa a pesquisa, se a busca usou (no fim de todo caminho). */
   let endSearch: () => Promise<ClearSearchResult | null> = async () => null;
   const found = await findChatRow(page, pace, {
-    name: opts.name, index: opts.index, budgetMs: MARK_UNREAD_BUDGET_MS, deadlineAt: deadline, afterFindMs: MENU_AFTER_FIND_MS, needsMenu: true,
+    name: opts.name, index: opts.index, budgetMs: opts.budgetMs ?? MARK_UNREAD_BUDGET_MS, deadlineAt: deadline, afterFindMs: MENU_AFTER_FIND_MS, needsMenu: true,
   });
   if ('ok' in found) return found;
   endSearch = found.clearSearch;
@@ -184,7 +189,11 @@ export async function markRead<E, M>(page: MarkUnreadPage<E, M>, pace: Pace, opt
 export async function answerMarkRead(doc: Document, rawParams: unknown, pace: Pace = realPace, editor?: SearchEditor): Promise<MarkReadResult | Failure> {
   const parsed = markReadParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mark_read.');
-  const page = domMarkUnreadPage(doc, editor);
-  if (!page) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página.');
-  return exclusive(() => markRead(page, pace, parsed.data));
+  return exclusive(async () => {
+    // Sessão 4.5: a preparação da lista e só depois a página (a lista e o scroller); o tempo dela sai do prazo e do orçamento.
+    const ready = await preparedPage(doc, pace, editor, () => domMarkUnreadPage(doc, editor), 'A lista de conversas não está na página.');
+    if ('ok' in ready) return ready;
+    const s = ready.spentMs;
+    return markRead(ready.page, pace, s > 0 ? { ...parsed.data, deadlineMs: MARK_UNREAD_DEADLINE_MS - s, budgetMs: Math.max(0, MARK_UNREAD_BUDGET_MS - s) } : parsed.data);
+  });
 }

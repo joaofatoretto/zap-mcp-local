@@ -8,6 +8,7 @@ import type { DomNode, ProtocolError, SearchProbeParams, SearchProbeResult } fro
 import { between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { humanHover, humanRightClick, humanUnhover, pressEscape } from './chatmenu';
+import { domListPrepPage, prepareChatList } from './listprep';
 import { exclusive } from './lock';
 import { CLICK_PACE, foldName, humanClick, readSearchResults } from './openchat';
 import { probeDom } from './probe';
@@ -175,6 +176,10 @@ export async function searchProbe(doc: Document, params: SearchProbeParams, pace
   if (page.isHidden()) {
     return fail(ErrorCode.TAB_HIDDEN, 'A aba do WhatsApp está em segundo plano: a sonda da pesquisa precisa dela visível. Nada foi clicado nem digitado.');
   }
+  // Sessão 4.5: um painel aberto por cima da lista é fechado pelo botão de voltar dele e o texto que o usuário deixou na pesquisa é
+  // apagado (listprep.ts); se não der, nada é digitado.
+  const prep = await prepareChatList(domListPrepPage(doc, editor), pace);
+  if ('ok' in prep) return prep;
   const start = page.value();
   if (start === null) return fail(ErrorCode.SEARCH_NOT_FOUND, 'Não achei a caixa de pesquisa da lista de conversas; nada foi digitado.');
   if (start !== '') return fail(ErrorCode.SEARCH_NOT_EMPTY, 'A caixa de pesquisa já tem texto (o usuário pode estar usando): não cliquei nem digitei nada.');

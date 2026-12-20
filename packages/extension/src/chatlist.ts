@@ -2,7 +2,8 @@
 import { ErrorCode, LIST_CHATS_BUDGET_MS, LIST_CHATS_PREVIEW_MAX, listChatsParamsSchema } from '@zap/shared';
 import type { ChatListItem, ListChatsParams, ListChatsResult, ListChatsStop, ProtocolError } from '@zap/shared';
 import { exclusive } from './lock';
-import { readSearchText } from './search';
+import { preparedPage } from './listprep';
+import type { SearchEditor } from './search';
 import { CHAT_LIST_SELECTORS, parseChatRowIndex, parseUnreadCount, plainText, queryAllFirst, queryFirst } from './selectors';
 
 /** Uma linha lida, com a posição (data-chatlist-index / list-item-N), que serve para ordenar e não repetir. */
@@ -390,31 +391,34 @@ export function domChatListView(doc: Document): ChatListView | null {
   };
 }
 
-const SEARCH_NOT_EMPTY_LIST =
-  'A caixa de pesquisa do WhatsApp tem texto (o usuário pode estar usando): com ela, a lista mostra os resultados da pesquisa e não as ' +
-  'conversas, então não li nenhuma linha. Peça ao usuário para limpar a pesquisa do WhatsApp e tente de novo.';
-
 /**
  * Resposta do content script ao list_chats (e à triagem, que é um list_chats). Uma leitura por vez: outra chamada no meio devolve
- * BUSY. Caixa de pesquisa com texto: SEARCH_NOT_EMPTY sem ler nenhuma linha.
+ * BUSY. Antes de ler (sessão 4.5, listprep.ts): um painel aberto por cima da lista é fechado pelo botão de voltar dele e o texto da
+ * pesquisa da lista é apagado, com a lista de volta conferida; se não der (SEARCH_NOT_EMPTY, CHAT_LIST_NOT_FOUND, TAB_HIDDEN), nenhuma
+ * linha é lida nem rolada. editor: os comandos de edição da pesquisa (testes; padrão: document.execCommand).
  */
 export async function answerListChats(
   doc: Document,
   rawParams: unknown,
   pace: Pace = realPace,
+  editor?: SearchEditor,
 ): Promise<ListChatsResult | { ok: false; error: ProtocolError }> {
   const parsed = listChatsParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) return { ok: false, error: { code: ErrorCode.BAD_REQUEST, message: 'Parâmetros inválidos para list_chats.' } };
   const params: ListChatsParams = parsed.data;
-  const view = domChatListView(doc);
-  if (!view) {
-    return { ok: false, error: { code: ErrorCode.CHAT_LIST_NOT_FOUND, message: 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' } };
-  }
   return exclusive(async () => {
-    // Com texto na pesquisa (sessão 1.6), o grid mostra os resultados dela (linhas de mensagem, list-item-N da posição nos resultados).
-    const q = readSearchText(doc);
-    if (q !== null && q !== '') return { ok: false as const, error: { code: ErrorCode.SEARCH_NOT_EMPTY, message: SEARCH_NOT_EMPTY_LIST } };
-    const result = await collectChats(view, pace, { ...params, isHidden: () => doc.visibilityState === 'hidden' });
+    // Com texto na pesquisa (sessão 1.6), o grid mostra os resultados dela (linhas de mensagem, list-item-N da posição nos resultados);
+    // um painel aberto cobre a lista. A preparação fecha o painel e apaga o texto antes de ler (sessão 4.5), e só depois a lista (o
+    // scroller) é montada: o WhatsApp pode trocar esses nós ao fechar o painel ou apagar a pesquisa.
+    const ready = await preparedPage(doc, pace, editor, () => domChatListView(doc),
+      'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).');
+    if ('ok' in ready) return ready;
+    const view = ready.page;
+    // O tempo da preparação sai do orçamento da leitura (o total continua abaixo dos 30 s da bridge).
+    const spent = ready.spentMs;
+    const result = await collectChats(view, pace, {
+      ...params, isHidden: () => doc.visibilityState === 'hidden', ...(spent > 0 ? { budgetMs: Math.max(1_000, LIST_CHATS_BUDGET_MS - spent) } : {}),
+    });
     if (doc.visibilityState === 'hidden' && (result.stop === 'stalled' || result.stop === 'hidden')) result.tabHidden = true;
     return result;
   });

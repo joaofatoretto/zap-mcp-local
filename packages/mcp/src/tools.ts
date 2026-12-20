@@ -34,8 +34,9 @@ const HINTS: Record<string, string> = {
     'Há (ou pode haver, quando a pesquisa do WhatsApp tem mais conversas do que as desenhadas na tela) mais de uma conversa com esse nome: ' +
     'rode list_chats e passe o index da conversa certa.',
   [ErrorCode.SEARCH_NOT_EMPTY]:
-    'A caixa de pesquisa do WhatsApp tem texto (o usuário pode estar usando): com ela, a lista mostra os resultados da pesquisa e não as conversas, ' +
-    'então nada foi lido nem mexido. Peça ao usuário para limpar a pesquisa do WhatsApp e tente de novo; nunca tente apagar o texto dele.',
+    'A caixa de pesquisa do WhatsApp tinha texto e o Zap tentou apagá-lo, mas não conseguiu (ou a lista de conversas não voltou a tempo): com texto, ' +
+    'a lista mostra os resultados da pesquisa e não as conversas, então nenhuma linha foi lida nem clicada. Tente de novo uma vez; se repetir, ' +
+    'peça ao usuário para apagar a pesquisa do WhatsApp.',
   [ErrorCode.SEARCH_INTERRUPTED]:
     'A pesquisa do WhatsApp parou (o foco ou o texto da caixa mudou, o tempo acabou, ou os resultados não vieram a tempo); nada foi aberto nem clicado. ' +
     'A mensagem diz se a pesquisa ficou vazia; se não ficou, avise o usuário. Tente de novo com o WhatsApp visível e sem mexer nele.',
@@ -458,7 +459,7 @@ export function searchLeftWarning(...results: ({ searchLeftText?: number | undef
   return [
     SEARCH_LEFT_PREFIX + ' (' + n + ' caracteres) ficou lá: não ' +
       'consegui apagá-lo. Avise o usuário para apagar a pesquisa do WhatsApp; enquanto ela tiver texto, a lista mostra os resultados da ' +
-      'pesquisa e não as conversas, e o Zap não lê a lista nem procura conversas (SEARCH_NOT_EMPTY).',
+      'pesquisa e não as conversas (o Zap tenta apagá-la de novo antes de ler a lista na próxima chamada, e dá SEARCH_NOT_EMPTY se não conseguir).',
   ];
 }
 

@@ -822,7 +822,8 @@ describe('painel "Nova conversa" (NEW_CHAT_SELECTORS)', () => {
     expect(queryAllFirst(roots.list, NEW_CHAT_SELECTORS.resultItem)).toHaveLength(3);
     expect(found.get('sectionHeader')?.textContent).toBe('Contatos');
     expect(found.get('resultTitle')?.getAttribute('title')).toBe('Bruno Teste');
-    expect(found.get('resultClickTarget')?.parentElement).toBe(roots.contactItem);
+    expect(found.get('resultClickTarget')?.getAttribute('data-testid')).toBe('cell-frame-container');
+    expect(found.get('resultClickTarget')?.parentElement?.parentElement).toBe(roots.contactItem);
     // A linha de baixo (sessão 4.3) não é o título.
     expect(found.get('resultSubtitle')?.getAttribute('title')).toBe('Recado inventado');
     expect(queryFirst(roots.headerItem, NEW_CHAT_SELECTORS.resultSubtitle)).toBeNull();

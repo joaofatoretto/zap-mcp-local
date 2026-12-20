@@ -9,8 +9,9 @@ import type { CheckNewChatResult, ProtocolError } from '@zap/shared';
 import { domFilterPage } from './chatfilter';
 import { isUnread, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
+import { preparedPage } from './listprep';
 import { exclusive } from './lock';
-import { FIND_SEARCH, domOpenChatPage, foldName, searchHasText, searchStateTail, typeSearchQuery } from './openchat';
+import { FIND_SEARCH, domOpenChatPage, foldName, readyChatList, searchStateTail, typeSearchQuery } from './openchat';
 import type { FindChatRowPage } from './openchat';
 import { ALL_FILTER_LABELS, UNREAD_FILTER_LABELS } from './selectors';
 import { clearSearch, searchQuery, waitSearchResults } from './search';
@@ -23,9 +24,8 @@ const fail = (code: string, message: string): Failure => ({ ok: false, error: { 
 const NOTHING_OPENED = ' Nada foi clicado nem aberto.';
 
 export const CHECK_MSG = {
-  searchNotEmpty:
-    'A caixa de pesquisa do WhatsApp tem texto (o usuário pode estar usando): não dá para conferir se a conversa já existe com mensagens ' +
-    'não lidas, e não mexi nela.' + NOTHING_OPENED + ' Limpe a pesquisa do WhatsApp e tente de novo.',
+  /** Prefixo das falhas da preparação da lista (o painel por cima dela, o texto da pesquisa; a mensagem dela vem depois). */
+  notReady: 'Não dá para conferir se a conversa já existe com mensagens não lidas: ',
   unread: 'Já existe uma conversa com esse nome com mensagens não lidas (vista na lista ou na pesquisa do WhatsApp).' + NOTHING_OPENED,
   hidden:
     'A aba do WhatsApp está em segundo plano: a conferência das conversas não lidas usa a pesquisa da lista, que precisa da aba visível.' +
@@ -91,7 +91,9 @@ function unreadItem(item: ChatRow['item']): boolean {
 /**
  * Confere, sem clicar em nada, que abrir a conversa com o contato `name` pelo "Nova conversa" não marcaria como lidas mensagens de
  * uma conversa que já existe:
- * 1. caixa de pesquisa com texto: SEARCH_NOT_EMPTY, nada tocado;
+ * 1. prepara a lista (sessão 4.5, readyChatList): um painel aberto por cima dela é fechado pelo botão de voltar dele e o texto da
+ *    pesquisa da lista é apagado, com a lista de volta conferida; se não der (SEARCH_NOT_EMPTY, CHAT_LIST_NOT_FOUND, TAB_HIDDEN),
+ *    nenhuma linha é lida;
  * 2. uma linha montada da lista com o nome (sem maiúsculas nem acentos) não lida: CHAT_UNREAD, nada digitado;
  * 3. aba em segundo plano: TAB_HIDDEN; um filtro da lista ligado que não é "Tudo" nem "Não lidas" (ou sem saber qual): CHAT_OPEN_FAILED;
  *    sem a caixa de pesquisa: SEARCH_NOT_FOUND (nada digitado);
@@ -111,7 +113,9 @@ function unreadItem(item: ChatRow['item']): boolean {
 export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opts: CheckNewChatOptions): Promise<CheckNewChatResult | Failure> {
   const t0 = pace.now();
   const deadline = t0 + (opts.deadlineMs ?? CHECK_NEW_CHAT_DEADLINE_MS);
-  if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, CHECK_MSG.searchNotEmpty);
+  // Sessão 4.5: a lista é preparada antes de ler (painel por cima fechado, pesquisa apagada); vale também para o número (sessão 4.3).
+  const notReady = await readyChatList(page, pace);
+  if (notReady) return fail(notReady.error.code, CHECK_MSG.notReady + notReady.error.message);
   // Um nome: sem maiúsculas nem acentos (foldName, que parte da chatNameKey: o FE0E/FE0F também não conta, sessão 4.5). Um número
   // (sessão 4.3): a linha cujo título tem forma de telefone com os mesmos dígitos (phoneDigits); a pesquisa recebe o número canônico.
   const byNumber = opts.number !== undefined;
@@ -211,12 +215,17 @@ export async function answerCheckNewChat(
         'o número na forma canônica, com title opcional, o título do perfil confirmado).',
     );
   }
-  const base = domOpenChatPage(doc, editor);
-  if (!base) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' + NOTHING_OPENED);
-  const filters = domFilterPage(doc, pace);
-  const page: CheckNewChatPage<Element> = { ...base, activeFilter: () => readActiveFilter(filters.chips()) };
   const target = 'number' in parsed.data
     ? { number: parsed.data.number, ...(parsed.data.title === undefined ? {} : { title: parsed.data.title }) }
     : { name: parsed.data.name };
-  return exclusive(() => checkNewChat(page, pace, target));
+  return exclusive(async () => {
+    // Sessão 4.5: a preparação da lista e só depois a página (a lista e o scroller); o tempo dela sai do prazo.
+    const ready = await preparedPage(doc, pace, editor, () => domOpenChatPage(doc, editor),
+      'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' + NOTHING_OPENED);
+    if ('ok' in ready) return fail(ready.error.code, ready.error.code === ErrorCode.CHAT_LIST_NOT_FOUND && ready.error.message.endsWith(NOTHING_OPENED)
+      ? ready.error.message : CHECK_MSG.notReady + ready.error.message);
+    const filters = domFilterPage(doc, pace);
+    const page: CheckNewChatPage<Element> = { ...ready.page, activeFilter: () => readActiveFilter(filters.chips()) };
+    return checkNewChat(page, pace, { ...target, deadlineMs: CHECK_NEW_CHAT_DEADLINE_MS - ready.spentMs });
+  });
 }

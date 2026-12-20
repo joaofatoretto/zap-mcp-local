@@ -14,6 +14,8 @@ import { CONTEXT_BUTTON_HTML, MARKED_UNREAD_BADGE_HTML, ROW_MENU_LABELS, ROW_MEN
 import { SEARCH_SCENARIOS, searchResultRow, searchResultsHtml } from './fixtures/search-2026-12';
 import type { SearchSectionSpec } from './fixtures/search-2026-12';
 import { fakeEditor } from './fixtures/search-editor';
+import { drawerHtml } from './fixtures/newchat-2026-12';
+import type { SearchEditor } from '../src/search';
 import { CHAT_ROWS, WHATSAPP_APP_HTML, chatRow } from './fixtures/whatsapp-2026-12';
 import type { ChatRowSpec } from './fixtures/whatsapp-2026-12';
 
@@ -290,15 +292,17 @@ describe('open_chat pela pesquisa', () => {
     expect(log).toEqual([]);
   });
 
-  it('pesquisa com texto do usuário: SEARCH_NOT_EMPTY sem tocar em nada', async () => {
+  it('pesquisa com texto do usuário (sessão 4.5): apaga o texto, confere a lista de volta e só então pesquisa e abre', async () => {
     const log = installFakeWhatsApp();
     input().value = 'texto do usuário';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    log.length = 0;
     const ed = fakeEditor(document);
-    expect(await answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), ed))
-      .toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY' } });
-    expect(ed.inserted).toEqual([]);
-    expect(log).toEqual([]);
-    expect(input().value).toBe('texto do usuário');
+    expect(await answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), ed)).toEqual({ name: 'Zeca Distante', opened: true });
+    // Primeiro o apagar do texto do usuário (clique na caixa, delete, a lista volta); depois a busca de sempre.
+    expect(clicks(log)).toEqual(['click:search', 'search:0', 'click:search', 'click:row:Zeca Distante', 'search:0']);
+    expect(ed.inserted.join('')).toBe('Zeca Distante');
+    cleared();
   });
 
   it('o foco sai da caixa uma vez (o WhatsApp o pôs na caixa de texto): limpa, espera ~1,5 s, digita de novo e abre', async () => {
@@ -464,53 +468,224 @@ describe('homônimas sem index (T2)', () => {
   });
 });
 
-describe('pesquisa com texto do usuário (SEARCH_NOT_EMPTY antes de ler qualquer linha)', () => {
+describe('pesquisa com texto do usuário e painel por cima da lista (sessão 4.5: o Zap apaga e fecha antes de ler qualquer linha)', () => {
   /** O usuário digitou na pesquisa: o grid mostra os resultados dele (com uma linha de mensagem que tem o nome de uma conversa montada). */
   const userTyped = (log: string[]): void => {
     input().value = 'texto do usuário';
     input().dispatchEvent(new Event('input', { bubbles: true }));
     log.length = 0;
   };
+  const onlyMessages = (): SearchSectionSpec[] => [{ label: 'Mensagens', rows: [{ spec: spec(CHAT_ROWS[1]!), kind: 'message' }] }];
+  /** A caixa de texto da conversa: nada a toca (nem foco, nem clique, nem texto). */
+  const composer = (): Element => document.querySelector('[data-testid="conversation-compose-box-input"]')!;
+  const watchComposer = (): { touched: string[]; html: string } => {
+    const w = { touched: [] as string[], html: composer().innerHTML };
+    for (const type of ['focus', 'click', 'pointerdown', 'beforeinput', 'input']) composer().addEventListener(type, () => w.touched.push(type));
+    return w;
+  };
+  const composerUntouched = (w: { touched: string[]; html: string }): void => {
+    expect(w.touched).toEqual([]);
+    expect(composer().innerHTML).toBe(w.html);
+  };
+  /** Um editor cujo delete não apaga nada (a caixa não esvazia). */
+  const stuckEditor = () => ({ ...fakeEditor(document), delete: () => false });
+  /**
+   * O painel "Nova conversa" aberto por cima da lista (fixture newchat-2026-12), com texto na pesquisa DELE; o botão Voltar o fecha
+   * (a menos que swallow), e o registro ganha 'click:back'.
+   */
+  let offDrawer: (() => void) | null = null;
+  afterEach(() => {
+    offDrawer?.();
+    offDrawer = null;
+  });
+  const openDrawer = (o: { swallow?: boolean; noBack?: boolean } = {}): HTMLInputElement => {
+    offDrawer?.();
+    document.querySelector('#app')!.insertAdjacentHTML('beforeend', drawerHtml({ query: 'texto no painel' }));
+    if (o.noBack) document.querySelector('[data-testid="new-chat-drawer"] button[aria-label="Voltar"]')?.remove();
+    // O clique no Voltar sai no registro da página falsa como 'click:button'.
+    const onClick = (e: Event): void => {
+      if (!(e.target as Element).closest('[data-testid="new-chat-drawer"] button[aria-label="Voltar"]')) return;
+      if (!o.swallow) document.querySelector('[data-testid="drawer-left"]')?.remove();
+    };
+    document.addEventListener('click', onClick);
+    offDrawer = () => document.removeEventListener('click', onClick);
+    return document.querySelector('[data-testid="new-chat-drawer"] input') as HTMLInputElement;
+  };
+  /** O que a pesquisa do painel recebeu: nada (nem foco). */
+  const drawerInputUntouched = (el: HTMLInputElement): void => {
+    expect(el.value).toBe('texto no painel');
+  };
 
-  it('open_chat, mark_unread e mark_read: SEARCH_NOT_EMPTY sem tocar em nada (também com o nome de uma conversa da lista)', async () => {
-    const log = installFakeWhatsApp({
-      results: () => [{ label: 'Mensagens', rows: [{ spec: spec(CHAT_ROWS[1]!), kind: 'message' }] }],
-    });
-    userTyped(log);
-    const ed = fakeEditor(document);
-    for (const r of [
-      await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace(), ed),
-      await answerOpenChat(document, { name: 'Bruno Teste', index: 1 }, fakePace(), ed),
-      await answerMarkUnread(document, { name: 'Bruno Teste' }, fakePace(), ed),
-      await answerMarkRead(document, { name: 'Diego Fictício' }, fakePace(), ed),
-    ]) {
-      expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringContaining('limpar a pesquisa do WhatsApp') } });
+  it('open_chat, mark_unread e mark_read: apagam o texto do usuário, conferem a lista de volta e seguem (também com o nome de uma conversa da lista)', async () => {
+    const runs: [string, (ed: ReturnType<typeof fakeEditor>) => Promise<unknown>, unknown][] = [
+      ['open_chat', (ed) => answerOpenChat(document, { name: 'Bruno Teste' }, fakePace(), ed), { name: 'Bruno Teste', opened: true }],
+      ['open_chat index', (ed) => answerOpenChat(document, { name: 'Bruno Teste', index: 1 }, fakePace(), ed), { name: 'Bruno Teste', opened: true }],
+      ['mark_unread', (ed) => answerMarkUnread(document, { name: 'Bruno Teste' }, fakePace(), ed), { name: 'Bruno Teste', markedUnread: true }],
+      ['mark_read', (ed) => answerMarkRead(document, { name: 'Diego Fictício' }, fakePace(), ed), { name: 'Diego Fictício' }],
+    ];
+    for (const [what, run, expected] of runs) {
+      const log = installFakeWhatsApp({ results: onlyMessages });
+      userTyped(log);
+      const w = watchComposer();
+      const ed = fakeEditor(document);
+      const r = await run(ed);
+      expect(r, what).toMatchObject(expected as object);
+      // O primeiro passo é o apagar: o clique na caixa e o delete, antes de qualquer linha (ponteiro, clique ou menu).
+      expect(acts(log).slice(0, 2), what).toEqual(['click:search', 'search:0']);
+      expect(ed.inserted, what).toEqual([]);
+      expect(input().value, what).toBe('');
+      composerUntouched(w);
     }
-    expect(ed.inserted).toEqual([]);
+  });
+
+  it('não consegue apagar (o delete não esvazia, sem botão de limpar): SEARCH_NOT_EMPTY sem ler nem clicar em linha nenhuma', async () => {
+    for (const run of [
+      (ed: SearchEditor) => answerOpenChat(document, { name: 'Bruno Teste' }, fakePace(), ed),
+      (ed: SearchEditor) => answerMarkUnread(document, { name: 'Bruno Teste' }, fakePace(), ed),
+      (ed: SearchEditor) => answerMarkRead(document, { name: 'Diego Fictício' }, fakePace(), ed),
+      (ed: SearchEditor) => answerListChats(document, {}, fakePace(), ed),
+      (ed: SearchEditor) => answerCheckNewChat(document, { name: 'Zeca Distante' }, fakePace(), ed),
+    ]) {
+      const log = installFakeWhatsApp({ results: onlyMessages });
+      userTyped(log);
+      const w = watchComposer();
+      const r = await run(stuckEditor());
+      expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringContaining('tentei apagá-lo e não consegui') } });
+      if (!('ok' in (r as object))) throw new Error('esperava falha');
+      expect((r as { error: { message: string } }).error.message).not.toContain('texto do usuário');
+      // Só o clique na caixa de pesquisa: nenhuma linha recebeu o ponteiro, clique ou menu.
+      expect(log).toEqual(['click:search']);
+      expect(input().value).toBe('texto do usuário');
+      // O foco sai da caixa também na falha (sessão 4.5).
+      expect(document.activeElement).not.toBe(input());
+      composerUntouched(w);
+    }
+  });
+
+  it('a lista não volta depois de apagar (o grid continua com os resultados): SEARCH_NOT_EMPTY sem ler linha nenhuma', async () => {
+    const log = installFakeWhatsApp({ results: onlyMessages });
+    userTyped(log);
+    // O WhatsApp não redesenha a lista quando a caixa esvazia.
+    const stop = (e: Event): void => { if ((e.target as HTMLInputElement).value === '') e.stopPropagation(); };
+    document.addEventListener('input', stop, true);
+    try {
+      for (const run of [
+        () => answerOpenChat(document, { name: 'Bruno Teste' }, fakePace(), fakeEditor(document)),
+        () => answerListChats(document, {}, fakePace(), fakeEditor(document)),
+      ]) {
+        userTyped(log);
+        expect(await run()).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringContaining('a lista não voltou') } });
+        expect(log).toEqual(['click:search']);
+      }
+    } finally {
+      document.removeEventListener('input', stop, true);
+    }
+  });
+
+  it('aba em segundo plano com texto na pesquisa: TAB_HIDDEN sem apagar nem ler nada', async () => {
+    const log = installFakeWhatsApp({ results: onlyMessages });
+    userTyped(log);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    expect(await answerOpenChat(document, { name: 'Bruno Teste' }, fakePace(), fakeEditor(document))).toMatchObject({ ok: false, error: { code: 'TAB_HIDDEN' } });
+    expect(await answerListChats(document, {}, fakePace(), fakeEditor(document))).toMatchObject({ ok: false, error: { code: 'TAB_HIDDEN' } });
     expect(log).toEqual([]);
     expect(input().value).toBe('texto do usuário');
   });
 
-  it('list_chats (e a triagem, que é um list_chats): SEARCH_NOT_EMPTY sem ler linha nenhuma nem rolar; com a caixa vazia, lê a lista', async () => {
-    const log = installFakeWhatsApp({
-      results: () => [{ label: 'Mensagens', rows: [{ spec: spec(CHAT_ROWS[1]!), kind: 'message' }] }],
-    });
+  it('list_chats (e a triagem, que é um list_chats): apaga o texto e lê a lista; sem como apagar, SEARCH_NOT_EMPTY sem ler nem rolar', async () => {
+    let log = installFakeWhatsApp({ results: onlyMessages });
     userTyped(log);
     const pane = document.querySelector('#pane-side')!;
     let scrolls = 0;
     pane.addEventListener('scroll', () => scrolls++);
+    // Sem editor (o jsdom não tem execCommand): não tem como apagar.
     for (const params of [{}, { unreadOnly: true, limit: 200 }]) {
       const r = await answerListChats(document, params, fakePace());
-      expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringContaining('limpar a pesquisa do WhatsApp') } });
-      if (!('ok' in r)) throw new Error('esperava falha');
-      expect(r.error.message).not.toContain('Bruno');
+      expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringContaining('não tenho como apagá-lo') } });
     }
     expect(scrolls).toBe(0);
     expect(log).toEqual([]);
     expect(input().value).toBe('texto do usuário');
-    input().value = '';
-    input().dispatchEvent(new Event('input', { bubbles: true }));
-    expect(await answerListChats(document, {}, fakePace())).toMatchObject({ chats: expect.arrayContaining([expect.objectContaining({ name: 'Bruno Teste' })]) });
+    log = installFakeWhatsApp({ results: onlyMessages });
+    userTyped(log);
+    const r = await answerListChats(document, {}, fakePace(), fakeEditor(document));
+    expect(r).toMatchObject({ chats: expect.arrayContaining([expect.objectContaining({ name: 'Bruno Teste' })]) });
+    expect(acts(log).slice(0, 2)).toEqual(['click:search', 'search:0']);
+    cleared();
+  });
+
+  it('check_new_chat: apaga o texto do usuário e confere pela pesquisa como sempre', async () => {
+    const log = installFakeWhatsApp();
+    userTyped(log);
+    const w = watchComposer();
+    expect(await answerCheckNewChat(document, { name: 'Zeca Distante' }, fakePace(), fakeEditor(document))).toEqual({ existing: true });
+    expect(clicks(log).slice(0, 3)).toEqual(['click:search', 'search:0', 'click:search']);
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    cleared();
+    composerUntouched(w);
+  });
+
+  it('painel "Nova conversa" aberto por cima da lista (com texto na pesquisa dele) e texto na pesquisa da lista: fecha pelo Voltar, apaga e segue', async () => {
+    const runs: [string, (ed: SearchEditor) => Promise<unknown>, unknown][] = [
+      ['open_chat', (ed) => answerOpenChat(document, { name: 'Zeca Distante' }, fakePace(), ed), { name: 'Zeca Distante', opened: true }],
+      ['mark_unread', (ed) => answerMarkUnread(document, { name: 'Bruno Teste' }, fakePace(), ed), { name: 'Bruno Teste', markedUnread: true }],
+      ['mark_read', (ed) => answerMarkRead(document, { name: 'Diego Fictício' }, fakePace(), ed), { name: 'Diego Fictício' }],
+      ['list_chats', (ed) => answerListChats(document, {}, fakePace(), ed), { chats: expect.arrayContaining([expect.objectContaining({ name: 'Bruno Teste' })]) }],
+      ['check_new_chat', (ed) => answerCheckNewChat(document, { name: 'Zeca Distante' }, fakePace(), ed), { existing: true }],
+      ['search_probe', (ed) => answerSearchProbe(document, { query: 'Zeca' }, fakePace(), ed), { typed: 4 }],
+    ];
+    for (const [what, run, expected] of runs) {
+      const log = installFakeWhatsApp({ results: (q) => (q === 'texto do usuário' ? onlyMessages() : undefined) });
+      userTyped(log);
+      const drawerInput = openDrawer();
+      const w = watchComposer();
+      const r = await run(fakeEditor(document));
+      expect(r, what).toMatchObject(expected as object);
+      // Primeiro o Voltar do painel, depois o apagar da pesquisa da lista, e só então o resto.
+      expect(clicks(log).slice(0, 3), what).toEqual(['click:button', 'click:search', 'search:0']);
+      expect(document.querySelector('[data-testid="new-chat-drawer"]'), what).toBeNull();
+      drawerInputUntouched(drawerInput);
+      expect(input().value, what).toBe('');
+      composerUntouched(w);
+    }
+  });
+
+  it('prazo com timers lentos (o dobro), o painel por cima da lista e texto na pesquisa: open_chat, mark_unread e check_new_chat cabem no prazo', async () => {
+    for (const [what, run, limit] of [
+      ['open_chat', (p: Pace) => answerOpenChat(document, { name: 'Zeca Distante' }, p, fakeEditor(document)), OPEN_CHAT_DEADLINE_MS],
+      ['mark_unread', (p: Pace) => answerMarkUnread(document, { name: 'Zeca Distante' }, p, fakeEditor(document)), MARK_UNREAD_DEADLINE_MS],
+      ['check_new_chat', (p: Pace) => answerCheckNewChat(document, { name: 'Zeca Distante' }, p, fakeEditor(document)), CHECK_NEW_CHAT_DEADLINE_MS],
+    ] as const) {
+      const log = installFakeWhatsApp({ results: (q) => (q === 'texto do usuário' ? onlyMessages() : undefined) });
+      userTyped(log);
+      openDrawer();
+      const pace = fakePace(13, 2);
+      const r = await run(pace);
+      expect('ok' in (r as object) ? (r as { error: { code: string } }).error.code : 'ok', what).toBe('ok');
+      expect(pace.now(), what).toBeLessThanOrEqual(limit);
+      expect(clicks(log)[0], what).toBe('click:button');
+      cleared();
+    }
+  });
+
+  it('o painel não fecha, ou não tem o botão de voltar: CHAT_LIST_NOT_FOUND sem ler nem clicar em linha nenhuma, a pesquisa intacta', async () => {
+    for (const o of [{ swallow: true }, { noBack: true }]) {
+      for (const run of [
+        (ed: SearchEditor) => answerOpenChat(document, { name: 'Bruno Teste' }, fakePace(), ed),
+        (ed: SearchEditor) => answerMarkUnread(document, { name: 'Bruno Teste' }, fakePace(), ed),
+        (ed: SearchEditor) => answerListChats(document, {}, fakePace(), ed),
+        (ed: SearchEditor) => answerCheckNewChat(document, { name: 'Zeca Distante' }, fakePace(), ed),
+      ]) {
+        const log = installFakeWhatsApp({ results: onlyMessages });
+        userTyped(log);
+        openDrawer(o);
+        const r = await run(fakeEditor(document));
+        expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_LIST_NOT_FOUND' } });
+        // Um clique no Voltar (se houver), nunca dois, e nada mais.
+        expect(log).toEqual(o.swallow ? ['click:button'] : []);
+        expect(input().value).toBe('texto do usuário');
+      }
+    }
   });
 
   it('o atalho "já aberta" também recusa (não lê as linhas dos resultados), mesmo sem como digitar na pesquisa', async () => {
@@ -532,8 +707,9 @@ describe('pesquisa com texto do usuário (SEARCH_NOT_EMPTY antes de ler qualquer
     const grid = document.querySelector('[data-testid="chat-list"] [role="grid"]')!;
     grid.innerHTML = searchResultsHtml(SEARCH_SCENARIOS.chatsAndMessages).html;
     expect(page.rows()).toEqual([]);
+    // Sessão 4.5: com a caixa vazia e o grid mostrando resultados, a preparação da lista falha fechado antes de ler qualquer linha.
     expect(await answerOpenChat(document, { name: 'Rita Exemplo', allowUnread: true }, fakePace()))
-      .toMatchObject({ ok: false, error: { code: 'CHAT_NOT_FOUND' } });
+      .toMatchObject({ ok: false, error: { code: 'CHAT_LIST_NOT_FOUND', message: expect.stringContaining('não está à vista') } });
   });
 });
 
@@ -1005,13 +1181,20 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
     expect(log).toEqual([]);
   });
 
-  it('pesquisa com texto do usuário: SEARCH_NOT_EMPTY sem tocar em nada (nem na caixa)', async () => {
-    const log = installFakeWhatsApp();
+  it('pesquisa com texto do usuário (sessão 4.5): apaga e confere; sem conseguir apagar, SEARCH_NOT_EMPTY sem digitar nada', async () => {
+    let log = installFakeWhatsApp();
     input().value = 'texto do usuário';
-    const ed = fakeEditor(document);
-    expect(await check('Yara Longe', fakePace(), ed)).toEqual({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: CHECK_MSG.searchNotEmpty } });
+    let ed = fakeEditor(document);
+    expect(await check('Yara Longe', fakePace(), ed)).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } });
+    expect(acts(log).slice(0, 2)).toEqual(['click:search', 'search:0']);
+    cleared();
+    log = installFakeWhatsApp();
+    input().value = 'texto do usuário';
+    ed = { ...fakeEditor(document), delete: () => false };
+    const r = await check('Yara Longe', fakePace(), ed);
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: expect.stringMatching(/^Não dá para conferir.*tentei apagá-lo e não consegui/) } });
     expect(ed.inserted).toEqual([]);
-    expect(log).toEqual([]);
+    expect(log).toEqual(['click:search']);
     expect(input().value).toBe('texto do usuário');
   });
 
@@ -1345,10 +1528,17 @@ describe('check_new_chat com number (sessão 4.3): a pesquisa com o número can�
     expect(await check(NUMBER)).toEqual({ ok: false, error: { code: 'TAB_HIDDEN', message: CHECK_MSG.hidden } });
     expect(log).toEqual([]);
     Reflect.deleteProperty(document, 'visibilityState');
-    log = installFakeWhatsApp();
+    // Sessão 4.5: texto do usuário na pesquisa da lista é apagado antes (a preparação da lista), também com number; depois, a
+    // conferência pelo número como sempre (o resultado aqui não é a falha SEARCH_NOT_EMPTY de antes).
+    log = installFakeWhatsApp({ results: (q) => (q === 'texto do usuário' ? [] : undefined) });
     input().value = 'texto do usuário';
-    expect(await check(NUMBER)).toEqual({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: CHECK_MSG.searchNotEmpty } });
-    expect(log).toEqual([]);
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    log.length = 0;
+    const r = await check(NUMBER);
+    expect(r).not.toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY' } });
+    expect(clicks(log).slice(0, 2)).toEqual(['click:search', 'search:0']);
+    expect(log.some((l) => l.startsWith('click:row'))).toBe(false);
+    cleared();
     log = installFakeWhatsApp({ results: results(row('Yara Longe', true)) });
     expect(await answerCheckNewChat(document, { name: 'Yara Longe' }, fakePace(), fakeEditor(document)))
       .toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } });

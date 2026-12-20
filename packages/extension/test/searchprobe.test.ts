@@ -146,12 +146,21 @@ describe('search_probe', () => {
     expect(document.activeElement).not.toBe(input());
   });
 
-  it('pesquisa com texto: SEARCH_NOT_EMPTY sem tocar em nada (o texto do usuário fica)', async () => {
-    const log = installFakeWhatsApp();
+  it('pesquisa com texto (sessão 4.5): apaga o texto do usuário e sonda; sem conseguir apagar, SEARCH_NOT_EMPTY sem digitar nada', async () => {
+    let log = installFakeWhatsApp();
     input().value = 'texto do usuário';
-    const ed = fakeEditor(document);
+    let ed = fakeEditor(document);
+    expect(await answerSearchProbe(document, { query: 'Bruno' }, fakePace(), ed)).toMatchObject({ typed: 5, cleared: true });
+    expect(log.slice(0, 2)).toEqual(['click:search', 'search:0']);
+    expect(ed.inserted.join('')).toBe('Bruno');
+    expect(input().value).toBe('');
+    // Uma página falsa por vez: os ouvintes da anterior saem.
+    dispose?.();
+    log = installFakeWhatsApp();
+    input().value = 'texto do usuário';
+    ed = { ...fakeEditor(document), delete: () => false };
     expect(await answerSearchProbe(document, { query: 'Bruno' }, fakePace(), ed)).toMatchObject({ ok: false, error: { code: 'SEARCH_NOT_EMPTY' } });
-    expect(log).toEqual([]);
+    expect(log).toEqual(['click:search']);
     expect(ed.inserted).toEqual([]);
     expect(input().value).toBe('texto do usuário');
   });

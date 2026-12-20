@@ -1,6 +1,7 @@
 // Abre a conversa com um CONTATO SALVO como uma pessoa (sessão 4.2): clica no botão "Nova conversa", digita o nome na pesquisa do
 // painel, espera os resultados pararem de mudar, confere que exatamente uma linha da seção de contatos tem esse nome (sem
-// maiúsculas nem acentos) e clica nela. Nunca usa o título do cabeçalho como atalho: o contato é sempre conferido no painel.
+// maiúsculas nem acentos) e clica nela. Sem nenhum cabeçalho de seção na lista (o que a sonda de 2026-12-20 mostrou com o nome
+// de um contato digitado), as linhas contam como contatos; veja matchContacts. Nunca usa o título do cabeçalho como atalho: o contato é sempre conferido no painel.
 // Digita só na pesquisa do painel, um caractere por vez (execCommand insertText, sem eventos de tecla), e nunca aperta a tecla de
 // confirmar (no painel ela abriria o primeiro resultado): termina sempre com um clique de pessoa na linha conferida.
 // Em toda falha depois de abrir o painel, fecha o painel pelo botão Voltar sem clicar em nenhuma linha. As mensagens de erro
@@ -14,6 +15,7 @@ import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import { between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { TYPING_PACE, graphemes } from './draft';
+import { domListPrepPage, prepareChatList } from './listprep';
 import { exclusive } from './lock';
 import { CLICK_PACE, MIN_WAIT_AFTER_CLICK_MS, foldName, humanClick, readHeaderTitle, waitForOpen } from './openchat';
 import { CHAT_LIST_SELECTORS, CONTACT_SECTION_LABELS, CONVERSATION_SELECTORS, NEW_CHAT_SELECTORS, plainText, queryAllFirst, queryFirst } from './selectors';
@@ -80,6 +82,11 @@ export interface ContactPage<E = unknown> {
   focusSearch(pace: Pace): Promise<boolean>;
   /** Insere texto na pesquisa com o foco (execCommand insertText). false se a pesquisa não está com o foco ou recusou. */
   insertText(s: string): boolean;
+  /**
+   * Sessão 4.5: apaga o texto que já estava na pesquisa do painel (com o foco nela: selecionar tudo + execCommand delete) e devolve
+   * se ela ficou vazia. Sem isto (páginas de teste), o texto selecionado pelo focusSearch é substituído pelo primeiro caractere.
+   */
+  clearSearch?(): boolean;
   /** O texto da pesquisa do painel, ou null sem painel. */
   searchValue(): string | null;
   /** Os itens da lista de resultados, na ordem da tela, e se a lista está inteira; itens [] sem lista; null sem o painel. */
@@ -125,17 +132,31 @@ export interface ContactMatch<E> {
   rows: number;
   /** Linhas com o nome, na seção de contatos. */
   candidates: { el: E; title: string }[];
-  /** Linhas com o nome fora da seção de contatos (sem cabeçalho antes, sob outro cabeçalho) ou a "(você)". */
+  /** Linhas com o nome fora da seção de contatos (numa lista com cabeçalhos: antes do primeiro, sob outro) ou a "(você)". */
   others: number;
   /** Linhas (fora a "(você)") cujo nome não deu para ler: podem ser o contato. */
   unreadable: number;
 }
 
-/** Classifica os resultados: a seção de cada linha é a do último cabeçalho antes dela. */
+/**
+ * Classifica os resultados.
+ * - A lista tem algum cabeçalho de seção: a seção de cada linha é a do último cabeçalho antes dela; uma linha antes do primeiro
+ *   cabeçalho, ou sob um cabeçalho que não é de contatos, não é contato.
+ * - A lista não tem cabeçalho nenhum: as linhas (fora a "(você)") contam como contatos. Foi o que a sonda de 2026-12-20 mostrou
+ *   com o nome de um contato salvo digitado na pesquisa: um item só (list-item-0, a linha do contato) e nenhum section-header,
+ *   nem "Contatos" nem letra. Antes, uma linha sem cabeçalho antes dela nunca era contato, e o open_contact nunca abria nada.
+ * Risco (achado do revisor, item 7 do dom-map): uma linha de @nome de usuário ou de um perfil fora dos contatos sem cabeçalho
+ * próprio, numa lista sem cabeçalhos, contaria como contato. A sonda não mostrou essa linha, nem um sinal na linha que separe
+ * contato de não contato (a linha de contato é só avatar, título e recado). Mitigação: o nome tem que casar inteiro (foldName) com
+ * o pedido pelo usuário, uma linha só com ele (e, sem cabeçalho nenhum, ela tem que ser o único resultado: openContact), sem forma de telefone, a lista inteira e sem linha ilegível, a releitura antes do
+ * clique, e depois do clique o painel fechado e o cabeçalho com esse nome. Um cabeçalho que aparecer até a releitura muda a
+ * classificação e cancela o clique.
+ */
 export function matchContacts<E>(items: readonly ContactItem<E>[], name: string): ContactMatch<E> {
   const key = foldName(name);
   const out: ContactMatch<E> = { rows: 0, candidates: [], others: 0, unreadable: 0 };
-  let inContacts = false;
+  // Sem cabeçalho nenhum na lista, todas as linhas são da "seção" de contatos; com algum, começa fora dela.
+  let inContacts = !items.some((item) => item.kind === 'header');
   for (const item of items) {
     if (item.kind === 'header') {
       inContacts = isContactSection(item.text);
@@ -153,6 +174,11 @@ export function matchContacts<E>(items: readonly ContactItem<E>[], name: string)
   return out;
 }
 
+/** A lista de resultados não tem cabeçalho de seção nenhum. */
+function headerless<E>(items: readonly ContactItem<E>[]): boolean {
+  return !items.some((i) => i.kind === 'header');
+}
+
 /** Forma comparável de uma lista de resultados (para saber se ela parou de mudar). Fica só na memória. */
 function resultsKey<E>(r: ContactResults<E>): string {
   return JSON.stringify([r.complete, r.items.map((i) => (i.kind === 'header' ? ['h', i.text] : ['r', i.title, i.self]))]);
@@ -165,6 +191,10 @@ export const MSG = {
   noFocus: 'Não consegui pôr o foco na pesquisa do painel "Nova conversa"; fechei o painel sem abrir nada.',
   rejected: 'A pesquisa do painel "Nova conversa" não aceitou o texto; fechei o painel sem abrir nada.',
   notTyped: 'A pesquisa do painel "Nova conversa" não ficou com o nome digitado (o foco saiu?); fechei o painel sem abrir nada.',
+  notCleared: 'A pesquisa do painel "Nova conversa" já tinha texto e não consegui apagá-lo; fechei o painel sem abrir nada.',
+  headerless: (n: number): string =>
+    'A pesquisa mostrou ' + n + ' resultados sem nenhum cabeçalho de seção: sem saber quais são contatos salvos, só abro quando o contato ' +
+    'é o único resultado; fechei o painel sem abrir nada. Peça ao usuário o nome completo do contato como está salvo.',
   lateTyping: 'O tempo acabou enquanto eu digitava o nome na pesquisa (página lenta?); fechei o painel sem abrir nada.',
   panelGone: 'O painel "Nova conversa" fechou antes de eu conferir os resultados; nada foi aberto.',
   unstable: 'Os resultados da pesquisa não pararam de mudar; fechei o painel sem abrir nada.',
@@ -241,6 +271,8 @@ export interface PanelSearchMessages {
   disabled: string;
   noSearch: string;
   noFocus: string;
+  /** Sessão 4.5: a pesquisa do painel já tinha texto e não deu para apagá-lo. */
+  notCleared: string;
   rejected: string;
   notTyped: string;
   lateTyping: string;
@@ -321,6 +353,9 @@ export async function searchInPanel<E>(run: PanelRun<E>, query: string, opts: Pa
   // (3) Clique na pesquisa e digitação, um caractere por vez, com pausas de pessoa (nenhuma com a aba escondida).
   await pause(TYPING_PACE.lookMs);
   if (!(await page.focusSearch(pace))) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.noFocus);
+  // Texto que já estava na pesquisa do painel (o usuário digitou e deixou): apagado antes de digitar (sessão 4.5). Vale para o
+  // open_contact e, pelo mesmo condutor, para o lookup_number e o open_number (sessão 4.3).
+  if ((page.searchValue() ?? '') !== '' && page.clearSearch && !page.clearSearch()) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.notCleared);
   await pause(TYPING_PACE.startMs);
   const typed = await typeLikePerson(run, query, (ch) => page.insertText(ch), {
     stopAt: deadline - MIN_WAIT_AFTER_CLICK_MS, budgetMs: opts.typingBudgetMs ?? CONTACT_TYPING_BUDGET_MS,
@@ -416,6 +451,11 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   if (match.unreadable > 0) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.unreadable(match.unreadable));
   if (match.others > 0) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.others(match.others));
   if (match.candidates.length > 1) return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.homonyms(match.candidates.length));
+  // Sem cabeçalho nenhum (o que a sonda de 2026-12-20 mostrou com um resultado só), o candidato tem que ser o ÚNICO resultado: com
+  // mais de um, não se sabe o que o WhatsApp mostra (um grupo ou um @usuário com o mesmo nome passaria como contato).
+  if (match.candidates.length > 0 && headerless(settled.items) && match.rows !== 1) {
+    return closeAndFail(ErrorCode.CONTACT_AMBIGUOUS, MSG.headerless(match.rows));
+  }
   const candidate = match.candidates[0];
   if (candidate === undefined) return closeAndFail(ErrorCode.CONTACT_NOT_FOUND, MSG.notFound(match.rows));
   // Um contato sem nome aparece como número: isso não é um contato salvo com esse nome.
@@ -431,7 +471,8 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   const target = again?.candidates[0];
   if (
     again === null || target === undefined || again.candidates.length !== 1 || again.others > 0 || again.unreadable > 0 ||
-    again.rows > CONTACT_RESULTS_MAX || target.title !== candidate.title || page.searchValue() !== name
+    again.rows > CONTACT_RESULTS_MAX || target.title !== candidate.title || page.searchValue() !== name ||
+    (headerless(fresh!.items) && again.rows !== 1)
   ) {
     return closeAndFail(ErrorCode.CHAT_OPEN_FAILED, MSG.changed);
   }
@@ -543,6 +584,14 @@ export function domContactPage(doc: Document): ContactPage<Element> {
       if (!ready()) return false;
       return doc.execCommand('insertText', false, s);
     },
+    clearSearch() {
+      const el = ready();
+      if (!el) return false;
+      el.select();
+      el.setSelectionRange(0, el.value.length);
+      doc.execCommand('delete');
+      return search() === el && el.value === '';
+    },
     searchValue: () => search()?.value ?? null,
     results() {
       const d = drawer();
@@ -589,7 +638,12 @@ export async function answerOpenContact(doc: Document, rawParams: unknown, pace:
     // open_contact), depois de as linhas da conversa aberta agora assentarem.
     clearOpenMark();
     const start = pace.now();
-    const r = await openContact(domContactPage(doc), pace, { name: parsed.data.name });
+    // Sessão 4.5: antes de abrir o "Nova conversa", a lista fica como uma pessoa a deixaria: um painel aberto por cima dela (inclusive
+    // um "Nova conversa" que já estava aberto) é fechado pelo botão de voltar dele e o texto da pesquisa da lista é apagado (a
+    // conferência das não lidas, listedUnread, lê as linhas da lista). Se não der, nada é aberto. O tempo disso sai do prazo.
+    const prep = await prepareChatList(domListPrepPage(doc), pace);
+    if ('ok' in prep) return fail(prep.error.code, prep.error.message + ' Nada foi aberto.');
+    const r = await openContact(domContactPage(doc), pace, { name: parsed.data.name, deadlineMs: OPEN_CONTACT_DEADLINE_MS - (pace.now() - start) });
     if (!('ok' in r)) {
       await markOpenedSettled(doc, r.name, pace, {
         fresh: true, hidden: r.tabHidden === true || doc.visibilityState === 'hidden',
