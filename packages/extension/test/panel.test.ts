@@ -11,6 +11,7 @@ import {
 } from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
 import panelViewSource from '../src/panelview.ts?raw';
+import panelHtml from '../panel.html?raw';
 
 // Dados inventados.
 const NOW = new Date(2026, 2, 12, 15, 30).getTime();
@@ -407,6 +408,24 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     expect(m.root.querySelector('.confirm-send')).toBeNull();
     expect(m.buttons('Confirmar envio')).toHaveLength(0);
     expect(m.buttons('Enviar…')).toHaveLength(0);
+  });
+
+  it('o cartão mostra o texto inteiro (sem altura máxima) e, antes do Enviar, os caracteres e as linhas', async () => {
+    const text = Array.from({ length: 40 }, (_, i) => 'Linha inventada ' + (i + 1)).join('\n');
+    const m = mount({ conn: conn('connected'), drafts: [draft({ text })], sends: sendsView() });
+    await m.panel.refresh();
+    const row = m.root.querySelector('.draft')!;
+    expect(row.querySelector('.text')!.textContent).toBe(text);
+    const stats = row.querySelector('.send-stats')!;
+    expect(stats.textContent).toBe(sendTextStats(text));
+    expect(stats.textContent).toMatch(/caracteres, 40 linhas$/);
+    const all = [...row.querySelectorAll('.text, .send-stats, button')];
+    expect(all.indexOf(row.querySelector('.text')!)).toBeLessThan(all.indexOf(stats));
+    expect(all.indexOf(stats)).toBeLessThan(all.indexOf(m.buttons('Enviar')[0]!));
+    // A regra .text do panel.html não corta a altura.
+    const rule = panelHtml.slice(panelHtml.indexOf('    .text {'), panelHtml.indexOf('}', panelHtml.indexOf('    .text {')));
+    expect(rule).toContain('white-space: pre-wrap');
+    expect(rule).not.toContain('max-height');
   });
 
   it('clique duplo no mesmo cartão: um aprova; o segundo (aprovação sem resposta) é ignorado', async () => {

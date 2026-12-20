@@ -371,7 +371,7 @@ describe('agendador de envios: com a fila de verdade', () => {
     const salt = 'cd'.repeat(32);
     const oldest = T0 - 50 * 60_000;
     const chats = [];
-    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await fakeDigest(salt, chatNameKey('Conversa Inventada ' + i)), at: oldest + i * 60_000 });
+    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await fakeDigest(salt, 'c:' + chatNameKey('Conversa Inventada ' + i)), at: oldest + i * 60_000 });
     const s = real({ day: sendDay(T0), salt, chats });
     await s.approve('Bruno Teste', 'Oi, Bruno!');
     await s.scheduler.kick();

@@ -627,6 +627,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     if (!accepting) {
       // Sessão 4.5: o Enviar aprova com um clique, então os avisos que a confirmação mostrava ficam no cartão, antes do botão: o que
       // pode passar despercebido no texto (link, linhas em branco) e quando ela sairia (parada, tetos, sem conexão).
+      // O tamanho do que vai sair (caracteres e linhas), logo abaixo do texto inteiro, como a confirmação mostrava.
+      row.append(el('p', 'send-stats', sendTextStats(d.text)));
       for (const w of sendTextWarnings(d.text)) row.append(el('p', 'send-warn', 'Atenção: ' + w));
       for (const n of sendNotes(sendsView(), data.conn, now(), d.newNumber === true)) row.append(el('p', 'send-note', n));
     }

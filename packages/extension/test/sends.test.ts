@@ -12,7 +12,7 @@ import { createDraftQueue } from '../src/drafts';
 import type { DraftState } from '../src/drafts';
 import {
   CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, nextSendDayStart,
-  parseCountRecord, parseSendState, sendDay, sendFailure, sentNotice, sha256Hex,
+  capKey, parseCountRecord, parseSendState, sendDay, sendFailure, sentNotice, sha256Hex,
 } from '../src/sends';
 import type { SendCountRecord, SendState, TickContext } from '../src/sends';
 
@@ -91,7 +91,7 @@ const SALT = 'ab'.repeat(32);
 /** Um registro de hoje com n conversas inventadas, cada uma contada em at(i). */
 async function record(n: number, at: (i: number) => number, day = sendDay(T0)): Promise<SendCountRecord> {
   const chats = [];
-  for (let i = 0; i < n; i++) chats.push({ h: await sha256Hex(SALT, chatNameKey('Conversa Inventada ' + i)), at: at(i) });
+  for (let i = 0; i < n; i++) chats.push({ h: await sha256Hex(SALT, 'c:' + chatNameKey('Conversa Inventada ' + i)), at: at(i) });
   return { day, salt: SALT, chats };
 }
 
@@ -517,6 +517,16 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(parseCountRecord({ day: sendDay(T0), salt: SALT, chats: [] })).toEqual({ day: sendDay(T0), salt: SALT, chats: [] });
   });
 
+  it('compatibilidade: um resumo de hoje gravado sem o prefixo de capKey não bate; a conversa conta mais uma vez (lado seguro)', async () => {
+    const legacy = await sha256Hex(SALT, chatNameKey('Fulana Teste'));
+    const s = setup({ count: { day: sendDay(T0), salt: SALT, chats: [{ h: legacy, at: T0 - 2 * 60 * 60_000 }] } });
+    const { ticket } = await started(s, 'Fulana Teste');
+    expect((await s.sends.authorize({ chat: 'Fulana Teste', ticket })).ok).toBe(true);
+    const rec = s.count() as SendCountRecord;
+    expect(rec.chats.map((c) => c.h)).toEqual([legacy, await sha256Hex(SALT, 'c:' + chatNameKey('Fulana Teste'))]);
+    expect(dayCount(s)).toBe(2);
+  });
+
   it('o storage.local não guarda nomes: só a data, o sal, resumos SHA-256 e horas', async () => {
     const names = ['Fulana Teste', 'Bruno Teste', 'Ana Exemplo'];
     const s = setup();
@@ -539,8 +549,8 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     for (const c of rec.chats) expect(Object.keys(c).sort()).toEqual(['at', 'h']);
     expect(rec.chats.every((c) => /^[0-9a-f]{64}$/.test(c.h))).toBe(true);
     // O resumo é do sal local + o nome dobrado: sem o sal não se refaz com o nome sozinho.
-    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, chatNameKey('Fulana Teste')));
-    expect(rec.chats[0]!.h).not.toBe(await sha256Hex('', chatNameKey('Fulana Teste')));
+    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, 'c:' + chatNameKey('Fulana Teste')));
+    expect(rec.chats[0]!.h).not.toBe(await sha256Hex('', 'c:' + chatNameKey('Fulana Teste')));
     // E a visão (painel e list_sends) não leva resumos nem o sal.
     const views = JSON.stringify([await s.sends.state(), await s.sends.summaries()]);
     expect(views).not.toContain(rec.salt!);
@@ -572,7 +582,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(r.started?.id).toBe(again.id);
     expect((await s.sends.authorize({ chat: 'Conversa Inventada 5', ticket: s.calls[0]!.ticket })).ok).toBe(true);
     const after = s.count() as SendCountRecord;
-    expect(after.chats).toEqual([{ h: await sha256Hex(SALT, chatNameKey('Conversa Inventada 5')), at: eve + 5 * 60_000 }]);
+    expect(after.chats).toEqual([{ h: await sha256Hex(SALT, 'c:' + chatNameKey('Conversa Inventada 5')), at: eve + 5 * 60_000 }]);
     expect(after.carry).toHaveLength(SEND_HOURLY_CAP - 1);
     s.reply({ ok: true, outcome: okOutcome() });
     await r.started!.done;
@@ -682,7 +692,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
       await done;
       s.advance(SEND_GAP_MAX_MS);
     }
-    expect((s.count() as SendCountRecord).chats[1]!.h).toBe(await sha256Hex((s.count() as SendCountRecord).salt!, chatNameKey('João Teste')));
+    expect((s.count() as SendCountRecord).chats[1]!.h).toBe(await sha256Hex((s.count() as SendCountRecord).salt!, 'c:' + chatNameKey('João Teste')));
     // O intervalo curto (mesma conversa) também usa a chatNameKey: outra caixa é outra conversa (intervalo longo).
     const g = setup();
     g.setRandom(0);
@@ -1243,7 +1253,7 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
     const rec = s.count() as SendCountRecord;
     expect(rec.day).toBe('2026-03-12');
     expect(rec.chats).toHaveLength(1);
-    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, UK));
+    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, 'n:' + UK));
     expect(JSON.stringify(rec)).not.toContain('7700');
   });
 
@@ -1258,10 +1268,27 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
     expect((await s.sends.state()).newNumbers).toEqual({ count: 0, cap: NEW_NUMBER_DAILY_CAP });
   });
 
+  it('um registro de números novos "do futuro" (gravado à meia-noite pelo código antigo, lido às 07:00) conta como hoje e é regravado', async () => {
+    const s = setupN({ numberCount: { day: '2026-03-13', count: NEW_NUMBER_DAILY_CAP } });
+    // 13/03 às 07:00 ainda é o dia do envio de 12/03: o registro de 13/03 não zera (o lado seguro): o teto continua atingido.
+    s.advance(new Date(2026, 2, 13, 7, 0).getTime() - T0);
+    expect((await s.sends.state()).newNumbers).toEqual({ count: NEW_NUMBER_DAILY_CAP, cap: NEW_NUMBER_DAILY_CAP });
+    expect(s.numberCount()).toEqual({ day: '2026-03-12', count: NEW_NUMBER_DAILY_CAP });
+    // Um de antes de hoje zera.
+    const old = setupN({ numberCount: { day: '2026-03-11', count: NEW_NUMBER_DAILY_CAP } });
+    expect((await old.sends.state()).newNumbers).toEqual({ count: 0, cap: NEW_NUMBER_DAILY_CAP });
+  });
+
+  it('capKey: "n:" + o número canônico e "c:" + a chatNameKey; um nome igual ao número não divide a chave', () => {
+    expect(capKey({ chat: UK, newNumber: true })).toBe('n:' + UK);
+    expect(capKey({ chat: 'Fulana Teste' })).toBe('c:' + chatNameKey('Fulana Teste'));
+    expect(capKey({ chat: UK })).not.toBe(capKey({ chat: UK, newNumber: true }));
+  });
+
   it('os tetos por conversa (sessão 4.5) também valem para um número novo: janela da hora cheia, SEND_HOURLY_CAP, nada contado', async () => {
     const salt = 'ab'.repeat(32);
     const chats: { h: string; at: number }[] = [];
-    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await sha256Hex(salt, chatNameKey('Conversa Inventada ' + i)), at: T0 - 60_000 });
+    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await sha256Hex(salt, 'c:' + chatNameKey('Conversa Inventada ' + i)), at: T0 - 60_000 });
     // O agendador segura o número novo com a janela cheia (não começa)...
     const held = setupN({ count: { day: '2026-03-12', salt, chats } });
     await approveNumber(held);

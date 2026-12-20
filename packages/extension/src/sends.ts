@@ -150,12 +150,18 @@ export interface DayCountStore {
 }
 
 /**
- * A chave de uma conversa nos tetos por conversa (sessão 4.5): a chave do nome (chatNameKey, a mesma regra estrita do envio) da conversa
- * da fila; num item newNumber (sessão 4.3), o número canônico da fila (E.164, a identidade da conversa nova com número, o mesmo chat
- * que vai à bridge). Só o resumo (SHA-256 do sal + a chave) é guardado, nunca a chave.
+ * A chave de uma conversa nos tetos por conversa (sessão 4.5): 'c:' + a chave do nome (chatNameKey, a mesma regra estrita do envio) da
+ * conversa da fila; num item newNumber (sessão 4.3), 'n:' + o número canônico da fila (E.164, a identidade da conversa nova com número,
+ * o mesmo chat que vai à bridge). Os prefixos separam os dois espaços: uma conversa cujo nome é igual a um número canônico nunca se
+ * confunde com a conversa nova com esse número. Só o resumo (SHA-256 do sal + a chave) é guardado, nunca a chave.
+ * Compatibilidade: um registro de hoje gravado antes dos prefixos tem resumos sem eles, que deixam de bater; a conversa conta de novo
+ * uma vez no dia e na hora (no máximo uma conversa a mais no registro por conversa antiga: o lado seguro, os tetos só ficam mais
+ * apertados até a virada do dia).
  */
+export const CAP_KEY_CHAT_PREFIX = 'c:';
+export const CAP_KEY_NUMBER_PREFIX = 'n:';
 export function capKey(e: Pick<SendEntry, 'chat' | 'newNumber'>): string {
-  return e.newNumber ? e.chat : chatNameKey(e.chat);
+  return e.newNumber ? CAP_KEY_NUMBER_PREFIX + e.chat : CAP_KEY_CHAT_PREFIX + chatNameKey(e.chat);
 }
 
 /** O que o agendador precisa do resto do service worker a cada passada. */
@@ -745,7 +751,18 @@ export function createSendQueue(opts: {
       }
       return { ok: true, day: today, count: NEW_NUMBER_DAILY_CAP };
     }
-    return { ok: true, day: today, count: r.day === today ? r.count : 0 };
+    // De um dia anterior: zera. O mesmo dia, ou um registro "do futuro" (gravado pelo código antigo, que virava à meia-noite, e lido
+    // antes das 8h; ou o relógio voltou): a contagem fica (o lado seguro, como no readRecord) e é regravada com o dia de hoje
+    // (AAAA-MM-DD compara como texto).
+    if (r.day < today) return { ok: true, day: today, count: 0 };
+    if (r.day !== today) {
+      try {
+        await store.save({ day: today, count: r.count });
+      } catch {
+        // Fica para a próxima leitura; ela também conta como hoje.
+      }
+    }
+    return { ok: true, day: today, count: r.count };
   }
 
   async function today(): Promise<SendToday> {
