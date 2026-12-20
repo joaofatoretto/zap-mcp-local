@@ -72,6 +72,13 @@ export const NOTICE_TTL_MS = 15 * 60_000;
 const NOT_CONNECTED_REASON = 'Sem conexão com a bridge: aceitar fica desligado até conectar.';
 const BUSY_REASON = 'Outro rascunho está sendo digitado; espere ele terminar.';
 const SEND_QUEUE_FULL_REASON = 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou cancele algum.';
+/**
+ * Dicas dos dois botões de cada rascunho (sessão 4.5): "Enviar…" é o principal e "Aceitar" o secundário, porque o usuário clicou em
+ * "Aceitar" achando que enviava. O rótulo "Aceitar" fica (é a palavra das mensagens de erro, das tools e da documentação); a dica diz
+ * que ele não envia.
+ */
+const SEND_HINT = 'Abre a confirmação com o texto inteiro: nada sai antes de "Confirmar envio".';
+const ACCEPT_HINT = 'Só põe o texto na caixa da conversa no WhatsApp, sem enviar: você revisa e envia lá.';
 
 const EMPTY_SENDS: SendsView = { sends: [], today: { day: '', count: 0, cap: SEND_DAILY_CAP } };
 
@@ -266,13 +273,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   const listTitle = el('h2', 'list-title', 'Rascunhos');
   const listCount = el('span', 'list-count');
   listTitle.append(' ', listCount);
-  const listHint = el('p', 'list-hint', 'Proposto pelo Claude: revise antes de aceitar ou enviar');
+  const listHint = el('p', 'list-hint', 'Proposto pelo Claude: revise antes de enviar ou aceitar');
   const blockLine = el('p', 'block-line');
   const lostLine = el('p', 'lost-line', 'O rascunho que você editava saiu da fila (aceito, descartado ou trocado por uma proposta nova do Claude); a edição não foi salva.');
   listHead.append(listTitle, listHint, blockLine);
   const list = el('div', 'list');
   const empty = el('p', 'empty', 'Nenhum rascunho na fila. Peça ao Claude para propor respostas.');
-  const footer = el('footer', 'foot', 'Aceitar põe o texto na caixa da conversa para você revisar e enviar no WhatsApp. Nada é enviado sem você: Enviar… só manda depois de "Confirmar envio", com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' por dia.');
+  const footer = el('footer', 'foot', 'Nada é enviado sem você: Enviar… só manda depois de "Confirmar envio", com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' por dia. Aceitar só põe o texto na caixa da conversa, para você revisar e enviar no WhatsApp.');
   const main = el('main', 'body');
   main.append(notice, sendNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
   root.replaceChildren(header, main, footer);
@@ -284,6 +291,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   const rows = new Map<string, { node: HTMLElement; sig: string; refresh?: () => void }>();
   /** O editor aberto registra aqui como se atualizar. */
   let editorRefresh: (() => void) | undefined;
+  /**
+   * Foco depois do próximo render (sessão 4.5): o "Enviar…" refaz a linha e o botão some, então o foco vai para a caixa da
+   * confirmação (não para o "Confirmar envio": quem usa o teclado chega nele com Tab, de propósito); o "Voltar" e uma aprovação recusada
+   * o devolvem ao "Enviar…" da linha.
+   */
+  let focusNext: { id: string; target: 'confirm' | 'send' } | null = null;
+  let focusEl: HTMLElement | null = null;
 
   function acceptBlock(): string | null {
     if (data.conn?.state !== 'connected') return NOT_CONNECTED_REASON;
@@ -356,6 +370,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     await act(id, { type: PANEL_APPROVE_SEND, id, text: confirm.text });
     ui.approving = null;
     if (ui.confirmSend?.id === id) ui.confirmSend = null;
+    // Recusada, a linha continua: o foco volta ao "Enviar…" dela (aprovada, ela sai da lista).
+    focusNext = { id, target: 'send' };
     await refresh();
   }
 
@@ -477,6 +493,10 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     } else if (ui.confirmSend?.id === d.id) {
       // Confirmação do envio, na própria linha: só "Confirmar envio" aprova.
       const box = el('div', 'confirm-send');
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', 'Confirmação do envio');
+      box.tabIndex = -1;
+      if (focusNext?.id === d.id && focusNext.target === 'confirm') focusEl = box;
       const full = el('div', 'confirm-send-text', ui.confirmSend.text);
       box.append(
         el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + d.chat + '"?'),
@@ -495,6 +515,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       go.disabled = approving;
       const back = button('Voltar', 'btn', () => {
         ui.confirmSend = null;
+        focusNext = { id: d.id, target: 'send' };
         render();
       });
       back.disabled = approving;
@@ -509,24 +530,30 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         }),
       );
     } else {
-      const acceptBtn = button('Aceitar', 'btn primary', () => void accept(d));
-      if (block !== null) {
-        acceptBtn.disabled = true;
-        acceptBtn.title = block;
-      }
-      const sendBtn = button('Enviar…', 'btn', () => {
+      // Sessão 4.5: "Enviar…" é o botão principal (o primeiro, na cor do envio) e "Aceitar" vem depois, secundário. O Enviar… fica
+      // sempre (desligado só com a fila de envios cheia), então o Aceitar nunca vira o principal; cada um desliga pela regra de antes.
+      const sendBtn = button('Enviar…', 'btn send', () => {
         ui.confirmSend = { id: d.id, text: d.text };
         ui.confirmDiscard = null;
         ui.rowErrors.delete(d.id);
+        focusNext = { id: d.id, target: 'confirm' };
         render();
       });
+      sendBtn.title = SEND_HINT;
       if (sendsView().sends.length >= SEND_QUEUE_MAX) {
         sendBtn.disabled = true;
         sendBtn.title = SEND_QUEUE_FULL_REASON;
       }
+      if (focusNext?.id === d.id && focusNext.target === 'send') focusEl = sendBtn;
+      const acceptBtn = button('Aceitar', 'btn', () => void accept(d));
+      acceptBtn.title = ACCEPT_HINT;
+      if (block !== null) {
+        acceptBtn.disabled = true;
+        acceptBtn.title = block;
+      }
       actions.append(
-        acceptBtn,
         sendBtn,
+        acceptBtn,
         button('Editar', 'btn', () => {
           ui.editing = { id: d.id, text: d.text };
           ui.rowErrors.delete(d.id);
@@ -745,6 +772,10 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     renderSendNotice();
     renderSends();
     renderList();
+    const target = focusEl;
+    focusNext = null;
+    focusEl = null;
+    if (target?.isConnected && !(target as HTMLButtonElement).disabled) target.focus();
   }
 
   async function refresh(): Promise<void> {

@@ -90,7 +90,11 @@ describe('painel: lista', () => {
     expect(rows[1]!.querySelector('.chat-index')!.textContent).toBe('nº 2');
     expect(rows[2]!.querySelector('.error')!.textContent).toContain('não lidas');
     expect(m.buttons('Aceitar').every((b) => !b.disabled)).toBe(true);
-    expect(m.root.querySelector('.list-hint')!.textContent).toBe('Proposto pelo Claude: revise antes de aceitar ou enviar');
+    expect(m.root.querySelector('.list-hint')!.textContent).toBe('Proposto pelo Claude: revise antes de enviar ou aceitar');
+    // Sessão 4.5: em toda linha, Enviar… vem primeiro (o principal) e Aceitar depois (secundário), também no rascunho que falhou.
+    for (const row of rows) {
+      expect([...row.querySelectorAll('.actions button')].map((b) => b.textContent)).toEqual(['Enviar…', 'Aceitar', 'Editar', 'Descartar']);
+    }
   });
 
   it('sem conexão, Aceitar fica desabilitado com o porquê', async () => {
@@ -430,6 +434,83 @@ describe('painel: Enviar… com confirmação (sessão 4.1)', () => {
     const f = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: full }) });
     await f.panel.refresh();
     expect(f.buttons('Enviar…')[0]!.disabled).toBe(true);
+  });
+
+  it('sessão 4.5: Enviar… é o botão principal e Aceitar o secundário, depois dele (ordem, classe e dica)', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await m.panel.refresh();
+    const buttons = [...m.root.querySelectorAll('.draft .actions button')] as HTMLButtonElement[];
+    const [send, accept] = buttons;
+    expect(send!.textContent).toBe('Enviar…');
+    expect(accept!.textContent).toBe('Aceitar');
+    // A ordem do DOM é a ordem do Tab (nenhum tabindex positivo).
+    expect(buttons.indexOf(send!)).toBeLessThan(buttons.indexOf(accept!));
+    expect(buttons.every((b) => b.tabIndex === 0)).toBe(true);
+    expect(send!.classList.contains('send')).toBe(true);
+    expect(accept!.className).toBe('btn');
+    expect(m.root.querySelectorAll('.draft .btn.primary')).toHaveLength(0);
+    expect(send!.title).toContain('nada sai antes de "Confirmar envio"');
+    expect(accept!.title).toContain('sem enviar');
+    expect(m.root.querySelector('.foot')!.textContent).toMatch(/^Nada é enviado sem você: Enviar….*Aceitar só põe o texto na caixa/);
+  });
+
+  it('sessão 4.5: cada botão desliga pela regra de antes e o Aceitar nunca vira o principal', async () => {
+    // Sem conexão: o Aceitar desliga com o porquê; o Enviar… continua (a confirmação diz que espera a conexão).
+    const off = mount({ conn: conn('disconnected'), drafts: [draft()], sends: sendsView() });
+    await off.panel.refresh();
+    expect(off.buttons('Enviar…')[0]!.disabled).toBe(false);
+    expect(off.buttons('Aceitar')[0]!.disabled).toBe(true);
+    expect(off.buttons('Aceitar')[0]!.title).toContain('Sem conexão');
+    // Fila de envios cheia: o Enviar… fica no lugar, desligado com o porquê; o Aceitar continua secundário e ligado.
+    const full = Array.from({ length: 20 }, (_, i) => sendItem({ id: 's' + i }));
+    const f = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: full }) });
+    await f.panel.refresh();
+    const [send, accept] = [...f.root.querySelectorAll('.draft:not(.send-item) .actions button')] as HTMLButtonElement[];
+    expect(send!.textContent).toBe('Enviar…');
+    expect(send!.disabled).toBe(true);
+    expect(send!.title).toContain('fila de envios está cheia');
+    expect(accept!.textContent).toBe('Aceitar');
+    expect(accept!.disabled).toBe(false);
+    expect(accept!.className).toBe('btn');
+    // Parada e teto: o Enviar… continua (a confirmação diz que espera), como antes.
+    for (const sends of [sendsView({ halted: { code: 'X', message: 'Falhou.', at: NOW } }), sendsView({ today: { day: 'd', count: 20, cap: 20 } })]) {
+      const h = mount({ conn: conn('connected'), drafts: [draft()], sends });
+      await h.panel.refresh();
+      expect(h.buttons('Enviar…')[0]!.disabled).toBe(false);
+    }
+  });
+
+  it('sessão 4.5: o foco nunca cai sozinho no Confirmar envio; Enviar… leva à caixa da confirmação e Voltar devolve ao Enviar…', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await m.panel.refresh();
+    expect(document.activeElement).toBe(document.body);
+    m.buttons('Enviar…')[0]!.focus();
+    m.buttons('Enviar…')[0]!.click();
+    const box = m.root.querySelector('.confirm-send') as HTMLElement;
+    expect(document.activeElement).toBe(box);
+    expect(box.getAttribute('role')).toBe('group');
+    expect(box.getAttribute('aria-label')).toBe('Confirmação do envio');
+    expect(box.tabIndex).toBe(-1);
+    // A ordem da confirmação é a de antes: o texto, Confirmar envio e Voltar; nada aprovado só por abrir.
+    expect([...m.root.querySelectorAll('.draft .actions button')].map((b) => b.textContent)).toEqual(['Confirmar envio', 'Voltar']);
+    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+    m.buttons('Voltar')[0]!.click();
+    expect(document.activeElement).toBe(m.buttons('Enviar…')[0]);
+    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+  });
+
+  it('sessão 4.5: aprovação recusada devolve o foco ao Enviar… da linha (outro Enter só reabre a confirmação)', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    await settle();
+    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toHaveLength(1);
+    expect(document.activeElement).toBe(m.buttons('Enviar…')[0]);
+    m.buttons('Enviar…')[0]!.click();
+    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toHaveLength(1);
+    expect(m.root.querySelector('.confirm-send')).not.toBeNull();
   });
 
   it('rascunho sendo digitado não tem Enviar…', async () => {

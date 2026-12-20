@@ -191,6 +191,9 @@
     /* Envios aprovados (sessão 4.1) */
     .btn.send { background: var(--send); border-color: var(--send); color: var(--send-ink); }
     .btn.send:hover:not(:disabled) { filter: brightness(1.07); }
+    /* Sessão 4.5: o Enviar… abre a confirmação e o foco vai para ela (não para o Confirmar envio). */
+    .confirm-send:focus { outline: none; }
+    .confirm-send:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .confirm-send {
       flex-basis: 100%; padding: 8px 10px; border-radius: 6px;
       background: var(--send-soft); border-left: 3px solid var(--send);
