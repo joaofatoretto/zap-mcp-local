@@ -334,7 +334,7 @@ describe('runSendFlow com newNumber (sessão 4.3)', () => {
     const f = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: openedNumber, type_draft: ok({ ...typed, chat: 'Clínica Exemplo' }) });
     const o = await runSendFlow(f.rpc, newNumber);
     expect(f.seen).toEqual([
-      { method: 'check_new_chat', params: { number: NUMBER } },
+      { method: 'check_new_chat', params: { number: NUMBER, title: 'Clínica Exemplo' } },
       { method: 'open_number', params: { number: NUMBER, profile } },
       { method: 'type_draft', params: { chat: 'Clínica Exemplo', text: 'Olá! Gostaria de marcar uma consulta.' } },
       { method: 'send_draft', params: { chat: 'Clínica Exemplo', ticket: TICKET } },

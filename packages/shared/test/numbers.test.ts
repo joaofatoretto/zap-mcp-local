@@ -212,9 +212,13 @@ describe('check_new_chat com número (união)', () => {
     expect(checkNewChatParamsSchema.safeParse({ name: 'Fulana Teste' }).success).toBe(true);
     expect(checkNewChatParamsSchema.safeParse({ number: UK }).success).toBe(true);
     expect(checkNewChatParamsSchema.parse({ number: UK })).toEqual({ number: UK });
+    // title (opcional, só com number): o título do perfil confirmado, com as regras do numberProfileSchema.
+    expect(checkNewChatParamsSchema.parse({ number: UK, title: 'Clínica Exemplo' })).toEqual({ number: UK, title: 'Clínica Exemplo' });
     for (const bad of [
       { name: 'Fulana Teste', number: UK }, { number: '+44 7700 900123' }, { number: '447700900123' }, { number: UK, index: 0 },
       { name: UK }, {}, { number: '+5511800000000' },
+      { number: UK, title: '' }, { number: UK, title: 'x'.repeat(201) }, { number: UK, title: 1 }, { name: 'Fulana Teste', title: 'Clínica Exemplo' },
+      { number: UK, title: 'Clínica Exemplo', subtitle: 'Disponível' },
     ]) {
       expect(checkNewChatParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }

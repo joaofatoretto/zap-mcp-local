@@ -594,7 +594,8 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
     expect(clicked()).toEqual(['botão', 'pesquisa', 'list-item-1']);
     expect(typed.join('')).toBe(NUMBER);
     noKeys();
-    expect(takeOpenMark()).toEqual({ chat: SHOWN, lastId: readLastMessageId(document), at: pace.now() });
+    // Sessão 4.3: a marca diz que a conversa foi aberta pelo open_number, com o número canônico pedido.
+    expect(takeOpenMark()).toEqual({ chat: SHOWN, lastId: readLastMessageId(document), at: pace.now(), origin: { kind: 'number', number: NUMBER } });
   });
 
   it('open: o cabeçalho mostra o número formatado de outro jeito: abre; mostra outro número: CHAT_OPEN_FAILED sem marca', async () => {

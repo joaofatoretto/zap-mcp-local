@@ -2,7 +2,7 @@
 import { SEND_DRAFT_DEADLINE_MS } from '@zap/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ChatListItem } from '@zap/shared';
-import { BASELINE_MAX_AGE_MS, markOpened, noteBaseline, readLastMessageId, takeBaseline } from '../src/baseline';
+import { BASELINE_MAX_AGE_MS, markOpened, noteBaseline, noteOpenMark, readLastMessageId, takeBaseline } from '../src/baseline';
 import type { Baseline } from '../src/baseline';
 import { answerListChats } from '../src/chatlist';
 import { answerTypeDraft } from '../src/draft';
@@ -256,6 +256,32 @@ describe('sendDraft (página falsa)', () => {
       expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts())).toMatchObject({ sent: true, verified: true });
       expect(f.enters).toBe(1);
     }
+  });
+
+  // Sessão 4.3: number (envio a um número novo) exige a linha de base com a origem do open_number e exatamente esse número.
+  const NUM = '+447700900123';
+  it('number: linha de base com a origem do open_number e o mesmo número: envia', async () => {
+    const f = fakeSendPage();
+    const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ number: NUM, baseline: { ...BASE, origin: { kind: 'number', number: NUM } } }));
+    expect(r).toMatchObject({ sent: true, verified: true });
+    expect(f.enters).toBe(1);
+  });
+
+  it('number: linha de base sem origem (open_chat/open_contact), de outro número, ou nenhuma: SEND_MISMATCH, nenhum Enter, sem o número', async () => {
+    for (const baseline of [BASE, { ...BASE, origin: { kind: 'number' as const, number: '+447700900456' } }, null]) {
+      const f = fakeSendPage();
+      const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ number: NUM, baseline }));
+      expect(r, JSON.stringify(baseline)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(f.enters).toBe(0);
+      noContent(r);
+      expect(JSON.stringify(r).replace(/[\s\-().+]/g, '')).not.toMatch(/\d{8,}/);
+    }
+  });
+
+  it('sem number, a origem da linha de base não muda nada: envia', async () => {
+    const f = fakeSendPage();
+    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ baseline: { ...BASE, origin: { kind: 'number', number: NUM } } }))).toMatchObject({ sent: true });
+    expect(f.enters).toBe(1);
   });
 
   it('linha de base vazia (conversa sem mensagens montadas) e nada mudou: envia', async () => {
@@ -711,6 +737,8 @@ describe('domSendPage e pressEnter (fixture)', () => {
     noContent(bad);
     expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, ticket: 'x' }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await answerSendDraft(document, { chat: CHAT, text: 'a\tb', quoting: false }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    // Sessão 4.3: number fora da forma canônica.
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, number: '+44 7700 900123' }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await answerSendDraft(document, undefined, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     document.querySelector('#main')!.remove();
     expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, p)).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_OPEN' } });
@@ -786,6 +814,40 @@ describe('domSendPage e pressEnter (fixture)', () => {
       expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
       expect(enters()).toEqual([]);
       expect(readComposerText(box())).toBe('Oi, tudo bem?');
+    });
+
+    // Sessão 4.3: um envio a um número novo (number, da fila) só sai na conversa que o open_number abriu para esse número.
+    // Números da faixa de ficção (Reino Unido).
+    const NUM = '+447700900123';
+    const numberCases: [string, (() => void) | null, boolean][] = [
+      ['aberta pelo open_number com o mesmo número: um Enter', () => noteOpenMark({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: NUM } }), true],
+      ['aberta pelo open_contact/open_chat (sem origem): nenhum Enter', null, false],
+      ['aberta pelo open_number com outro número: nenhum Enter', () => noteOpenMark({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: '+447700900456' } }), false],
+    ];
+    for (const [name, mark, sends] of numberCases) {
+      it(`envio a um número novo, conversa ${name}`, async () => {
+        if (mark) mark();
+        const { pace } = fakePace();
+        expect(await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace)).toMatchObject({ verified: true });
+        const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false, number: NUM }, pace);
+        if (sends) {
+          expect(r).toMatchObject({ sent: true, verified: true });
+          expect(enters()).toHaveLength(1);
+        } else {
+          expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+          expect(JSON.stringify(r).replace(/[\s\-().+]/g, '')).not.toMatch(/\d{8,}/);
+          expect(enters()).toEqual([]);
+          expect(readComposerText(box())).toBe('Oi, tudo bem?');
+        }
+      });
+    }
+
+    it('sem number (envio que não é a um número novo), uma marca com origem do open_number não muda nada: um Enter', async () => {
+      noteOpenMark({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: NUM } });
+      const { pace } = fakePace();
+      await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace);
+      expect(await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false }, pace)).toMatchObject({ sent: true });
+      expect(enters()).toHaveLength(1);
     });
 
     it('um type_draft novo que falha apaga a anotação do anterior: nenhum Enter', async () => {

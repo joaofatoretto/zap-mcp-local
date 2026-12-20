@@ -266,7 +266,7 @@ export async function handleRequest(
     // O nome e o número nunca vão para a mensagem de erro.
     const params = checkNewChatParamsSchema.safeParse(req.params ?? {});
     if (!params.success) {
-      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para check_new_chat (name: o nome de um contato salvo, sem @, sem forma de telefone; ou number: o número na forma canônica, + e o código do país).');
+      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para check_new_chat (name: o nome de um contato salvo, sem @, sem forma de telefone; ou number: o número na forma canônica, + e o código do país, com title opcional, o título do perfil confirmado).');
     }
     message = { type: CONTENT_CHECK_NEW_CHAT, params: params.data };
     resultSchema = checkNewChatResultSchema;

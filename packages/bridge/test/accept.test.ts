@@ -443,12 +443,14 @@ describe('aceite de uma conversa nova com um número não salvo (newNumber, sess
     expect(res.outcome).toEqual({ ok: true, opened: { name: TITLE, opened: true }, typed: numberTyped });
     expect(res).not.toHaveProperty('remark');
     expect(ext.seen).toEqual([
-      { method: 'check_new_chat', params: { number: NUMBER } },
+      { method: 'check_new_chat', params: { number: NUMBER, title: 'Fulana Teste' } },
       { method: 'open_number', params: { number: NUMBER, profile } },
       { method: 'type_draft', params: { chat: TITLE, text: SECRET_TEXT } },
     ]);
     const lines = s.lines();
     expect(lines.map((l) => l.method)).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+    // O título do perfil que vai ao check_new_chat não entra na auditoria.
+    expect(JSON.stringify(lines)).not.toContain('Fulana Teste');
     expect(lines.every((l) => l.tool === 'accept_draft' && l.result === 'ok')).toBe(true);
     expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation']);
     expect(new Set(lines.map((l) => l.call)).size).toBe(1);

@@ -461,12 +461,13 @@ describe('envio aprovado de uma conversa nova com um número não salvo (newNumb
     const res = await ext.send('nn1', draft);
     expect(res.outcome).toEqual({ ok: true, opened: { name: TITLE, opened: true }, sent: numberSent });
     expect(ext.seen).toEqual([
-      { method: 'check_new_chat', params: { number: NUMBER } },
+      { method: 'check_new_chat', params: { number: NUMBER, title: 'Fulana Teste' } },
       { method: 'open_number', params: { number: NUMBER, profile } },
       { method: 'type_draft', params: { chat: TITLE, text: SECRET_TEXT } },
       { method: 'send_draft', params: { chat: TITLE, ticket: TICKET } },
     ]);
     const lines = s.lines();
+    expect(JSON.stringify(lines)).not.toContain('Fulana Teste');
     expect(lines.map((l) => l.method)).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft']);
     expect(lines.every((l) => l.tool === 'send_approved' && l.result === 'ok')).toBe(true);
     expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation', 'continuation']);

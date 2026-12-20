@@ -773,7 +773,10 @@ describe('handleRequest: lookup_number e open_number (sessão 4.3)', () => {
     const res = await handleRequest(rq('check_new_chat', { number: UK }), tabs({ sendMessage: async (_id, m) => ((sent = m), { existing: false }) }));
     expect(sent).toEqual({ type: CONTENT_CHECK_NEW_CHAT, params: { number: UK } });
     expect(res).toMatchObject({ ok: true, result: { existing: false } });
-    for (const p of [{ number: '+44 7700 900123' }, { number: UK, name: 'Fulana Teste' }]) {
+    // Com o título do perfil confirmado (sessão 4.3), que vai junto ao content script.
+    await handleRequest(rq('check_new_chat', { number: UK, title: 'Clínica Exemplo' }), tabs({ sendMessage: async (_id, m) => ((sent = m), { existing: false }) }));
+    expect(sent).toEqual({ type: CONTENT_CHECK_NEW_CHAT, params: { number: UK, title: 'Clínica Exemplo' } });
+    for (const p of [{ number: '+44 7700 900123' }, { number: UK, name: 'Fulana Teste' }, { number: UK, title: '' }, { name: 'Fulana Teste', title: 'Fulana Teste' }]) {
       const r = await handleRequest(rq('check_new_chat', p), noTabs);
       expect(r).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
       expect(JSON.stringify(r)).not.toMatch(/7700|900123|Fulana/);

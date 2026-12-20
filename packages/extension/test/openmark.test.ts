@@ -3,13 +3,14 @@
 // se a marca for recente, da mesma conversa e a última mensagem ainda for a dela. Dados inventados.
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  BASELINE_MAX_AGE_MS, OPEN_MARK_SETTLE, clearOpenMark, markOpened, markOpenedSettled, noteOpenMark, openMarkAllows, readLastMessageId,
-  takeBaseline, takeOpenMark,
+  BASELINE_MAX_AGE_MS, OPEN_MARK_SETTLE, clearOpenMark, markOpened, markOpenedSettled, noteBaseline, noteOpenMark, openMarkAllows,
+  readLastMessageId, takeBaseline, takeOpenMark,
 } from '../src/baseline';
 import type { OpenMark } from '../src/baseline';
 import type { Pace } from '../src/chatlist';
 import { answerTypeDraft } from '../src/draft';
 import { answerOpenChat } from '../src/openchat';
+import { answerOpenSelfChat } from '../src/selfchat';
 import { COMPOSER_SELECTORS, queryFirst, readComposerText } from '../src/selectors';
 import { CHAT_ROWS, HEADER_EMOJI_ALT, LIST_EMOJI, WHATSAPP_APP_HTML, chatRow, emojiHeaderTitle, messageRow } from './fixtures/whatsapp-2026-12';
 
@@ -57,6 +58,24 @@ describe('openMarkAllows', () => {
     noteOpenMark(MARK);
     clearOpenMark();
     expect(takeOpenMark()).toBeNull();
+  });
+
+  it('sessão 4.3: a origem do open_number vai na marca e na linha de base (cópias); sem ela, nenhuma chave origin', () => {
+    // Número da faixa de ficção (Reino Unido).
+    const origin = { kind: 'number' as const, number: '+447700900123' };
+    noteOpenMark({ ...MARK, origin });
+    origin.number = '+447700900456';
+    expect(takeOpenMark()).toEqual({ ...MARK, origin: { kind: 'number', number: '+447700900123' } });
+    noteOpenMark(MARK);
+    expect(takeOpenMark()).not.toHaveProperty('origin');
+    const o2 = { kind: 'number' as const, number: '+447700900123' };
+    noteBaseline({ chat: CHAT, lastId: 'M2', at: 1_000, origin: o2 });
+    o2.number = '+447700900456';
+    expect(takeBaseline()).toEqual({ chat: CHAT, lastId: 'M2', at: 1_000, origin: { kind: 'number', number: '+447700900123' } });
+    noteBaseline({ chat: CHAT, lastId: 'M2', at: 1_000 });
+    expect(takeBaseline()).not.toHaveProperty('origin');
+    // A origem não muda a regra da marca.
+    expect(openMarkAllows({ ...MARK, origin: o2 }, { chat: CHAT, lastId: 'M2', at: 1_000 })).toBe(true);
   });
 });
 
@@ -199,6 +218,31 @@ describe('open_chat, type_draft e a linha de base (fixture)', () => {
     expect(takeOpenMark()).toBeNull();
   });
 
+  it('sessão 4.3: o type_draft leva a origem da marca (open_number) para a linha de base', async () => {
+    const { pace } = fakePace();
+    noteOpenMark({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: '+447700900123' } });
+    expect(await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace)).toMatchObject({ verified: true });
+    // at: a hora do começo da digitação (o relógio falso andou nas pausas).
+    expect(takeBaseline()).toEqual({ chat: CHAT, lastId: readLastMessageId(document), at: expect.any(Number), origin: { kind: 'number', number: '+447700900123' } });
+  });
+
+  it('sessão 4.3: um open_chat depois do open_number troca a marca por uma sem origem; a linha de base fica sem origem', async () => {
+    const { pace } = fakePace();
+    noteOpenMark({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: '+447700900123' } });
+    expect(await answerOpenChat(document, OPEN, pace)).toEqual({ name: CHAT, opened: false });
+    await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace);
+    const b = takeBaseline();
+    expect(b).toMatchObject({ chat: CHAT });
+    expect(b).not.toHaveProperty('origin');
+  });
+
+  it('sessão 4.3: o open_self_chat apaga a marca (e não anota outra), dê certo ou não', async () => {
+    const { pace } = fakePace();
+    noteOpenMark({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: '+447700900123' } });
+    await answerOpenSelfChat(document, {}, pace);
+    expect(takeOpenMark()).toBeNull();
+  });
+
   it('a marca é anotada no sucesso, com a conversa devolvida, a última mensagem e a hora do relógio', async () => {
     const { pace } = fakePace(5_000);
     await answerOpenChat(document, OPEN, pace);
@@ -295,6 +339,12 @@ describe('markOpenedSettled: a marca de uma conversa aberta agora espera as linh
       expect(sleeps).toEqual([]);
       expect(takeOpenMark()).toEqual({ chat: CHAT, lastId: readLastMessageId(document), at: 0 });
     }
+  });
+
+  it('sessão 4.3: com origin (o open_number), a marca a leva', async () => {
+    const { pace } = pace0();
+    await markOpenedSettled(document, CHAT, pace, { fresh: false, hidden: false, endBy: Infinity, origin: { kind: 'number', number: '+447700900123' } });
+    expect(takeOpenMark()).toEqual({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: '+447700900123' } });
   });
 
   it('a leitura lança: não propaga, e a marca fica apagada', async () => {

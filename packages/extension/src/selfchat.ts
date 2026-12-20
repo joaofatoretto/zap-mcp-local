@@ -4,6 +4,7 @@
 // nessa conversa, e ela pode não estar entre as linhas que a lista de conversas monta).
 import { ErrorCode, openSelfChatParamsSchema } from '@zap/shared';
 import type { OpenSelfChatResult, ProtocolError } from '@zap/shared';
+import { clearOpenMark } from './baseline';
 import { between, cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { exclusive } from './lock';
@@ -163,5 +164,10 @@ export function domSelfChatPage(doc: Document): SelfChatPage<Element> {
 export async function answerOpenSelfChat(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<OpenSelfChatResult | Failure> {
   const parsed = openSelfChatParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_self_chat (não recebe nenhum).');
-  return exclusive(() => openSelfChat(domSelfChatPage(doc), pace));
+  return exclusive(() => {
+    // Marca de abertura do envio aprovado (baseline.ts): o open_self_chat (teste manual) apaga a de antes e nunca anota uma; um
+    // envio que tenha esta conversa aberta no meio fica sem marca, e o send_draft recusa.
+    clearOpenMark();
+    return openSelfChat(domSelfChatPage(doc), pace);
+  });
 }

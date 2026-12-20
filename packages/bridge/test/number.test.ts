@@ -166,6 +166,7 @@ describe('a auditoria nunca leva um telefone', () => {
       { method: 'lookup_number', params: { number: NUMBER } },
       { method: 'open_number', params: { number: NUMBER, profile } },
       { method: 'check_new_chat', params: { number: NUMBER } },
+      { method: 'check_new_chat', params: { number: NUMBER, title: 'Clínica Exemplo' } },
       { method: 'type_draft', params: { chat: TITLE, text: 'texto' } },
       { method: 'send_draft', params: { chat: TITLE, ticket: 'x'.repeat(20) } },
       { method: 'open_chat', params: { name: '+44 7700 900123' } },

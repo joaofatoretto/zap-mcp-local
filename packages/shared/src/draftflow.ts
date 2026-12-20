@@ -152,8 +152,13 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
     // (em qualquer posição da lista) para o fluxo com CHAT_UNREAD; homônimas ou resultados que não dá para conferir inteiros, com
     // CHAT_AMBIGUOUS; aba em segundo plano, pesquisa com texto do usuário ou sem resultados a tempo, com o erro dele. Falha fechada:
     // sem a resposta certa, nada é aberto. Lida ou nenhuma: segue para o open_contact.
-    // Com número (sessão 4.3), a mesma conferência: a pesquisa da lista com o número canônico, as linhas casadas pelos dígitos.
-    const c = await step('check_new_chat', args.newNumber === true ? { number: args.chat } : { name: args.chat });
+    // Com número (sessão 4.3), a mesma conferência: a pesquisa da lista com o número canônico, as linhas casadas pelos dígitos ou,
+    // com um título de perfil que não é um número (uma conta comercial), também pelo título confirmado; e, pela pesquisa do número,
+    // qualquer conversa não lida fora de "Mensagens" para o fluxo (falha fechada).
+    const c = await step(
+      'check_new_chat',
+      args.newNumber === true ? { number: args.chat, title: (args.profile as NumberProfile).title } : { name: args.chat },
+    );
     if (!c.ok) {
       // Sem resposta, a conferência pode ter ficado no meio: o que pode ter sobrado é o nome na pesquisa da lista (nada foi aberto).
       const unknown = c.thrown === true || UNKNOWN_CODES.has(c.error.code);

@@ -249,6 +249,7 @@ describe('fila de envios: authorize (o send_draft)', () => {
     const { ticket } = await started(s);
     // O nome do cabeçalho pode diferir em acento/caixa (foldName).
     const r = await s.sends.authorize({ chat: 'fulana teste', ticket });
+    // Sem newNumber, nunca number (toEqual: nenhuma chave a mais).
     expect(r).toEqual({ ok: true, value: { chat: 'fulana teste', text: SECRET, quoting: false } });
     expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
     expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
@@ -744,7 +745,8 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
       const s = setupN();
       const { ticket } = await startNumber(s);
       const r = await s.sends.authorize({ chat: title, ticket });
-      expect(r, title).toMatchObject({ ok: true, value: { chat: title, text: TEXT, quoting: false } });
+      // Sessão 4.3: o número da fila vai ao content script (number), que só aperta Enter na conversa aberta pelo open_number com ele.
+      expect(r, title).toEqual({ ok: true, value: { chat: title, text: TEXT, quoting: false, number: UK } });
       expect(sendDraftContentParamsSchema.safeParse(r.ok ? r.value : null).success).toBe(true);
     }
     for (const title of ['+44 7700 900124', 'Fulana Teste', 'clinica exemplo', '447700900123x']) {

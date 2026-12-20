@@ -496,11 +496,12 @@ export async function answerTypeDraft(doc: Document, rawParams: unknown, pace: P
     // marca de abertura (do open_chat ou do open_contact) for recente, da mesma conversa e a última mensagem ainda for a dela: uma
     // mensagem que chegou entre a abertura e agora deixa o envio sem linha de base (o send_draft recusa). A marca é de uso único:
     // este type_draft a consome, comece a digitar ou não. O rascunho em si não muda (a linha de base só importa para o envio).
+    // A origem da marca (sessão 4.3: aberta pelo open_number, e com qual número) vai junto para a linha de base.
     clearBaseline();
     const mark = takeOpenMark();
     const onStart = (chat: string): void => {
       const now = { chat, lastId: readLastMessageId(doc), at: pace.now() };
-      if (openMarkAllows(mark, now)) noteBaseline(now);
+      if (openMarkAllows(mark, now)) noteBaseline({ ...now, ...(mark?.origin === undefined ? {} : { origin: mark.origin }) });
     };
     return typeDraft(page, pace, { ...parsed.data, onStart });
   });

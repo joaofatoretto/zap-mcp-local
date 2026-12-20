@@ -824,7 +824,7 @@ export function maskPhoneLike(s: string): string {
 }
 
 /**
- * O número canônico para mostrar ao usuário (painel): Brasil "+55 11 91234-5678" (celular) ou "+55 11 1234-5678" (fixo); outros
+ * O número canônico para mostrar ao usuário (painel): Brasil "+55 11 90000-0000" (celular) ou "+55 11 3000-0000" (fixo); outros
  * países, "+" e os dígitos. Um valor fora da forma canônica volta como veio.
  */
 export function formatPhoneForDisplay(e164: string): string {
@@ -905,10 +905,13 @@ export const CHECK_NEW_CHAT_DEADLINE_MS = 25_000;
  * Parâmetros do check_new_chat: exatamente um de name e number. name: o nome do contato salvo da conversa nova (contactNameSchema),
  * o mesmo que vai depois ao open_contact; as linhas casam pelo nome dobrado (foldChatName). number (sessão 4.3): o número canônico
  * (e164Schema) de um rascunho com newNumber, o mesmo que vai depois ao open_number; a pesquisa da lista é digitada com o número
- * canônico e as linhas casam pelos dígitos (phoneDigits do título igual aos dígitos do número) em vez do nome dobrado.
+ * canônico e as linhas casam pelos dígitos (phoneDigits do título igual aos dígitos do número) em vez do nome dobrado. title
+ * (opcional, só com number; as regras do título do numberProfileSchema): o título do perfil que o usuário confirmou. Sem forma de
+ * telefone (o nome de uma conta comercial, por exemplo), uma linha com esse título (dobrado) também é a conversa com o número: a
+ * lista pode mostrar a conversa pelo nome do perfil, e não pelo número.
  */
 export const checkNewChatNameParamsSchema = z.object({ name: contactNameSchema }).strict();
-export const checkNewChatNumberParamsSchema = z.object({ number: e164Schema }).strict();
+export const checkNewChatNumberParamsSchema = z.object({ number: e164Schema, title: numberProfileSchema.shape.title.optional() }).strict();
 export const checkNewChatParamsSchema = z.union([checkNewChatNameParamsSchema, checkNewChatNumberParamsSchema]);
 export type CheckNewChatParams = z.infer<typeof checkNewChatParamsSchema>;
 /**
@@ -1740,13 +1743,16 @@ export type SendDraftParams = z.infer<typeof sendDraftParamsSchema>;
 /**
  * O que o service worker manda ao content script depois de autorizar o bilhete: a conversa, o texto aprovado (da fila da
  * extensão, nunca dos parâmetros do RPC), se a caixa deve ter uma citação e, quando deve, o id da mensagem citada (quote, também
- * da fila), para conferir a citação contra a mensagem antes do Enter. quoting true se e só se quote vier.
+ * da fila), para conferir a citação contra a mensagem antes do Enter. quoting true se e só se quote vier. number (sessão 4.3, só
+ * num item newNumber, da fila): o número canônico; o Enter só é apertado se a conversa foi aberta pelo open_number com esse número
+ * (a origem da marca de abertura, levada pela linha de base do type_draft).
  */
 export const sendDraftContentParamsSchema = z.object({
   chat: z.string().min(1).max(CHAT_NAME_MAX),
   text: draftTextSchema,
   quoting: z.boolean(),
   quote: messageIdSchema.optional(),
+  number: e164Schema.optional(),
 }).strict().superRefine((d, ctx) => {
   if (d.quoting && d.quote === undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quoting sem o id da mensagem citada' });
   if (!d.quoting && d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote sem quoting' });

@@ -295,9 +295,12 @@ export async function answerOpenNumber(doc: Document, rawParams: unknown, pace: 
     const start = pace.now();
     const r = await openNumber(domNumberPage(doc), pace, { number: parsed.data.number, profile: parsed.data.profile });
     if (!('ok' in r)) {
+      // Sessão 4.3: a marca diz que a conversa foi aberta pelo open_number com este número; o último passo do envio aprovado de um
+      // item newNumber só sai com essa origem (o título do cabeçalho, sozinho, pode ser só o nome de um perfil comercial).
       await markOpenedSettled(doc, r.name, pace, {
         fresh: true, hidden: r.tabHidden === true || doc.visibilityState === 'hidden',
         endBy: start + OPEN_NUMBER_DEADLINE_MS + OPEN_MARK_SETTLE.overDeadlineMs,
+        origin: { kind: 'number', number: parsed.data.number },
       });
     }
     return r;

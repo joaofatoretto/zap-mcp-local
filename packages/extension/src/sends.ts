@@ -617,10 +617,14 @@ export function createSendQueue(opts: {
       } catch {
         return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para guardar a contagem de envios de hoje: nada foi enviado.');
       }
-      // A citação também vem da fila: o content script confere a pendente contra essa mensagem antes do Enter.
+      // A citação também vem da fila: o content script confere a pendente contra essa mensagem antes do Enter. Num item newNumber
+      // (sessão 4.3), o número da fila também: o content script só aperta Enter na conversa que o open_number abriu para ele.
       return {
         ok: true,
-        value: { chat: parsed.data.chat, text: e.text, quoting: e.quote !== undefined, ...(e.quote !== undefined ? { quote: e.quote } : {}) },
+        value: {
+          chat: parsed.data.chat, text: e.text, quoting: e.quote !== undefined, ...(e.quote !== undefined ? { quote: e.quote } : {}),
+          ...(e.newNumber ? { number: e.chat } : {}),
+        },
       };
     }),
 

@@ -59,10 +59,17 @@ export const CHECK_MSG = {
     'A pesquisa do WhatsApp mostrou mais conversas do que as desenhadas na tela: não dá para conferir todas as com esse número.' +
     NOTHING_OPENED,
   notClearedNumber: 'A conferência pela pesquisa terminou, mas a pesquisa do WhatsApp não ficou vazia: a conversa com o número não foi aberta.',
+  /** Pela pesquisa do número, uma conversa não lida fora de "Mensagens" que não deu para ligar ao número (falha fechada). */
+  unreadInNumberSearch:
+    'A pesquisa do WhatsApp pelo número mostrou uma conversa com mensagens não lidas (pode ser a desse número, mostrada com outro ' +
+    'nome): abrir a conversa nova poderia marcá-las como lidas.' + NOTHING_OPENED + ' Leia as não lidas no WhatsApp e tente de novo.',
 } as const;
 
-/** Exatamente um: name (contato salvo, casa pelo nome dobrado) ou number (sessão 4.3: canônico, casa pelos dígitos). */
-export type CheckNewChatOptions = ({ name: string; number?: undefined } | { number: string; name?: undefined }) & {
+/**
+ * Exatamente um: name (contato salvo, casa pelo nome dobrado) ou number (sessão 4.3: canônico, casa pelos dígitos e, com um title
+ * sem forma de telefone, também pelo título do perfil confirmado, dobrado).
+ */
+export type CheckNewChatOptions = ({ name: string; number?: undefined; title?: undefined } | { number: string; title?: string | undefined; name?: undefined }) & {
   /** Prazo do método inteiro, contado do começo (padrão CHECK_NEW_CHAT_DEADLINE_MS). */
   deadlineMs?: number;
 };
@@ -96,7 +103,10 @@ function unreadItem(item: ChatRow['item']): boolean {
  * 5. limpa a pesquisa sempre (também numa falha ou exceção) e espera a lista voltar; se a caixa não ficou vazia, falha (o sucesso
  *    vira CHAT_OPEN_FAILED), e a mensagem diz como ela ficou.
  * Com number (sessão 4.3, o número canônico de um rascunho com newNumber), o mesmo, digitando o número na pesquisa e casando as
- * linhas pelos dígitos do título (phoneDigits igual aos dígitos do número) em vez do nome dobrado; as mensagens dizem "número".
+ * linhas pelos dígitos do título (phoneDigits igual aos dígitos do número) em vez do nome dobrado; as mensagens dizem "número". Com
+ * title (o título do perfil confirmado) sem forma de telefone, uma linha com esse título dobrado também é a conversa (a de uma conta
+ * comercial aparece na lista pelo nome): não lida, CHAT_UNREAD; mais de uma, CHAT_AMBIGUOUS. E, falha fechada, qualquer linha não
+ * lida dos resultados da pesquisa pelo número fora de "Mensagens" (que não deu para ligar ao número): CHAT_UNREAD.
  */
 export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opts: CheckNewChatOptions): Promise<CheckNewChatResult | Failure> {
   const t0 = pace.now();
@@ -108,8 +118,12 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
   const text = opts.number ?? opts.name;
   const folded = foldName(text);
   const digits = byNumber ? text.slice(1) : '';
+  // Com número, o título do perfil confirmado casa pelo nome dobrado só se não tiver forma de telefone (um número no título já é
+  // coberto pelos dígitos; um título com forma de telefone e outros dígitos não é a conversa).
+  const titleFolded = byNumber && opts.title !== undefined && phoneDigits(opts.title) === null ? foldName(opts.title) : null;
   const same = byNumber
-    ? (item: ChatRow['item']): boolean => phoneDigits(item.name) === digits
+    ? (item: ChatRow['item']): boolean =>
+      phoneDigits(item.name) === digits || (titleFolded !== null && titleFolded !== '' && foldName(item.name) === titleFolded)
     : (item: ChatRow['item']): boolean => foldName(item.name) === folded;
   const msg = byNumber
     ? { unread: CHECK_MSG.unreadNumber, homonyms: CHECK_MSG.homonymsNumber, incomplete: CHECK_MSG.incompleteNumber, notCleared: CHECK_MSG.notClearedNumber }
@@ -152,7 +166,11 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
       // Sem o cabeçalho "Conversas" (rótulo mudou? outro idioma?), as homônimas são contadas em todas as seções fora de "Mensagens".
       const named = seen === undefined || seen.chatsHeader ? chats.length : Math.max(chats.length, elsewhere.length);
       if (chats.some((r) => unreadItem(r.item)) || elsewhere.some(unreadItem)) verdict = fail(ErrorCode.CHAT_UNREAD, msg.unread);
-      else if (seen !== undefined && seen.unreadable > 0) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.unreadable(seen.unreadable));
+      // Número (falha fechada): a pesquisa pelo número inteiro só deveria mostrar a conversa dele; uma conversa não lida fora de
+      // "Mensagens" que não casou (outro nome de perfil, um grupo com o número) pode ser ela, e não é aberta pelas costas do usuário.
+      else if (byNumber && (search.results().some((r) => unreadItem(r.item)) || (seen?.items ?? []).some(unreadItem))) {
+        verdict = fail(ErrorCode.CHAT_UNREAD, CHECK_MSG.unreadInNumberSearch);
+      } else if (seen !== undefined && seen.unreadable > 0) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.unreadable(seen.unreadable));
       else if (named > 1) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, msg.homonyms(named));
       // Nenhuma linha de resultado (só cabeçalhos, ou nada): só vale como "nenhum resultado" com a contagem do grid em 0 (senão pode
       // ser um estado de carregamento).
@@ -190,13 +208,15 @@ export async function answerCheckNewChat(
     return fail(
       ErrorCode.BAD_REQUEST,
       'Parâmetros inválidos para check_new_chat (exatamente um: name, o nome de um contato salvo, sem @, sem forma de telefone; ou number, ' +
-        'o número na forma canônica).',
+        'o número na forma canônica, com title opcional, o título do perfil confirmado).',
     );
   }
   const base = domOpenChatPage(doc, editor);
   if (!base) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' + NOTHING_OPENED);
   const filters = domFilterPage(doc, pace);
   const page: CheckNewChatPage<Element> = { ...base, activeFilter: () => readActiveFilter(filters.chips()) };
-  const target = 'number' in parsed.data ? { number: parsed.data.number } : { name: parsed.data.name };
+  const target = 'number' in parsed.data
+    ? { number: parsed.data.number, ...(parsed.data.title === undefined ? {} : { title: parsed.data.title }) }
+    : { name: parsed.data.name };
   return exclusive(() => checkNewChat(page, pace, target));
 }

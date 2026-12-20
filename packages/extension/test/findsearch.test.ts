@@ -1204,7 +1204,8 @@ describe('check_new_chat com emoji no nome (sessão 4.5: só o FE0E/FE0F não co
 describe('check_new_chat com number (sessão 4.3): a pesquisa com o número canônico, as linhas pelos dígitos', () => {
   // Números só das faixas de ficção (Reino Unido +44 7700 900xxx, EUA +1 202-555-01xx).
   const NUMBER = '+447700900123';
-  const check = (number: string, pace = fakePace(), ed = fakeEditor(document)) => answerCheckNewChat(document, { number }, pace, ed);
+  const check = (number: string, pace = fakePace(), ed = fakeEditor(document), title?: string) =>
+    answerCheckNewChat(document, { number, ...(title === undefined ? {} : { title }) }, pace, ed);
   const onlySearch = (log: string[]): void => expect(clicks(log)).toEqual(['click:search', 'search:0']);
   const row = (title: string, unread = false) => ({
     spec: { title, time: '01/11/2026', preview: 'x', ...(unread ? { unreadLabel: '1 mensagem não lida', unreadText: '1' } : {}) },
@@ -1234,11 +1235,84 @@ describe('check_new_chat com number (sessão 4.3): a pesquisa com o número can�
 
   it('outro número, um prefixo ou um nome com os dígitos não contam: existing false', async () => {
     for (const title of ['+44 7700 900456', '+44 7700 90012', 'Clínica 447700900123', 'Fulana Teste']) {
-      const log = installFakeWhatsApp({ results: results(row(title, true)), rowCountFromResults: true });
+      const log = installFakeWhatsApp({ results: results(row(title)), rowCountFromResults: true });
       expect(await check(NUMBER), title).toEqual({ existing: false });
       onlySearch(log);
       cleared();
     }
+  });
+
+  it('falha fechada: uma conversa não lida nos resultados da pesquisa pelo número que não casa (outro número, outro nome): CHAT_UNREAD', async () => {
+    for (const title of ['+44 7700 900456', 'Clínica 447700900123', 'Fulana Teste']) {
+      for (const sections of [
+        results(row(title, true)),
+        // Numa seção de rótulo desconhecido também.
+        (): SearchSectionSpec[] => [{ label: 'Outra seção', rows: [row(title, true)] }, { label: 'Mensagens', rows: [] }],
+        // Junto com a conversa do número, lida.
+        results(row('+44 7700 900123'), row(title, true)),
+      ]) {
+        const log = installFakeWhatsApp({ results: sections, rowCountFromResults: true });
+        const r = await check(NUMBER, fakePace(), fakeEditor(document), 'Clínica Exemplo');
+        expect(r, title).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unreadInNumberSearch } });
+        noDigits(r);
+        expect(JSON.stringify(r)).not.toContain(title);
+        onlySearch(log);
+        cleared();
+      }
+    }
+  });
+
+  it('uma não lida só na seção "Mensagens" (uma mensagem com o número no texto) não conta: existing false', async () => {
+    const log = installFakeWhatsApp({
+      results: () => [{ label: 'Conversas', rows: [] }, { label: 'Mensagens', rows: [row('Fulana Teste', true)] }], rowCountFromResults: true,
+    });
+    expect(await check(NUMBER)).toEqual({ existing: false });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('com title (perfil comercial): a conversa que a lista mostra pelo nome do perfil, não lida e além das linhas montadas: CHAT_UNREAD pelo título', async () => {
+    for (const shown of ['Clínica Exemplo', 'clinica exemplo', 'CLÍNICA EXEMPLO']) {
+      const log = installFakeWhatsApp({ results: results(row(shown, true)), rowCountFromResults: true });
+      const r = await check(NUMBER, fakePace(), fakeEditor(document), 'Clínica Exemplo');
+      // A mensagem do número (casou pelo título), e não a da falha fechada.
+      expect(r, shown).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unreadNumber } });
+      expect(JSON.stringify(r)).not.toMatch(/cl[ií]nica/i);
+      onlySearch(log);
+      cleared();
+    }
+  });
+
+  it('com title: a conversa pelo nome do perfil, montada na lista e não lida: CHAT_UNREAD sem digitar nada', async () => {
+    const log = installFakeWhatsApp({ extraRows: [{ index: 8, title: 'Clínica Exemplo', time: 'ontem', preview: 'x', unreadLabel: 'Não lidas' }] });
+    const ed = fakeEditor(document);
+    expect(await check(NUMBER, fakePace(), ed, 'Clínica Exemplo')).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unreadNumber } });
+    expect(ed.inserted).toEqual([]);
+    expect(log).toEqual([]);
+    // Sem o title, a mesma linha montada não casa (não é a conversa pelo número): segue para a pesquisa.
+    const log2 = installFakeWhatsApp({ extraRows: [{ index: 8, title: 'Clínica Exemplo', time: 'ontem', preview: 'x', unreadLabel: 'Não lidas' }], results: results(), rowCountFromResults: true });
+    expect(await check(NUMBER)).toEqual({ existing: false });
+    onlySearch(log2);
+    cleared();
+  });
+
+  it('com title: a conversa pelo nome do perfil, lida: existing true; com a do número também, CHAT_AMBIGUOUS', async () => {
+    let log = installFakeWhatsApp({ results: results(row('Clínica Exemplo')), rowCountFromResults: true });
+    expect(await check(NUMBER, fakePace(), fakeEditor(document), 'Clínica Exemplo')).toEqual({ existing: true });
+    onlySearch(log);
+    cleared();
+    log = installFakeWhatsApp({ results: results(row('Clínica Exemplo'), row('+44 7700 900123')), rowCountFromResults: true });
+    const r = await check(NUMBER, fakePace(), fakeEditor(document), 'Clínica Exemplo');
+    expect(r).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.homonymsNumber(2) } });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('com title com forma de telefone: casa só pelos dígitos do número (um título de outro número não conta)', async () => {
+    const log = installFakeWhatsApp({ results: results(row('+44 7700 900456')), rowCountFromResults: true });
+    expect(await check(NUMBER, fakePace(), fakeEditor(document), '+44 7700 900456')).toEqual({ existing: false });
+    onlySearch(log);
+    cleared();
   });
 
   it('duas conversas com os mesmos dígitos: CHAT_AMBIGUOUS (mensagem do número), pesquisa limpa', async () => {
@@ -1285,7 +1359,8 @@ describe('check_new_chat com number (sessão 4.3): a pesquisa com o número can�
     const log = installFakeWhatsApp();
     for (const params of [
       { number: '+44 7700 900123' }, { number: '447700900123' }, { number: NUMBER, name: 'Yara Longe' }, { number: NUMBER, allowUnread: true },
-      { number: '+55119000000000' },
+      { number: '+55119000000000' }, { number: NUMBER, title: '' }, { number: NUMBER, title: 'x'.repeat(201) },
+      { name: 'Yara Longe', title: 'Clínica Exemplo' },
     ]) {
       const r = await answerCheckNewChat(document, params, fakePace(), fakeEditor(document));
       expect(r, JSON.stringify(params)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });

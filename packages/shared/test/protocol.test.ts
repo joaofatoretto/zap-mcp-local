@@ -429,6 +429,9 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
     expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi\r\nTchau', quoting: false })).toEqual({ chat: 'Ana', text: 'Oi\nTchau', quoting: false });
     expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002' }))
       .toEqual({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002' });
+    // Sessão 4.3: number (canônico) num item newNumber; número de ficção (Reino Unido).
+    expect(sendDraftContentParamsSchema.parse({ chat: 'Clínica Exemplo', text: 'Oi', quoting: false, number: '+447700900123' }))
+      .toEqual({ chat: 'Clínica Exemplo', text: 'Oi', quoting: false, number: '+447700900123' });
     for (const bad of [
       { chat: 'Ana', text: 'Oi' }, { chat: 'Ana', text: 'a\tb', quoting: false }, { chat: 'Ana', text: ' ', quoting: true },
       { chat: 'Ana', text: 'Oi', quoting: false, ticket: TICKET }, { chat: '', text: 'Oi', quoting: false },
@@ -437,6 +440,9 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
       { chat: 'Ana', text: 'Oi', quoting: true, quote: '' }, { chat: 'Ana', text: 'Oi', quoting: true, quote: 'id com espaço' },
       { chat: 'Ana', text: 'Oi', quoting: true, quote: 'x'.repeat(1000) }, { chat: 'Ana', text: 'Oi', quoting: true, quote: 42 },
       { chat: 'Ana', text: 'Oi', quoting: true, quote: null },
+      // Sessão 4.3: number só na forma canônica.
+      { chat: 'Ana', text: 'Oi', quoting: false, number: '+44 7700 900123' }, { chat: 'Ana', text: 'Oi', quoting: false, number: '447700900123' },
+      { chat: 'Ana', text: 'Oi', quoting: false, number: 447700900123 },
     ]) {
       expect(sendDraftContentParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }

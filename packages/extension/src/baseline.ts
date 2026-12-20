@@ -7,6 +7,9 @@
 // aberta e o id da última linha de mensagem; o type_draft só anota a linha de base se a marca for recente, da mesma conversa e a
 // última linha ainda for a anotada. Uma mensagem que chegou entre a abertura e o começo da digitação (marcada como lida sozinha,
 // com a aba em foco e a conversa aberta no fim) deixa o type_draft sem linha de base, e o send_draft recusa.
+// Origem (sessão 4.3): o open_number anota na marca que a conversa foi aberta por ele, para um número canônico; o type_draft a leva
+// para a linha de base, e o send_draft de um item newNumber só aperta Enter com essa origem e exatamente esse número. O open_chat e o
+// open_contact anotam a marca sem origem, e todo open_chat, open_contact, open_number e open_self_chat apaga a marca no começo.
 import { sameChatName } from '@zap/shared';
 import { between } from './chatlist';
 import type { Pace } from './chatlist';
@@ -17,6 +20,9 @@ import { CONVERSATION_SELECTORS, queryFirst } from './selectors';
 /** Uma anotação vale por este tempo (o type_draft leva até 25 s; folga para o envio começar logo depois). */
 export const BASELINE_MAX_AGE_MS = 90_000;
 
+/** Sessão 4.3: quem abriu a conversa. number: o open_number, para esse número canônico. */
+export type OpenOrigin = { kind: 'number'; number: string };
+
 export interface Baseline {
   /** Título da conversa (cabeçalho), como o type_draft o conferiu. */
   chat: string;
@@ -24,13 +30,21 @@ export interface Baseline {
   lastId: string | null;
   /** Quando foi anotada (relógio do Pace do content script). */
   at: number;
+  /** A origem da marca de abertura de que esta linha de base veio (sessão 4.3); sem ela, aberta por open_chat ou open_contact. */
+  origin?: OpenOrigin | undefined;
 }
 
 let noted: Baseline | null = null;
 
+/** Cópia da origem (nunca a mesma referência), ou undefined. */
+function copyOrigin(o: OpenOrigin | undefined): OpenOrigin | undefined {
+  return o === undefined ? undefined : { kind: o.kind, number: o.number };
+}
+
 /** Anota a linha de base (troca a anterior). */
 export function noteBaseline(b: Baseline): void {
-  noted = { chat: b.chat, lastId: b.lastId, at: b.at };
+  const origin = copyOrigin(b.origin);
+  noted = { chat: b.chat, lastId: b.lastId, at: b.at, ...(origin === undefined ? {} : { origin }) };
 }
 
 /** Esquece a anotação (um type_draft novo começou). */
@@ -53,16 +67,19 @@ export interface OpenMark {
   chat: string;
   lastId: string | null;
   at: number;
+  /** Sessão 4.3: só o open_number anota (kind 'number' e o número canônico); o open_chat e o open_contact, nenhuma. */
+  origin?: OpenOrigin | undefined;
 }
 
 let openMark: OpenMark | null = null;
 
 /** Anota a marca de abertura (troca a anterior). */
 export function noteOpenMark(m: OpenMark): void {
-  openMark = { chat: m.chat, lastId: m.lastId, at: m.at };
+  const origin = copyOrigin(m.origin);
+  openMark = { chat: m.chat, lastId: m.lastId, at: m.at, ...(origin === undefined ? {} : { origin }) };
 }
 
-/** Esquece a marca de abertura (um open_chat ou open_contact novo começou). */
+/** Esquece a marca de abertura (um open_chat, open_contact, open_number ou open_self_chat novo começou). */
 export function clearOpenMark(): void {
   openMark = null;
 }
@@ -99,10 +116,11 @@ export const OPEN_MARK_SETTLE = {
  * duas leituras seguidas, com 300 a 500 ms entre elas; nenhuma linha (null) não conta como assentada (pode ser o desenho), só no
  * teto. Teto: OPEN_MARK_SETTLE.maxMs e endBy, no relógio do pace (nenhuma pausa começa se passaria deles; com a aba escondida os
  * timers esticam, então nem espera). Sem assentar no teto, anota o último lido (lado seguro: se mudar depois, o envio recusa). Já
- * aberta (fresh false): anota na hora. Nunca lança: se a leitura falhar, a marca fica apagada.
+ * aberta (fresh false): anota na hora. Nunca lança: se a leitura falhar, a marca fica apagada. origin (só o open_number): vai na
+ * marca.
  */
 export async function markOpenedSettled(
-  doc: ParentNode, chat: string, pace: Pace, o: { fresh: boolean; hidden: boolean; endBy: number },
+  doc: ParentNode, chat: string, pace: Pace, o: { fresh: boolean; hidden: boolean; endBy: number; origin?: OpenOrigin | undefined },
 ): Promise<void> {
   try {
     let last = readLastMessageId(doc);
@@ -118,7 +136,7 @@ export async function markOpenedSettled(
         if (settled) break;
       }
     }
-    noteOpenMark({ chat, lastId: last, at: pace.now() });
+    noteOpenMark({ chat, lastId: last, at: pace.now(), ...(o.origin === undefined ? {} : { origin: o.origin }) });
   } catch {
     clearOpenMark();
   }

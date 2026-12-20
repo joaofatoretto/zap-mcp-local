@@ -5,7 +5,8 @@
 // exatamente o texto aprovado (nada a mais, nada a menos), a citação pendente está lá só se o envio cita uma mensagem (e, quando
 // cita, confere com a mensagem aprovada, que tem que estar montada: matchQuote), não há não lidas abaixo da tela nem na linha da
 // conversa na lista, e nenhuma mensagem nova chegou desde o começo da digitação (a linha de
-// base que o type_draft anotou, baseline.ts). Qualquer diferença: o Enter NÃO é apertado (SEND_MISMATCH). Depois do Enter, espera a caixa esvaziar (senão SEND_NOT_CONFIRMED) e procura a mensagem nova enviada por mim
+// base que o type_draft anotou, baseline.ts) e, num envio a um número novo (sessão 4.3), que a conversa foi aberta pelo open_number com
+// esse número (a origem da linha de base). Qualquer diferença: o Enter NÃO é apertado (SEND_MISMATCH). Depois do Enter, espera a caixa esvaziar (senão SEND_NOT_CONFIRMED) e procura a mensagem nova enviada por mim
 // no fim da conversa (verified), aceitando o texto desenhado sem os marcadores de formatação do WhatsApp (isSentBubble).
 // Nunca clica no botão de enviar, nunca manda o formulário, nunca digita: um único keydown/keyup de Enter (pressEnter), sem Shift.
 // Não sabe ver anexo ou prévia de mídia pendente (não há seletor para isso): o editor de mídia do WhatsApp tem a própria caixa de
@@ -92,6 +93,9 @@ const MSG = {
   baseline:
     'Chegou mensagem nova na conversa desde o começo do envio, ou não deu para conferir: o Enter não foi apertado, nada foi enviado. ' +
     'Leia a conversa antes de aprovar de novo.',
+  numberOrigin:
+    'A conversa aberta não foi aberta pelo passo da conversa nova com esse número (open_number): o Enter não foi apertado, nada foi ' +
+    'enviado.',
   noFocus: 'Não consegui pôr o foco na caixa de texto: o Enter não foi apertado, nada foi enviado.',
   late: 'O prazo do envio acabou antes do Enter (a página está lenta, aba em segundo plano?): o Enter não foi apertado, nada foi enviado.',
   notConfirmed:
@@ -161,6 +165,12 @@ export interface SendDraftOptions {
    * conversa, ou com a última mensagem diferente da de agora: o Enter não é apertado.
    */
   baseline: Baseline | null;
+  /**
+   * Sessão 4.3, só num item newNumber (da fila da extensão): o número canônico. Com ele, o Enter só é apertado se a linha de base
+   * veio de uma conversa aberta pelo open_number com exatamente esse número (origin); sem ela, ou de outra abertura ou de outro
+   * número: SEND_MISMATCH. Sem number, nada muda.
+   */
+  number?: string | undefined;
   /** Prazo do send_draft inteiro, contado do começo (padrão SEND_DRAFT_DEADLINE_MS). */
   deadlineMs?: number;
 }
@@ -215,6 +225,11 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
       return fail(ErrorCode.SEND_MISMATCH, MSG.baseline);
     }
     if (lastMessageId(page.messages()) !== base.lastId) return fail(ErrorCode.SEND_MISMATCH, MSG.baseline);
+    // (g) Sessão 4.3: um envio a um número novo só sai na conversa que o open_number abriu para esse número (o título sozinho pode
+    // ser só o nome de um perfil comercial, que outra conversa também pode ter).
+    if (opts.number !== undefined && (base.origin?.kind !== 'number' || base.origin.number !== opts.number)) {
+      return fail(ErrorCode.SEND_MISMATCH, MSG.numberOrigin);
+    }
     return null;
   };
 

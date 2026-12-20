@@ -304,7 +304,8 @@ describe('runDraftFlow com newNumber (sessão 4.3: conversa nova com um número 
       const f = fakeRpc({ check_new_chat: checked(existing), open_number: openedNumber });
       const o = await runDraftFlow(f.rpc, newNumber);
       expect(f.seen).toEqual([
-        { method: 'check_new_chat', params: { number: NUMBER } },
+        // O título do perfil confirmado vai ao check_new_chat (uma conversa que a lista mostra pelo nome do perfil também conta).
+        { method: 'check_new_chat', params: { number: NUMBER, title: 'Fulana Teste' } },
         { method: 'open_number', params: { number: NUMBER, profile } },
         { method: 'type_draft', params: { chat: '+44 7700 900123', text: 'Olá! Gostaria de marcar um horário.' } },
       ]);
@@ -319,6 +320,8 @@ describe('runDraftFlow com newNumber (sessão 4.3: conversa nova com um número 
     const o = await runDraftFlow(f.rpc, { ...newNumber, profile: { title: 'Fulana Teste \u{2764}\u{fe0f}' } });
     expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
     expect(f.seen[2]!.params.chat).toBe('Fulana Teste \u{2764}');
+    // O título vai ao check_new_chat como o usuário o confirmou (a extensão compara dobrado).
+    expect(f.seen[0]).toEqual({ method: 'check_new_chat', params: { number: NUMBER, title: 'Fulana Teste \u{2764}\u{fe0f}' } });
     expect(o.ok).toBe(true);
   });
 
