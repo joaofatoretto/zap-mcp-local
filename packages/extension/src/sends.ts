@@ -1,7 +1,7 @@
 import {
-  ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX,
-  SEND_STATUSES, SEND_TIMEOUT_MS, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema,
-  saveContactParamsSchema, sendDraftParamsSchema,
+  ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS,
+  SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES, contactNameSchema,
+  draftIdSchema, draftPayloadSchema, foldChatName, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema, sendDraftParamsSchema,
 } from '@zap/shared';
 import type {
   DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
@@ -14,9 +14,10 @@ import { foldName } from './openchat';
 
 /**
  * Fila de envios aprovados no painel (sessão 4.1). Mora no service worker, guardada no chrome.storage.session (só memória: some
- * quando o Chrome fecha); a contagem do dia (só a data e um número) fica no chrome.storage.local. Um rascunho só entra aqui pelo
- * clique "Confirmar envio" do painel, com o texto exato que o painel mostrou; o agendador manda um por vez à bridge, com espera e
- * intervalo aleatórios, teto diário rígido, e para no primeiro erro até o usuário retomar. O send_draft que a bridge manda no fim do
+ * quando o Chrome fecha); a contagem do dia fica no chrome.storage.local, só com resumos (SHA-256 de um sal local + o nome dobrado
+ * da conversa) e horas, nunca nomes. Um rascunho só entra aqui pelo clique "Enviar" do painel (sessão 4.5: um clique), com o texto
+ * exato que o cartão mostrou; o agendador manda um por vez à bridge, com espera e intervalo aleatórios, tetos rígidos por conversa
+ * (SEND_DAILY_CAP por dia, SEND_HOURLY_CAP por hora, que o agendador espera abrir), e para no primeiro erro até o usuário retomar. O send_draft que a bridge manda no fim do
  * fluxo só chega à aba com o bilhete de uso único do envio em andamento (authorize), e o texto vem daqui, nunca do RPC.
  * O texto e o bilhete são dados privados: nada daqui vai para console nem para mensagem de erro. Módulo puro: armazenamento,
  * relógio, sorteio e bilhete são injetados, para testar sem o Chrome.
@@ -24,13 +25,17 @@ import { foldName } from './openchat';
 
 /** Chave do chrome.storage.session com a fila de envios (o painel reage a ela). */
 export const SEND_QUEUE_KEY = 'sendQueue';
-/** Chave do chrome.storage.local com a contagem do dia: {day: 'AAAA-MM-DD' (data local), count}. */
+/**
+ * Chave do chrome.storage.local com a contagem do dia (sessão 4.5, SendCountRecord): {day: 'AAAA-MM-DD' (data local), salt, chats:
+ * [{h, at}], extra?}. h é o SHA-256 (hex) do sal + o nome dobrado (foldChatName) de cada conversa que recebeu envio hoje, at a hora em
+ * que ela contou na janela de uma hora; nunca o nome. Na virada do dia os resumos são apagados (o sal fica).
+ */
 export const SEND_COUNT_KEY = 'sendCount';
 /** Sessão 4.3: chave do chrome.storage.local com a contagem do dia dos envios a números novos (newNumber), na mesma forma. */
 export const NEW_NUMBER_COUNT_KEY = 'newNumberSendCount';
 
 /** Um 'sending' mais velho que isto, que não é o envio deste service worker, sobrou de um service worker que morreu no meio. */
-export const STALE_SEND_MS = SEND_TIMEOUT_MS + 60_000;
+export const STALE_SEND_MS = SEND_STALE_MS;
 /** Código local (não vem da bridge): envio que sobrou de um service worker que morreu. */
 export const SEND_LOST = 'SEND_LOST';
 /** Código local: a aprovação venceu (SEND_APPROVAL_TTL_MS, ou virou o dia) sem a mensagem sair. Não para a fila. */
@@ -65,6 +70,21 @@ export interface SendEntry {
   /** Não sai antes disto (aprovação + espera aleatória). */
   notBefore: number;
   updatedAt: number;
+  /** Só na visão (state/summaries), nunca guardado: segurado pelo teto por hora, não sai antes disto (sessão 4.5). */
+  heldUntil?: number;
+  /** Só na visão: conversa nova com o teto do dia atingido (não sai hoje). */
+  dayCapped?: true;
+}
+
+/** O que fica no chrome.storage.local (SEND_COUNT_KEY): só resumos e horas do dia corrente. */
+export interface SendCountRecord {
+  day: string;
+  /** Sal aleatório local (hex), gerado uma vez; sem ele ainda não há resumo guardado. */
+  salt?: string;
+  /** Uma entrada por conversa distinta que recebeu envio hoje: h (SHA-256 hex) e a hora em que contou na janela de uma hora. */
+  chats: { h: string; at: number }[];
+  /** Envios contados sem resumo: a contagem do formato antigo ({day, count}) ou, estragada, o teto (falha fechada). */
+  extra?: number;
 }
 
 export type SendHalt = { code: string; message: string; at: number };
@@ -79,8 +99,20 @@ export type SendToday = ListSendsResult['today'];
 export interface SendState {
   sends: SendEntry[];
   halted?: SendHalt;
+  /** O próximo envio para uma conversa diferente da do último não começa antes disto (SEND_GAP_*). */
   nextSendAt?: number;
+  /** Sessão 4.5: o próximo envio para a MESMA conversa do último não começa antes disto (SEND_SAME_CHAT_GAP_*, mais curto). */
+  nextSameChatAt?: number;
   lastSend?: LastSend;
+}
+
+/**
+ * Quando o envio e pode começar pelo intervalo depois do último: o da mesma conversa (mensagens seguidas, nome dobrado igual ao do
+ * último envio) ou o de outra conversa. Sem o da mesma conversa guardado, vale o de outra (o mais longo).
+ */
+export function gapUntil(s: Pick<SendState, 'nextSendAt' | 'nextSameChatAt' | 'lastSend'>, e: Pick<SendEntry, 'chat'>): number {
+  const same = s.lastSend !== undefined && foldChatName(s.lastSend.chat) === foldChatName(e.chat);
+  return (same ? s.nextSameChatAt ?? s.nextSendAt : s.nextSendAt) ?? 0;
 }
 
 /** O que o painel mostra (com o texto): a fila e a contagem de hoje. */
@@ -97,7 +129,21 @@ export interface SendStore {
 /** A contagem do dia (chrome.storage.local). save que falha recusa o envio (o teto vale mesmo se o worker morrer). */
 export interface CountStore {
   load(): Promise<unknown>;
+  save(record: SendCountRecord): Promise<void> | void;
+}
+/** Sessão 4.3: a contagem do dia dos envios a números novos (só a data e um número). save que falha recusa o envio. */
+export interface DayCountStore {
+  load(): Promise<unknown>;
   save(count: { day: string; count: number }): Promise<void> | void;
+}
+
+/**
+ * A chave de uma conversa nos tetos por conversa (sessão 4.5): o nome dobrado (foldChatName) da conversa da fila; num item newNumber
+ * (sessão 4.3), o número canônico da fila (E.164, a identidade da conversa nova com número, o mesmo chat que vai à bridge). Só o resumo
+ * (SHA-256 do sal + a chave) é guardado, nunca a chave.
+ */
+export function capKey(e: Pick<SendEntry, 'chat' | 'newNumber'>): string {
+  return e.newNumber ? e.chat : foldChatName(e.chat);
 }
 
 /** O que o agendador precisa do resto do service worker a cada passada. */
@@ -233,6 +279,7 @@ export function parseSendState(raw: unknown): SendState {
     sends: sends.slice(0, SEND_QUEUE_MAX),
     ...(halted ? { halted } : {}),
     ...(typeof r.nextSendAt === 'number' ? { nextSendAt: r.nextSendAt } : {}),
+    ...(typeof r.nextSameChatAt === 'number' ? { nextSameChatAt: r.nextSameChatAt } : {}),
     ...(lastSend ? { lastSend } : {}),
   };
 }
@@ -242,7 +289,8 @@ export function summarizeSend(e: SendEntry): SendSummary {
     id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
     quoting: e.quote !== undefined, ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
-    notBefore: e.notBefore, ...(e.error ? { error: e.error.code } : {}),
+    notBefore: e.notBefore, ...(e.heldUntil !== undefined ? { heldUntil: e.heldUntil } : {}), ...(e.dayCapped ? { dayCapped: true as const } : {}),
+    ...(e.error ? { error: e.error.code } : {}),
     approvedAt: e.approvedAt, updatedAt: e.updatedAt,
   };
 }
@@ -348,7 +396,10 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
         message = 'Antes do Enter, a conversa ou a caixa de texto não conferiam com a mensagem aprovada: o Enter não foi apertado (nada foi enviado).';
         break;
       case ErrorCode.SEND_DAILY_CAP:
-        message = 'O teto de ' + SEND_DAILY_CAP + ' envios por dia foi atingido; nada foi enviado.';
+        message = 'O teto de ' + SEND_DAILY_CAP + ' conversas por dia foi atingido (esta conversa ainda não tinha recebido hoje); nada foi enviado.';
+        break;
+      case ErrorCode.SEND_HOURLY_CAP:
+        message = 'O limite de ' + SEND_HOURLY_CAP + ' conversas por hora foi atingido (esta conversa não tinha recebido na última hora); nada foi enviado.';
         break;
       case ErrorCode.NEW_NUMBER_DAILY_CAP:
         message = 'O teto de ' + NEW_NUMBER_DAILY_CAP + ' envios por dia a números novos foi atingido; nada foi enviado.';
@@ -419,6 +470,51 @@ export function sentNotice(last: LastSend): string {
   return base;
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+const SALT_RE = /^[0-9a-f]{32,128}$/;
+
+/** O registro do storage.local, conferido (null: estragado). O formato antigo ({day, count}) vira extra, sem resumos. */
+export function parseCountRecord(raw: unknown): SendCountRecord | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.day !== 'string' || !DAY_RE.test(r.day)) return null;
+  const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+  if (r.chats === undefined && r.salt === undefined) {
+    return isCount(r.count) ? { day: r.day, chats: [], extra: r.count } : null;
+  }
+  if (r.salt !== undefined && (typeof r.salt !== 'string' || !SALT_RE.test(r.salt))) return null;
+  if (!Array.isArray(r.chats) || r.chats.length > 10_000) return null;
+  if (r.extra !== undefined && !isCount(r.extra)) return null;
+  const chats: { h: string; at: number }[] = [];
+  const seen = new Set<string>();
+  for (const c of r.chats as unknown[]) {
+    if (typeof c !== 'object' || c === null) return null;
+    const { h, at } = c as { h?: unknown; at?: unknown };
+    if (typeof h !== 'string' || !HEX64.test(h) || seen.has(h) || typeof at !== 'number' || !Number.isFinite(at)) return null;
+    seen.add(h);
+    chats.push({ h, at });
+  }
+  // Resumo sem sal não tem como ter sido feito por nós.
+  if (chats.length > 0 && r.salt === undefined) return null;
+  return { day: r.day, ...(typeof r.salt === 'string' ? { salt: r.salt } : {}), chats, ...(r.extra !== undefined ? { extra: r.extra as number } : {}) };
+}
+
+const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/** SHA-256 (hex) do sal + o nome dobrado, pelo crypto.subtle do service worker. Sem ele, lança (o envio é recusado). */
+export async function sha256Hex(salt: string, key: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error('sem crypto.subtle');
+  const buf = await subtle.digest('SHA-256', new TextEncoder().encode(salt + '\n' + key));
+  return toHex(new Uint8Array(buf));
+}
+
+function randomSalt(): string {
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  return toHex(b);
+}
+
 export function createSendQueue(opts: {
   store: SendStore;
   countStore: CountStore;
@@ -426,16 +522,22 @@ export function createSendQueue(opts: {
    * Sessão 4.3: a contagem do dia dos envios a números novos (chrome.storage.local, NEW_NUMBER_COUNT_KEY). Sem ela, nenhum item
    * newNumber é autorizado nem começa (falha fechada).
    */
-  newNumberCountStore?: CountStore;
+  newNumberCountStore?: DayCountStore;
   drafts: Pick<DraftQueue, 'take' | 'restore'>;
   now?: () => number;
   /** Sorteio em [0, 1). */
   random?: () => number;
   newTicket?: () => string;
+  /** Resumo de uma conversa: SHA-256 (hex) do sal + o nome dobrado. Padrão: crypto.subtle; sem ele, o envio é recusado (falha fechada). */
+  digest?: (salt: string, key: string) => Promise<string>;
+  /** Sal novo (hex), gerado uma vez. Padrão: 32 bytes de crypto.getRandomValues. */
+  newSalt?: () => string;
 }): SendQueue {
   const now = opts.now ?? Date.now;
   const random = opts.random ?? Math.random;
   const newTicket = opts.newTicket ?? (() => crypto.randomUUID());
+  const digest = opts.digest ?? sha256Hex;
+  const newSalt = opts.newSalt ?? randomSalt;
   const between = (min: number, max: number): number => min + Math.floor(Math.min(0.999999, Math.max(0, random())) * (max - min + 1));
 
   let state: SendState | undefined;
@@ -495,19 +597,59 @@ export function createSendQueue(opts: {
     sends: s.sends.map((e) => ({ ...e, ...(e.error ? { error: { ...e.error } } : {}) })),
     ...(s.halted ? { halted: { ...s.halted } } : {}),
     ...(s.nextSendAt !== undefined ? { nextSendAt: s.nextSendAt } : {}),
+    ...(s.nextSameChatAt !== undefined ? { nextSameChatAt: s.nextSameChatAt } : {}),
     ...(s.lastSend ? { lastSend: { ...s.lastSend } } : {}),
   });
 
   /**
-   * A contagem de hoje. ok false: não deu para ler (quem envia recusa). Um valor estragado conta como teto atingido hoje (falha
-   * fechada) e é regravado assim, para a virada do dia zerar.
+   * O registro de hoje (SendCountRecord). ok false: não deu para ler (quem envia recusa). De outro dia: vazio (o sal fica) e regravado
+   * assim, para os resumos de ontem saírem do disco. O formato antigo ({day, count}) vira extra. Um valor estragado conta como teto do
+   * dia atingido (falha fechada) e é regravado assim, para a virada do dia zerar.
    */
-  async function readCount(t: number): Promise<{ ok: true; day: string; count: number } | { ok: false }> {
-    return readCountFrom(t, opts.countStore, SEND_DAILY_CAP);
+  async function readRecord(t: number): Promise<({ ok: true } & Required<Pick<SendCountRecord, 'day' | 'chats' | 'extra'>> & { salt?: string }) | { ok: false }> {
+    const today = localDay(t);
+    let raw: unknown;
+    try {
+      raw = await opts.countStore.load();
+    } catch {
+      return { ok: false };
+    }
+    if (raw === undefined || raw === null) return { ok: true, day: today, chats: [], extra: 0 };
+    const parsed = parseCountRecord(raw);
+    if (!parsed) {
+      const capped: SendCountRecord = { day: today, chats: [], extra: SEND_DAILY_CAP };
+      try {
+        await opts.countStore.save(capped);
+      } catch {
+        // Fica estragado: continua contando como teto atingido.
+      }
+      return { ok: true, day: today, chats: [], extra: SEND_DAILY_CAP };
+    }
+    const salt = parsed.salt;
+    if (parsed.day !== today) {
+      // Virada do dia: os resumos (e a contagem antiga) somem; só o sal fica.
+      const fresh: SendCountRecord = { day: today, ...(salt !== undefined ? { salt } : {}), chats: [] };
+      try {
+        await opts.countStore.save(fresh);
+      } catch {
+        // Fica para a próxima leitura; de outro dia, nada dele conta.
+      }
+      return { ok: true, day: today, ...(salt !== undefined ? { salt } : {}), chats: [], extra: 0 };
+    }
+    return { ok: true, day: today, ...(salt !== undefined ? { salt } : {}), chats: parsed.chats.map((c) => ({ ...c })), extra: parsed.extra ?? 0 };
   }
 
-  async function readCountFrom(t: number, store: CountStore | undefined, cap: number): Promise<{ ok: true; day: string; count: number } | { ok: false }> {
+  /** As conversas que contam na janela de uma hora terminada em t, as horas em ordem. */
+  const hourStamps = (chats: { at: number }[], t: number): number[] =>
+    chats.filter((c) => c.at > t - SEND_HOUR_WINDOW_MS).map((c) => c.at).sort((a, b) => a - b);
+
+  /**
+   * Sessão 4.3: a contagem de hoje dos envios a números novos (só {day, count}; ilegível recusa, estragado conta como o teto e é
+   * regravado assim, para a virada do dia zerar). Sem o store, ilegível (falha fechada).
+   */
+  async function readNumberCount(t: number): Promise<{ ok: true; day: string; count: number } | { ok: false }> {
     const today = localDay(t);
+    const store = opts.newNumberCountStore;
     if (!store) return { ok: false };
     let raw: unknown;
     try {
@@ -519,22 +661,88 @@ export function createSendQueue(opts: {
     const r = raw as { day?: unknown; count?: unknown };
     if (typeof r !== 'object' || typeof r.day !== 'string' || !DAY_RE.test(r.day) || typeof r.count !== 'number' || !Number.isInteger(r.count) || r.count < 0) {
       try {
-        await store.save({ day: today, count: cap });
+        await store.save({ day: today, count: NEW_NUMBER_DAILY_CAP });
       } catch {
         // Fica estragado: continua contando como teto atingido.
       }
-      return { ok: true, day: today, count: cap };
+      return { ok: true, day: today, count: NEW_NUMBER_DAILY_CAP };
     }
     return { ok: true, day: today, count: r.day === today ? r.count : 0 };
   }
 
-  /** Sessão 4.3: a contagem de hoje dos envios a números novos (mesmas regras: ilegível recusa, estragado conta como teto). */
-  const readNumberCount = (t: number) => readCountFrom(t, opts.newNumberCountStore, NEW_NUMBER_DAILY_CAP);
-
   async function today(): Promise<SendToday> {
     const t = now();
-    const c = await readCount(t);
-    return { day: localDay(t), count: c.ok ? c.count : 0, cap: SEND_DAILY_CAP };
+    const c = await readRecord(t);
+    if (!c.ok) return { day: localDay(t), count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } };
+    const stamps = hourStamps(c.chats, t);
+    const full = stamps.length >= SEND_HOURLY_CAP;
+    return {
+      day: c.day, count: c.chats.length + c.extra, cap: SEND_DAILY_CAP,
+      hour: { count: stamps.length, cap: SEND_HOURLY_CAP, ...(full ? { freeAt: stamps[stamps.length - SEND_HOURLY_CAP]! + SEND_HOUR_WINDOW_MS } : {}) },
+    };
+  }
+
+  interface CapPlan {
+    /** Por id de envio aprovado: conversa nova com o teto do dia atingido (não sai hoje) ou segurada pela hora até heldUntil. */
+    holds: Map<string, { dayCapped?: true; heldUntil?: number; now: 'day' | 'hour' | null }>;
+  }
+
+  /**
+   * Os tetos aplicados aos aprovados, na ordem de aprovação. Para cada um: now diz se ele não pode começar agora (teto do dia ou da
+   * hora, com a contagem de agora); dayCapped/heldUntil são a previsão do painel (contam também as conversas novas aprovadas antes
+   * dele, que sairão antes: heldUntil é um limite de baixo). Sem registro legível, todos ficam sem poder começar (falha fechada).
+   */
+  async function planCaps(s: SendState, t: number): Promise<CapPlan | null> {
+    const approved = s.sends.filter((e) => e.status === 'approved').sort((a, b) => a.approvedAt - b.approvedAt);
+    const holds: CapPlan['holds'] = new Map();
+    if (approved.length === 0) return { holds };
+    const c = await readRecord(t);
+    if (!c.ok) return null;
+    const stamps = hourStamps(c.chats, t);
+    const dayCount = c.chats.length + c.extra;
+    const byHash = new Map(c.chats.map((x) => [x.h, x.at]));
+    const newDay: string[] = [];
+    const newHour: string[] = [];
+    for (const e of approved) {
+      const key = capKey(e);
+      let at: number | undefined;
+      if (c.salt !== undefined) {
+        try {
+          at = byHash.get(await digest(c.salt, key));
+        } catch {
+          return null;
+        }
+      }
+      const countedToday = at !== undefined;
+      const countedHour = at !== undefined && at > t - SEND_HOUR_WINDOW_MS;
+      const h: { dayCapped?: true; heldUntil?: number; now: 'day' | 'hour' | null } = { now: null };
+      if (!countedToday) {
+        if (!newDay.includes(key)) newDay.push(key);
+        if (dayCount + newDay.indexOf(key) >= SEND_DAILY_CAP) h.dayCapped = true;
+        if (dayCount >= SEND_DAILY_CAP) h.now = 'day';
+      }
+      if (!h.dayCapped && !countedHour) {
+        if (!newHour.includes(key)) newHour.push(key);
+        const slot = stamps.length + newHour.indexOf(key) - SEND_HOURLY_CAP;
+        // A vaga desta conversa abre quando a (slot+1)-ésima mais antiga sai da janela; as que ainda vão sair contam a partir de agora.
+        if (slot >= 0) h.heldUntil = (slot < stamps.length ? stamps[slot]! : t) + SEND_HOUR_WINDOW_MS;
+        if (stamps.length >= SEND_HOURLY_CAP) h.now = 'hour';
+      }
+      holds.set(e.id, h);
+    }
+    return { holds };
+  }
+
+  /** A visão com os tetos de cada aprovado (sem nomes nem resumos: só a hora e a marca). */
+  async function annotate(s: SendState): Promise<SendEntry[]> {
+    const sends = copy(s).sends;
+    const plan = await planCaps(s, now());
+    if (!plan) return sends;
+    return sends.map((e) => {
+      const h = plan.holds.get(e.id);
+      if (!h) return e;
+      return { ...e, ...(h.dayCapped ? { dayCapped: true as const } : {}), ...(h.heldUntil !== undefined ? { heldUntil: h.heldUntil } : {}) };
+    });
   }
 
   /** Para o painel: ilegível aparece como o teto (é assim que o authorize e o tick o tratam). */
@@ -553,6 +761,7 @@ export function createSendQueue(opts: {
       const e = find(s, id);
       const chat = e?.chat ?? '';
       s.nextSendAt = t + between(SEND_GAP_MIN_MS, SEND_GAP_MAX_MS);
+      s.nextSameChatAt = t + between(SEND_SAME_CHAT_GAP_MIN_MS, SEND_SAME_CHAT_GAP_MAX_MS);
       if (reply.ok && reply.outcome.ok) {
         const verified = reply.outcome.sent.verified;
         s.sends = s.sends.filter((x) => x.id !== id);
@@ -658,16 +867,18 @@ export function createSendQueue(opts: {
       if (s.halted) {
         delete s.halted;
         // O primeiro depois de retomar também espera um pouco (dá tempo de cancelar), como depois de uma aprovação.
-        s.nextSendAt = Math.max(s.nextSendAt ?? 0, now() + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS));
+        const wait = now() + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS);
+        s.nextSendAt = Math.max(s.nextSendAt ?? 0, wait);
+        s.nextSameChatAt = Math.max(s.nextSameChatAt ?? 0, wait);
         await save(s);
       }
       return { ok: true, value: { resumed: true as const } };
     }),
 
-    state: () => serial(async (s) => ({ ...copy(s), today: await today(), newNumbers: await numbersToday() })),
+    state: () => serial(async (s) => ({ ...copy(s), sends: await annotate(s), today: await today(), newNumbers: await numbersToday() })),
 
     summaries: () => serial(async (s) => ({
-      sends: s.sends.map(summarizeSend),
+      sends: (await annotate(s)).map(summarizeSend),
       ...(s.halted ? { halted: { code: s.halted.code, at: s.halted.at } } : {}),
       today: await today(),
       ...(s.nextSendAt !== undefined ? { nextSendAt: s.nextSendAt } : {}),
@@ -697,12 +908,30 @@ export function createSendQueue(opts: {
         return notAuthorized();
       }
       const t = now();
-      const c = await readCount(t);
+      const c = await readRecord(t);
       if (!c.ok) return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para ler a contagem de envios de hoje: nada foi enviado.');
-      if (c.count >= SEND_DAILY_CAP) {
-        return fail(ErrorCode.SEND_DAILY_CAP, 'O teto de ' + SEND_DAILY_CAP + ' envios por dia foi atingido: nada foi enviado.');
+      // Os tetos contam conversas: o resumo da conversa da fila (o nome dobrado, com o sal local), nunca o nome.
+      const salt = c.salt ?? newSalt();
+      let h: string;
+      try {
+        h = await digest(salt, capKey(e));
+      } catch {
+        return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para conferir a contagem de envios de hoje: nada foi enviado.');
       }
+      if (!/^[0-9a-f]{64}$/.test(h)) return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para conferir a contagem de envios de hoje: nada foi enviado.');
+      const chats = c.chats.map((x) => ({ ...x }));
+      const mine = chats.find((x) => x.h === h);
+      if (!mine && chats.length + c.extra >= SEND_DAILY_CAP) {
+        return fail(ErrorCode.SEND_DAILY_CAP, 'O teto de ' + SEND_DAILY_CAP + ' conversas por dia foi atingido: nada foi enviado.');
+      }
+      const inHour = mine !== undefined && mine.at > t - SEND_HOUR_WINDOW_MS;
+      if (!inHour && hourStamps(chats, t).length >= SEND_HOURLY_CAP) {
+        return fail(ErrorCode.SEND_HOURLY_CAP, 'O limite de ' + SEND_HOURLY_CAP + ' conversas por hora foi atingido: nada foi enviado.');
+      }
+      if (!mine) chats.push({ h, at: t });
+      else if (!inHour) mine.at = t;
       if (e.newNumber) {
+        // Sessão 4.3: além dos tetos por conversa (a chave é o número canônico, capKey), o teto de envios a números novos.
         const nc = await readNumberCount(t);
         if (!nc.ok) return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para ler a contagem de envios a números novos de hoje: nada foi enviado.');
         if (nc.count >= NEW_NUMBER_DAILY_CAP) {
@@ -717,7 +946,7 @@ export function createSendQueue(opts: {
       }
       try {
         // Conta antes de liberar: se o service worker morrer depois do Enter, o envio já está contado.
-        await opts.countStore.save({ day: c.day, count: c.count + 1 });
+        await opts.countStore.save({ day: c.day, salt, chats, ...(c.extra > 0 ? { extra: c.extra } : {}) });
       } catch {
         return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para guardar a contagem de envios de hoje: nada foi enviado.');
       }
@@ -774,23 +1003,27 @@ export function createSendQueue(opts: {
       const approved = s.sends.filter((e) => e.status === 'approved');
       if (approved.length === 0 || !ctx.connected) return {};
       let t = now();
-      const c = await readCount(t);
-      if (!c.ok) return {};
-      // No teto não há o que acordar: os aprovados de hoje vencem na virada do dia.
-      if (c.count >= SEND_DAILY_CAP) return {};
-      // Sessão 4.3: no teto de números novos (ou contagem ilegível), os itens com número esperam (e vencem como no teto geral); os
+      // Tetos por conversa (sessão 4.5): uma conversa nova com o teto do dia atingido não sai hoje (sem acordar: vence na virada do
+      // dia); com a janela da hora cheia, ela espera a mais antiga sair. As que já contaram passam (não gastam de novo).
+      const plan = await planCaps(s, t);
+      if (!plan) return {};
+      const hold = (e: SendEntry) => plan.holds.get(e.id)?.now ?? null;
+      let eligible = approved.filter((e) => hold(e) !== 'day');
+      // Sessão 4.3: no teto de números novos (ou contagem ilegível), os itens com número esperam (e vencem como no teto do dia); os
       // outros, atrás deles, seguem.
-      let eligible = approved;
-      if (approved.some((e) => e.newNumber)) {
+      if (eligible.some((e) => e.newNumber)) {
         const nc = await readNumberCount(t);
-        if (!nc.ok || nc.count >= NEW_NUMBER_DAILY_CAP) eligible = approved.filter((e) => !e.newNumber);
+        if (!nc.ok || nc.count >= NEW_NUMBER_DAILY_CAP) eligible = eligible.filter((e) => !e.newNumber);
       }
       if (eligible.length === 0) return {};
       t = now();
-      if (s.nextSendAt !== undefined && t < s.nextSendAt) return { wakeAt: s.nextSendAt };
-      const ready = eligible.filter((e) => e.notBefore <= t).sort((a, b) => a.approvedAt - b.approvedAt);
+      const freeAt = (e: SendEntry): number => (hold(e) === 'hour' ? plan.holds.get(e.id)?.heldUntil ?? t + SEND_HOUR_WINDOW_MS : 0);
+      const ready = eligible.filter((e) => e.notBefore <= t && hold(e) === null).sort((a, b) => a.approvedAt - b.approvedAt);
       const next = ready[0];
-      if (!next) return { wakeAt: Math.min(...eligible.map((e) => e.notBefore)) };
+      if (!next) return { wakeAt: Math.min(...eligible.map((e) => Math.max(e.notBefore, freeAt(e), gapUntil(s, e)))) };
+      // Na ordem de aprovação: o intervalo depois do último envio (mais curto se for a mesma conversa, sessão 4.5).
+      const gap = gapUntil(s, next);
+      if (t < gap) return { wakeAt: gap };
       // Daqui até marcar o envio não há await: o aceite confere busy() do mesmo jeito.
       if (ctx.acceptBusy()) return {};
       const ticket = newTicket();

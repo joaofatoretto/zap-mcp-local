@@ -1,3 +1,4 @@
+import { SEND_TIMER_MAX_MS, SEND_TIMER_SLACK_MS } from '@zap/shared';
 import type { DraftPayload } from '@zap/shared';
 import type { ConnectionStatus, SendReply } from './connection';
 import type { TickContext, TickResult } from './sends';
@@ -10,10 +11,9 @@ import type { TickContext, TickResult } from './sends';
  * Chrome (o background.ts só faz a cola com o chrome.*).
  */
 
-/** O teto da espera de um timer: o alarme também acorda, e um timer longo morre junto com o service worker. */
-export const MAX_SEND_TIMER_MS = 60_000;
-/** Folga depois do instante pedido, para o relógio já ter passado dele quando o tick rodar. */
-export const SEND_TIMER_SLACK_MS = 250;
+/** O teto da espera de um timer e a folga depois do instante pedido moram em @zap/shared (sendconfig.ts). */
+export const MAX_SEND_TIMER_MS = SEND_TIMER_MAX_MS;
+export { SEND_TIMER_SLACK_MS };
 
 export interface SendSchedulerDeps {
   /** A fila de envios aprovados (só o tick). */

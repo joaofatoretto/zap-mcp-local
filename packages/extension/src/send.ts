@@ -11,7 +11,10 @@
 // Nunca clica no botão de enviar, nunca manda o formulário, nunca digita: um único keydown/keyup de Enter (pressEnter), sem Shift.
 // Não sabe ver anexo ou prévia de mídia pendente (não há seletor para isso): o editor de mídia do WhatsApp tem a própria caixa de
 // legenda, e o Enter daqui vai só para a caixa de texto da conversa. A confirmar num teste ao vivo.
-import { ErrorCode, SEND_DRAFT_DEADLINE_MS, sameChatName, sendDraftContentParamsSchema } from '@zap/shared';
+import {
+  ErrorCode, SEND_DRAFT_DEADLINE_MS, SEND_EMPTY_WAIT_MS, SEND_PAUSE_MAX_MS, SEND_PAUSE_MIN_MS, SEND_POLL_MAX_MS, SEND_POLL_MIN_MS,
+  SEND_VERIFY_WAIT_MS, sameChatName, sendDraftContentParamsSchema,
+} from '@zap/shared';
 import type { ChatListItem, ProtocolError, SendDraftResult } from '@zap/shared';
 import { BASELINE_MAX_AGE_MS, lastMessageId, takeBaseline } from './baseline';
 import type { Baseline } from './baseline';
@@ -58,16 +61,16 @@ export interface SendPage {
   pressEnter(): boolean;
 }
 
-/** Faixas de tempo (ms) do envio. */
+/** Faixas de tempo (ms) do envio; os valores moram em @zap/shared (sendconfig.ts). */
 export const SEND_PACE = {
   /** Pausa de quem confere a caixa antes de apertar Enter. */
-  pauseMs: [600, 1600],
+  pauseMs: [SEND_PAUSE_MIN_MS, SEND_PAUSE_MAX_MS],
   /** Intervalo entre as leituras da caixa e das mensagens depois do Enter. */
-  pollMs: [150, 300],
+  pollMs: [SEND_POLL_MIN_MS, SEND_POLL_MAX_MS],
   /** Quanto espera a caixa esvaziar depois do Enter. */
-  emptyWaitMs: 5_000,
+  emptyWaitMs: SEND_EMPTY_WAIT_MS,
   /** Depois de a caixa esvaziar, quanto espera a mensagem nova aparecer no fim da conversa. */
-  verifyWaitMs: 3_000,
+  verifyWaitMs: SEND_VERIFY_WAIT_MS,
 } as const;
 
 /**

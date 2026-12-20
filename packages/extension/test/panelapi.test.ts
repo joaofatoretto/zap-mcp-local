@@ -75,7 +75,7 @@ describe('handlePanelMessage', () => {
     expect(await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'oi' }, d)).toEqual({ ok: true });
     expect(d.kicks()).toBe(1);
     const snap = await handlePanelMessage({ type: PANEL_GET }, d);
-    expect(snap).toMatchObject({ ok: true, snapshot: { drafts: [], sends: { sends: [{ id: 'd1', text: 'oi', status: 'approved' }], today: { count: 0, cap: 20 } } } });
+    expect(snap).toMatchObject({ ok: true, snapshot: { drafts: [], sends: { sends: [{ id: 'd1', text: 'oi', status: 'approved' }], today: { count: 0, cap: 50, hour: { count: 0, cap: 10 } } } } });
     expect(await handlePanelMessage({ type: PANEL_CANCEL_SEND, id: 'd1' }, d)).toEqual({ ok: true });
     expect((await d.queue.state()).drafts.map((x) => x.id)).toEqual(['d1']);
     await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'oi' }, d);

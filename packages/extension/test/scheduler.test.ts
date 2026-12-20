@@ -1,10 +1,10 @@
-import { SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MIN_MS } from '@zap/shared';
+import { SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, foldChatName } from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionState, SendReply } from '../src/connection';
 import { createDraftQueue } from '../src/drafts';
 import { MAX_SEND_TIMER_MS, SEND_TIMER_SLACK_MS, createSendScheduler } from '../src/scheduler';
-import { createSendQueue } from '../src/sends';
+import { createSendQueue, localDay } from '../src/sends';
 import type { TickContext, TickResult } from '../src/sends';
 
 // Dados inventados.
@@ -245,12 +245,15 @@ describe('agendador de envios: o timer', () => {
 });
 
 describe('agendador de envios: com a fila de verdade', () => {
+  /** Um resumo de 64 hex determinístico (o teste não precisa de SHA-256 de verdade). */
+  const fakeDigest = async (salt: string, key: string): Promise<string> =>
+    [...(salt.slice(0, 4) + '|' + key)].map((c) => c.codePointAt(0)!.toString(16).padStart(4, '0')).join('').padStart(64, '0').slice(-64);
   /** A fila de envios e a de rascunhos reais, com armazenamento em memória e o relógio e o sorteio do teste. */
-  function real() {
+  function real(initialCount?: unknown) {
     const clock = fakeClock();
     let n = 0;
     let tk = 0;
-    let count: unknown;
+    let count: unknown = initialCount;
     const drafts = createDraftQueue({
       store: { load: async () => ({}), save: () => {} },
       now: clock.now,
@@ -264,6 +267,8 @@ describe('agendador de envios: com a fila de verdade', () => {
       now: clock.now,
       random: () => 0,
       newTicket: () => 'ticket-' + String(++tk).padStart(12, '0'),
+      // Resumo falso (só microtarefas): o crypto.subtle de verdade resolve fora do relógio falso.
+      digest: fakeDigest,
     });
     const calls: { at: number; ticket: string; draft: DraftPayload }[] = [];
     const pending: ((r: SendReply) => void)[] = [];
@@ -346,5 +351,37 @@ describe('agendador de envios: com a fila de verdade', () => {
     await s.clock.advance(10 * 60_000);
     expect(s.calls).toHaveLength(1);
     expect(s.clock.live()).toBe(0);
+  });
+
+  it('sessão 4.5: cancelar durante a espera antes do primeiro envio: o timer acorda e nada sai', async () => {
+    const s = real();
+    const id = await s.approve('Fulana Teste', 'Primeira');
+    await s.scheduler.kick();
+    expect(s.clock.live()).toBe(1);
+    await s.clock.advance(SEND_FIRST_DELAY_MIN_MS - 1000);
+    expect(await s.sends.cancel(id)).toEqual({ ok: true, value: { cancelled: true } });
+    // O painel avisa que a fila mudou (onSendsChanged): o agendador olha de novo.
+    await s.scheduler.kick();
+    await s.clock.advance(5 * 60_000);
+    expect(s.calls).toEqual([]);
+    expect((await s.sends.state()).sends).toEqual([]);
+  });
+
+  it('sessão 4.5: com 10 conversas na janela da hora, uma conversa nova espera a mais antiga sair e então sai sozinha', async () => {
+    const salt = 'cd'.repeat(32);
+    const oldest = T0 - 50 * 60_000;
+    const chats = [];
+    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await fakeDigest(salt, foldChatName('Conversa Inventada ' + i)), at: oldest + i * 60_000 });
+    const s = real({ day: localDay(T0), salt, chats });
+    await s.approve('Bruno Teste', 'Oi, Bruno!');
+    await s.scheduler.kick();
+    const freeAt = oldest + SEND_HOUR_WINDOW_MS;
+    await s.clock.advance(freeAt - T0 - 1);
+    expect(s.calls).toEqual([]);
+    expect((await s.sends.state()).halted).toBeUndefined();
+    await s.clock.advance(60_000);
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0]!.draft.chat).toBe('Bruno Teste');
+    expect(s.calls[0]!.at).toBeGreaterThanOrEqual(freeAt);
   });
 });

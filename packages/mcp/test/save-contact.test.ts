@@ -79,7 +79,7 @@ describe('propose_draft com save_contact (sessão 4.4)', () => {
 
   it('a nota diz que nada foi salvo agora, que o usuário aprova no painel junto com o envio e que o Aceitar nunca salva', () => {
     for (const s of [
-      'Nada foi salvo agora', 'o contato só é salvo quando o usuário aprova o envio', '"Enviar…" e "Confirmar envio"',
+      'Nada foi salvo agora', 'o contato só é salvo quando o usuário aprova o envio', '(o clique em "Enviar")',
       'o "Aceitar" só digita e nunca salva', 'sincroniza com a agenda do celular', 'Diga ao usuário, na conversa, que vai salvar o contato e com que nome',
       'recorrente', 'nunca do perfil do WhatsApp sem ele confirmar esse nome',
     ]) {

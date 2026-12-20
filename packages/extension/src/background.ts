@@ -74,7 +74,8 @@ const queue = createDraftQueue({
 
 /**
  * Fila de envios aprovados (sessão 4.1): a fila no storage.session (só memória: some quando o Chrome fecha) e a contagem do dia no
- * storage.local (só a data e um número), para o teto valer mesmo se o worker ou o Chrome reiniciarem.
+ * storage.local (sessão 4.5: a data, um sal local e, por conversa que recebeu hoje, um SHA-256 com sal e uma hora; nunca nomes), para
+ * os tetos por conversa valerem mesmo se o worker ou o Chrome reiniciarem.
  */
 const sends = createSendQueue({
   store: {

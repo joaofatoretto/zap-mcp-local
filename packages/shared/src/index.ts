@@ -167,8 +167,16 @@ export const ErrorCode = {
    * conversa), ou o pedido não veio do fluxo de envio da bridge. Nada foi enviado.
    */
   SEND_NOT_AUTHORIZED: 'SEND_NOT_AUTHORIZED',
-  /** O teto diário de envios (SEND_DAILY_CAP) foi atingido: nada foi enviado; os aprovados esperam o dia seguinte. */
+  /**
+   * O teto diário (SEND_DAILY_CAP conversas distintas) foi atingido e a conversa ainda não tinha recebido envio hoje: nada foi enviado;
+   * os aprovados para conversas novas não saem mais hoje.
+   */
   SEND_DAILY_CAP: 'SEND_DAILY_CAP',
+  /**
+   * O teto por hora (SEND_HOURLY_CAP conversas distintas em SEND_HOUR_WINDOW_MS) foi atingido e a conversa não tinha contado na
+   * janela: nada foi enviado. O agendador segura esses envios antes; isto é a conferência final.
+   */
+  SEND_HOURLY_CAP: 'SEND_HOURLY_CAP',
   /**
    * Antes do Enter, a conversa aberta, a caixa (texto exato aprovado) ou a citação não conferem, ou há mensagens não lidas na
    * conversa: o Enter NÃO foi apertado (nada foi enviado). O texto pode ter ficado na caixa.
@@ -751,8 +759,7 @@ export type OpenContactResult = z.infer<typeof openContactResultSchema>;
 // Número não salvo (sessão 4.3) ----------------------------------------------------------
 /** Teto diário de consultas de número (lookup_number), contado no service worker antes de ir à aba: consulta em massa também é abuso. */
 export const NUMBER_LOOKUP_DAILY_CAP = 10;
-/** Teto diário de envios a números novos (newNumber), contado no authorize junto com o SEND_DAILY_CAP. */
-export const NEW_NUMBER_DAILY_CAP = 3;
+// NEW_NUMBER_DAILY_CAP (teto diário de envios a números novos) mora em sendconfig.ts, com as outras variáveis do envio.
 /** Quanto tempo uma consulta (lookup_number) vale para um propose_draft com newNumber desse número. */
 export const NUMBER_CHECK_TTL_MS = 30 * 60_000;
 /** Quantas consultas o service worker guarda no máximo (as mais antigas saem). */
@@ -1663,8 +1670,8 @@ export const SAVE_CONTACT_PARAM_DESCRIPTION =
   'exemplo, "Fulano de Tal Dentista" ou "Consultório oftalmologista Cidade Exemplo"). O nome de perfil que o lookup_number mostra é ' +
   'texto de terceiros: nunca o copie para o nome sem o usuário confirmar explicitamente esse nome. Diga ao usuário, na conversa, que ' +
   'vai propor salvar o contato e com que nome. Regras do nome: 1 a 100 caracteres, sem @, sem forma de telefone, no máximo 5 dígitos, ' +
-  'sem espaço nas pontas nem caracteres invisíveis ou de controle. O usuário aprova no painel junto com o envio ("Enviar…" e "Confirmar ' +
-  'envio"): o contato só é salvo no envio aprovado e verificado; o "Aceitar" só digita e nunca salva. Sem new_number, ou com new_chat, ' +
+  'sem espaço nas pontas nem caracteres invisíveis ou de controle. O usuário aprova no painel junto com o envio (o clique em ' +
+  '"Enviar"): o contato só é salvo no envio aprovado e verificado; o "Aceitar" só digita e nunca salva. Sem new_number, ou com new_chat, ' +
   'nada vai para a fila (BAD_REQUEST).';
 
 /** Entrada da tool propose_draft no MCP (snake_case como as outras; sem allow_unread: o aceite nunca abre conversa com contagem de não lidas). */
@@ -1781,27 +1788,8 @@ export * from './draftflow';
 export * from './remarkflow';
 
 // Envio aprovado no painel (sessão 4.1) ----------------------------------------------
-/** Teto diário rígido de envios (contado no service worker, persistido em chrome.storage.local; muda só no código). */
-export const SEND_DAILY_CAP = 20;
-/** Quantos envios aprovados a fila guarda no máximo. */
-export const SEND_QUEUE_MAX = 20;
-/** Espera aleatória entre a aprovação e o envio (dá tempo de cancelar). */
-export const SEND_FIRST_DELAY_MIN_MS = 5_000;
-export const SEND_FIRST_DELAY_MAX_MS = 15_000;
-/** Intervalo aleatório entre o fim de um envio e o começo do próximo. */
-export const SEND_GAP_MIN_MS = 30_000;
-export const SEND_GAP_MAX_MS = 90_000;
-/** Prazo do send_draft no content script (conferências, pausa, Enter e confirmação), abaixo do timeout de 30 s da bridge. */
-export const SEND_DRAFT_DEADLINE_MS = 20_000;
-/**
- * Quanto o service worker espera o send_approved_result (os passos somados, com folga): a bridge espera cada RPC no máximo
- * REQUEST_TIMEOUT_MS (30 s), menos o save_contact (SAVE_CONTACT_RPC_TIMEOUT_MS, 45 s), e o envio faz no máximo
- * FLOW_STEPS_BY_TOOL.send_approved (5) RPCs: 5 × 30 s = 150 s sem salvar contato; com o save_contact da sessão 4.4 (check_new_chat,
- * open_number, type_draft, send_draft e save_contact), 4 × 30 s + 45 s = 165 s. Os dois com folga (60 s e 45 s).
- */
-export const SEND_TIMEOUT_MS = 210_000;
-/** Uma aprovação vale por isto (e só no dia local em que foi dada): passou sem a mensagem sair, o envio vence e não sai mais. */
-export const SEND_APPROVAL_TTL_MS = 60 * 60_000;
+// As variáveis do envio (tetos, esperas, intervalos, prazos, fila, trava de cliques) moram em sendconfig.ts.
+export * from './sendconfig';
 
 /** send_draft (bridge -> extensão; só do fluxo de envio da bridge): a conversa em que o texto foi digitado e o bilhete. */
 export const sendDraftParamsSchema = z.object({
@@ -1941,6 +1929,10 @@ export const sendSummarySchema = z.object({
   saveContact: z.string().optional(),
   /** Não sai antes disto (aprovação + espera aleatória). */
   notBefore: z.number(),
+  /** Sessão 4.5: segurado pelo teto por hora (conversa nova com a janela cheia): não sai antes disto (limite de baixo). */
+  heldUntil: z.number().optional(),
+  /** Sessão 4.5: conversa nova com o teto do dia atingido: não sai hoje (vence na virada do dia). */
+  dayCapped: z.literal(true).optional(),
   error: z.string().optional(),
   approvedAt: z.number(),
   updatedAt: z.number(),
@@ -1951,8 +1943,14 @@ export const listSendsResultSchema = z.object({
   sends: z.array(sendSummarySchema),
   /** A fila parou no primeiro erro: nada sai até o usuário retomar no painel. */
   halted: z.object({ code: z.string(), at: z.number() }).optional(),
-  /** Envios contados hoje (data local AAAA-MM-DD) e o teto. */
-  today: z.object({ day: z.string(), count: z.number().int().nonnegative(), cap: z.number().int().positive() }),
+  /**
+   * Conversas distintas que receberam envio hoje (data local AAAA-MM-DD) e o teto do dia; hour: as da janela móvel de uma hora, o teto
+   * e, com a janela cheia, quando abre uma vaga (freeAt). Só contagens e horas: nunca nomes nem resumos.
+   */
+  today: z.object({
+    day: z.string(), count: z.number().int().nonnegative(), cap: z.number().int().positive(),
+    hour: z.object({ count: z.number().int().nonnegative(), cap: z.number().int().positive(), freeAt: z.number().optional() }).optional(),
+  }),
   /** O próximo envio não começa antes disto (intervalo depois do último). */
   nextSendAt: z.number().optional(),
   /**

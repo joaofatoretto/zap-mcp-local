@@ -1,19 +1,28 @@
 import { draftPayloadSchema, saveContactContentParamsSchema } from '@zap/shared';
 import type { SaveContactOutcome } from '@zap/shared';
-import { NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX, listSendsResultSchema, sendDraftContentParamsSchema } from '@zap/shared';
+import {
+  NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_HOURLY_CAP,
+  SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, foldChatName, listSendsResultSchema,
+  sendDraftContentParamsSchema,
+} from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { SendReply } from '../src/connection';
 import { createDraftQueue } from '../src/drafts';
 import type { DraftState } from '../src/drafts';
-import { CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, localDay, nextLocalMidnight, parseSendState, sendFailure, sentNotice } from '../src/sends';
-import type { SendState, TickContext } from '../src/sends';
+import {
+  CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, localDay, nextLocalMidnight,
+  parseCountRecord, parseSendState, sendFailure, sentNotice, sha256Hex,
+} from '../src/sends';
+import type { SendCountRecord, SendState, TickContext } from '../src/sends';
 
 // Dados inventados.
 const T0 = new Date(2026, 2, 12, 15, 30).getTime();
 const SECRET = 'Oi segredo, tudo bem?';
 
-function setup(opts: { sends?: unknown; count?: unknown; failCountSave?: boolean; failSendSave?: () => boolean } = {}) {
+function setup(opts: {
+  sends?: unknown; count?: unknown; failCountSave?: boolean; failSendSave?: () => boolean; digest?: (salt: string, key: string) => Promise<string>;
+} = {}) {
   let t = T0;
   let r = 0;
   let n = 0;
@@ -48,6 +57,7 @@ function setup(opts: { sends?: unknown; count?: unknown; failCountSave?: boolean
     now: () => t,
     random: () => r,
     newTicket: () => 'ticket-' + String(++tk).padStart(12, '0'),
+    ...(opts.digest ? { digest: opts.digest } : {}),
   });
   const calls: { ticket: string; draft: DraftPayload }[] = [];
   let pending: ((reply: SendReply) => void) | undefined;
@@ -70,6 +80,19 @@ function setup(opts: { sends?: unknown; count?: unknown; failCountSave?: boolean
     count: () => count,
     setCount: (c: unknown) => (count = c),
   };
+}
+
+/** Conversas distintas contadas hoje no registro guardado (resumos + extra). */
+const dayCount = (s: ReturnType<typeof setup>): number => {
+  const r = s.count() as SendCountRecord | undefined;
+  return r ? r.chats.length + (r.extra ?? 0) : 0;
+};
+const SALT = 'ab'.repeat(32);
+/** Um registro de hoje com n conversas inventadas, cada uma contada em at(i). */
+async function record(n: number, at: (i: number) => number, day = localDay(T0)): Promise<SendCountRecord> {
+  const chats = [];
+  for (let i = 0; i < n; i++) chats.push({ h: await sha256Hex(SALT, foldChatName('Conversa Inventada ' + i)), at: at(i) });
+  return { day, salt: SALT, chats };
 }
 
 const okOutcome = (verified = true): SendFlowOutcome => ({
@@ -110,7 +133,7 @@ describe('fila de envios: aprovação', () => {
     expect((await s.drafts.state()).drafts).toEqual([]);
     const st = await s.sends.state();
     expect(st.sends).toMatchObject([{ id: 'd1', chat: 'Fulana Teste', text: SECRET, status: 'approved', approvedAt: T0, notBefore: T0 + SEND_FIRST_DELAY_MIN_MS }]);
-    expect(st.today).toEqual({ day: localDay(T0), count: 0, cap: SEND_DAILY_CAP });
+    expect(st.today).toEqual({ day: localDay(T0), count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } });
     expect(await s.sends.approve('d1', SECRET)).toMatchObject({ ok: false });
     expect(await s.sends.approve('nao-existe', SECRET)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
     expect(await s.sends.approve('../x', SECRET)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
@@ -253,9 +276,9 @@ describe('fila de envios: authorize (o send_draft)', () => {
     const r = await s.sends.authorize({ chat: 'fulana teste', ticket });
     // Sem newNumber, nunca number (toEqual: nenhuma chave a mais).
     expect(r).toEqual({ ok: true, value: { chat: 'fulana teste', text: SECRET, quoting: false } });
-    expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+    expect(dayCount(s)).toBe(1);
     expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
-    expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+    expect(dayCount(s)).toBe(1);
   });
 
   it('envio que cita uma mensagem: devolve quoting e o id da mensagem citada (quote), os dois da fila', async () => {
@@ -287,43 +310,270 @@ describe('fila de envios: authorize (o send_draft)', () => {
   });
 });
 
-describe('fila de envios: teto diário', () => {
-  it('no teto: não começa nem agenda acordar (os aprovados de hoje vencem na virada do dia)', async () => {
-    const s = setup({ count: { day: localDay(T0), count: SEND_DAILY_CAP } });
-    await approved(s);
+describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
+  it('constantes: 50 conversas por dia, 10 por hora numa janela de 60 min', () => {
+    expect(SEND_DAILY_CAP).toBe(50);
+    expect(SEND_HOURLY_CAP).toBe(10);
+    expect(SEND_HOUR_WINDOW_MS).toBe(60 * 60_000);
+  });
+
+  it('teto do dia: uma conversa nova não começa nem agenda acordar; uma que já recebeu hoje sai (não gasta outro)', async () => {
+    const s = setup({ count: await record(SEND_DAILY_CAP, () => T0 - 5 * SEND_HOUR_WINDOW_MS) });
+    await approved(s, 'Bruno Teste');
     s.advance(SEND_FIRST_DELAY_MAX_MS);
     expect(await s.sends.tick(s.ctx())).toEqual({});
     expect(s.calls).toHaveLength(0);
-    expect((await s.sends.state()).today).toEqual({ day: localDay(T0), count: SEND_DAILY_CAP, cap: SEND_DAILY_CAP });
+    const st = await s.sends.state();
+    expect(st.today).toMatchObject({ day: localDay(T0), count: SEND_DAILY_CAP, cap: SEND_DAILY_CAP });
+    expect(st.sends[0]).toMatchObject({ dayCapped: true });
+    expect((await s.sends.summaries()).sends[0]).toMatchObject({ dayCapped: true });
+    // A mesma conversa (nome com outra caixa e acento: a mesma regra de nome) já contou hoje: sai, e o dia continua em 50.
+    const p = await s.drafts.propose({ chat: 'conversa inventadá 3', text: 'oi' });
+    if (!p.ok) throw new Error('propose');
+    await s.sends.approve(p.value.id, 'oi');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe(p.value.id);
+    expect((await s.sends.authorize({ chat: 'Conversa Inventada 3', ticket: s.calls[0]!.ticket })).ok).toBe(true);
+    expect(dayCount(s)).toBe(SEND_DAILY_CAP);
   });
 
-  it('authorize no teto (a contagem chegou ao teto depois de o envio começar): SEND_DAILY_CAP, sem contar', async () => {
-    const s = setup({ count: { day: localDay(T0), count: SEND_DAILY_CAP - 1 } });
+  it('authorize no teto do dia para uma conversa nova: SEND_DAILY_CAP, sem guardar nada', async () => {
+    const s = setup({ count: await record(SEND_DAILY_CAP - 1, () => T0 - 5 * SEND_HOUR_WINDOW_MS) });
     const { ticket } = await started(s);
-    s.setCount({ day: localDay(T0), count: SEND_DAILY_CAP });
+    // A contagem chegou ao teto depois de o envio começar.
+    s.setCount(await record(SEND_DAILY_CAP, () => T0 - 5 * SEND_HOUR_WINDOW_MS));
     const r = await s.sends.authorize({ chat: 'Fulana Teste', ticket });
     expect(r).toMatchObject({ ok: false, error: { code: 'SEND_DAILY_CAP' } });
     expect(s.countSaves).toEqual([]);
     // Um abaixo do teto: passa e chega ao teto.
-    const b = setup({ count: { day: localDay(T0), count: SEND_DAILY_CAP - 1 } });
+    const b = setup({ count: await record(SEND_DAILY_CAP - 1, () => T0 - 5 * SEND_HOUR_WINDOW_MS) });
     const tb = (await started(b)).ticket;
     expect((await b.sends.authorize({ chat: 'Fulana Teste', ticket: tb })).ok).toBe(true);
-    expect(b.count()).toEqual({ day: localDay(T0), count: SEND_DAILY_CAP });
+    expect(dayCount(b)).toBe(SEND_DAILY_CAP);
   });
 
-  it('virada do dia zera a contagem', async () => {
+  it('mesma conversa no mesmo dia não gasta outro envio do teto; outra conversa gasta', async () => {
+    const s = setup();
+    for (const [chat, n] of [['Fulana Teste', 1], ['fulana teste', 1], ['Bruno Teste', 2], ['Fulana Teste', 2]] as const) {
+      const { ticket, done } = await started(s, chat);
+      expect((await s.sends.authorize({ chat, ticket })).ok).toBe(true);
+      expect(dayCount(s)).toBe(n);
+      s.reply({ ok: true, outcome: okOutcome() });
+      await done;
+      s.advance(SEND_GAP_MAX_MS);
+    }
+    expect((await s.sends.state()).today).toMatchObject({ count: 2, hour: { count: 2, cap: SEND_HOURLY_CAP } });
+  });
+
+  it('hora: com 10 conversas distintas na janela, uma conversa nova é segurada (não falha) até a mais antiga sair', async () => {
+    // As 10 contaram há 50, 49, ..., 41 min: a mais antiga sai da janela daqui a 10 min.
+    const oldest = T0 - 50 * 60_000;
+    const s = setup({ count: await record(SEND_HOURLY_CAP, (i) => oldest + i * 60_000) });
+    const { notBefore } = await approved(s, 'Bruno Teste');
+    const freeAt = oldest + SEND_HOUR_WINDOW_MS;
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: freeAt });
+    expect(notBefore).toBeLessThan(freeAt);
+    const st = await s.sends.state();
+    expect(st.sends[0]).toMatchObject({ status: 'approved', heldUntil: freeAt });
+    expect(st.sends[0]!.dayCapped).toBeUndefined();
+    expect(st.today.hour).toEqual({ count: SEND_HOURLY_CAP, cap: SEND_HOURLY_CAP, freeAt });
+    expect(st.halted).toBeUndefined();
+    const sum = await s.sends.summaries();
+    expect(listSendsResultSchema.safeParse(sum).success).toBe(true);
+    expect(sum.sends[0]).toMatchObject({ heldUntil: freeAt });
+    s.setNow(freeAt - 1);
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: freeAt });
+    expect(s.calls).toHaveLength(0);
+    // A mais antiga saiu da janela: libera.
+    s.setNow(freeAt);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe('d1');
+    expect((await s.sends.authorize({ chat: 'Bruno Teste', ticket: s.calls[0]!.ticket })).ok).toBe(true);
+    expect(dayCount(s)).toBe(SEND_HOURLY_CAP + 1);
+  });
+
+  it('hora: uma conversa que já contou na janela não é segurada nem conta de novo; uma nova segurada não trava a que pode sair', async () => {
+    const s = setup({ count: await record(SEND_HOURLY_CAP, (i) => T0 - (30 - i) * 60_000) });
+    await approved(s, 'Bruno Teste');
+    s.advance(1000);
+    const again = await approved(s, 'Conversa Inventada 0');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const st = await s.sends.state();
+    expect(st.sends.map((e) => [e.id, e.heldUntil !== undefined])).toEqual([['d1', true], [again.id, false]]);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe(again.id);
+    const before = (s.count() as SendCountRecord).chats.map((c) => c.at);
+    expect((await s.sends.authorize({ chat: 'Conversa Inventada 0', ticket: s.calls[0]!.ticket })).ok).toBe(true);
+    // Contou na janela: a hora dela não muda (não conta de novo), e o dia continua.
+    expect((s.count() as SendCountRecord).chats.map((c) => c.at)).toEqual(before);
+    expect(dayCount(s)).toBe(SEND_HOURLY_CAP);
+  });
+
+  it('hora: a conversa que contou há mais de 60 min conta de novo na janela (a hora dela é renovada), sem gastar o dia', async () => {
+    const s = setup({ count: await record(1, () => T0 - SEND_HOUR_WINDOW_MS - 1) });
+    const { ticket } = await started(s, 'Conversa Inventada 0');
+    expect((await s.sends.authorize({ chat: 'Conversa Inventada 0', ticket })).ok).toBe(true);
+    const rec = s.count() as SendCountRecord;
+    expect(rec.chats).toHaveLength(1);
+    expect(rec.chats[0]!.at).toBe(s.now());
+  });
+
+  it('authorize com a janela da hora cheia para uma conversa nova: SEND_HOURLY_CAP, sem guardar nada', async () => {
+    const s = setup();
+    const { ticket } = await started(s);
+    s.setCount(await record(SEND_HOURLY_CAP, () => s.now() - 60_000));
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_HOURLY_CAP' } });
+    expect(s.countSaves).toEqual([]);
+    expect(sendFailure({ ok: true, outcome: { ok: false, stage: 'send', error: { code: 'SEND_HOURLY_CAP', message: 'x' }, quote: 'none' } }, false).message)
+      .toBe('O limite de 10 conversas por hora foi atingido (esta conversa não tinha recebido na última hora); nada foi enviado.');
+  });
+
+  it('virada do dia: os resumos de ontem são apagados do storage (o sal fica) e a contagem zera', async () => {
     const yesterday = localDay(T0 - 24 * 3600_000);
-    const s = setup({ count: { day: yesterday, count: SEND_DAILY_CAP } });
-    expect((await s.sends.state()).today.count).toBe(0);
+    const s = setup({ count: await record(SEND_DAILY_CAP, () => T0 - 24 * 3600_000, yesterday) });
+    expect((await s.sends.state()).today).toMatchObject({ day: localDay(T0), count: 0, hour: { count: 0 } });
+    expect(s.count()).toEqual({ day: localDay(T0), salt: SALT, chats: [] });
     const { ticket } = await started(s);
     expect((await s.sends.authorize({ chat: 'Fulana Teste', ticket })).ok).toBe(true);
-    expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+    expect(dayCount(s)).toBe(1);
+    expect((s.count() as SendCountRecord).salt).toBe(SALT);
   });
 
-  it('contagem estragada conta como teto atingido hoje (falha fechada) e é regravada', async () => {
-    const s = setup({ count: { day: 'ontem', count: 'muitos' } });
-    expect((await s.sends.state()).today.count).toBe(SEND_DAILY_CAP);
-    expect(s.count()).toEqual({ day: localDay(T0), count: SEND_DAILY_CAP });
+  it('formato antigo ({day, count}) de hoje conta no dia (extra), de outro dia zera; estragado conta como teto atingido', async () => {
+    const old = setup({ count: { day: localDay(T0), count: 3 } });
+    expect((await old.sends.state()).today.count).toBe(3);
+    const { ticket } = await started(old);
+    expect((await old.sends.authorize({ chat: 'Fulana Teste', ticket })).ok).toBe(true);
+    expect(old.count()).toMatchObject({ day: localDay(T0), chats: [{ at: old.now() }], extra: 3 });
+    expect(dayCount(old)).toBe(4);
+    const prev = setup({ count: { day: localDay(T0 - 24 * 3600_000), count: SEND_DAILY_CAP } });
+    expect((await prev.sends.state()).today.count).toBe(0);
+    for (const bad of [
+      { day: 'ontem', count: 'muitos' }, { day: localDay(T0), salt: SALT, chats: [{ h: 'nome', at: 1 }] },
+      { day: localDay(T0), chats: [{ h: 'a'.repeat(64), at: 1 }] }, { day: localDay(T0), salt: 'curto', chats: [] }, 'lixo',
+    ]) {
+      const s = setup({ count: bad });
+      expect((await s.sends.state()).today.count, JSON.stringify(bad)).toBe(SEND_DAILY_CAP);
+      expect(s.count()).toEqual({ day: localDay(T0), chats: [], extra: SEND_DAILY_CAP });
+    }
+    expect(parseCountRecord({ day: localDay(T0), salt: SALT, chats: [] })).toEqual({ day: localDay(T0), salt: SALT, chats: [] });
+  });
+
+  it('o storage.local não guarda nomes: só a data, o sal, resumos SHA-256 e horas', async () => {
+    const names = ['Fulana Teste', 'Bruno Teste', 'Ana Exemplo'];
+    const s = setup();
+    for (const chat of names) {
+      const { ticket, done } = await started(s, chat);
+      expect((await s.sends.authorize({ chat, ticket })).ok).toBe(true);
+      s.reply({ ok: true, outcome: okOutcome() });
+      await done;
+      s.advance(SEND_GAP_MAX_MS);
+    }
+    const saved = JSON.stringify(s.countSaves);
+    for (const n of names) {
+      for (const v of [n, foldChatName(n), n.split(' ')[0]!, n.split(' ')[0]!.toLowerCase()]) expect(saved, v).not.toContain(v);
+    }
+    expect(saved).not.toContain(SECRET);
+    const rec = s.count() as SendCountRecord;
+    expect(Object.keys(rec).sort()).toEqual(['chats', 'day', 'salt']);
+    expect(rec.salt).toMatch(/^[0-9a-f]{64}$/);
+    expect(rec.chats).toHaveLength(3);
+    for (const c of rec.chats) expect(Object.keys(c).sort()).toEqual(['at', 'h']);
+    expect(rec.chats.every((c) => /^[0-9a-f]{64}$/.test(c.h))).toBe(true);
+    // O resumo é do sal local + o nome dobrado: sem o sal não se refaz com o nome sozinho.
+    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, foldChatName('Fulana Teste')));
+    expect(rec.chats[0]!.h).not.toBe(await sha256Hex('', foldChatName('Fulana Teste')));
+    // E a visão (painel e list_sends) não leva resumos nem o sal.
+    const views = JSON.stringify([await s.sends.state(), await s.sends.summaries()]);
+    expect(views).not.toContain(rec.salt!);
+    for (const c of rec.chats) expect(views).not.toContain(c.h);
+  });
+
+  it('sem crypto.subtle (o resumo falha): recusa o envio, nada guardado', async () => {
+    const s = setup({ digest: async () => { throw new Error('sem crypto.subtle'); } });
+    const { ticket } = await started(s);
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(s.countSaves).toEqual([]);
+  });
+});
+
+describe('fila de envios: um clique, espera e cancelar na espera (sessão 4.5)', () => {
+  it('mensagens seguidas para a mesma conversa: 3 a 8 s entre elas; para outra conversa, 30 a 90 s', async () => {
+    expect([SEND_SAME_CHAT_GAP_MIN_MS, SEND_SAME_CHAT_GAP_MAX_MS]).toEqual([3_000, 8_000]);
+    const s = setup();
+    s.setRandom(0);
+    await approved(s, 'Fulana Teste', 'primeira');
+    s.advance(100);
+    await approved(s, 'Fulana Teste', 'segunda');
+    s.advance(100);
+    await approved(s, 'Bruno Teste', 'terceira');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r1 = await s.sends.tick(s.ctx());
+    expect(r1.started?.id).toBe('d1');
+    s.reply({ ok: true, outcome: okOutcome() });
+    await r1.started!.done;
+    const end1 = s.now();
+    const st = await s.sends.state();
+    expect(st.nextSameChatAt).toBe(end1 + SEND_SAME_CHAT_GAP_MIN_MS);
+    expect(st.nextSendAt).toBe(end1 + SEND_GAP_MIN_MS);
+    // A segunda é da mesma conversa (nome dobrado igual): sai depois do intervalo curto.
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: end1 + SEND_SAME_CHAT_GAP_MIN_MS });
+    s.advance(SEND_SAME_CHAT_GAP_MIN_MS);
+    const r2 = await s.sends.tick(s.ctx());
+    expect(r2.started?.id).toBe('d2');
+    expect(s.calls[1]!.draft.text).toBe('segunda');
+    s.reply({ ok: true, outcome: okOutcome() });
+    await r2.started!.done;
+    const end2 = s.now();
+    // A terceira é de outra conversa: espera o intervalo longo.
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: end2 + SEND_GAP_MIN_MS });
+    s.advance(SEND_GAP_MIN_MS - 1);
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: end2 + SEND_GAP_MIN_MS });
+    s.advance(1);
+    const r3 = await s.sends.tick(s.ctx());
+    expect(r3.started?.id).toBe('d3');
+    // O sorteio vai até o máximo.
+    s.setRandom(0.999999);
+    s.reply({ ok: true, outcome: okOutcome() });
+    await r3.started!.done;
+    const st3 = await s.sends.state();
+    expect(st3.nextSameChatAt! - s.now()).toBe(SEND_SAME_CHAT_GAP_MAX_MS);
+    expect(st3.nextSendAt! - s.now()).toBe(SEND_GAP_MAX_MS);
+  });
+
+  it('a espera antes do primeiro envio é de 6 a 8 s; cancelar na espera volta aos rascunhos e nada sai', async () => {
+    expect([SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS]).toEqual([6_000, 8_000]);
+    const s = setup();
+    s.setRandom(0);
+    const { id, notBefore } = await approved(s);
+    expect(notBefore - T0).toBe(SEND_FIRST_DELAY_MIN_MS);
+    s.advance(SEND_FIRST_DELAY_MIN_MS - 1);
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: notBefore });
+    expect(await s.sends.cancel(id)).toEqual({ ok: true, value: { cancelled: true } });
+    expect((await s.drafts.state()).drafts).toMatchObject([{ id, status: 'pending', text: SECRET }]);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    expect(s.calls).toHaveLength(0);
+    expect(s.count()).toBeUndefined();
+  });
+
+  it('aprovar o mesmo rascunho duas vezes (clique duplo) só aprova uma vez; o segundo é um aviso, nunca outro envio', async () => {
+    const s = setup();
+    const p = await s.drafts.propose({ chat: 'Fulana Teste', text: SECRET });
+    const q = await s.drafts.propose({ chat: 'Bruno Teste', text: 'outro' });
+    if (!p.ok || !q.ok) throw new Error('propose');
+    const [a, b] = await Promise.all([s.sends.approve(p.value.id, SECRET), s.sends.approve(p.value.id, SECRET)]);
+    expect(a.ok).toBe(true);
+    expect(b).toMatchObject({ ok: false });
+    expect(b.ok ? '' : b.error.message).not.toContain('segredo');
+    expect((await s.sends.state()).sends.map((e) => e.id)).toEqual([p.value.id]);
+    // O outro rascunho continua na fila de rascunhos: o clique duplo não aprovou dois.
+    expect((await s.drafts.state()).drafts.map((d) => d.id)).toEqual([q.value.id]);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    await s.sends.tick(s.ctx());
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    expect(s.calls).toHaveLength(1);
   });
 });
 
@@ -447,7 +697,7 @@ describe('sendFailure', () => {
     expect(sendFailure(out('TAB_HIDDEN'), false, true).message).toBe('mensagem da bridge Nada foi enviado.');
     expect(sendFailure(out('SEND_MISMATCH', { stage: 'send', typedLeft: true }), false).message)
       .toMatch(/Enter não foi apertado.*O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo/);
-    expect(sendFailure(out('SEND_DAILY_CAP', { stage: 'send', typedLeft: true }), false).message).toMatch(/teto de 20 envios/);
+    expect(sendFailure(out('SEND_DAILY_CAP', { stage: 'send', typedLeft: true }), false).message).toMatch(/teto de 50 conversas por dia/);
     expect(sendFailure(out('SEND_NOT_AUTHORIZED', { stage: 'send' }), false).message).toMatch(/nada foi enviado/);
     for (const code of ['SEND_NOT_CONFIRMED', 'TIMEOUT', 'EXTENSION_DISCONNECTED']) {
       const m = sendFailure(out(code, { stage: 'send', unknown: true, typedLeft: true }), false).message;
@@ -607,7 +857,7 @@ describe('sessão 4.5: emoji no nome da conversa (o FE0F só no title da lista)'
       const s = setup();
       const { ticket } = await started(s, queued);
       expect(await s.sends.authorize({ chat: typed, ticket })).toEqual({ ok: true, value: { chat: typed, text: SECRET, quoting: false } });
-      expect(s.count()).toEqual({ day: localDay(T0), count: 1 });
+      expect(dayCount(s)).toBe(1);
     }
   });
 
@@ -684,7 +934,7 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
     });
     const calls: { ticket: string; draft: DraftPayload }[] = [];
     const ctx: TickContext = { connected: true, acceptBusy: () => false, send: (ticket, draft) => (calls.push({ ticket, draft }), new Promise(() => {})) };
-    return { drafts, sends, ctx, calls, order, advance: (ms: number) => (t += ms), count: () => count, numberCount: () => numberCount, setNumberCount: (c: unknown) => (numberCount = c), failNumberLoadNow: () => (failNumberLoad = true) };
+    return { drafts, sends, ctx, calls, order, advance: (ms: number) => (t += ms), count: () => count, numberCount: () => numberCount, setNumberCount: (c: unknown) => (numberCount = c), setCount: (c: unknown) => (count = c), failNumberLoadNow: () => (failNumberLoad = true) };
   }
   async function approveNumber(s: ReturnType<typeof setupN>, chat = UK) {
     const p = await s.drafts.propose({ chat, text: TEXT, newNumber: true });
@@ -764,7 +1014,30 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
     expect(await s.sends.authorize({ chat: '+44 7700 900123', ticket })).toMatchObject({ ok: true });
     expect(s.order).toEqual(['números', 'geral']);
     expect(s.numberCount()).toEqual({ day: '2026-03-12', count: 1 });
-    expect(s.count()).toEqual({ day: '2026-03-12', count: 1 });
+    // Sessão 4.5: o registro geral conta conversas; a chave de um número novo é o número canônico da fila (capKey), nunca o título.
+    const rec = s.count() as SendCountRecord;
+    expect(rec.day).toBe('2026-03-12');
+    expect(rec.chats).toHaveLength(1);
+    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, UK));
+    expect(JSON.stringify(rec)).not.toContain('7700');
+  });
+
+  it('os tetos por conversa (sessão 4.5) também valem para um número novo: janela da hora cheia, SEND_HOURLY_CAP, nada contado', async () => {
+    const salt = 'ab'.repeat(32);
+    const chats: { h: string; at: number }[] = [];
+    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await sha256Hex(salt, foldChatName('Conversa Inventada ' + i)), at: T0 - 60_000 });
+    // O agendador segura o número novo com a janela cheia (não começa)...
+    const held = setupN({ count: { day: '2026-03-12', salt, chats } });
+    await approveNumber(held);
+    held.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect((await held.sends.tick(held.ctx)).started).toBeUndefined();
+    // ...e a autorização confere de novo: a janela encheu depois de começar, nada é contado.
+    const s = setupN();
+    const { ticket } = await startNumber(s);
+    s.setCount({ day: '2026-03-12', salt, chats });
+    expect(await s.sends.authorize({ chat: '+44 7700 900123', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_HOURLY_CAP' } });
+    expect(s.order).toEqual([]);
+    expect(s.numberCount()).toBeUndefined();
   });
 
   it('no teto de números novos: NEW_NUMBER_DAILY_CAP, nada contado', async () => {

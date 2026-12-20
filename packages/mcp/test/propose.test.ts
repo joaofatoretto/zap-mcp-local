@@ -217,7 +217,8 @@ describe('propose_draft', () => {
     // Sessão 4.1: o Claude nunca envia nem aprova envio; só o usuário, no painel.
     expect(rule).toContain('nunca envia nem aprova envio');
     expect(rule).toContain('Só o usuário, no painel, pode aprovar o envio');
-    expect(rule).toContain('teto diário');
+    // Sessão 4.5: os tetos por conversa, com os números.
+    expect(rule).toContain('no máximo 50 conversas por dia e 10 por hora');
   });
 });
 

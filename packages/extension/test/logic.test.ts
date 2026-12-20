@@ -534,7 +534,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
           ? { ok: true, value: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, quote: 'XYZ123QUOTE01' } }
           : { ok: false, error: { code: 'SEND_NOT_AUTHORIZED', message: 'Envio sem autorização do painel: nada foi enviado.' } };
       },
-      list: async () => ({ sends: [], today: { day: '2026-03-12', count: 2, cap: 20 } }),
+      list: async () => ({ sends: [], today: { day: '2026-03-12', count: 2, cap: 50 } }),
     };
     return { sends, authorized };
   }
@@ -650,7 +650,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
     const { sends } = sendsFake(true);
     const limiter = { take: async () => { throw new Error('não conta'); } };
     expect(await handleRequest(r('list_sends'), noTabs, { scheduleReload: () => {}, sends }, limiter))
-      .toEqual({ type: 'response', id: 's1', ok: true, result: { sends: [], today: { day: '2026-03-12', count: 2, cap: 20 } } });
+      .toEqual({ type: 'response', id: 's1', ok: true, result: { sends: [], today: { day: '2026-03-12', count: 2, cap: 50 } } });
     expect(await handleRequest(r('list_sends', { x: 1 }), noTabs, { scheduleReload: () => {}, sends }, limiter)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await handleRequest(r('list_sends'), noTabs)).toMatchObject({ ok: false, error: { code: 'UNKNOWN_METHOD' } });
   });

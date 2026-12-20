@@ -1,4 +1,7 @@
-import { DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_DAILY_CAP, SEND_QUEUE_MAX, foldChatName, formatPhoneForDisplay } from '@zap/shared';
+import {
+  DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_CLICK_LOCK_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS,
+  SEND_HOURLY_CAP, SEND_QUEUE_MAX, foldChatName, formatPhoneForDisplay,
+} from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
@@ -6,7 +9,7 @@ import {
   PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET,
   PANEL_RESUME_SENDS,
 } from './panelapi';
-import { SEND_EXPIRED, sentNotice } from './sends';
+import { SEND_EXPIRED, gapUntil, sentNotice } from './sends';
 import type { SendEntry, SendsView } from './sends';
 import type { ConnStatusRecord, PanelReply, PanelSnapshot } from './panelapi';
 
@@ -73,16 +76,22 @@ const NOT_CONNECTED_REASON = 'Sem conexão com a bridge: aceitar fica desligado 
 const BUSY_REASON = 'Outro rascunho está sendo digitado; espere ele terminar.';
 const SEND_QUEUE_FULL_REASON = 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou cancele algum.';
 /**
- * Dicas dos dois botões de cada rascunho (sessão 4.5): "Enviar…" é o principal e "Aceitar" o secundário, porque o usuário clicou em
+ * Dicas dos dois botões de cada rascunho (sessão 4.5): "Enviar" é o principal e "Aceitar" o secundário, porque o usuário clicou em
  * "Aceitar" achando que enviava. O rótulo "Aceitar" fica (é a palavra das mensagens de erro, das tools e da documentação); a dica diz
- * que ele não envia.
+ * que ele não envia. Desde o teste ao vivo, "Enviar" aprova com um clique (sem confirmação): os avisos ficam no próprio cartão.
  */
-/** O "Confirmar envio" ignora cliques por este tempo depois de a confirmação abrir (sessão 4.5: contra duplo clique no Enviar…). */
-export const CONFIRM_SEND_GUARD_MS = 500;
-const SEND_HINT = 'Abre a confirmação com o texto inteiro: nada sai antes de "Confirmar envio".';
+/**
+ * Depois de cada aprovação (aceita ou recusada), os botões Enviar de todos os cartões ignoram cliques por SEND_CLICK_LOCK_MS (em
+ * @zap/shared, sendconfig.ts): a lista se redesenha e outro cartão pode parar debaixo do mouse (um duplo clique não aprova o seguinte).
+ */
+export { SEND_CLICK_LOCK_MS };
+export const SEND_HINT =
+  'Envia sem outra confirmação: a mensagem sai sozinha daqui a alguns segundos (' + SEND_FIRST_DELAY_MIN_MS / 1000 + ' a ' +
+  SEND_FIRST_DELAY_MAX_MS / 1000 + ' s), com intervalo entre envios. ' +
+  'Até sair, dá para cancelar em "Envios aprovados".';
 const ACCEPT_HINT = 'Só põe o texto na caixa da conversa no WhatsApp, sem enviar: você revisa e envia lá.';
 
-const EMPTY_SENDS: SendsView = { sends: [], today: { day: '', count: 0, cap: SEND_DAILY_CAP } };
+const EMPTY_SENDS: SendsView = { sends: [], today: { day: '', count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } } };
 
 /** Segundos ou minutos aproximados até t. */
 export function formatWait(ms: number): string {
@@ -91,17 +100,30 @@ export function formatWait(ms: number): string {
 }
 
 /**
- * O que a confirmação do "Enviar…" diz sobre quando a mensagem sai (a fila pode estar parada, no teto ou sem conexão: então ela
- * espera).
+ * Avisos do cartão de um rascunho sobre quando a mensagem sairia se o usuário clicar em "Enviar" agora (sessão 4.5: sem confirmação,
+ * eles ficam à vista antes do clique): fila parada, teto do dia ou da hora, sem conexão. Vazio: sai em alguns segundos (a dica do botão
+ * diz isso). O painel não sabe quais conversas já contaram (os resumos ficam no service worker): os tetos falam de conversa nova.
  */
-export function sendWhen(view: SendsView, conn: ConnStatusRecord | null, newNumber = false): string {
-  if (view.halted) return 'Os envios estão parados: ela só sai depois que você retomar.';
-  if (view.today.count >= view.today.cap) return 'O teto de hoje (' + view.today.cap + ' envios) foi atingido: ela não sai hoje e a aprovação vence na virada do dia.';
-  if (newNumber && numberCapped(view)) {
-    return 'O teto de hoje para números novos (' + newNumbersToday(view).cap + ' envios) foi atingido: ela não sai hoje e a aprovação vence na virada do dia.';
+export function sendNotes(view: SendsView, conn: ConnStatusRecord | null, now: number, newNumber = false): string[] {
+  const out: string[] = [];
+  if (view.halted) out.push('Os envios estão parados: se aprovar agora, ela só sai depois que você retomar.');
+  if (view.today.count >= view.today.cap) {
+    out.push('Teto do dia atingido (' + view.today.cap + ' conversas): se esta conversa ainda não recebeu mensagem do Zap hoje, ela não sai ' +
+      'hoje e a aprovação vence na virada do dia.');
+  } else if (view.today.hour && view.today.hour.count >= view.today.hour.cap) {
+    const free = view.today.hour.freeAt;
+    out.push('Limite da hora atingido (' + view.today.hour.cap + ' conversas): se esta conversa não recebeu mensagem do Zap na última hora, ' +
+      'ela espera' + (free !== undefined ? ' e sai depois de ' + formatWhen(free, now) : ' uma vaga') + '.');
   }
-  if (conn?.state !== 'connected') return 'Sem conexão com a bridge: ela espera a conexão para sair (a aprovação vence em 60 min).';
-  return 'Ela sai sozinha daqui a alguns segundos, com intervalo entre envios. Até sair, dá para cancelar em "Envios aprovados".';
+  // Sessão 4.3: o teto próprio dos envios a números novos (além dos tetos por conversa, que também valem para eles).
+  if (newNumber && numberCapped(view)) {
+    out.push('Teto de hoje para números novos atingido (' + newNumbersToday(view).cap + ' envios): se aprovar agora, ela não sai hoje e a ' +
+      'aprovação vence na virada do dia.');
+  }
+  if (conn?.state !== 'connected') {
+    out.push('Sem conexão com a bridge: se aprovar agora, ela espera a conexão para sair (a aprovação vence em ' + SEND_APPROVAL_TTL_MS / 60_000 + ' min).');
+  }
+  return out;
 }
 
 /** Contagem do texto que vai sair: caracteres (como o schema: CRLF vira uma quebra) e linhas. */
@@ -147,16 +169,9 @@ export function newChatLine(name: string): string {
     'salvo com ele; se a conversa já existir, ela é aberta.';
 }
 
-/** O que a confirmação do "Enviar…" de uma conversa nova diz antes do "Confirmar envio". */
-export function newChatConfirm(name: string): string {
-  return 'Conversa nova com o contato salvo "' + name + '". Antes de digitar, o Zap procura esse nome em "Nova conversa" do WhatsApp e ' +
-    'só envia se achar exatamente um contato salvo com ele; senão, nada é aberto nem enviado. Se a conversa com ele já existir, ela é ' +
-    'aberta e a mensagem vai para ela.';
-}
-
 /** O selo do cartão de um rascunho ou envio de conversa nova com um número não salvo (sessão 4.3). */
 export const NEW_NUMBER_TAG = 'Número novo';
-/** O aviso do cartão e da confirmação de um número novo (sessão 4.3). */
+/** O aviso do cartão de um número novo (sessão 4.3). */
 export const NEW_NUMBER_WARNING = 'Não está nos seus contatos: confira se é a pessoa certa antes de enviar.';
 
 /** A linha do número de uma conversa nova com número (o número vem do usuário, pelo Claude). */
@@ -212,16 +227,18 @@ export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRe
   if (e.status === 'sending') return 'Enviando…';
   if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
-  if (view.today.count >= view.today.cap) return 'Teto de hoje atingido: não sai hoje (vence na virada do dia)';
+  if (e.dayCapped) return 'Teto de hoje atingido: não sai hoje (vence na virada do dia)';
   if (e.newNumber && numberCapped(view)) return 'Teto de números novos de hoje atingido: não sai hoje (vence na virada do dia)';
+  // Sessão 4.5: segurado pelo limite da hora (conversa nova com a janela cheia).
+  if (e.heldUntil !== undefined && e.heldUntil > now) return 'Limite de ' + SEND_HOURLY_CAP + ' conversas por hora: sai depois de ' + formatWhen(e.heldUntil, now);
   if (conn?.state !== 'connected') return 'Esperando a conexão com a bridge';
   if (view.sends.some((x) => x.status === 'sending')) return 'Aguardando a vez';
-  // Os itens com número no teto deles não saem: o próximo é o primeiro dos outros (como no agendador).
-  const first = view.sends
-    .filter((x) => x.status === 'approved' && !(x.newNumber && numberCapped(view)))
-    .sort((a, b) => a.approvedAt - b.approvedAt)[0];
+  // Os que os tetos seguram (do dia, da hora e, sessão 4.3, o de números novos) não saem: o próximo é o primeiro dos outros.
+  const free = (x: SendEntry): boolean =>
+    !x.dayCapped && !(x.heldUntil !== undefined && x.heldUntil > now) && !(x.newNumber && numberCapped(view));
+  const first = view.sends.filter((x) => x.status === 'approved' && free(x)).sort((a, b) => a.approvedAt - b.approvedAt)[0];
   if (first?.id !== e.id) return 'Aguardando a vez';
-  const eta = Math.max(e.notBefore, view.nextSendAt ?? 0);
+  const eta = Math.max(e.notBefore, gapUntil(view, e));
   return eta > now ? 'Sai em ' + formatWait(eta - now) : 'Saindo…';
 }
 
@@ -235,10 +252,10 @@ interface UiState {
   dismissedAt: number;
   /** O rascunho em edição sumiu da fila (aceito pela bridge, descartado ou substituído por uma proposta nova do Claude). */
   lostEdit: boolean;
-  /** "Enviar…" clicado: a confirmação aberta, com o texto exato que o painel mostrava (é ele que vai na aprovação). */
-  confirmSend: { id: string; text: string; openedAt: number } | null;
-  /** Clicou em "Confirmar envio" e o service worker ainda não respondeu. */
+  /** Clicou em "Enviar" e o service worker ainda não respondeu (outro clique em qualquer Enviar é ignorado). */
   approving: string | null;
+  /** Até quando os botões Enviar ignoram cliques depois de uma aprovação (SEND_CLICK_LOCK_MS, relógio do painel). */
+  sendLockUntil: number;
   confirmDiscardSend: string | null;
   /** Erro de uma ação do painel na fila de envios, por envio. */
   sendErrors: Map<string, string>;
@@ -265,7 +282,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   let data: PanelSnapshot = { conn: null, drafts: [] };
   const ui: UiState = {
     editing: null, confirmDiscard: null, starting: null, rowErrors: new Map(), dismissedAt: 0, lostEdit: false,
-    confirmSend: null, approving: null, confirmDiscardSend: null, sendErrors: new Map(), resumeError: null, sendDismissedAt: 0,
+    approving: null, sendLockUntil: 0, confirmDiscardSend: null, sendErrors: new Map(), resumeError: null, sendDismissedAt: 0,
   };
   const sendsView = (): SendsView => data.sends ?? EMPTY_SENDS;
 
@@ -368,7 +385,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   listHead.append(listTitle, listHint, blockLine);
   const list = el('div', 'list');
   const empty = el('p', 'empty', 'Nenhum rascunho na fila. Peça ao Claude para propor respostas.');
-  const footer = el('footer', 'foot', 'Nada é enviado sem você: Enviar… só manda depois de "Confirmar envio", com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' por dia. Aceitar só põe o texto na caixa da conversa, para você revisar e enviar no WhatsApp.');
+  const footer = el('footer', 'foot', 'Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos (dá para cancelar até ela sair), ' +
+    'com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' conversas por dia e ' + SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
+    'da conversa, para você revisar e enviar no WhatsApp.');
   const main = el('main', 'body');
   main.append(notice, sendNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
   root.replaceChildren(header, main, footer);
@@ -380,13 +399,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   const rows = new Map<string, { node: HTMLElement; sig: string; refresh?: () => void }>();
   /** O editor aberto registra aqui como se atualizar. */
   let editorRefresh: (() => void) | undefined;
-  /**
-   * Foco depois do próximo render (sessão 4.5): o "Enviar…" refaz a linha e o botão some, então o foco vai para a caixa da
-   * confirmação (não para o "Confirmar envio": quem usa o teclado chega nele com Tab, de propósito); o "Voltar" e uma aprovação recusada
-   * o devolvem ao "Enviar…" da linha.
-   */
-  let focusNext: { id: string; target: 'confirm' | 'send' } | null = null;
+  /** Foco depois do próximo render (sessão 4.5): uma aprovação recusada refaz a linha (com o erro) e o foco volta ao Enviar dela. */
+  let focusNext: { id: string } | null = null;
   let focusEl: HTMLElement | null = null;
+  /** Uma aprovação em andamento (do clique até o redesenho com o resultado): outro clique em qualquer Enviar é ignorado. */
+  let approveBusy = false;
 
   function acceptBlock(): string | null {
     if (data.conn?.state !== 'connected') return NOT_CONNECTED_REASON;
@@ -449,21 +466,30 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     await refresh();
   }
 
-  /** O segundo clique ("Confirmar envio"): manda o id e o texto que a confirmação mostrava. */
-  async function approveSend(id: string): Promise<void> {
-    const confirm = ui.confirmSend;
-    if (!confirm || confirm.id !== id || ui.approving !== null) return;
-    // Sessão 4.5: um clique logo depois de a confirmação abrir é o segundo de um duplo clique no Enviar…, não uma aprovação.
-    if (now() - confirm.openedAt < CONFIRM_SEND_GUARD_MS) return;
-    ui.approving = id;
-    ui.rowErrors.delete(id);
+  /**
+   * O clique em "Enviar" (sessão 4.5: um clique, sem confirmação): manda o id e o texto que o cartão mostra. Ignorado enquanto outra
+   * aprovação não respondeu e por SEND_CLICK_LOCK_MS depois de cada uma (a lista se redesenha: outro cartão pode parar debaixo do
+   * mouse). Um segundo clique no mesmo cartão nunca aprova de novo: o rascunho já saiu da fila (no máximo um aviso).
+   */
+  async function approveSend(d: DraftEntry): Promise<void> {
+    if (approveBusy || now() < ui.sendLockUntil) return;
+    approveBusy = true;
+    ui.approving = d.id;
+    ui.lostEdit = false;
+    ui.rowErrors.delete(d.id);
     render();
-    await act(id, { type: PANEL_APPROVE_SEND, id, text: confirm.text });
-    ui.approving = null;
-    if (ui.confirmSend?.id === id) ui.confirmSend = null;
-    // Recusada, a linha continua: o foco volta ao "Enviar…" dela (aprovada, ela sai da lista).
-    focusNext = { id, target: 'send' };
-    await refresh();
+    try {
+      const ok = await act(d.id, { type: PANEL_APPROVE_SEND, id: d.id, text: d.text });
+      ui.approving = null;
+      // Recusada, a linha continua: o foco volta ao "Enviar" dela (aprovada, ela sai da lista).
+      if (!ok) focusNext = { id: d.id };
+      await refresh();
+    } finally {
+      ui.approving = null;
+      // A trava conta do redesenho com o resultado: é aí que outro cartão pode parar debaixo do mouse.
+      ui.sendLockUntil = now() + SEND_CLICK_LOCK_MS;
+      approveBusy = false;
+    }
   }
 
   async function sendAction(id: string, type: string): Promise<void> {
@@ -565,7 +591,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     head.append(when);
     row.append(head);
     if (d.newChat) row.append(el('p', 'new-chat-line', newChatLine(d.chat)));
-    if (d.newNumber) row.append(numberBox(d.chat, d.profile, 'new-chat-line'));
+    if (d.newNumber) {
+      // Sessão 4.5 (um clique): o que a confirmação mostrava de um número novo fica no cartão, com os números novos de hoje.
+      const box = numberBox(d.chat, d.profile, 'new-chat-line');
+      const n = newNumbersToday(sendsView());
+      box.append(el('p', 'new-number-today', 'Números novos hoje: ' + n.count + ' de ' + n.cap));
+      row.append(box);
+    }
     const saveName = d.newNumber ? d.saveContact : undefined;
     if (saveName !== undefined) row.append(saveContactBox(saveName, d.profile, 'new-chat-line'));
     if (d.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
@@ -577,51 +609,19 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       row.append(buildEditor(d));
       return row;
     }
-    // Na confirmação do envio, o texto inteiro aparece dentro dela (sem corte); fora dela, a caixa de texto de sempre.
-    if (ui.confirmSend?.id !== d.id || accepting) row.append(el('div', 'text', d.text));
+    row.append(el('div', 'text', d.text));
     appendWarnings(row, d, accepting);
+    if (!accepting) {
+      // Sessão 4.5: o Enviar aprova com um clique, então os avisos que a confirmação mostrava ficam no cartão, antes do botão: o que
+      // pode passar despercebido no texto (link, linhas em branco) e quando ela sairia (parada, tetos, sem conexão).
+      for (const w of sendTextWarnings(d.text)) row.append(el('p', 'send-warn', 'Atenção: ' + w));
+      for (const n of sendNotes(sendsView(), data.conn, now(), d.newNumber === true)) row.append(el('p', 'send-note', n));
+    }
     const actions = el('div', 'actions');
     if (accepting) {
       const typing = el('span', 'typing', 'Digitando…');
       typing.setAttribute('role', 'status');
       actions.append(typing);
-    } else if (ui.confirmSend?.id === d.id) {
-      // Confirmação do envio, na própria linha: só "Confirmar envio" aprova.
-      const box = el('div', 'confirm-send');
-      box.setAttribute('role', 'group');
-      box.setAttribute('aria-label', 'Confirmação do envio');
-      box.tabIndex = -1;
-      if (focusNext?.id === d.id && focusNext.target === 'confirm') focusEl = box;
-      const full = el('div', 'confirm-send-text', ui.confirmSend.text);
-      const numbersToday = newNumbersToday(sendsView());
-      const numberNote = d.newNumber ? numberBox(d.chat, d.profile, 'confirm-send-newchat confirm-send-newnumber') : null;
-      numberNote?.append(el('p', 'new-number-today', 'Números novos hoje: ' + numbersToday.count + ' de ' + numbersToday.cap));
-      // Sessão 4.4: com saveContact, a pergunta repete o nome com que o contato vai ser salvo, e o bloco do salvar vem junto.
-      box.append(
-        el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + chatLabel(d) + '"' +
-          (saveName !== undefined ? ' e salvar o contato como: ' + saveName : '') + '?'),
-        ...(d.newChat ? [el('p', 'confirm-send-newchat', newChatConfirm(d.chat))] : []),
-        ...(numberNote ? [numberNote] : []),
-        ...(saveName !== undefined ? [saveContactBox(saveName, d.profile, 'confirm-send-newchat confirm-send-save')] : []),
-        full,
-        el('p', 'confirm-send-stats', sendTextStats(ui.confirmSend.text)),
-      );
-      for (const w of sendTextWarnings(ui.confirmSend.text)) {
-        const warn = el('p', 'confirm-send-warn', 'Atenção: ' + w);
-        warn.setAttribute('role', 'alert');
-        box.append(warn);
-      }
-      box.append(el('p', 'confirm-send-detail', sendWhen(sendsView(), data.conn, d.newNumber === true)));
-      const approving = ui.approving === d.id;
-      const go = button(approving ? 'Aprovando…' : 'Confirmar envio', 'btn send', () => void approveSend(d.id));
-      go.disabled = approving;
-      const back = button('Voltar', 'btn', () => {
-        ui.confirmSend = null;
-        focusNext = { id: d.id, target: 'send' };
-        render();
-      });
-      back.disabled = approving;
-      actions.append(box, go, back);
     } else if (ui.confirmDiscard === d.id) {
       actions.append(
         el('span', 'confirm', 'Descartar este rascunho?'),
@@ -632,21 +632,18 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         }),
       );
     } else {
-      // Sessão 4.5: "Enviar…" é o botão principal (o primeiro, na cor do envio) e "Aceitar" vem depois, secundário. O Enviar… fica
+      // Sessão 4.5: "Enviar" é o botão principal (o primeiro, na cor do envio) e "Aceitar" vem depois, secundário. O Enviar fica
       // sempre (desligado só com a fila de envios cheia), então o Aceitar nunca vira o principal; cada um desliga pela regra de antes.
-      const sendBtn = button('Enviar…', 'btn send', () => {
-        ui.confirmSend = { id: d.id, text: d.text, openedAt: now() };
-        ui.confirmDiscard = null;
-        ui.rowErrors.delete(d.id);
-        focusNext = { id: d.id, target: 'confirm' };
-        render();
-      });
+      // Um clique aprova (o texto deste cartão); as travas contra clique duplo estão no approveSend.
+      const approving = ui.approving === d.id;
+      const sendBtn = button(approving ? 'Aprovando…' : 'Enviar', 'btn send', () => void approveSend(d));
       sendBtn.title = SEND_HINT;
-      if (sendsView().sends.length >= SEND_QUEUE_MAX) {
+      if (approving) sendBtn.disabled = true;
+      else if (sendsView().sends.length >= SEND_QUEUE_MAX) {
         sendBtn.disabled = true;
         sendBtn.title = SEND_QUEUE_FULL_REASON;
       }
-      if (focusNext?.id === d.id && focusNext.target === 'send') focusEl = sendBtn;
+      if (focusNext?.id === d.id) focusEl = sendBtn;
       const acceptBtn = button('Aceitar', 'btn', () => void accept(d));
       acceptBtn.title = ACCEPT_HINT + (saveName !== undefined ? ' ' + SAVE_CONTACT_ACCEPT_NOTE : '');
       if (block !== null) {
@@ -660,7 +657,6 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
           ui.editing = { id: d.id, text: d.text };
           ui.rowErrors.delete(d.id);
           ui.confirmDiscard = null;
-          ui.confirmSend = null;
           ui.lostEdit = false;
           render();
         }),
@@ -714,15 +710,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       }
       if (ui.confirmDiscard === id) ui.confirmDiscard = null;
     }
-    // A confirmação do envio vale só para o texto que ela mostrava: o rascunho sumiu ou mudou, ela fecha (o usuário confere de novo).
-    if (ui.confirmSend && ui.approving === null) {
-      const c = ui.confirmSend;
-      const d = data.drafts.find((x) => x.id === c.id);
-      if (!d || d.text !== c.text || d.status === 'accepting') ui.confirmSend = null;
-    }
     const sendsFull = sendsView().sends.length >= SEND_QUEUE_MAX;
-    const when = sendWhen(sendsView(), data.conn);
-    const whenNumber = sendWhen(sendsView(), data.conn, true);
+    const notes = sendNotes(sendsView(), data.conn, now());
+    const notesNumber = sendNotes(sendsView(), data.conn, now(), true);
     const numbersToday = newNumbersToday(sendsView());
     lostLine.hidden = !ui.lostEdit;
     let cursor: ChildNode | null = list.firstChild;
@@ -732,7 +722,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const sig = JSON.stringify([
         d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.text, d.error, d.createdAt, editing,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
-        ui.confirmSend?.id === d.id ? (d.newNumber ? [whenNumber, numbersToday] : when) : null, ui.approving === d.id, sendsFull,
+        editing ? null : d.newNumber ? [notesNumber, numbersToday] : notes, ui.approving === d.id, sendsFull,
       ]);
       let entry = rows.get(d.id);
       if (!entry || entry.sig !== sig) {
@@ -838,12 +828,15 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const capped = view.today.count >= view.today.cap;
     capBanner.hidden = !capped;
     capBanner.textContent = capped
-      ? 'Teto diário atingido: ' + view.today.count + ' de ' + view.today.cap + ' envios hoje. Nada mais sai hoje; os aprovados vencem na virada do dia (aprove de novo amanhã, se ainda quiser).'
+      ? 'Teto diário atingido: ' + view.today.count + ' de ' + view.today.cap + ' conversas hoje. Mensagens para outras conversas não saem mais ' +
+        'hoje (as aprovadas vencem na virada do dia; aprove de novo amanhã, se ainda quiser); as conversas que já receberam hoje continuam.'
       : '';
     sendsBox.hidden = items.length === 0 && !view.halted && view.today.count === 0;
     sendsCount.textContent = items.length ? String(items.length) : '';
+    const hour = view.today.hour;
     // Sessão 4.3: a contagem dos envios a números novos, com o teto próprio deles.
-    todayLine.textContent = 'Hoje: ' + view.today.count + ' de ' + view.today.cap + ' envios' +
+    todayLine.textContent = 'Hoje: ' + view.today.count + ' de ' + view.today.cap + ' conversas' +
+      (hour ? ' · última hora: ' + hour.count + ' de ' + hour.cap : '') +
       (view.newNumbers ? ' · números novos: ' + view.newNumbers.count + ' de ' + view.newNumbers.cap : '');
     sendsWait.textContent = items.some((e) => e.status === 'approved') && data.conn?.state !== 'connected'
       ? 'Sem conexão com a bridge: os aprovados esperam a conexão para sair.'
@@ -888,7 +881,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const target = focusEl;
     focusNext = null;
     focusEl = null;
-    // preventScroll: focar a caixa da confirmação não rola o painel (o Confirmar envio não vai parar debaixo do mouse).
+    // preventScroll: devolver o foco não rola o painel (outro botão não vai parar debaixo do mouse).
     if (target?.isConnected && !(target as HTMLButtonElement).disabled) target.focus({ preventScroll: true });
   }
 

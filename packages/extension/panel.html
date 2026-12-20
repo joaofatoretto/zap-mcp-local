@@ -141,10 +141,6 @@
       margin: 5px 0 0; padding: 5px 8px; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere;
       background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn);
     }
-    .confirm-send-newchat {
-      margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere;
-      background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn);
-    }
     /* Salvar contato novo (sessão 4.4) */
     .save-contact-box p { margin: 2px 0 0; }
     .save-contact-box p:first-child { margin-top: 0; }
@@ -197,24 +193,14 @@
     /* Envios aprovados (sessão 4.1) */
     .btn.send { background: var(--send); border-color: var(--send); color: var(--send-ink); }
     .btn.send:hover:not(:disabled) { filter: brightness(1.07); }
-    /* Sessão 4.5: o Enviar… abre a confirmação e o foco vai para ela (não para o Confirmar envio). */
-    .confirm-send:focus { outline: none; }
-    .confirm-send:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-    .confirm-send {
-      flex-basis: 100%; padding: 8px 10px; border-radius: 6px;
-      background: var(--send-soft); border-left: 3px solid var(--send);
-    }
-    .confirm-send-title { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
-    .confirm-send-detail { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
-    .confirm-send-text {
-      margin-top: 6px; padding: 8px 9px; border-radius: 6px;
-      background: var(--surface); border: 1px solid var(--line);
-      white-space: pre-wrap; overflow-wrap: anywhere;
-    }
-    .confirm-send-stats { margin: 4px 0 0; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-    .confirm-send-warn {
-      margin: 6px 0 0; padding: 6px 8px; border-radius: 6px;
+    /* Sessão 4.5: o Enviar aprova com um clique; os avisos que a confirmação mostrava ficam no cartão, antes dos botões. */
+    .send-warn {
+      margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere;
       background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn); font-weight: 600; font-size: 12.5px;
+    }
+    .send-note {
+      margin: 6px 0 0; padding: 5px 8px; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere;
+      background: var(--send-soft); color: var(--ink); border-left: 3px solid var(--send);
     }
     .halt {
       margin-bottom: 12px; padding: 9px 11px 10px;

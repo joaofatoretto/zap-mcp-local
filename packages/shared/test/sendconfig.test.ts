@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import * as cfg from '../src/sendconfig';
+import { REQUEST_TIMEOUT_MS, SEND_DAILY_CAP } from '../src/index';
+import { readFileSync } from 'node:fs';
+
+const sendconfigSource = readFileSync(new URL('../src/sendconfig.ts', import.meta.url), 'utf8');
+
+// Sessão 4.5: todas as variáveis do envio moram em sendconfig.ts; os valores têm que continuar sãos.
+describe('sendconfig: as variáveis do envio', () => {
+  it('o index reexporta o arquivo (o código usa só ele)', () => {
+    expect(SEND_DAILY_CAP).toBe(cfg.SEND_DAILY_CAP);
+  });
+
+  it('os valores pedidos pelo usuário', () => {
+    expect(cfg.SEND_DAILY_CAP).toBe(50);
+    expect(cfg.SEND_HOURLY_CAP).toBe(10);
+    expect(cfg.SEND_HOUR_WINDOW_MS).toBe(60 * 60_000);
+    expect([cfg.SEND_FIRST_DELAY_MIN_MS, cfg.SEND_FIRST_DELAY_MAX_MS]).toEqual([6_000, 8_000]);
+    expect([cfg.SEND_GAP_MIN_MS, cfg.SEND_GAP_MAX_MS]).toEqual([30_000, 90_000]);
+    expect([cfg.SEND_SAME_CHAT_GAP_MIN_MS, cfg.SEND_SAME_CHAT_GAP_MAX_MS]).toEqual([3_000, 8_000]);
+    expect(cfg.SEND_CLICK_LOCK_MS).toBe(800);
+    // Da sessão 4.3 e 4.4 (main), levados para cá: o teto de números novos e o prazo do envio com salvar contato.
+    expect(cfg.NEW_NUMBER_DAILY_CAP).toBe(3);
+    expect(cfg.SEND_TIMEOUT_MS).toBe(210_000);
+  });
+
+  it('limites sãos: tetos inteiros com dia >= hora >= 1; esperas positivas; mínimo <= máximo; prazos encadeados', () => {
+    const all = Object.entries(cfg);
+    for (const [name, v] of all) {
+      expect(typeof v, name).toBe('number');
+      expect(Number.isFinite(v) && v > 0, name).toBe(true);
+    }
+    for (const n of [cfg.SEND_DAILY_CAP, cfg.SEND_HOURLY_CAP, cfg.SEND_QUEUE_MAX, cfg.NEW_NUMBER_DAILY_CAP]) expect(Number.isInteger(n)).toBe(true);
+    expect(cfg.NEW_NUMBER_DAILY_CAP).toBeLessThan(cfg.SEND_DAILY_CAP);
+    expect(cfg.SEND_DAILY_CAP).toBeGreaterThanOrEqual(cfg.SEND_HOURLY_CAP);
+    expect(cfg.SEND_HOURLY_CAP).toBeGreaterThanOrEqual(1);
+    const pairs: [string, number, number][] = [
+      ['FIRST_DELAY', cfg.SEND_FIRST_DELAY_MIN_MS, cfg.SEND_FIRST_DELAY_MAX_MS],
+      ['GAP', cfg.SEND_GAP_MIN_MS, cfg.SEND_GAP_MAX_MS],
+      ['SAME_CHAT_GAP', cfg.SEND_SAME_CHAT_GAP_MIN_MS, cfg.SEND_SAME_CHAT_GAP_MAX_MS],
+      ['PAUSE', cfg.SEND_PAUSE_MIN_MS, cfg.SEND_PAUSE_MAX_MS],
+      ['POLL', cfg.SEND_POLL_MIN_MS, cfg.SEND_POLL_MAX_MS],
+    ];
+    for (const [name, min, max] of pairs) expect(min, name).toBeLessThanOrEqual(max);
+    // Mensagens seguidas para a mesma conversa não esperam mais que entre conversas diferentes.
+    expect(cfg.SEND_SAME_CHAT_GAP_MAX_MS).toBeLessThanOrEqual(cfg.SEND_GAP_MIN_MS);
+    // A janela para cancelar é de pelo menos alguns segundos.
+    expect(cfg.SEND_FIRST_DELAY_MIN_MS).toBeGreaterThanOrEqual(3_000);
+    // O send_draft cabe no RPC da bridge, com tempo para esperar a caixa esvaziar e conferir depois do Enter.
+    expect(cfg.SEND_DRAFT_DEADLINE_MS).toBeLessThan(REQUEST_TIMEOUT_MS);
+    expect(cfg.SEND_EMPTY_WAIT_MS + cfg.SEND_VERIFY_WAIT_MS + cfg.SEND_PAUSE_MAX_MS).toBeLessThan(cfg.SEND_DRAFT_DEADLINE_MS);
+    expect(cfg.SEND_TIMEOUT_MS).toBeGreaterThanOrEqual(5 * REQUEST_TIMEOUT_MS);
+    expect(cfg.SEND_STALE_MS).toBeGreaterThan(cfg.SEND_TIMEOUT_MS);
+    // A aprovação dura mais que a espera, e a janela da hora é a de uma hora no máximo de um dia.
+    expect(cfg.SEND_APPROVAL_TTL_MS).toBeGreaterThan(cfg.SEND_FIRST_DELAY_MAX_MS + cfg.SEND_GAP_MAX_MS);
+    expect(cfg.SEND_HOUR_WINDOW_MS).toBeLessThanOrEqual(24 * 60 * 60_000);
+    expect(cfg.SEND_TIMER_SLACK_MS).toBeLessThan(cfg.SEND_TIMER_MAX_MS);
+    expect(cfg.SEND_CLICK_LOCK_MS).toBeLessThan(cfg.SEND_FIRST_DELAY_MIN_MS);
+  });
+
+  it('cada variável tem um comentário e o arquivo não importa nada', () => {
+    expect(sendconfigSource).not.toMatch(/^import /m);
+    const lines = sendconfigSource.split('\n');
+    lines.forEach((l, i) => {
+      if (!l.startsWith('export const ')) return;
+      // O comentário fica logo acima (ou acima do par mínimo/máximo).
+      const above = lines.slice(Math.max(0, i - 2), i).join('\n');
+      expect(above, l).toMatch(/\*\/|^export const \w+_MIN_MS/m);
+    });
+  });
+});

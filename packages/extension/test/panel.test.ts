@@ -5,7 +5,10 @@ import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PAN
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
 import { SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE, nameRepeatsProfile, saveContactLine } from '../src/panelview';
-import { CONFIRM_SEND_GUARD_MS, NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, createPanel, newNumberLine, newNumberProfileLine, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
+import {
+  NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, SEND_CLICK_LOCK_MS, SEND_HINT, createPanel, describeStatus, formatWait, formatWhen, newChatLine, newNumberLine,
+  newNumberProfileLine, sendNotes, sendTextStats, sendTextWarnings,
+} from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
 import panelViewSource from '../src/panelview.ts?raw';
 
@@ -36,7 +39,7 @@ function mount(snapshot: PanelSnapshot, reply: (m: { type: string; [k: string]: 
   return {
     root, panel, sent, options: () => options,
     setSnap: (s: PanelSnapshot) => (snap = s),
-    /** Passa o relógio do painel (a trava do Confirmar envio, sessão 4.5). */
+    /** Passa o relógio do painel (a trava dos botões Enviar, sessão 4.5). */
     advance: (ms: number) => (clock += ms),
     buttons: (label: string) => [...root.querySelectorAll('button')].filter((b) => b.textContent === label) as HTMLButtonElement[],
   };
@@ -95,9 +98,9 @@ describe('painel: lista', () => {
     expect(rows[2]!.querySelector('.error')!.textContent).toContain('não lidas');
     expect(m.buttons('Aceitar').every((b) => !b.disabled)).toBe(true);
     expect(m.root.querySelector('.list-hint')!.textContent).toBe('Proposto pelo Claude: revise antes de enviar ou aceitar');
-    // Sessão 4.5: em toda linha, Enviar… vem primeiro (o principal) e Aceitar depois (secundário), também no rascunho que falhou.
+    // Sessão 4.5: em toda linha, Enviar vem primeiro (o principal) e Aceitar depois (secundário), também no rascunho que falhou.
     for (const row of rows) {
-      expect([...row.querySelectorAll('.actions button')].map((b) => b.textContent)).toEqual(['Enviar…', 'Aceitar', 'Editar', 'Descartar']);
+      expect([...row.querySelectorAll('.actions button')].map((b) => b.textContent)).toEqual(['Enviar', 'Aceitar', 'Editar', 'Descartar']);
     }
   });
 
@@ -379,164 +382,86 @@ const sendItem = (over: Partial<SendEntry> = {}): SendEntry => ({
   id: 's1', chat: 'Fulana Teste', text: 'Mensagem aprovada.', status: 'approved', createdAt: NOW - 300_000, approvedAt: NOW - 2_000,
   notBefore: NOW + 8_000, updatedAt: NOW - 2_000, ...over,
 });
-const sendsView = (over: Partial<SendsView> = {}): SendsView => ({ sends: [], today: { day: '2026-03-12', count: 0, cap: 20 }, ...over });
+const sendsView = (over: Partial<SendsView> = {}): SendsView => ({ sends: [], today: { day: '2026-03-12', count: 0, cap: 50, hour: { count: 0, cap: 10 } }, ...over });
 
-describe('painel: Enviar… com confirmação (sessão 4.1)', () => {
-  it('dois cliques: Enviar… abre a confirmação com a conversa; só Confirmar envio manda o id e o texto mostrado', async () => {
+describe('painel: Enviar com um clique (sessão 4.5)', () => {
+  /** Uma resposta do service worker que só chega quando o teste mandar. */
+  function deferred() {
+    let resolve!: (v: unknown) => void;
+    const p = new Promise((r) => (resolve = r));
+    return { p, resolve };
+  }
+  const approvals = (m: ReturnType<typeof mount>) => m.sent.filter((s) => s.type === PANEL_APPROVE_SEND);
+
+  it('um clique em Enviar aprova: manda o id e o texto que o cartão mostra, sem confirmação', async () => {
     const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
-    const box = m.root.querySelector('.confirm-send')!;
-    expect(box.querySelector('.confirm-send-title')!.textContent).toBe('Enviar esta mensagem para "Fulana Teste"?');
-    expect(box.querySelector('.confirm-send-detail')!.textContent).toMatch(/sai sozinha daqui a alguns segundos, com intervalo.*cancelar/);
-    // O texto inteiro aparece dentro da confirmação (sem corte), com a contagem; sem avisos para um texto comum.
-    expect(box.querySelector('.confirm-send-text')!.textContent).toBe('Oi, tudo bem?\nAté quinta.');
-    expect(box.querySelector('.confirm-send-stats')!.textContent).toBe('25 caracteres, 2 linhas');
-    expect(box.querySelectorAll('.confirm-send-warn')).toHaveLength(0);
-    m.advance(CONFIRM_SEND_GUARD_MS);
-    m.buttons('Confirmar envio')[0]!.click();
+    const send = m.buttons('Enviar')[0]!;
+    expect(send.title).toBe(SEND_HINT);
+    expect(SEND_HINT).toMatch(/sem outra confirmação.*daqui a alguns segundos \(6 a 8 s\).*cancelar em "Envios aprovados"/);
+    expect(m.root.querySelector('.draft .text')!.textContent).toBe('Oi, tudo bem?\nAté quinta.');
+    send.click();
     await settle();
-    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'Oi, tudo bem?\nAté quinta.' });
-  });
-
-  it('Voltar fecha sem mandar; a confirmação fecha se o texto mudar (o usuário confere de novo)', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
-    await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    m.buttons('Voltar')[0]!.click();
-    expect(m.root.querySelector('.confirm-send')).toBeNull();
-    m.buttons('Enviar…')[0]!.click();
-    m.panel.set({ drafts: [draft({ text: 'texto trocado' })] });
+    expect(approvals(m)).toEqual([{ type: PANEL_APPROVE_SEND, id: 'd1', text: 'Oi, tudo bem?\nAté quinta.' }]);
     expect(m.root.querySelector('.confirm-send')).toBeNull();
     expect(m.buttons('Confirmar envio')).toHaveLength(0);
-    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+    expect(m.buttons('Enviar…')).toHaveLength(0);
   });
 
-  it('a confirmação diz quando a fila não vai mandar logo (parada, teto, sem conexão)', async () => {
-    const cases: [PanelSnapshot, RegExp][] = [
-      [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ halted: { code: 'X', message: 'Falhou.', at: NOW } }) }, /parados.*retomar/],
-      [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ today: { day: 'd', count: 20, cap: 20 } }) }, /teto de hoje.*vence na virada do dia/],
-      [{ conn: conn('disconnected'), drafts: [draft()], sends: sendsView() }, /Sem conexão.*espera a conexão/],
-    ];
-    for (const [snap, re] of cases) {
-      const m = mount(snap);
-      await m.panel.refresh();
-      m.buttons('Enviar…')[0]!.click();
-      expect(m.root.querySelector('.confirm-send-detail')!.textContent).toMatch(re);
-    }
-  });
-
-  it('aprovação recusada mostra o erro na linha; fila de envios cheia desliga o Enviar…', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
+  it('clique duplo no mesmo cartão: um aprova; o segundo (aprovação sem resposta) é ignorado', async () => {
+    const d = deferred();
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => d.p);
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    m.advance(CONFIRM_SEND_GUARD_MS);
-    m.buttons('Confirmar envio')[0]!.click();
+    m.buttons('Enviar')[0]!.click();
+    m.buttons('Aprovando…')[0]?.click();
+    await settle();
+    expect(m.buttons('Aprovando…')[0]!.disabled).toBe(true);
+    expect(approvals(m)).toHaveLength(1);
+    d.resolve({ ok: true });
     await settle();
     await settle();
-    expect(m.root.querySelector('.error')!.textContent).toBe('O rascunho mudou; confira e aprove de novo.');
-    const full = Array.from({ length: 20 }, (_, i) => sendItem({ id: 's' + i }));
-    const f = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: full }) });
-    await f.panel.refresh();
-    expect(f.buttons('Enviar…')[0]!.disabled).toBe(true);
+    expect(approvals(m)).toHaveLength(1);
   });
 
-  it('sessão 4.5: Enviar… é o botão principal e Aceitar o secundário, depois dele (ordem, classe e dica)', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+  it('enquanto uma aprovação não respondeu, o Enviar de outro cartão também é ignorado', async () => {
+    const d = deferred();
+    const m = mount({ conn: conn('connected'), drafts: [draft(), draft({ id: 'd2', chat: 'Bruno Teste', text: 'Outro texto.' })], sends: sendsView() }, () => d.p);
     await m.panel.refresh();
-    const buttons = [...m.root.querySelectorAll('.draft .actions button')] as HTMLButtonElement[];
-    const [send, accept] = buttons;
-    expect(send!.textContent).toBe('Enviar…');
-    expect(accept!.textContent).toBe('Aceitar');
-    // A ordem do DOM é a ordem do Tab (nenhum tabindex positivo).
-    expect(buttons.indexOf(send!)).toBeLessThan(buttons.indexOf(accept!));
-    expect(buttons.every((b) => b.tabIndex === 0)).toBe(true);
-    expect(send!.classList.contains('send')).toBe(true);
-    expect(accept!.className).toBe('btn');
-    expect(m.root.querySelectorAll('.draft .btn.primary')).toHaveLength(0);
-    expect(send!.title).toContain('nada sai antes de "Confirmar envio"');
-    expect(accept!.title).toContain('sem enviar');
-    expect(m.root.querySelector('.foot')!.textContent).toMatch(/^Nada é enviado sem você: Enviar….*Aceitar só põe o texto na caixa/);
-  });
-
-  it('sessão 4.5: cada botão desliga pela regra de antes e o Aceitar nunca vira o principal', async () => {
-    // Sem conexão: o Aceitar desliga com o porquê; o Enviar… continua (a confirmação diz que espera a conexão).
-    const off = mount({ conn: conn('disconnected'), drafts: [draft()], sends: sendsView() });
-    await off.panel.refresh();
-    expect(off.buttons('Enviar…')[0]!.disabled).toBe(false);
-    expect(off.buttons('Aceitar')[0]!.disabled).toBe(true);
-    expect(off.buttons('Aceitar')[0]!.title).toContain('Sem conexão');
-    // Fila de envios cheia: o Enviar… fica no lugar, desligado com o porquê; o Aceitar continua secundário e ligado.
-    const full = Array.from({ length: 20 }, (_, i) => sendItem({ id: 's' + i }));
-    const f = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: full }) });
-    await f.panel.refresh();
-    const [send, accept] = [...f.root.querySelectorAll('.draft:not(.send-item) .actions button')] as HTMLButtonElement[];
-    expect(send!.textContent).toBe('Enviar…');
-    expect(send!.disabled).toBe(true);
-    expect(send!.title).toContain('fila de envios está cheia');
-    expect(accept!.textContent).toBe('Aceitar');
-    expect(accept!.disabled).toBe(false);
-    expect(accept!.className).toBe('btn');
-    // Parada e teto: o Enviar… continua (a confirmação diz que espera), como antes.
-    for (const sends of [sendsView({ halted: { code: 'X', message: 'Falhou.', at: NOW } }), sendsView({ today: { day: 'd', count: 20, cap: 20 } })]) {
-      const h = mount({ conn: conn('connected'), drafts: [draft()], sends });
-      await h.panel.refresh();
-      expect(h.buttons('Enviar…')[0]!.disabled).toBe(false);
-    }
-  });
-
-  it('sessão 4.5: o foco nunca cai sozinho no Confirmar envio; Enviar… leva à caixa da confirmação e Voltar devolve ao Enviar…', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
-    await m.panel.refresh();
-    expect(document.activeElement).toBe(document.body);
-    m.buttons('Enviar…')[0]!.focus();
-    m.buttons('Enviar…')[0]!.click();
-    const box = m.root.querySelector('.confirm-send') as HTMLElement;
-    expect(document.activeElement).toBe(box);
-    expect(box.getAttribute('role')).toBe('group');
-    expect(box.getAttribute('aria-label')).toBe('Confirmação do envio');
-    expect(box.tabIndex).toBe(-1);
-    // A ordem da confirmação é a de antes: o texto, Confirmar envio e Voltar; nada aprovado só por abrir.
-    expect([...m.root.querySelectorAll('.draft .actions button')].map((b) => b.textContent)).toEqual(['Confirmar envio', 'Voltar']);
-    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
-    m.buttons('Voltar')[0]!.click();
-    expect(document.activeElement).toBe(m.buttons('Enviar…')[0]);
-    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
-  });
-
-  it('sessão 4.5: Confirmar envio ignora cliques nos primeiros ' + CONFIRM_SEND_GUARD_MS + ' ms (duplo clique no Enviar…); Voltar não tem trava', async () => {
-    expect(CONFIRM_SEND_GUARD_MS).toBe(500);
-    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
-    await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    // O segundo clique do duplo clique cai no Confirmar envio: ignorado, a confirmação continua aberta e nada é aprovado.
-    m.buttons('Confirmar envio')[0]!.click();
+    m.buttons('Enviar')[0]!.click();
+    m.buttons('Enviar')[0]!.click();
     await settle();
-    m.advance(CONFIRM_SEND_GUARD_MS - 1);
-    m.buttons('Confirmar envio')[0]!.click();
+    expect(approvals(m).map((s) => s.id)).toEqual(['d1']);
+    d.resolve({ ok: true });
+  });
+
+  it('depois de uma aprovação, os botões Enviar de todos os cartões ignoram cliques por ' + SEND_CLICK_LOCK_MS + ' ms (a lista se redesenha)', async () => {
+    expect(SEND_CLICK_LOCK_MS).toBe(800);
+    const second = draft({ id: 'd2', chat: 'Bruno Teste', text: 'Outro texto.' });
+    const m = mount({ conn: conn('connected'), drafts: [draft(), second], sends: sendsView() });
+    await m.panel.refresh();
+    // Aprovado, o primeiro sai da fila: o service worker devolve só o segundo, que sobe para debaixo do mouse.
+    m.setSnap({ conn: conn('connected'), drafts: [second], sends: sendsView({ sends: [sendItem({ id: 'd1' })] }) });
+    m.buttons('Enviar')[0]!.click();
     await settle();
-    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
-    expect(m.root.querySelector('.confirm-send')).not.toBeNull();
-    expect(m.buttons('Confirmar envio')[0]!.disabled).toBe(false);
+    await settle();
+    expect(m.root.querySelectorAll('.draft:not(.send-item)')).toHaveLength(1);
+    // O segundo clique do duplo clique cai no Enviar do outro cartão: ignorado.
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    m.advance(SEND_CLICK_LOCK_MS - 1);
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(approvals(m).map((s) => s.id)).toEqual(['d1']);
     m.advance(1);
-    m.buttons('Confirmar envio')[0]!.click();
+    m.buttons('Enviar')[0]!.click();
     await settle();
-    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toEqual([{ type: PANEL_APPROVE_SEND, id: 'd1', text: 'Oi, tudo bem?\nAté quinta.' }]);
-    // A trava conta de cada abertura: Voltar fecha na hora, e reabrir começa a contagem de novo.
-    const v = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
-    await v.panel.refresh();
-    v.buttons('Enviar…')[0]!.click();
-    v.buttons('Voltar')[0]!.click();
-    expect(v.root.querySelector('.confirm-send')).toBeNull();
-    v.advance(CONFIRM_SEND_GUARD_MS * 4);
-    v.buttons('Enviar…')[0]!.click();
-    v.buttons('Confirmar envio')[0]!.click();
-    await settle();
-    expect(v.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+    expect(approvals(m)).toEqual([
+      { type: PANEL_APPROVE_SEND, id: 'd1', text: 'Oi, tudo bem?\nAté quinta.' },
+      { type: PANEL_APPROVE_SEND, id: 'd2', text: 'Outro texto.' },
+    ]);
   });
 
-  it('sessão 4.5: o foco da confirmação e da volta não rola o painel (preventScroll)', async () => {
+  it('aprovação recusada: o erro na linha e o foco de volta no Enviar dela (sem rolar o painel), também com a trava', async () => {
     const calls: { el: Element; opts: FocusOptions | undefined }[] = [];
     const original = HTMLElement.prototype.focus;
     HTMLElement.prototype.focus = function (this: HTMLElement, opts?: FocusOptions) {
@@ -544,38 +469,110 @@ describe('painel: Enviar… com confirmação (sessão 4.1)', () => {
       original.call(this, opts);
     };
     try {
-      const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+      const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
       await m.panel.refresh();
-      m.buttons('Enviar…')[0]!.click();
-      m.buttons('Voltar')[0]!.click();
-      expect(calls.map((c) => [(c.el as HTMLElement).className, c.opts])).toEqual([
-        ['confirm-send', { preventScroll: true }],
-        ['btn send', { preventScroll: true }],
-      ]);
+      m.buttons('Enviar')[0]!.click();
+      await settle();
+      await settle();
+      expect(m.root.querySelector('.error')!.textContent).toBe('O rascunho mudou; confira e aprove de novo.');
+      expect(document.activeElement).toBe(m.buttons('Enviar')[0]);
+      expect(calls.map((c) => [(c.el as HTMLElement).className, c.opts])).toEqual([['btn send', { preventScroll: true }]]);
+      m.buttons('Enviar')[0]!.click();
+      await settle();
+      expect(approvals(m)).toHaveLength(1);
+      // Passada a trava, um clique novo tenta de novo (o service worker confere o texto e o id outra vez).
+      m.advance(SEND_CLICK_LOCK_MS);
+      m.buttons('Enviar')[0]!.click();
+      await settle();
+      expect(approvals(m)).toHaveLength(2);
     } finally {
       HTMLElement.prototype.focus = original;
     }
   });
 
-  it('sessão 4.5: aprovação recusada devolve o foco ao Enviar… da linha (outro Enter só reabre a confirmação)', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
+  it('os avisos ficam no cartão, antes do clique: link e linhas em branco no texto', async () => {
+    const text = 'Oi!\n\n\n\n' + 'linha '.repeat(200) + '\nveja https://exemplo.test/promo\n';
+    const m = mount({ conn: conn('connected'), drafts: [draft({ text }), draft({ id: 'd2', chat: 'Bruno Teste', text: 'Tudo certo.' })], sends: sendsView() });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    m.advance(CONFIRM_SEND_GUARD_MS);
-    m.buttons('Confirmar envio')[0]!.click();
+    const [row, plain] = [...m.root.querySelectorAll('.draft')];
+    expect(row!.querySelector('.text')!.textContent).toBe(text);
+    const warns = [...row!.querySelectorAll('.send-warn')].map((w) => w.textContent);
+    expect(warns).toEqual(sendTextWarnings(text).map((w) => 'Atenção: ' + w));
+    expect(warns).toHaveLength(3);
+    // Vêm antes dos botões (o Enviar).
+    const all = [...row!.querySelectorAll('.send-warn, button')];
+    expect(all.indexOf(row!.querySelector('.send-warn')!)).toBeLessThan(all.indexOf(row!.querySelector('button')!));
+    expect(plain!.querySelectorAll('.send-warn, .send-note')).toHaveLength(0);
+    (row!.querySelector('button.send') as HTMLButtonElement).click();
     await settle();
-    await settle();
-    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toHaveLength(1);
-    expect(document.activeElement).toBe(m.buttons('Enviar…')[0]);
-    m.buttons('Enviar…')[0]!.click();
-    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toHaveLength(1);
-    expect(m.root.querySelector('.confirm-send')).not.toBeNull();
+    expect(approvals(m)).toEqual([{ type: PANEL_APPROVE_SEND, id: 'd1', text }]);
   });
 
-  it('rascunho sendo digitado não tem Enviar…', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [draft({ status: 'accepting' })], sends: sendsView() });
+  it('o cartão diz quando a mensagem não sairia logo: parada, teto do dia, limite da hora (com a hora), sem conexão', async () => {
+    const freeAt = NOW + 12 * 60_000;
+    const cases: [PanelSnapshot, RegExp][] = [
+      [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ halted: { code: 'X', message: 'Falhou.', at: NOW } }) }, /parados.*retomar/],
+      [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ today: { day: 'd', count: 50, cap: 50, hour: { count: 3, cap: 10 } } }) },
+        /^Teto do dia atingido \(50 conversas\): se esta conversa ainda não recebeu mensagem do Zap hoje, ela não sai hoje/],
+      [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ today: { day: 'd', count: 12, cap: 50, hour: { count: 10, cap: 10, freeAt } } }) },
+        new RegExp('^Limite da hora atingido \\(10 conversas\\): se esta conversa não recebeu mensagem do Zap na última hora, ela espera e sai depois de ' + formatWhen(freeAt, NOW) + '\\.$')],
+      [{ conn: conn('disconnected'), drafts: [draft()], sends: sendsView() }, /Sem conexão.*espera a conexão/],
+    ];
+    for (const [snap, re] of cases) {
+      const m = mount(snap);
+      await m.panel.refresh();
+      const notes = [...m.root.querySelectorAll('.draft .send-note')].map((n) => n.textContent);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toMatch(re);
+      // O Enviar continua ligado: a aprovação espera.
+      expect(m.buttons('Enviar')[0]!.disabled).toBe(false);
+    }
+    const ok = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await ok.panel.refresh();
+    expect(ok.root.querySelectorAll('.send-note')).toHaveLength(0);
+    expect(sendNotes(sendsView(), conn('connected'), NOW)).toEqual([]);
+  });
+
+  it('Enviar é o botão principal e Aceitar o secundário, depois dele (ordem, classe e dica); rodapé com os tetos', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
     await m.panel.refresh();
-    expect(m.buttons('Enviar…')).toHaveLength(0);
+    const buttons = [...m.root.querySelectorAll('.draft .actions button')] as HTMLButtonElement[];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Enviar', 'Aceitar', 'Editar', 'Descartar']);
+    const [send, accept] = buttons;
+    expect(buttons.every((b) => b.tabIndex === 0)).toBe(true);
+    expect(send!.classList.contains('send')).toBe(true);
+    expect(accept!.className).toBe('btn');
+    expect(m.root.querySelectorAll('.draft .btn.primary')).toHaveLength(0);
+    expect(accept!.title).toContain('sem enviar');
+    expect(m.root.querySelector('.foot')!.textContent).toMatch(
+      /^Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos \(dá para cancelar até ela sair\), com intervalo entre envios e no máximo 50 conversas por dia e 10 por hora\. Aceitar só põe o texto na caixa/,
+    );
+  });
+
+  it('cada botão desliga pela regra de antes: Aceitar sem conexão; Enviar só com a fila de envios cheia', async () => {
+    const off = mount({ conn: conn('disconnected'), drafts: [draft()], sends: sendsView() });
+    await off.panel.refresh();
+    expect(off.buttons('Enviar')[0]!.disabled).toBe(false);
+    expect(off.buttons('Aceitar')[0]!.disabled).toBe(true);
+    expect(off.buttons('Aceitar')[0]!.title).toContain('Sem conexão');
+    const full = Array.from({ length: 20 }, (_, i) => sendItem({ id: 's' + i }));
+    const f = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: full }) });
+    await f.panel.refresh();
+    const [send, accept] = [...f.root.querySelectorAll('.draft:not(.send-item) .actions button')] as HTMLButtonElement[];
+    expect(send!.textContent).toBe('Enviar');
+    expect(send!.disabled).toBe(true);
+    expect(send!.title).toContain('fila de envios está cheia');
+    expect(accept!.disabled).toBe(false);
+    send!.click();
+    await settle();
+    expect(approvals(f)).toHaveLength(0);
+  });
+
+  it('rascunho sendo digitado não tem Enviar nem avisos de envio', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft({ status: 'accepting', text: 'veja www.exemplo.test' })], sends: sendsView() });
+    await m.panel.refresh();
+    expect(m.buttons('Enviar')).toHaveLength(0);
+    expect(m.root.querySelectorAll('.send-warn')).toHaveLength(0);
   });
 });
 
@@ -593,7 +590,7 @@ describe('painel: envios aprovados', () => {
           sendItem({ id: 's1', chat: 'Fulana Teste' }),
           sendItem({ id: 's2', chat: 'Beltrano Silva', approvedAt: NOW - 1000, quote: 'false_x@c.us_AAA' }),
         ],
-        today: { day: '2026-03-12', count: 3, cap: 20 },
+        today: { day: '2026-03-12', count: 3, cap: 50, hour: { count: 2, cap: 10 } },
       }),
     };
     const panel = createPanel(document, root, {
@@ -605,7 +602,7 @@ describe('painel: envios aprovados', () => {
     const rows = root.querySelectorAll('.send-item');
     expect(rows).toHaveLength(2);
     expect(root.querySelector('.sends .list-title')!.textContent).toBe('Envios aprovados 2');
-    expect(root.querySelector('.today-line')!.textContent).toBe('Hoje: 3 de 20 envios');
+    expect(root.querySelector('.today-line')!.textContent).toBe('Hoje: 3 de 50 conversas · última hora: 2 de 10');
     expect(rows[0]!.querySelector('.text')!.textContent).toBe('Mensagem aprovada.');
     expect(rows[0]!.querySelector('.send-state')!.textContent).toBe('Sai em ~8 s');
     expect(rows[1]!.querySelector('.send-state')!.textContent).toBe('Aguardando a vez');
@@ -670,17 +667,38 @@ describe('painel: envios aprovados', () => {
     expect(halt.hidden).toBe(true);
   });
 
-  it('teto atingido: faixa e estado', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem()], today: { day: 'd', count: 20, cap: 20 } }) });
+  it('teto do dia atingido (conversas): faixa; o estado vem de cada envio (conversa nova não sai; a que já recebeu sai)', async () => {
+    const m = mount({
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({ sends: [sendItem({ dayCapped: true }), sendItem({ id: 's2', chat: 'Bruno Teste', approvedAt: NOW - 1000 })], today: { day: 'd', count: 50, cap: 50, hour: { count: 1, cap: 10 } } }),
+    });
     await m.panel.refresh();
     const cap = m.root.querySelector('.cap-banner') as HTMLElement;
     expect(cap.hidden).toBe(false);
-    expect(cap.textContent).toBe('Teto diário atingido: 20 de 20 envios hoje. Nada mais sai hoje; os aprovados vencem na virada do dia (aprove de novo amanhã, se ainda quiser).');
-    expect(m.root.querySelector('.send-state')!.textContent).toBe('Teto de hoje atingido: não sai hoje (vence na virada do dia)');
+    expect(cap.textContent).toBe('Teto diário atingido: 50 de 50 conversas hoje. Mensagens para outras conversas não saem mais hoje (as aprovadas vencem na ' +
+      'virada do dia; aprove de novo amanhã, se ainda quiser); as conversas que já receberam hoje continuam.');
+    const states = [...m.root.querySelectorAll('.send-state')].map((x) => x.textContent);
+    expect(states).toEqual(['Teto de hoje atingido: não sai hoje (vence na virada do dia)', 'Sai em ~8 s']);
+  });
+
+  it('sessão 4.5: envio segurado pelo limite da hora diz "sai depois de HH:MM"; o seguinte que pode sair não espera por ele', async () => {
+    const until = NOW + 25 * 60_000;
+    const m = mount({
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({
+        sends: [sendItem({ heldUntil: until }), sendItem({ id: 's2', chat: 'Bruno Teste', approvedAt: NOW - 1000 })],
+        today: { day: 'd', count: 12, cap: 50, hour: { count: 10, cap: 10, freeAt: until } },
+      }),
+    });
+    await m.panel.refresh();
+    const states = [...m.root.querySelectorAll('.send-state')].map((x) => x.textContent);
+    expect(states).toEqual(['Limite de 10 conversas por hora: sai depois de ' + formatWhen(until, NOW), 'Sai em ~8 s']);
+    expect(m.root.querySelector('.today-line')!.textContent).toBe('Hoje: 12 de 50 conversas · última hora: 10 de 10');
+    expect((m.root.querySelector('.cap-banner') as HTMLElement).hidden).toBe(true);
   });
 
   it('aviso depois de um envio; sem nada, a seção some', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ lastSend: { chat: 'Fulana Teste', ok: true, verified: true, at: NOW }, today: { day: 'd', count: 1, cap: 20 } }) });
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ lastSend: { chat: 'Fulana Teste', ok: true, verified: true, at: NOW }, today: { day: 'd', count: 1, cap: 50 } }) });
     await m.panel.refresh();
     const notices = [...m.root.querySelectorAll('.notice')] as HTMLElement[];
     const shown = notices.filter((n) => !n.hidden);
@@ -712,15 +730,14 @@ describe('painel: envios aprovados', () => {
       }),
     });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
     expect(m.root.querySelectorAll('img, script')).toHaveLength(0);
     expect(m.root.querySelector('.send-item .chat')!.textContent).toBe(evil);
     expect(m.root.querySelector('.halt-text')!.textContent).toContain(evil);
-    expect(m.root.querySelector('.confirm-send-title')!.textContent).toContain(evil);
+    expect(m.root.querySelector('.draft:not(.send-item) .chat')!.textContent).toBe(evil);
   });
 });
 
-describe('painel: confirmação do envio mostra tudo (revisão de segurança)', () => {
+describe('painel: avisos do texto que vai sair (revisão de segurança)', () => {
   it('avisos: link, 3+ linhas em branco seguidas, linhas em branco no começo ou no fim', () => {
     expect(sendTextWarnings('Oi, tudo bem?\n\nAté quinta.')).toEqual([]);
     for (const t of ['veja https://exemplo.test/x', 'veja http://a.b', 'veja www.exemplo.test', 'veja exemplo.com.br/promo', 'site.io/']) {
@@ -739,24 +756,6 @@ describe('painel: confirmação do envio mostra tudo (revisão de segurança)', 
     expect(sendTextWarnings('oi\n  ').join(' ')).toMatch(/começa ou termina/);
     expect(sendTextStats('a')).toBe('1 caractere, 1 linha');
     expect(sendTextStats('ab\r\ncd')).toBe('5 caracteres, 2 linhas');
-  });
-
-  it('texto longo aparece inteiro, com os avisos em destaque, e Confirmar envio manda o texto exato', async () => {
-    const text = 'Oi!\n\n\n\n' + 'linha '.repeat(200) + '\nveja https://exemplo.test/promo\n';
-    const m = mount({ conn: conn('connected'), drafts: [draft({ text })], sends: sendsView() });
-    await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    const box = m.root.querySelector('.confirm-send')!;
-    expect(box.querySelector('.confirm-send-text')!.textContent).toBe(text);
-    // Fora da confirmação não há outra cópia (cortada) do texto na linha.
-    expect(m.root.querySelector('.draft .text')).toBeNull();
-    const warns = [...box.querySelectorAll('.confirm-send-warn')].map((w) => w.textContent);
-    expect(warns).toHaveLength(3);
-    expect(warns.every((w) => w!.startsWith('Atenção: '))).toBe(true);
-    m.advance(CONFIRM_SEND_GUARD_MS);
-    m.buttons('Confirmar envio')[0]!.click();
-    await settle();
-    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'd1', text });
   });
 
   it('envio vencido aparece como Venceu, com Cancelar envio e Descartar', async () => {
@@ -793,30 +792,18 @@ describe('painel: conversa nova com um contato salvo (newChat, sessão 4.2)', ()
     expect(m.sent.find((s) => s.type === PANEL_ACCEPT)).toEqual({ type: PANEL_ACCEPT, id: 'n1' });
   });
 
-  it('a confirmação do Enviar… diz que é conversa nova e como o contato é achado, antes do Confirmar envio', async () => {
+  it('sem confirmação, o cartão de conversa nova diz como o contato é achado antes do Enviar, que manda o texto do cartão', async () => {
     const m = mount({ conn: conn('connected'), drafts: [ana()], sends: sendsView() });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    const box = m.root.querySelector('.confirm-send')!;
-    const note = box.querySelector('.confirm-send-newchat')!;
-    expect(note.textContent).toBe(newChatConfirm('Ana Exemplo'));
-    expect(note.textContent).toContain('Conversa nova com o contato salvo "Ana Exemplo"');
-    expect(note.textContent).toContain('só envia se achar exatamente um contato salvo com ele; senão, nada é aberto nem enviado');
-    expect(note.textContent).toContain('Se a conversa com ele já existir, ela é aberta');
-    // Vem antes do texto e do botão que aprova.
-    const all = [...m.root.querySelectorAll('.confirm-send-newchat, .confirm-send-text, button')];
-    const go = m.buttons('Confirmar envio')[0]!;
-    expect(all.indexOf(note)).toBeLessThan(all.indexOf(box.querySelector('.confirm-send-text')!));
-    expect(all.indexOf(note)).toBeLessThan(all.indexOf(go));
-    m.advance(CONFIRM_SEND_GUARD_MS);
+    const row = m.root.querySelector('.draft')!;
+    const line = row.querySelector('.new-chat-line')!;
+    expect(line.textContent).toContain('só segue se achar exatamente um contato salvo com ele');
+    const all = [...row.querySelectorAll('.new-chat-line, button')];
+    const go = m.buttons('Enviar')[0]!;
+    expect(all.indexOf(line)).toBeLessThan(all.indexOf(go));
     go.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'n1', text: 'Oi, Ana! Quero marcar uma consulta.' });
-    // Sem newChat, a confirmação não tem essa nota.
-    const p = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
-    await p.panel.refresh();
-    p.buttons('Enviar…')[0]!.click();
-    expect(p.root.querySelector('.confirm-send-newchat')).toBeNull();
   });
 
   it('o envio aprovado com newChat mostra o selo e a linha; trocar o modo refaz o cartão', async () => {
@@ -835,9 +822,7 @@ describe('painel: conversa nova com um contato salvo (newChat, sessão 4.2)', ()
     const evil = 'Ana <img src=x onerror="alert(1)">';
     const m = mount({ conn: conn('connected'), drafts: [ana({ chat: evil })], sends: sendsView({ sends: [sendItem({ id: 's2', chat: evil, newChat: true })] }) });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
     expect(m.root.querySelector('img')).toBeNull();
-    expect(m.root.querySelector('.confirm-send-newchat')!.textContent).toContain(evil);
     expect([...m.root.querySelectorAll('.new-chat-line')].every((l) => l.textContent!.includes(evil))).toBe(true);
   });
 });
@@ -864,7 +849,7 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     expect(row!.querySelector('.new-number-warn')!.textContent).toBe('Não está nos seus contatos: confira se é a pessoa certa antes de enviar.');
     expect(NEW_NUMBER_WARNING).toBe('Não está nos seus contatos: confira se é a pessoa certa antes de enviar.');
     expect(plain!.querySelector('.new-number-tag, .new-number-box')).toBeNull();
-    expect([...row!.querySelectorAll('.actions button')].map((b) => b.textContent)).toEqual(['Enviar…', 'Aceitar', 'Editar', 'Descartar']);
+    expect([...row!.querySelectorAll('.actions button')].map((b) => b.textContent)).toEqual(['Enviar', 'Aceitar', 'Editar', 'Descartar']);
   });
 
   it('número do Brasil aparece formatado; perfil sem linha de baixo mostra só o título', async () => {
@@ -876,35 +861,40 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     expect(newNumberProfileLine({ title: 'A', subtitle: 'B' })).toBe('O WhatsApp mostra: A · B');
   });
 
-  it('a confirmação repete o número, o perfil, o aviso e os números novos de hoje, antes do Confirmar envio', async () => {
+  it('sem confirmação (sessão 4.5), o cartão mostra o número, o perfil, o aviso e os números novos de hoje antes do Enviar; um clique aprova', async () => {
     const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView({ newNumbers: { count: 2, cap: 3 } }) });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    const box = m.root.querySelector('.confirm-send')!;
-    expect(box.querySelector('.confirm-send-title')!.textContent).toBe('Enviar esta mensagem para "+447700900123"?');
-    const note = box.querySelector('.confirm-send-newnumber')!;
-    expect(note.querySelector('.new-number-number')!.textContent).toBe('Número: +447700900123');
-    expect(note.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: Clínica Exemplo · Atendimento de segunda a sexta');
-    expect(note.querySelector('.new-number-warn')!.textContent).toBe(NEW_NUMBER_WARNING);
-    expect(note.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 2 de 3');
-    expect(box.querySelector('.confirm-send-detail')!.textContent).toContain('Ela sai sozinha');
-    const all = [...m.root.querySelectorAll('.confirm-send-newnumber, .confirm-send-text, button')];
-    const go = m.buttons('Confirmar envio')[0]!;
-    expect(all.indexOf(note)).toBeLessThan(all.indexOf(box.querySelector('.confirm-send-text')!));
-    expect(all.indexOf(note)).toBeLessThan(all.indexOf(go));
-    m.advance(CONFIRM_SEND_GUARD_MS);
+    const row = m.root.querySelector('.draft')!;
+    const box = row.querySelector('.new-number-box')!;
+    expect(box.querySelector('.new-number-number')!.textContent).toBe('Número: +447700900123');
+    expect(box.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: Clínica Exemplo · Atendimento de segunda a sexta');
+    expect(box.querySelector('.new-number-warn')!.textContent).toBe(NEW_NUMBER_WARNING);
+    expect(box.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 2 de 3');
+    // Fora do teto, nenhuma nota de "não sai hoje".
+    expect(row.querySelector('.send-note')).toBeNull();
+    const go = m.buttons('Enviar')[0]!;
+    const all = [...row.querySelectorAll('.new-number-box, .text, button')];
+    expect(all.indexOf(box)).toBeLessThan(all.indexOf(go));
     go.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.' });
+    expect(m.root.querySelector('.confirm-send')).toBeNull();
   });
 
-  it('no teto de números novos, a confirmação diz que ela não sai hoje; a linha do dia mostra a contagem', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView({ today: { day: '2026-03-12', count: 4, cap: 20 }, newNumbers: { count: 3, cap: 3 } }) });
+  it('no teto de números novos, o cartão diz que ela não sai hoje (só no rascunho com número); a linha do dia mostra a contagem', async () => {
+    const m = mount({
+      conn: conn('connected'), drafts: [num(), draft()],
+      sends: sendsView({ today: { day: '2026-03-12', count: 4, cap: 50, hour: { count: 1, cap: 10 } }, newNumbers: { count: 3, cap: 3 } }),
+    });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    expect(m.root.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 3 de 3');
-    expect(m.root.querySelector('.confirm-send-detail')!.textContent).toBe('O teto de hoje para números novos (3 envios) foi atingido: ela não sai hoje e a aprovação vence na virada do dia.');
-    expect(m.root.querySelector('.today-line')!.textContent).toBe('Hoje: 4 de 20 envios · números novos: 3 de 3');
+    const [row, plain] = [...m.root.querySelectorAll('.draft')];
+    expect(row!.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 3 de 3');
+    expect(row!.querySelector('.send-note')!.textContent).toBe(
+      'Teto de hoje para números novos atingido (3 envios): se aprovar agora, ela não sai hoje e a aprovação vence na virada do dia.',
+    );
+    expect(plain!.querySelector('.send-note')).toBeNull();
+    expect(sendNotes(sendsView({ newNumbers: { count: 3, cap: 3 } }), conn('connected'), NOW)).toEqual([]);
+    expect(m.root.querySelector('.today-line')!.textContent).toBe('Hoje: 4 de 50 conversas · última hora: 1 de 10 · números novos: 3 de 3');
   });
 
   it('o envio aprovado com número mostra selo, número, perfil e aviso; no teto de números, espera e a conversa da lista vai antes', async () => {
@@ -931,10 +921,10 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     const evil = { title: 'Clínica <img src=x onerror="alert(1)">', subtitle: '<script>alert(2)</script>' };
     const m = mount({ conn: conn('connected'), drafts: [num({ profile: evil })], sends: sendsView({ sends: [sendItem({ id: 's9', chat: '+447700900456', newNumber: true, profile: evil })] }) });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
     expect(m.root.querySelector('img, script')).toBeNull();
     const lines = [...m.root.querySelectorAll('.new-number-profile')].map((l) => l.textContent);
-    expect(lines).toHaveLength(3);
+    // O cartão e o item da fila de envios (sem confirmação desde a sessão 4.5).
+    expect(lines).toHaveLength(2);
     expect(lines.every((l) => l === 'O WhatsApp mostra: ' + evil.title + ' · ' + evil.subtitle)).toBe(true);
   });
 });
@@ -1020,21 +1010,19 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
     expect(ok.root.querySelector('.save-contact-warn')).toBeNull();
   });
 
-  it('a confirmação do envio repete "e salvar o contato como", com a nota da agenda, antes do Confirmar envio', async () => {
+  it('sem confirmação (sessão 4.5), o bloco do salvar (nome, nota da agenda, aviso) fica no cartão antes do Enviar; um clique aprova', async () => {
     const m = mount({ conn: conn('connected'), drafts: [num({ saveContact: 'Clínica Exemplo Dentista' })], sends: sendsView({ newNumbers: { count: 0, cap: 3 } }) });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
-    const box = m.root.querySelector('.confirm-send')!;
-    expect(box.querySelector('.confirm-send-title')!.textContent).toBe('Enviar esta mensagem para "+447700900123" e salvar o contato como: Clínica Exemplo Dentista?');
-    const save = box.querySelector('.confirm-send-save')!;
+    const row = m.root.querySelector('.draft')!;
+    const save = row.querySelector('.save-contact-box')!;
     expect(save.querySelector('.save-contact-name')!.textContent).toBe('Ao enviar, salva o contato como: Clínica Exemplo Dentista');
     expect(save.querySelector('.save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
     expect(save.querySelector('.save-contact-warn')!.textContent).toBe(SAVE_CONTACT_PROFILE_WARNING);
-    const all = [...m.root.querySelectorAll('.confirm-send-save, button')];
-    expect(all.indexOf(save)).toBeLessThan(all.indexOf(m.buttons('Confirmar envio')[0]!));
+    const go = m.buttons('Enviar')[0]!;
+    const all = [...row.querySelectorAll('.save-contact-box, button')];
+    expect(all.indexOf(save)).toBeLessThan(all.indexOf(go));
     // A aprovação continua só com o id e o texto (o nome vem da fila do service worker).
-    m.advance(CONFIRM_SEND_GUARD_MS);
-    m.buttons('Confirmar envio')[0]!.click();
+    go.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.' });
   });
@@ -1091,11 +1079,9 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
       sends: sendsView({ sends: [sendItem({ id: 's9', chat: '+447700900456', newNumber: true, profile: PROFILE, saveContact: evil })] }),
     });
     await m.panel.refresh();
-    m.buttons('Enviar…')[0]!.click();
     expect(m.root.querySelector('img, script')).toBeNull();
-    expect(m.root.querySelector('.confirm-send-title')!.textContent).toContain(evil);
     const lines = [...m.root.querySelectorAll('.save-contact-name')].map((l) => l.textContent);
-    // O cartão, a confirmação e o item da fila de envios.
-    expect(lines).toEqual(Array(3).fill('Ao enviar, salva o contato como: ' + evil));
+    // O cartão e o item da fila de envios (sem confirmação desde a sessão 4.5).
+    expect(lines).toEqual(Array(2).fill('Ao enviar, salva o contato como: ' + evil));
   });
 });

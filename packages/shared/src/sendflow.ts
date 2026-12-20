@@ -37,8 +37,8 @@ type SendFailure = Extract<SendFlowOutcome, { ok: false }>;
  * saiu": o usuário confere a conversa.
  */
 const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
-  'SEND_MISMATCH', 'SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'RATE_LIMITED', 'BUSY', 'BAD_REQUEST', 'CHAT_NOT_OPEN', 'NO_WHATSAPP_TAB',
-  'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
+  'SEND_MISMATCH', 'SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'SEND_HOURLY_CAP', 'RATE_LIMITED', 'BUSY', 'BAD_REQUEST', 'CHAT_NOT_OPEN',
+  'NO_WHATSAPP_TAB', 'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
   // Sessão 4.3: o teto de envios a números novos, conferido no authorize, antes de ir à aba.
   'NEW_NUMBER_DAILY_CAP',
 ]);

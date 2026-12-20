@@ -371,10 +371,10 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
     // send_draft conta no limite de ritmo; list_sends (só leitura) não.
     expect(UNCOUNTED_METHODS.has('send_draft')).toBe(false);
     expect(UNCOUNTED_METHODS.has('list_sends')).toBe(true);
-    for (const c of ['SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'SEND_MISMATCH', 'SEND_NOT_CONFIRMED', 'SEND_QUEUE_FULL', 'SEND_NOT_FOUND']) {
+    for (const c of ['SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'SEND_HOURLY_CAP', 'SEND_MISMATCH', 'SEND_NOT_CONFIRMED', 'SEND_QUEUE_FULL', 'SEND_NOT_FOUND']) {
       expect((ErrorCode as Record<string, string>)[c]).toBe(c);
     }
-    expect(SEND_DAILY_CAP).toBe(20);
+    expect(SEND_DAILY_CAP).toBe(50);
     expect(SEND_QUEUE_MAX).toBe(20);
     expect(SEND_FIRST_DELAY_MIN_MS).toBeGreaterThan(0);
     expect(SEND_FIRST_DELAY_MIN_MS).toBeLessThan(SEND_FIRST_DELAY_MAX_MS);
