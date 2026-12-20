@@ -16,7 +16,7 @@ As sessões 3.1 a 3.3, 4.1 e 4.2, feitas na execução autônoma sem tocar no Wh
 ## Tarefas
 - [x] **T1 — Preparar o ambiente.** pnpm build na raiz, reiniciar a bridge, deploy:win da extensão (sem permissão nova) e reconectar o /mcp; conferir o painel em Conectado.
 - [x] **T2 — Banco local, etiquetas e relatório (3.1–3.3).** read_messages na conversa consigo mesmo, search_messages, stat de ~/.config/zap/zap.db igual a 600 e versão 2; tag_contact, set_contact_note, list_contacts e waiting_for_reply com days 0, depois limpar; pnpm report e conferir datas e pendências.
-- [ ] **T3 — Envio aprovado com contato de confiança (4.1 T4).** propose_draft curto para um contato de confiança presente, Enviar… e Confirmar envio no painel; conferir que sai uma vez só, a caixa esvazia e a auditoria não tem texto. Se o Enter simulado não enviar, corrigir para clicar no botão de enviar.
+- [x] **T3 — Envio aprovado com contato de confiança (4.1 T4).** propose_draft curto para um contato de confiança presente, Enviar… e Confirmar envio no painel; conferir que sai uma vez só, a caixa esvazia e a auditoria não tem texto. Se o Enter simulado não enviar, corrigir para clicar no botão de enviar.
 - [ ] **T4 — Busca de contato salvo (4.2).** dom_probe com um nome digitado na busca do Nova conversa e conferir os 7 itens do docs/dom-map.md e CONTACT_SECTION_LABELS; propose_draft com new_chat para um contato salvo de confiança até o envio; um nome inexistente (CONTACT_NOT_FOUND) e, se houver, um homônimo (CONTACT_AMBIGUOUS).
 - [ ] **T5 — Registrar e corrigir.** Contagens no registro da sessão (sem nomes nem textos); tickar a T4 da 4.1; o que falhar vira correção nesta sessão ou sessão nova.
 
@@ -112,3 +112,61 @@ Preparação: `pnpm build`, bridge no ar, `deploy:win`, MCP reconectado; janela 
 - Privacidade: o diff e este registro não têm o nome do contato de confiança, telefones, ids do WhatsApp nem caminhos do Windows.
 - Integrada na main por `git merge --ff-only worktree-session-4-5` (4c02faf). A extensão instalada é a build de 4c02faf, igual à main; nenhuma bridge ficou no ar.
 - Falta (só com o usuário): T3, o envio pelo botão Enviar… e Confirmar envio (o teste anterior saiu pelo Aceitar e foi enviado à mão; a contagem do dia ficou em 0); T4, a conversa nova (nome exato do contato como está salvo, contatos opcionais e a sonda do Nova conversa); T5 e o tick da T4 da 4.1 depois que a T3 passar. O roteiro exato está no registro acima.
+
+### 2026-12-20 — Claude
+
+**Retomada (usuário de volta): T3 passou ao vivo; mudanças pedidas pelo usuário depois do teste (só contagens).**
+
+- Sessão de volta a in-progress; `git rebase main` sobre 54aea98 (main já com 796e3e2…4c02faf). Bridge da worktree e `deploy:win`.
+- **T3 passou:** o usuário clicou em `Enviar…` e `Confirmar envio` na versão de dois cliques. Audit.log: 3 passos `send_approved` (`open_chat` ok, `type_draft` `verified` 63 caracteres, `send_draft` ok com `sent` e `verified`), nenhum texto no arquivo; contagem do dia 1; a conversa (só leitura) com exatamente 1 mensagem nova igual ao texto; caixa vazia. O Enter simulado funciona no WhatsApp real (não foi preciso clicar no botão de enviar). T3 desta sessão e T4 da 4.1 marcadas.
+- **T4, sonda do Nova conversa** (o usuário abriu o painel e digitou o nome; leitura mascarada, saída só no scratchpad): a pesquisa filtra (`execCommand` também filtra, visto no `open_contact`), a lista continua em `contact-list-key`, 1 resultado `list-item-0`, **nenhum cabeçalho de seção**, a linha não tem `role=button` (`list-item > div[tabindex] > cell-frame-container`), `title` com o nome inteiro e o emoji; nenhuma linha de @usuário. Com o código antigo daria `CONTACT_AMBIGUOUS`. `check_new_chat` com o nome completo: `existing: true`; com o curto: `existing: false`; `open_contact` com o curto: `CONTACT_NOT_FOUND`.
+- **Teste rápido do usuário falhou com `SEARCH_NOT_EMPTY`** (o painel Nova conversa da sonda ficou aberto e a pesquisa da lista tinha o mesmo texto; não veio de nós: a nossa última pesquisa terminou limpa). Fila parada, nada aberto nem enviado.
+
+**Decisões do usuário (pelo coordenador) e o que foi feito:**
+- Envio com **um clique** (`Enviar` aprova; sem a confirmação); trava contra clique duplo (clique durante uma aprovação pendente ignorado; 800 ms em todos os cartões depois de aprovar e sempre que os cartões ou algo acima da lista mudam). Espera antes do primeiro envio **6–8 s** (só para dar tempo de cancelar); **3–8 s** entre mensagens à mesma conversa; 30–90 s entre conversas diferentes.
+- Tetos por **conversa distinta**: **50 por dia** e **10 por hora** (janela móvel que atravessa a virada); mais mensagens à mesma conversa não gastam. O **dia do envio vira às 08:00** (hora local) para a contagem e para a validade da aprovação. Envio segurado pela hora não vence pela espera da hora (prazo = maior entre a aprovação e o fim da espera, + 60 min, limitado pela virada das 8h); uma mensagem para uma conversa que já contou na hora pode passar na frente. No `chrome.storage.local` só data, um sal local e SHA-256(sal + nome) com hora, nunca nomes. Todas as variáveis em `packages/shared/src/sendconfig.ts`, comentadas, com teste de limites.
+- **Sem passos manuais:** antes de ler a lista, `list_chats`/triagem, `open_chat` (atalho e `verifyRow`), `mark_unread`/`mark_read`, `check_new_chat`, `search_probe` e `open_contact` fecham um painel da coluna da esquerda pelo Voltar dele e apagam o texto da pesquisa da lista, conferem que a lista voltou e seguem; senão falham fechado (`listprep.ts`).
+- **`open_contact`** sem cabeçalho: o contato só abre se for o único resultado (leitura e releitura); clique no `cell-frame-container`.
+- Commits: 49d977d, 646462c, 10e16f2, 3673a2b, c13513f, 8f8a3c6 (envio), 5d9391a (lista e `open_contact`). Revisões de segurança independentes (Opus): envio em três passadas (aprovar com ajustes → aprovar → aprovar; achados corrigidos: trava com o painel mudando sozinho, hora com o dia previsto cheio, chave estrita `chatNameKey` nos tetos, meia-noite, validade do segurado, registro "do futuro", vencida não ganha prazo); lista e `open_contact` (aprovar com ajustes; corrigidos: resultado único sem cabeçalho, grid com resultados sem caixa achada, página montada depois da preparação, foco tirado na falha). Checagens: build e typecheck sem erros; testes shared 136, bridge 121, extension 1157, mcp 426 + 16 pulados. Diff conferido contra os nomes do banco local (só palavras comuns).
+- Versão nova instalada (bridge reiniciada, `deploy:win`); rascunho de teste de novo na fila, com o painel Nova conversa ainda aberto e o texto na pesquisa (o caso real), esperando o clique do usuário.
+
+### 2026-12-20 — Claude
+
+**Fechamento (subcoordenador): em review com a T4 e a T5 abertas.** O usuário não clicou no rascunho de teste por ~1 h40 depois da última instalação; o coordenador mandou fechar.
+
+**Diagnósticos ao vivo e correções desde a retomada (só contagens):**
+- Teste rápido 1 (dois cliques): `SEARCH_NOT_EMPTY` no `open_chat` do envio (o painel Nova conversa da sonda ficou aberto e a pesquisa da lista tinha 10 caracteres; não veio de nós). Correção: preparação da lista (fecha painel, apaga pesquisa, confere a lista e segue).
+- Teste rápido 2 (um clique, versão nova): `open_chat` ok em 1,46 s (painel fechado e pesquisa vazia, conferidos), `type_draft` `DRAFT_INTERRUPTED` em 9,2 s. Causa (pista do usuário e sonda): ele tinha editado o rascunho e posto "<3"; o WhatsApp Web troca alguns emoticons por emoji na hora em que são digitados. Sonda na conversa consigo mesmo (31 emoticons, caixa limpa depois de cada um): trocam `<3 :) :-) :( :-( :D :-D ;) ;-) :P :-P :O :'( (y) ^_^ :-*`; não trocam `:p :* B) xD XD :| </3 :o :-O :/ 8) :3 >:( :S :$ ;P :d`. Correção: as conferências da caixa aceitam exatamente essas trocas (tabela em `packages/shared/src/emoticons.ts`), só no começo do texto ou depois de espaço; o texto aprovado não muda; nota no cartão. Ao vivo na conversa consigo mesmo: texto inventado com `<3`, `:)` e `(y)` `verified` em 4,5–5,4 s e apagado pelo `clear_draft` com o texto original.
+- Também: `DRAFT_INTERRUPTED` diz o motivo; foco recolocado (até 2 vezes) se sair com o texto intacto; ao parar, o Zap apaga o que digitou (e cancela a citação que criou); a preparação espera o foco assentar.
+- Pedidos do usuário aplicados: envio com um clique; 6–8 s para cancelar; 3–8 s entre mensagens à mesma conversa, 30–90 s entre conversas; 50 conversas por dia e 10 por hora (janela móvel que atravessa a virada); dia do envio vira às 08:00; validade do segurado pela hora; tudo em `packages/shared/src/sendconfig.ts`.
+- Revisões de segurança independentes (Opus): envio (3 passadas), lista e `open_contact`, digitação e emoticons, e o merge com a main; todos os achados corrigidos.
+
+**Rebase sobre a main 0b26dfb (com as sessões 4.3 e 4.4): com conflitos, resolvidos commit a commit**, juntando os dois lados: o envio a número novo (4.3) e o salvar contato (4.4) seguem as regras novas (um clique com os avisos no cartão, teto por conversa com a chave `n:` + número canônico, teto de números novos `NEW_NUMBER_DAILY_CAP` no `sendconfig.ts` e virando às 8h, preparação da lista no `lookup_number`/`open_number`/`check_new_chat {number}`, `draftMatches` no fluxo do número). Revisão do merge: aprovar com ajustes; feitos em e872926 (contagem de números "do futuro", texto inteiro e contagem de caracteres no cartão, chaves prefixadas `c:`/`n:`).
+
+**Branch `worktree-session-4-5`, 11 commits sobre a main 0b26dfb:** 37601f6, ac42423, 92c8079, 9900ef1, 93a543d, b72d678, 94de85f, c34ba8e, 8e5fe28, e94a1a0, e872926. `git rebase main` final: nada a fazer. Checagens: `pnpm -r build` e `pnpm -r typecheck` sem erros; `pnpm -r test` verde: shared 201, bridge 152, extension 1353, mcp 449 + 16 pulados. Diff conferido contra os nomes do banco local (só palavras comuns: "Geral" dentro de outras palavras, "Texto", "WhatsApp"); sem telefones reais (só a faixa fictícia +44 7700 900xxx), token nem caminhos do Windows. Bridge da worktree parada. **A extensão instalada é a build de 4244a50 (antes do rebase): depois do merge, `deploy:win` da main e reiniciar a bridge.**
+
+### Roteiro do que falta
+1. **Envio de um clique (conversa existente):** depois do merge e do `deploy:win`, `propose_draft` para o contato de confiança (nome exato da lista) com o texto que diz que é teste automatizado do Claude; o usuário clica uma vez em `Enviar` (pode pôr "<3" com espaço antes); esperado "Sai em ~7 s", "Enviando…", "Mensagem enviada", 1 mensagem nova na conversa, "Desde as 8h: N de 50". Vale fazer com o painel Nova conversa aberto e texto na pesquisa (o Zap deve fechar e apagar sozinho).
+2. **T4, conversa nova:** `propose_draft` com `new_chat: true` e o nome completo do contato de confiança (o usuário autorizou o nome completo como está salvo); um clique em `Enviar`; conferir que abre pelo Nova conversa (a pesquisa sem cabeçalho, resultado único) e sai uma vez só. Sem contatos opcionais (o usuário não deu).
+3. **T5:** registrar e marcar a T4 e a T5.
+
+### Pendências
+- `matchNumber` (4.3) não tem a regra "lista sem cabeçalho": numa pesquisa por número sem cabeçalhos, um número salvo pode não ser reconhecido como contato (`NUMBER_IS_CONTACT`); a pesquisa por número não foi sondada ao vivo.
+- O Voltar de outros painéis da esquerda (Perfil, Configurações, Arquivadas) é suposição; só o Nova conversa foi sondado.
+- Emoticon colado numa palavra ("oi:)") não medido: hoje para do lado seguro se o WhatsApp trocar.
+- Duplicatas antigas no banco local, 49 conversas sem hora na lista, comunidades e anexo pendente (do fechamento anterior).
+
+### Para o usuário
+- Depois do merge: `pnpm build`, reiniciar a bridge, `pnpm --filter @zap/extension deploy:win` e reconectar o `/mcp`.
+- O envio agora é um clique em `Enviar` (sai em ~7 s; dá para cancelar em "Envios aprovados"); `Aceitar` só põe o texto na caixa. O dia do envio vira às 8h; 50 conversas por dia e 10 por hora; mais mensagens à mesma conversa não gastam. Os números estão em `packages/shared/src/sendconfig.ts`.
+- O Zap fecha painéis abertos sobre a lista e apaga a pesquisa sozinho; emoticons como "<3" viram emoji e o cartão avisa.
+
+### 2026-12-20 — Claude
+
+**Revisão do coordenador da retomada: aceita e integrada; fica em review com T4 e T5 abertas (esperam o usuário).**
+
+- Li o sendconfig.ts (todas as variáveis do envio, comentadas: virada do dia às 8h, 50 conversas por dia, 10 por hora em janela móvel que atravessa a virada, 3 números novos por dia da 4.3, 6–8 s antes do primeiro envio, 3–8 s na mesma conversa, 30–90 s entre conversas, validade de 60 min sem gastar a espera pela hora, trava de cliques do painel) e os commits do rebase sobre a 4.3 e a 4.4.
+- Reexecutei na worktree, sobre a main 0b26dfb: `pnpm -r build` e `pnpm -r typecheck` sem erros; `pnpm -r test` verde: shared 201, bridge 152, extension 1353, mcp 449 + 16 pulados.
+- Privacidade: no diff, só o número de teste fictício +447700900123 (faixa reservada para ficção) e nomes inventados; sem o nome do contato de confiança, telefones reais, ids do WhatsApp nem caminhos do Windows.
+- Integrada na main por `git merge --ff-only worktree-session-4-5` (e872926). A extensão instalada é a build de 4244a50 (antes do rebase): falta `pnpm build`, `deploy:win` da main e reiniciar a bridge.
+- Falta com o usuário: o envio de um clique na versão nova (T3 já passou na de dois cliques), a T4 (conversa nova com o nome completo do contato) e a T5.
