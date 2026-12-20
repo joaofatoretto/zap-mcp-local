@@ -389,6 +389,12 @@ describe('acceptFailure', () => {
     const m = acceptFailure(out('DRAFT_INTERRUPTED', { stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: cleared } }), false).message;
     expect(m).toContain('perdeu o foco');
     expect(m).not.toMatch(/parte do texto|Confira a caixa/);
+    // Com a citação que o Zap pôs: cancelada (dito na mensagem) ou que ficou (pede para cancelá-la no X).
+    const err = { code: 'DRAFT_INTERRUPTED', message: cleared };
+    expect(acceptFailure(out('DRAFT_INTERRUPTED', { stage: 'type', error: err, quote: 'cancelled' }), true).message).toMatch(/foi cancelada/);
+    const left = acceptFailure(out('DRAFT_INTERRUPTED', { stage: 'type', error: err, quote: 'left' }), true);
+    expect(left.message).toMatch(/Ficou uma citação na caixa/);
+    expect(boxWarning(left)).toBe(true);
     expect(acceptFailure(out('TIMEOUT', { stage: 'type', unknown: true }), false).message).toMatch(/parte do texto/);
     expect(acceptFailure(out('MESSAGE_NOT_FOUND', { stage: 'quote' }), true).message).toMatch(/mensagem citada não está na tela/);
     expect(acceptFailure(out('COMPOSER_NOT_FOUND'), false)).toEqual({ code: 'COMPOSER_NOT_FOUND', message: 'mensagem da bridge' });

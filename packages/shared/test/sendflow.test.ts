@@ -167,6 +167,13 @@ describe('runSendFlow', () => {
     const co = await runSendFlow(c.rpc, plain);
     expect(co).toMatchObject({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED' } });
     expect(co).not.toHaveProperty('typedLeft');
+    // Com a citação que criamos e o texto apagado: a citação é cancelada (a faixa não fica sozinha na caixa), sem send_draft.
+    const cq = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED', 'Parei. ' + DRAFT_TYPED_CLEARED) });
+    const cqo = await runSendFlow(cq.rpc, withQuote);
+    expect(cqo).toMatchObject({ ok: false, stage: 'type', quote: 'cancelled' });
+    expect(cqo).not.toHaveProperty('typedLeft');
+    expect(cq.methods()).toContain('cancel_quote');
+    expect(cq.methods()).not.toContain('send_draft');
     // Com a citação que criamos: ela fica (kept), como no fluxo do rascunho.
     const g = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED') });
     expect(await runSendFlow(g.rpc, withQuote)).toMatchObject({ stage: 'type', quote: 'kept', typedLeft: true });

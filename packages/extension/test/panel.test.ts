@@ -827,6 +827,8 @@ describe('painel: avisos do texto que vai sair (revisão de segurança)', () => 
     const w = sendTextWarnings('Oi <3 tudo :) bem <3');
     expect(w).toEqual(['O WhatsApp troca alguns emoticons por emoji ao digitar ("<3" vira \u{2764}, ":)" vira \u{1F642}): a mensagem sai com o emoji; o texto aqui não muda.']);
     expect(sendTextWarnings('Oi :p tudo :o e >:( bem')).toEqual([]);
+    // Colado numa palavra, sem nota (a troca só é aceita no começo de uma palavra, até medir ao vivo).
+    expect(sendTextWarnings('Data:Domingo, f(y) e oi:)')).toEqual([]);
   });
 
   it('avisos: link, 3+ linhas em branco seguidas, linhas em branco no começo ou no fim', () => {

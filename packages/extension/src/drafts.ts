@@ -239,6 +239,7 @@ export const NEW_NUMBER_AMBIGUOUS =
 
 const CHECK_BOX = 'Confira a caixa de texto da conversa no WhatsApp antes de aceitar de novo.';
 const QUOTE_LEFT_SENTENCE = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
+const QUOTE_CANCELLED_SENTENCE = 'A resposta (citação) que o Zap tinha posto na caixa foi cancelada.';
 /** Aceite sem resposta na hora de abrir uma conversa da lista (sessão 2.5: o aceite abre uma só marcada como não lida). */
 const OPEN_UNKNOWN_MARK = 'Se a conversa estava marcada como não lida (a bolinha), confira se a marca continua.';
 
@@ -328,6 +329,9 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
   }
   if (outcome.quote === 'left' || outcome.quote === 'maybe_left') {
     message += ' ' + QUOTE_LEFT_SENTENCE;
+  } else if (outcome.quote === 'cancelled' && typedCleared(error)) {
+    // Sessão 4.5: a digitação parou, o texto foi apagado e a citação que o Zap tinha posto foi cancelada: a caixa ficou como antes.
+    message += ' ' + QUOTE_CANCELLED_SENTENCE;
   }
   const remark = remarkState(reply.remark);
   if (remark) message += ' ' + REMARK_SENTENCES[remark];

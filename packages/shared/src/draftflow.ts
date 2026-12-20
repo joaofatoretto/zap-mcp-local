@@ -243,7 +243,9 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
     // A digitação pode ter deixado texto na caixa: a citação que criamos fica (o texto pode estar com ela).
     const kept = created ? ('kept' as const) : ('none' as const);
     if (t.thrown || UNKNOWN_CODES.has(t.error.code)) return failOpened('type', t.error, { unknown: true, ...thrown(t), quote: kept });
-    if (MAYBE_TYPED_CODES.has(t.error.code)) return failOpened('type', t.error, { quote: kept });
+    // Sessão 4.5: um DRAFT_INTERRUPTED em que a extensão já apagou o que digitou (a caixa ficou vazia) segue como "falhou sem digitar":
+    // a citação que criamos é cancelada (senão a faixa ficaria sozinha na caixa).
+    if (MAYBE_TYPED_CODES.has(t.error.code) && !typedCleared(t.error)) return failOpened('type', t.error, { quote: kept });
     if (!created || args.quote === undefined) return failOpened('type', t.error);
     // Falhou sem digitar nada: tira a citação que nós criamos. A impressão digital (quoting sem o id) deixa a limpeza funcionar
     // mesmo se a mensagem saiu da tela.

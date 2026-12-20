@@ -383,6 +383,21 @@ describe('typeDraft', () => {
     expect(f.actions.some((a) => a.kind === 'clear')).toBe(false);
   });
 
+  it('sessão 4.5: a conversa troca durante o refoco: para (a conversa mudou), não digita mais e não apaga nada', async () => {
+    // O foco sai na 4ª inserção; no clique de volta na caixa, outra conversa já está aberta.
+    const f = fakeComposer({ after: (a, ff) => { if (a.kind === 'focus' && ff.inserts().length === 3) ff.header = 'Bruno Teste'; } });
+    const insert = f.page.insertText.bind(f.page);
+    let calls = 0;
+    f.page.insertText = (s) => (++calls === 4 ? false : insert(s));
+    const r = await typeDraft(f.page, fakePace().pace, opts('Olá, tudo bem?'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringMatching(/a conversa aberta mudou.*3 de 14.*não foi tocada/) } });
+    expect(f.inserts()).toEqual(['O', 'l', 'á']);
+    expect(f.actions.some((a) => a.kind === 'clear')).toBe(false);
+    // O foco inicial e o refoco; nenhum foco a mais para apagar (outra conversa aberta).
+    expect(f.actions.filter((a) => a.kind === 'focus')).toHaveLength(2);
+    expect(f.actions.at(-1)).toEqual({ kind: 'focus' });
+  });
+
   it('sessão 4.5: o foco sai e a caixa ganhou outro texto: para (o texto mudou) e não apaga o que não é nosso', async () => {
     const f = fakeComposer();
     const insert = f.page.insertText.bind(f.page);

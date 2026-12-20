@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHECK_UNKNOWN_SENTENCE, NUMBER_OPENED_MISMATCH_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, thrownError } from '../src/index';
+import { CHECK_UNKNOWN_SENTENCE, DRAFT_TYPED_CLEARED, NUMBER_OPENED_MISMATCH_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, thrownError } from '../src/index';
 import type { DraftFlowArgs, RpcResponse } from '../src/index';
 
 // Dados inventados.
@@ -132,6 +132,21 @@ describe('runDraftFlow', () => {
     expect(f.methods()).toEqual(['open_chat', 'quote_message', 'type_draft']);
     const g = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED') });
     expect(await runDraftFlow(g.rpc, plain)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: 'x' }, quote: 'none', opened });
+  });
+
+  it('sessão 4.5: DRAFT_INTERRUPTED em que a extensão apagou o texto (a caixa ficou vazia): como "falhou sem digitar", cancela a citação criada', async () => {
+    const cleared = 'Parei a digitação: motivo (3 de 9 caracteres digitados). ' + DRAFT_TYPED_CLEARED + ' Nada foi enviado.';
+    const f = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED', cleared) });
+    const o = await runDraftFlow(f.rpc, withQuote);
+    expect(f.methods()).toEqual(['open_chat', 'quote_message', 'type_draft', 'cancel_quote']);
+    expect(o).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: cleared }, quote: 'cancelled', opened });
+    // O cancelamento falha: left, com o erro da limpeza.
+    const g = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED', cleared), cancel_quote: err('QUOTE_FAILED', 'y') });
+    expect(await runDraftFlow(g.rpc, withQuote)).toMatchObject({ quote: 'left', quoteCleanupError: { code: 'QUOTE_FAILED', message: 'y' } });
+    // Citação que já estava lá (não criada por nós): nada a cancelar.
+    const h = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED', cleared) });
+    expect(await runDraftFlow(h.rpc, plain)).toEqual({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: cleared }, quote: 'none', opened });
+    expect(h.methods()).not.toContain('cancel_quote');
   });
 
   it('type_draft sem resposta (TIMEOUT) ou lançado: unknown (thrown quando lançou), a citação criada fica (kept)', async () => {

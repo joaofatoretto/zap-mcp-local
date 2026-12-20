@@ -18,7 +18,7 @@ import { CHAT_LIST_SELECTORS, LEFT_PANEL_SELECTORS, listRowIndex, queryAllFirst,
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
 
-/** Prazos da preparação da lista (ms). Pior caso ~6 s, sempre dentro do prazo do método que chama (veja prepareChatList). */
+/** Prazos da preparação da lista (ms). Pior caso ~8,1 s (dois painéis lentos, o apagar, a lista que não volta e a espera do foco), sempre dentro do prazo do método que chama (veja prepareChatList). */
 export const LIST_PREP = {
   /** Depois do clique no botão de voltar, quanto esperar o painel sumir (ou dar lugar ao nível de cima). */
   panelCloseWaitMs: 1_500,

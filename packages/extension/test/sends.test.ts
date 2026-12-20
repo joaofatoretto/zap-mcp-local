@@ -480,6 +480,10 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     const why = 'Parei a digitação: a caixa de texto perdeu o foco (3 de 9 caracteres digitados). O que eu tinha digitado foi apagado: a caixa de texto ficou vazia. Nada foi enviado.';
     expect(sendFailure({ ok: true, outcome: { ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: why }, quote: 'none' } }, false).message)
       .toBe('A digitação foi interrompida (nada foi enviado). ' + why);
+    expect(sendFailure({ ok: true, outcome: { ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: why }, quote: 'cancelled' } }, true).message)
+      .toBe('A digitação foi interrompida (nada foi enviado). ' + why + ' A resposta (citação) que o Zap tinha posto na caixa foi cancelada.');
+    expect(sendFailure({ ok: true, outcome: { ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: why }, quote: 'left' } }, true).message)
+      .toMatch(/Ficou uma citação na caixa/);
   });
 
   it('virada do dia: os resumos de ontem são apagados do storage (o sal fica) e a contagem zera', async () => {

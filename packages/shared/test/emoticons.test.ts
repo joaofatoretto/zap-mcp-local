@@ -38,6 +38,19 @@ describe('emoticons do WhatsApp', () => {
     expect(draftMatches('(a) [b] {c} $ ^ | \\ / - \u{2764}', '(a) [b] {c} $ ^ | \\ / - <3')).toBe(true);
   });
 
+  it('colado numa palavra (sem espaço antes), o emoticon só vale literal até ser medido ao vivo; no começo e depois de quebra de linha, vale', () => {
+    expect(draftMatches('Data:Domingo', 'Data:Domingo')).toBe(true);
+    expect(draftMatches('Data\u{1F600}omingo', 'Data:Domingo')).toBe(false);
+    expect(draftMatches('f\u{1F44D}', 'f(y)')).toBe(false);
+    expect(draftMatches('oi\u{1F642}', 'oi:)')).toBe(false);
+    expect(draftMatches('\u{2764} oi', '<3 oi')).toBe(true);
+    expect(draftMatches('oi\n\u{1F642}', 'oi\n:)')).toBe(true);
+    expect(draftMatches('oi\t\u{1F642}', 'oi\t:)')).toBe(true);
+    expect(canonicalDraft('f(y) e (y)')).toBe('f(y) e \u{1F44D}');
+    expect(whatsAppEmoticonsIn('Data:Domingo f(y) oi:)')).toEqual([]);
+    expect(hasWhatsAppEmoticon('Data:Domingo e :D')).toBe(true);
+  });
+
   it('a tabela não troca o que não está nela (os vistos e não trocados ao vivo)', () => {
     for (const e of [':p', ':*', 'B)', 'xD', 'XD', ':|', '</3', ':o', ':-O', ':/', '8)', ':3', '>:(', ':S', ':$', ';P', ':d']) {
       const t = 'a ' + e + ' b';

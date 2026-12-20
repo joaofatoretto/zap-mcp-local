@@ -5,7 +5,8 @@
 // Fonte: sonda ao vivo de 2026-12-20 na conversa consigo mesmo (type_draft de "Teste <emoticon>", leitura mascarada da caixa): o
 // emoji fica num span de texto, sem img, com o caractere abaixo, sem FE0F. SÓ ENTRA AQUI O QUE FOI VISTO AO VIVO. Vistos e NÃO
 // trocados (ficam fora de propósito): ":p" ":*" "B)" "xD" "XD" ":|" "</3" ":o" ":-O" ":/" "8)" ":3" ">:(" ":S" ":$" ";P" ":d".
-// Não visto: se troca sem espaço antes ("oi:)"); por isso cada ocorrência pode vir trocada ou não (draftMatches).
+// Não visto: se troca sem espaço antes ("oi:)"). Até medir, a troca só é aceita no começo do texto ou depois de espaço/quebra de
+// linha (atWordStart); colado numa palavra, o emoticon vale só literal. Cada ocorrência aceita pode vir trocada ou não (draftMatches).
 
 /** Emoticon digitado -> o emoji que o WhatsApp Web põe no lugar (sonda ao vivo de 2026-12-20). */
 export const WHATSAPP_EMOTICONS: Readonly<Record<string, string>> = {
@@ -49,11 +50,21 @@ export function comparableDraft(s: string): string {
  */
 function tokenAt(s: string, i: number): { keep: string } | { e: string } | null {
   for (const k of WHATSAPP_NOT_SWAPPED) if (s.startsWith(k, i)) return { keep: k };
+  if (!atWordStart(s, i)) return null;
   for (const e of EMOTICONS_LONGEST_FIRST) if (s.startsWith(e, i)) return { e };
   return null;
 }
 
-/** O texto tem algum emoticon da tabela (o painel avisa que o WhatsApp vai trocá-lo; o texto não muda). */
+/**
+ * A posição começa uma "palavra": o começo do texto, ou logo depois de um espaço ou quebra de linha. Só aí a troca é aceita, até ela
+ * ser medida ao vivo colada numa palavra ("Data:Domingo", "f(y)"): colado, o emoticon só vale literal (se o WhatsApp trocar, a
+ * conferência para do lado seguro, DRAFT_INTERRUPTED ou SEND_MISMATCH).
+ */
+function atWordStart(s: string, i: number): boolean {
+  return i === 0 || /\s/u.test(s[i - 1]!);
+}
+
+/** O texto tem algum emoticon da tabela no começo de uma palavra (o painel avisa que o WhatsApp vai trocá-lo; o texto não muda). */
 export function hasWhatsAppEmoticon(s: string): boolean {
   return whatsAppEmoticonsIn(s).length > 0;
 }

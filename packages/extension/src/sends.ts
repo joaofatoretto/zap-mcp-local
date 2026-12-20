@@ -2,7 +2,7 @@ import {
   ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
   SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES,
   chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
-  sendDraftParamsSchema,
+  sendDraftParamsSchema, typedCleared,
 } from '@zap/shared';
 import type {
   DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
@@ -357,6 +357,7 @@ const UNKNOWN_SENT = 'Não dá para saber se a mensagem saiu; confira a conversa
 const NOTHING_SENT = 'Nada foi enviado.';
 const TYPED_LEFT = 'O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo.';
 const QUOTE_LEFT = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
+const QUOTE_CANCELLED = 'A resposta (citação) que o Zap tinha posto na caixa foi cancelada.';
 
 /**
  * Mensagem para o usuário (pt-BR) de um envio que não deu certo. Nunca traz o texto nem o bilhete. newChat: o envio é para uma
@@ -451,6 +452,8 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
   }
   if (outcome.typedLeft && !maybeSent) message += ' ' + TYPED_LEFT;
   if (outcome.quote === 'left' || outcome.quote === 'maybe_left') message += ' ' + QUOTE_LEFT;
+  // Sessão 4.5: a digitação parou, o texto foi apagado e a citação que o Zap tinha posto foi cancelada: a caixa ficou como antes.
+  else if (outcome.quote === 'cancelled' && typedCleared(error)) message += ' ' + QUOTE_CANCELLED;
   return { code: error.code, message };
 }
 
