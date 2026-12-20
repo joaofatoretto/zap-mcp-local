@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CHECK_UNKNOWN_SENTENCE, VERIFY_ROW_UNREAD_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, runSendFlow, sendFlowOutcomeSchema } from '../src/index';
+import {
+  CHECK_UNKNOWN_SENTENCE, CONTACT_SAVE_SKIPPED_MESSAGE, VERIFY_ROW_UNREAD_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, runSendFlow, sendFlowOutcomeSchema,
+} from '../src/index';
 import type { RpcResponse, SendFlowArgs } from '../src/index';
 
 // Fluxo do envio aprovado no painel (sessão 4.1). Dados inventados.
@@ -395,5 +397,139 @@ describe('runSendFlow com newNumber (sessão 4.3)', () => {
       expect(JSON.stringify(o)).not.toContain('555');
       expect(sendFlowOutcomeSchema.safeParse(o).success).toBe(true);
     }
+  });
+});
+
+describe('runSendFlow com saveContact (sessão 4.4: salvar o número novo como contato depois do envio)', () => {
+  // Número da faixa reservada para ficção (Reino Unido); perfil e nomes inventados.
+  const NUMBER = '+447700900123';
+  const profile = { title: 'Clínica Exemplo' };
+  const NAME = 'Fulano de Tal Dentista';
+  const saved = { saved: true, name: NAME, synced: true };
+  const base = { check_new_chat: ok({ existing: false }), open_number: ok({ name: 'Clínica Exemplo', opened: true }), type_draft: ok({ ...typed, chat: 'Clínica Exemplo' }) };
+  const args: SendFlowArgs = { chat: NUMBER, text: 'Olá! Gostaria de marcar uma consulta.', ticket: TICKET, newNumber: true, profile, saveContact: NAME };
+  const opened = { name: 'Clínica Exemplo', opened: true };
+
+  it('depois do send_draft ok e verificado: save_contact com a conversa do type_draft e o mesmo bilhete (sem número nem nome); contact ok', async () => {
+    const f = fakeRpc({ ...base, save_contact: ok(saved) });
+    const o = await runSendFlow(f.rpc, args);
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft', 'save_contact']);
+    expect(f.seen[3]).toEqual({ method: 'send_draft', params: { chat: 'Clínica Exemplo', ticket: TICKET } });
+    expect(f.seen[4]).toEqual({ method: 'save_contact', params: { chat: 'Clínica Exemplo', ticket: TICKET } });
+    expect(o).toEqual({ ok: true, opened, sent, contact: { ok: true, result: saved } });
+    checked(o, f);
+    // synced é opcional.
+    const g = fakeRpc({ ...base, save_contact: ok({ saved: true, name: NAME }) });
+    expect(await runSendFlow(g.rpc, args)).toEqual({ ok: true, opened, sent, contact: { ok: true, result: { saved: true, name: NAME } } });
+  });
+
+  it('sem saveContact: nenhum save_contact e nenhum contact (o fluxo da 4.3 fica igual)', async () => {
+    const { saveContact: _s, ...plainNumber } = args;
+    const f = fakeRpc({ ...base, save_contact: ok(saved) });
+    const o = await runSendFlow(f.rpc, plainNumber);
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft']);
+    expect(o).toEqual({ ok: true, opened, sent });
+    expect(o).not.toHaveProperty('contact');
+    const g = fakeRpc({ ...base, save_contact: ok(saved) });
+    expect(await runSendFlow(g.rpc, { ...plainNumber, saveContact: undefined })).not.toHaveProperty('contact');
+    expect(g.methods()).not.toContain('save_contact');
+  });
+
+  it('envio não verificado (sent.verified false): o save_contact não é chamado; contact CONTACT_SAVE_SKIPPED, sem unknown; o envio continua ok', async () => {
+    const unverified = { ...sent, verified: false };
+    const f = fakeRpc({ ...base, send_draft: ok(unverified), save_contact: ok(saved) });
+    const o = await runSendFlow(f.rpc, args);
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft']);
+    expect(o).toEqual({ ok: true, opened, sent: unverified, contact: { ok: false, error: { code: 'CONTACT_SAVE_SKIPPED', message: CONTACT_SAVE_SKIPPED_MESSAGE } } });
+    expect(JSON.stringify(o)).not.toContain(NAME);
+    checked(o, f);
+  });
+
+  it('nada de save_contact quando o envio não saiu (falha antes ou no send_draft)', async () => {
+    const cases: Record<string, Reply>[] = [
+      { check_new_chat: err('CHAT_UNREAD') }, { open_number: err('NUMBER_PROFILE_CHANGED') }, { type_draft: err('DRAFT_EXISTS') },
+      { type_draft: ok({ ...typed, chat: 'Clínica Exemplo', verified: false }) },
+      { send_draft: err('SEND_MISMATCH') }, { send_draft: err('NEW_NUMBER_DAILY_CAP') }, { send_draft: err('TIMEOUT') }, { send_draft: coded('BRIDGE_DOWN', 'caiu') },
+    ];
+    for (const over of cases) {
+      const f = fakeRpc({ ...base, save_contact: ok(saved), ...over });
+      const o = await runSendFlow(f.rpc, args);
+      expect(o.ok, JSON.stringify(over)).toBe(false);
+      expect(f.methods()).not.toContain('save_contact');
+      expect(o).not.toHaveProperty('contact');
+      checked(o, f);
+    }
+  });
+
+  it('falha do salvar não vira falha do envio: recusas antes do clique sem unknown', async () => {
+    for (const code of ['CONTACT_FORM_UNEXPECTED', 'CONTACT_EXISTS', 'CONTACT_SAVE_NOT_AUTHORIZED', 'CHAT_MISMATCH', 'RATE_LIMITED', 'BUSY', 'NO_WHATSAPP_TAB']) {
+      const f = fakeRpc({ ...base, save_contact: err(code) });
+      const o = await runSendFlow(f.rpc, args);
+      expect(o, code).toEqual({ ok: true, opened, sent, contact: { ok: false, error: { code, message: 'x' } } });
+      checked(o, f);
+    }
+  });
+
+  it('sem resposta, sem confirmação, lançado ou erro desconhecido: contact com unknown (pode ter salvo); o envio continua ok', async () => {
+    const cases: [Reply, object][] = [
+      [err('TIMEOUT'), { code: 'TIMEOUT' }],
+      [err('EXTENSION_DISCONNECTED'), { code: 'EXTENSION_DISCONNECTED' }],
+      [err('CONTACT_SAVE_UNCONFIRMED'), { code: 'CONTACT_SAVE_UNCONFIRMED' }],
+      [err('CONTENT_SCRIPT_UNAVAILABLE'), { code: 'CONTENT_SCRIPT_UNAVAILABLE' }],
+      [err('INTERNAL'), { code: 'INTERNAL' }],
+      [err('ALGO_NOVO'), { code: 'ALGO_NOVO' }],
+      [coded('BRIDGE_DOWN', 'caiu'), { code: 'BRIDGE_DOWN', message: 'caiu' }],
+      [new Error('boom'), { code: 'INTERNAL', message: 'Erro inesperado: boom' }],
+    ];
+    for (const [reply, error] of cases) {
+      const f = fakeRpc({ ...base, save_contact: reply });
+      const o = await runSendFlow(f.rpc, args);
+      expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft', 'save_contact']);
+      expect(o).toMatchObject({ ok: true, opened, sent, contact: { ok: false, unknown: true, error } });
+      checked(o, f);
+    }
+  });
+
+  it('resultado do save_contact fora do saveContactResultSchema: INVALID_RESPONSE com unknown', async () => {
+    for (const bad of [undefined, null, {}, { saved: false, name: NAME }, { saved: true }, { saved: true, name: '' }, { saved: true, name: NAME, synced: 'sim' }, 'ok']) {
+      const f = fakeRpc({ ...base, save_contact: ok(bad) });
+      const o = await runSendFlow(f.rpc, args);
+      expect(o, JSON.stringify(bad)).toMatchObject({ ok: true, sent, contact: { ok: false, unknown: true, error: { code: 'INVALID_RESPONSE' } } });
+      checked(o, f);
+    }
+  });
+
+  it('saveContact sem newNumber (conversa da lista, newChat) ou com nome inválido: BAD_REQUEST antes de qualquer RPC, sem repetir o nome', async () => {
+    const { newNumber: _n, profile: _p, ...noNumber } = args;
+    for (const bad of [
+      { ...plain, saveContact: NAME }, { ...withQuote, saveContact: NAME }, { chat: 'ana exemplo', text: 'Oi', ticket: TICKET, newChat: true as const, saveContact: NAME },
+      { ...noNumber, chat: 'Clínica Exemplo' },
+      { ...args, saveContact: '' }, { ...args, saveContact: ' Fulano' }, { ...args, saveContact: '@fulano' }, { ...args, saveContact: '+44 7700 900123' },
+      { ...args, saveContact: 'Fulano 123456' }, { ...args, saveContact: 'Fulano\u{200b}Dentista' }, { ...args, saveContact: 'x'.repeat(101) },
+    ]) {
+      const f = fakeRpc({ ...base, save_contact: ok(saved) });
+      const o = await runSendFlow(f.rpc, bad as SendFlowArgs);
+      expect(f.seen, JSON.stringify(bad)).toEqual([]);
+      expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(JSON.stringify(o)).not.toContain('Fulano');
+      expect(JSON.stringify(o)).not.toContain('7700');
+      expect(sendFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+  });
+
+  it('o aceite (runDraftFlow) nunca salva: saveContact nos args por engano não chama save_contact', async () => {
+    const f = fakeRpc({ ...base, save_contact: ok(saved) });
+    const o = await runDraftFlow(f.rpc, { chat: NUMBER, text: 'Oi', newNumber: true, profile, saveContact: NAME } as Parameters<typeof runDraftFlow>[1]);
+    expect(o.ok).toBe(true);
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+    expect(f.seen.every((s) => !('saveContact' in s.params))).toBe(true);
+  });
+
+  it('nenhum passo leva o nome nem o número ao save_contact (o service worker os tira da fila)', async () => {
+    const f = fakeRpc({ ...base, save_contact: ok(saved) });
+    await runSendFlow(f.rpc, args);
+    const save = f.seen.find((s) => s.method === 'save_contact')!;
+    expect(Object.keys(save.params).sort()).toEqual(['chat', 'ticket']);
+    expect(f.seen.filter((s) => JSON.stringify(s.params).includes(NAME))).toEqual([]);
   });
 });

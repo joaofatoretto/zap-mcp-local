@@ -1,10 +1,12 @@
 // Fluxo do envio aprovado no painel (sessão 4.1): o fluxo do rascunho (runDraftFlow: abrir a conversa sem allowUnread, citar,
 // digitar) e, só se a caixa ficou igual ao texto aprovado, o send_draft com o bilhete do envio. A bridge o roda quando a extensão
 // manda send_approved; o service worker só deixa o send_draft chegar ao content script com o bilhete do envio aprovado em andamento.
-// Sem dependências de Node.
+// Sessão 4.4: com saveContact (só num número novo), depois do send_draft verificado, o save_contact com o mesmo bilhete; a falha
+// dele não é falha do envio (a mensagem já saiu): vai em contact. Sem dependências de Node.
 import { runDraftFlow, thrownError } from './draftflow';
 import type { DraftRpc } from './draftflow';
-import type { ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, SendDraftResult, SendFlowOutcome } from './index';
+import { contactNameSchema, saveContactResultSchema } from './index';
+import type { ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, SaveContactOutcome, SendDraftResult, SendFlowOutcome } from './index';
 
 export interface SendFlowArgs {
   chat: string;
@@ -19,6 +21,11 @@ export interface SendFlowArgs {
   newNumber?: true | undefined;
   /** Sessão 4.3, só com newNumber: o perfil que o usuário confirmou (o do rascunho aprovado, da fila da extensão). */
   profile?: NumberProfile | undefined;
+  /**
+   * Sessão 4.4, só com newNumber: o nome com que o número é salvo como contato (contactNameSchema; o do rascunho aprovado, da fila da
+   * extensão). O save_contact só é chamado depois de um send_draft ok e verificado.
+   */
+  saveContact?: string | undefined;
 }
 
 type SendFailure = Extract<SendFlowOutcome, { ok: false }>;
@@ -37,12 +44,66 @@ const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
 ]);
 
 /**
+ * Recusas do save_contact que com certeza vieram antes do clique em salvar (nada foi salvo). Qualquer outro erro (sem resposta,
+ * CONTACT_SAVE_UNCONFIRMED, a aba que sumiu no meio, um erro interno, um código desconhecido) vale como "pode ter salvo". O content
+ * script só devolve estes códigos antes do clique; depois dele, só o resultado ou CONTACT_SAVE_UNCONFIRMED.
+ */
+const SAVE_REFUSED_BEFORE_CLICK: ReadonlySet<string> = new Set<ErrorCodeValue>([
+  'CONTACT_FORM_UNEXPECTED', 'CONTACT_EXISTS', 'CONTACT_SAVE_NOT_AUTHORIZED', 'CHAT_MISMATCH', 'CHAT_NOT_OPEN', 'TAB_HIDDEN', 'BUSY',
+  'RATE_LIMITED', 'BAD_REQUEST', 'NO_WHATSAPP_TAB', 'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
+]);
+
+/** O envio saiu sem ser verificado: o save_contact não é chamado. */
+export const CONTACT_SAVE_SKIPPED_MESSAGE =
+  'A mensagem saiu, mas não deu para conferir que ela apareceu na conversa: o contato não foi salvo. Confira a conversa e salve o contato à mão, se quiser.';
+
+/** O passo save_contact, depois do send_draft ok e verificado. Nunca lança. */
+async function saveContactStep(rpc: DraftRpc, chat: string, ticket: string): Promise<SaveContactOutcome> {
+  let r;
+  try {
+    r = await rpc('save_contact', { chat, ticket });
+  } catch (err) {
+    return { ok: false, error: thrownError(err), unknown: true };
+  }
+  if (!r.ok) return SAVE_REFUSED_BEFORE_CLICK.has(r.error.code) ? { ok: false, error: r.error } : { ok: false, error: r.error, unknown: true };
+  const parsed = saveContactResultSchema.safeParse(r.result);
+  if (!parsed.success) {
+    return {
+      ok: false, unknown: true,
+      error: { code: 'INVALID_RESPONSE', message: 'O save_contact respondeu fora do formato: não dá para saber se o contato foi salvo.' },
+    };
+  }
+  return { ok: true, result: parsed.data };
+}
+
+/**
  * Roda o fluxo de envio e diz como terminou (sendFlowOutcomeSchema). Nunca abre conversa não lida (o open_chat vai sem allowUnread
  * nem allowMarked, com verifyRow: a conversa já aberta também tem a linha conferida; uma aberta com não lidas para o fluxo antes de
  * citar e digitar, com CHAT_UNREAD no passo open).
  * O send_draft só é chamado se o type_draft digitou e conferiu a caixa (verified); senão o Enter não é apertado.
+ * Com saveContact (sessão 4.4; só com newNumber, senão BAD_REQUEST antes de qualquer RPC): depois do send_draft ok, o save_contact com
+ * a conversa do type_draft e o mesmo bilhete, só se sent.verified for true (senão contact CONTACT_SAVE_SKIPPED, sem RPC). O envio
+ * continua ok qualquer que seja o resultado do salvar (contact).
  */
 export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<SendFlowOutcome> {
+  if (args.saveContact !== undefined) {
+    // As mensagens nunca repetem o nome.
+    if (args.newNumber !== true) {
+      return {
+        ok: false, stage: 'open', quote: 'none',
+        error: { code: 'BAD_REQUEST', message: 'saveContact só vale numa conversa nova com número. Nada foi aberto nem digitado.' },
+      };
+    }
+    if (!contactNameSchema.safeParse(args.saveContact).success) {
+      return {
+        ok: false, stage: 'open', quote: 'none',
+        error: {
+          code: 'BAD_REQUEST',
+          message: 'Nome inválido para salvar o contato (sem @, sem forma de telefone, no máximo 5 dígitos e 100 caracteres). Nada foi aberto nem digitado.',
+        },
+      };
+    }
+  }
   const quoting = args.quote !== undefined;
   const draft = await runDraftFlow(rpc, {
     chat: args.chat, text: args.text,
@@ -82,5 +143,11 @@ export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<Se
     return fail(thrownError(err), { unknown: true, thrown: true });
   }
   if (!r.ok) return fail(r.error, SEND_REFUSED_BEFORE_ENTER.has(r.error.code) ? {} : { unknown: true });
-  return { ok: true, opened, sent: r.result as SendDraftResult };
+  const sent = r.result as SendDraftResult;
+  if (args.saveContact === undefined) return { ok: true, opened, sent };
+  // A mensagem saiu: daqui em diante o envio é ok. Só um envio verificado (a mensagem nova apareceu na conversa) salva o contato.
+  const contact: SaveContactOutcome = (sent as { verified?: unknown } | null)?.verified === true
+    ? await saveContactStep(rpc, draft.typed.chat, args.ticket)
+    : { ok: false, error: { code: 'CONTACT_SAVE_SKIPPED', message: CONTACT_SAVE_SKIPPED_MESSAGE } };
+  return { ok: true, opened, sent, contact };
 }

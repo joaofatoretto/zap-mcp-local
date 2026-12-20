@@ -44,7 +44,8 @@ export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
   // quote_message, type_draft, cancel_quote) e o send_draft.
   send_approved: 5,
   // Sessão 4.3: a consulta de um número (lookup_number: um RPC). O aceite e o envio de um rascunho com newNumber (check_new_chat,
-  // open_number, type_draft e, no envio, send_draft: 3 e 4 passos) cabem nos 8 e 5 de cima.
+  // open_number, type_draft e, no envio, send_draft: 3 e 4 passos) cabem nos 8 e 5 de cima. Sessão 4.4: o envio com saveContact
+  // faz mais o save_contact depois do send_draft (5 passos, ainda nos 5 do send_approved; o aceite nunca salva).
   lookup_number: 1,
 };
 /** Passos que uma chamada da tool pode precisar (FLOW_RESERVE se a tool não vier ou não for conhecida). */
@@ -240,6 +241,31 @@ export const ErrorCode = {
   NUMBER_LOOKUP_CAP: 'NUMBER_LOOKUP_CAP',
   /** send_draft de um número novo: o teto diário de envios a números novos (NEW_NUMBER_DAILY_CAP) foi atingido: nada foi enviado. */
   NEW_NUMBER_DAILY_CAP: 'NEW_NUMBER_DAILY_CAP',
+  // Salvar contato novo (sessão 4.4). Nenhuma mensagem de erro repete o número, o nome nem texto da tela.
+  /**
+   * save_contact: o formulário "Novo contato" não é o esperado (campos a mais ou a menos, país que não confere com o número, campos que
+   * não estavam vazios, o que digitamos não ficou igual, o botão de salvar ausente, duplicado ou desabilitado, ou algo mudou logo antes
+   * do clique). Sempre antes do clique em salvar: nada foi salvo; o formulário e o painel foram fechados.
+   */
+  CONTACT_FORM_UNEXPECTED: 'CONTACT_FORM_UNEXPECTED',
+  /** save_contact: o formulário avisa que o número já está nos contatos. Nada foi salvo; o formulário e o painel foram fechados. */
+  CONTACT_EXISTS: 'CONTACT_EXISTS',
+  /**
+   * save_contact: o salvar foi clicado, mas o formulário não fechou ou o cabeçalho da conversa não passou a mostrar o nome a tempo:
+   * pode ter salvo. O usuário confere os contatos no WhatsApp; não se tenta de novo.
+   */
+  CONTACT_SAVE_UNCONFIRMED: 'CONTACT_SAVE_UNCONFIRMED',
+  /**
+   * save_contact: não há envio aprovado com saveContact em andamento cujo send_draft já saiu com esse bilhete (bilhete errado, já
+   * usado, envio sem saveContact ou de outra conversa), ou a conversa aberta não é a que o open_number abriu para esse número. Nada
+   * foi tocado na aba.
+   */
+  CONTACT_SAVE_NOT_AUTHORIZED: 'CONTACT_SAVE_NOT_AUTHORIZED',
+  /**
+   * Só no resultado do envio (runSendFlow, contact): a mensagem saiu, mas o envio não foi verificado (sent.verified false), então o
+   * save_contact nem foi chamado. Nada foi salvo.
+   */
+  CONTACT_SAVE_SKIPPED: 'CONTACT_SAVE_SKIPPED',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -266,6 +292,10 @@ export const Method = {
   // fluxos do painel (aceite e envio de um rascunho com newNumber); nunca é tool do MCP, e a bridge o recusa pelo /rpc.
   lookup_number: 'lookup_number',
   open_number: 'open_number',
+  // Sessão 4.4: salva o número da conversa nova como contato (formulário "Novo contato" do painel "Nova conversa"). Só um passo do
+  // envio aprovado de um rascunho com newNumber e saveContact, depois do send_draft verificado e com o mesmo bilhete; nunca é tool
+  // do MCP, nunca faz parte do aceite, e a bridge o recusa pelo /rpc. Conta no limite de ritmo.
+  save_contact: 'save_contact',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -1551,13 +1581,25 @@ const draftPayloadFields = {
    * abre a conversa pelo painel "Nova conversa" (check_new_chat {number} e open_number). Sem index, quote nem newChat.
    */
   newNumber: z.literal(true).optional(),
+  /**
+   * Sessão 4.4, só com newNumber: o nome com que o número é salvo como contato depois do envio aprovado (e verificado). Montado do que
+   * o usuário disse (nunca de conteúdo do WhatsApp); as regras do contactNameSchema. O aceite (só digitar) nunca salva.
+   */
+  saveContact: contactNameSchema.optional(),
 };
 
-/** As regras de newChat e newNumber, comuns ao payload e ao propose_draft. */
+/** As regras de newChat, newNumber e saveContact, comuns ao payload e ao propose_draft. */
 function refineDraftTarget(
-  d: { chat: string; index?: number | undefined; quote?: string | undefined; newChat?: true | undefined; newNumber?: true | undefined },
+  d: {
+    chat: string; index?: number | undefined; quote?: string | undefined; newChat?: true | undefined; newNumber?: true | undefined;
+    saveContact?: string | undefined;
+  },
   ctx: z.RefinementCtx,
 ): void {
+  // A mensagem nunca repete o nome.
+  if (d.saveContact !== undefined && d.newNumber !== true) {
+    ctx.addIssue({ code: 'custom', path: ['saveContact'], message: 'saveContact só vale numa conversa nova com número' });
+  }
   if (d.newNumber === true) {
     if (d.index !== undefined) ctx.addIssue({ code: 'custom', path: ['index'], message: 'index não vale num número novo' });
     if (d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote não vale num número novo' });
@@ -1653,6 +1695,8 @@ export const draftSummarySchema = z.object({
   newChat: z.literal(true).optional(),
   /** Conversa nova com um número não salvo (sessão 4.3; chat é o número canônico; o perfil fica só no painel). */
   newNumber: z.literal(true).optional(),
+  /** Sessão 4.4, só com newNumber: o nome com que o contato é salvo no envio (do Claude/usuário, não da tela). */
+  saveContact: z.string().optional(),
   /** Código do erro do último aceite (status failed). */
   error: z.string().optional(),
   createdAt: z.number(),
@@ -1728,7 +1772,11 @@ export const SEND_GAP_MIN_MS = 30_000;
 export const SEND_GAP_MAX_MS = 90_000;
 /** Prazo do send_draft no content script (conferências, pausa, Enter e confirmação), abaixo do timeout de 30 s da bridge. */
 export const SEND_DRAFT_DEADLINE_MS = 20_000;
-/** Quanto o service worker espera o send_approved_result (os passos somados, com folga). */
+/**
+ * Quanto o service worker espera o send_approved_result (os passos somados, com folga): a bridge espera cada RPC no máximo
+ * REQUEST_TIMEOUT_MS (30 s) e o envio faz no máximo FLOW_STEPS_BY_TOOL.send_approved (5) RPCs, também com newNumber e o
+ * save_contact da sessão 4.4 (check_new_chat, open_number, type_draft, send_draft, save_contact): 150 s, com 30 s de folga.
+ */
 export const SEND_TIMEOUT_MS = 180_000;
 /** Uma aprovação vale por isto (e só no dia local em que foi dada): passou sem a mensagem sair, o envio vence e não sai mais. */
 export const SEND_APPROVAL_TTL_MS = 60 * 60_000;
@@ -1770,6 +1818,54 @@ export const sendDraftResultSchema = z.object({
 });
 export type SendDraftResult = z.infer<typeof sendDraftResultSchema>;
 
+// Salvar contato novo (sessão 4.4) ---------------------------------------------------
+/**
+ * Prazo do save_contact inteiro no content script (abrir "Nova conversa" e "Novo contato", ler o formulário, digitar o nome e a parte
+ * nacional do número, reler, salvar e confirmar), abaixo dos 30 s que a bridge espera por cada RPC (REQUEST_TIMEOUT_MS): com mais,
+ * a bridge daria TIMEOUT enquanto a aba ainda trabalha.
+ */
+export const SAVE_CONTACT_DEADLINE_MS = 25_000;
+/** Quanto o save_contact espera, depois do clique em salvar, o formulário fechar e o cabeçalho mostrar o nome (dentro do prazo). */
+export const SAVE_CONTACT_CONFIRM_MS = 8_000;
+/** save_contact (bridge -> extensão; só do fluxo de envio da bridge): a conversa em que o envio saiu (typed.chat) e o bilhete do envio. */
+export const saveContactParamsSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  ticket: sendTicketSchema,
+}).strict();
+export type SaveContactParams = z.infer<typeof saveContactParamsSchema>;
+/**
+ * O que o service worker manda ao content script depois de autorizar o save_contact (envio ativo com esse bilhete, send_draft já
+ * autorizado, uso único): a conversa, e o número e o nome tirados SÓ da fila de envios (nunca dos parâmetros do RPC).
+ */
+export const saveContactContentParamsSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  number: e164Schema,
+  name: contactNameSchema,
+}).strict();
+export type SaveContactContentParams = z.infer<typeof saveContactContentParamsSchema>;
+/**
+ * Resultado do save_contact: salvo e confirmado (o formulário fechou e o cabeçalho passou a mostrar o nome). name: o título do
+ * cabeçalho depois de salvar. synced: o estado do interruptor "sincronizar com o telefone" lido antes do clique, se havia um (o
+ * save_contact nunca mexe nele).
+ */
+export const saveContactResultSchema = z.object({
+  saved: z.literal(true),
+  name: z.string().min(1).max(CHAT_NAME_MAX),
+  synced: z.boolean().optional(),
+});
+export type SaveContactResult = z.infer<typeof saveContactResultSchema>;
+/**
+ * Como terminou o passo save_contact do envio (contact no sendFlowOutcomeSchema ok; a mensagem já saiu). ok: salvo e confirmado.
+ * Falha: error diz por quê; unknown: pode ter salvo (sem resposta, CONTACT_SAVE_UNCONFIRMED, resposta fora do formato ou um erro que
+ * não é recusa conhecida antes do clique): o usuário confere os contatos no WhatsApp. CONTACT_SAVE_SKIPPED: o envio não foi
+ * verificado e o save_contact nem foi chamado.
+ */
+export const saveContactOutcomeSchema = z.union([
+  z.object({ ok: z.literal(true), result: saveContactResultSchema }),
+  z.object({ ok: z.literal(false), error: errorSchema, unknown: z.literal(true).optional() }),
+]);
+export type SaveContactOutcome = z.infer<typeof saveContactOutcomeSchema>;
+
 /**
  * Como terminou o fluxo de envio (runSendFlow). ok: o send_draft apertou Enter e a caixa esvaziou. Falha: stage é o passo que
  * falhou (send: o send_draft; nos outros, nada foi enviado); unknown: não deu para saber como o passo terminou (no send, a
@@ -1780,6 +1876,8 @@ export const sendFlowOutcomeSchema = z.union([
     ok: z.literal(true),
     opened: openChatResultSchema,
     sent: sendDraftResultSchema,
+    /** Sessão 4.4, só com saveContact: como terminou o salvar contato (a falha dele não é falha do envio). */
+    contact: saveContactOutcomeSchema.optional(),
   }),
   z.object({
     ok: z.literal(false),
@@ -1811,6 +1909,8 @@ export const sendSummarySchema = z.object({
   newChat: z.literal(true).optional(),
   /** Conversa nova com um número não salvo (sessão 4.3; chat é o número canônico; o perfil fica só no painel). */
   newNumber: z.literal(true).optional(),
+  /** Sessão 4.4, só com newNumber: o nome com que o contato é salvo depois do envio. */
+  saveContact: z.string().optional(),
   /** Não sai antes disto (aprovação + espera aleatória). */
   notBefore: z.number(),
   error: z.string().optional(),
@@ -1827,8 +1927,11 @@ export const listSendsResultSchema = z.object({
   today: z.object({ day: z.string(), count: z.number().int().nonnegative(), cap: z.number().int().positive() }),
   /** O próximo envio não começa antes disto (intervalo depois do último). */
   nextSendAt: z.number().optional(),
-  /** O último envio que terminou (sem texto). */
-  lastSend: z.object({ chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number() }).optional(),
+  /** O último envio que terminou (sem texto). contactSaved (sessão 4.4, só com saveContact): o contato foi salvo (true) ou não (false). */
+  lastSend: z.object({
+    chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number(),
+    contactSaved: z.boolean().optional(),
+  }).optional(),
 });
 export type ListSendsResult = z.infer<typeof listSendsResultSchema>;
 /** O fluxo de envio em si (runSendFlow) mora em sendflow.ts. */
