@@ -1,8 +1,12 @@
 import {
   ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX,
-  SEND_STATUSES, SEND_TIMEOUT_MS, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, sendDraftParamsSchema,
+  SEND_STATUSES, SEND_TIMEOUT_MS, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema,
+  saveContactParamsSchema, sendDraftParamsSchema,
 } from '@zap/shared';
-import type { DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SendDraftContentParams, SendStatus, SendSummary } from '@zap/shared';
+import type {
+  DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
+  SendStatus, SendSummary,
+} from '@zap/shared';
 import type { SendReply } from './connection';
 import { CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
@@ -46,6 +50,12 @@ export interface SendEntry {
   newNumber?: true;
   /** Sessão 4.3, só com newNumber: o perfil que o usuário confirmou (o da consulta, vindo do rascunho aprovado). */
   profile?: NumberProfile;
+  /**
+   * Sessão 4.4, só com newNumber: o nome com que o número é salvo como contato depois do envio verificado (do rascunho aprovado; veio
+   * de quem propôs, nunca da tela). O save_contact da bridge só chega à aba com o bilhete deste envio (authorizeSave), e o número e o
+   * nome vêm daqui.
+   */
+  saveContact?: string;
   status: SendStatus;
   /** Por que falhou (pt-BR, sem o texto). */
   error?: ProtocolError;
@@ -58,7 +68,11 @@ export interface SendEntry {
 }
 
 export type SendHalt = { code: string; message: string; at: number };
-export type LastSend = NonNullable<ListSendsResult['lastSend']>;
+/**
+ * O último envio que terminou. contactName (sessão 4.4, só no storage e no painel; nunca no list_sends): o nome com que o contato foi
+ * salvo, tirado da entrada que saiu (veio do usuário, não da tela).
+ */
+export type LastSend = NonNullable<ListSendsResult['lastSend']> & { contactName?: string };
 export type SendToday = ListSendsResult['today'];
 
 /** O que fica no chrome.storage.session. */
@@ -120,6 +134,13 @@ export interface SendQueue {
   summaries(): Promise<ListSendsResult>;
   /** O send_draft que a bridge mandou: só com o bilhete do envio em andamento; conta no teto antes de liberar. */
   authorize(params: unknown): Promise<QueueResult<SendDraftContentParams>>;
+  /**
+   * Sessão 4.4: o save_contact que a bridge mandou depois do send_draft. Só passa uma vez por envio, com o bilhete do envio em
+   * andamento, depois de o send_draft desse envio ter sido autorizado, na mesma conversa, e se o item é um número novo com
+   * saveContact. Devolve o que vai ao content script: a conversa, e o número e o nome tirados só desta fila (nunca do RPC).
+   * Qualquer chamada queima a vez (falha fechada). Senão CONTACT_SAVE_NOT_AUTHORIZED.
+   */
+  authorizeSave(params: unknown): Promise<QueueResult<SaveContactContentParams>>;
   /** Decide se um envio começa agora e o começa; diz quando olhar de novo. */
   tick(ctx: TickContext): Promise<TickResult>;
   /** Há um envio deste service worker em andamento. */
@@ -132,6 +153,9 @@ const fail = (code: string, message: string): { ok: false; error: ProtocolError 
 const notFound = () => fail(ErrorCode.SEND_NOT_FOUND, 'Esse envio não está mais na fila (já saiu, foi cancelado ou descartado).');
 const sendingNow = () => fail(ErrorCode.BUSY, 'Essa mensagem está sendo enviada agora; espere terminar.');
 const notAuthorized = () => fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Envio sem autorização do painel: nada foi enviado.');
+/** Sessão 4.4: a mensagem nunca repete o número, o nome nem o bilhete. */
+const saveNotAuthorized = () =>
+  fail(ErrorCode.CONTACT_SAVE_NOT_AUTHORIZED, 'Salvar contato sem um envio aprovado com esse pedido em andamento: nada foi salvo.');
 
 /** Data local AAAA-MM-DD. */
 export function localDay(t: number): string {
@@ -161,6 +185,8 @@ function parseEntry(raw: unknown): SendEntry | null {
     // uma conversa da lista).
     ...(r.newNumber !== undefined ? { newNumber: r.newNumber } : {}),
     ...(r.profile !== undefined ? { profile: r.profile } : {}),
+    // Sessão 4.4: saveContact estragado ou sem newNumber: o schema recusa (a entrada sai; nunca salva com um nome inválido).
+    ...(r.saveContact !== undefined ? { saveContact: r.saveContact } : {}),
   });
   if (!id.success || !payload.success) return null;
   if (!(SEND_STATUSES as readonly unknown[]).includes(r.status)) return null;
@@ -188,6 +214,8 @@ function parseLastSend(raw: unknown): LastSend | undefined {
     chat: r.chat, ok: r.ok, at: r.at,
     ...(typeof r.code === 'string' ? { code: r.code } : {}),
     ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
+    ...(typeof r.contactSaved === 'boolean' ? { contactSaved: r.contactSaved } : {}),
+    ...(r.contactSaved === true && contactNameSchema.safeParse(r.contactName).success ? { contactName: r.contactName as string } : {}),
   };
 }
 
@@ -212,6 +240,7 @@ export function summarizeSend(e: SendEntry): SendSummary {
   return {
     id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
     quoting: e.quote !== undefined, ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
+    ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
     notBefore: e.notBefore, ...(e.error ? { error: e.error.code } : {}),
     approvedAt: e.approvedAt, updatedAt: e.updatedAt,
   };
@@ -224,15 +253,24 @@ function payloadOf(e: SendEntry): DraftPayload {
     // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
     ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
+    // Sessão 4.4: o envio (não o aceite) leva o nome; a bridge o passa ao runSendFlow, que chama o save_contact depois do send_draft
+    // verificado. O número e o nome que vão à aba vêm daqui de novo (authorizeSave), nunca do RPC.
+    ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
   };
 }
 
-/** Os campos de destino de uma entrada (conversa nova com contato ou com número), para passar entre as filas. */
-function targetOf(e: { newChat?: true | undefined; newNumber?: true | undefined; profile?: NumberProfile | undefined }) {
+/**
+ * Os campos de destino de uma entrada (conversa nova com contato ou com número, e o nome do contato a salvar), para passar entre as
+ * filas (aprovação e cancelamento).
+ */
+function targetOf(e: {
+  newChat?: true | undefined; newNumber?: true | undefined; profile?: NumberProfile | undefined; saveContact?: string | undefined;
+}) {
   return {
     ...(e.newChat ? { newChat: true as const } : {}),
     ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
+    ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
   };
 }
 
@@ -334,11 +372,49 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
   return { code: error.code, message };
 }
 
-/** O aviso do painel depois de um envio que deu certo. */
+/** O começo da mensagem de um salvar contato que não deu certo (a mensagem já saiu). */
+export const CONTACT_NOT_SAVED = 'A mensagem saiu; o contato não foi salvo: ';
+/** O salvar contato que pode ter salvo (sem resposta, não confirmado): o usuário confere antes de salvar à mão. */
+export const CONTACT_SAVE_MAYBE =
+  'A mensagem saiu, mas não dá para saber se o contato foi salvo; confira os contatos no WhatsApp antes de salvar à mão.';
+const SAVE_BY_HAND = ' Salve o contato à mão no WhatsApp, se quiser.';
+
+/**
+ * Por que o contato não foi salvo (pt-BR), por código. Nunca repete o número, o nome nem texto da tela (nem a mensagem que veio da
+ * aba: só o código decide).
+ */
+const CONTACT_REASONS: Readonly<Record<string, string>> = {
+  [ErrorCode.CONTACT_FORM_UNEXPECTED]:
+    'o formulário "Novo contato" do WhatsApp não estava como o esperado, então nada foi preenchido nem salvo (o formulário foi fechado).',
+  [ErrorCode.CONTACT_EXISTS]: 'o WhatsApp diz que esse número já está nos seus contatos; nada foi salvo.',
+  [ErrorCode.CONTACT_SAVE_NOT_AUTHORIZED]: 'não deu para conferir que a conversa aberta era a da mensagem enviada; nada foi salvo.',
+  [ErrorCode.CHAT_MISMATCH]: 'não deu para conferir que a conversa aberta era a da mensagem enviada; nada foi salvo.',
+  [ErrorCode.CHAT_NOT_OPEN]: 'não deu para conferir que a conversa aberta era a da mensagem enviada; nada foi salvo.',
+  [ErrorCode.CONTACT_SAVE_SKIPPED]: 'o envio não foi verificado (a mensagem não apareceu na conversa como esperado), então o Zap nem tentou salvar.',
+  [ErrorCode.TAB_HIDDEN]: 'a aba do WhatsApp estava em segundo plano; nada foi salvo.',
+  [ErrorCode.BUSY]: 'a aba do WhatsApp estava ocupada com outra ação; nada foi salvo.',
+  [ErrorCode.RATE_LIMITED]: 'o limite de ritmo foi atingido; nada foi salvo.',
+};
+
+/**
+ * O salvar contato (sessão 4.4) que não deu certo, como a parada da fila o mostra: código do erro e mensagem pt-BR. Com unknown (sem
+ * resposta, não confirmado, resposta fora do formato), pode ter salvo: CONTACT_SAVE_MAYBE.
+ */
+export function contactFailure(contact: Extract<SaveContactOutcome, { ok: false }>): ProtocolError {
+  const code = contact.error.code;
+  if (contact.unknown === true) return { code, message: CONTACT_SAVE_MAYBE };
+  const reason = CONTACT_REASONS[code] ?? 'o passo de salvar não deu certo (' + code + '); nada foi salvo.';
+  return { code, message: CONTACT_NOT_SAVED + reason + SAVE_BY_HAND };
+}
+
+/** O aviso do painel depois de um envio que deu certo (com o salvar contato da sessão 4.4, se houve). */
 export function sentNotice(last: LastSend): string {
-  return last.verified === false
+  const base = last.verified === false
     ? 'A mensagem para "' + last.chat + '" saiu, mas não apareceu na conversa como esperado: confira a conversa.'
     : 'Mensagem enviada para "' + last.chat + '".';
+  if (last.contactSaved === true) return base + (last.contactName !== undefined ? ' Contato salvo como "' + last.contactName + '".' : ' Contato salvo.');
+  if (last.contactSaved === false) return base + ' O contato não foi salvo: veja o aviso de envios parados.';
+  return base;
 }
 
 export function createSendQueue(opts: {
@@ -361,8 +437,12 @@ export function createSendQueue(opts: {
   const between = (min: number, max: number): number => min + Math.floor(Math.min(0.999999, Math.max(0, random())) * (max - min + 1));
 
   let state: SendState | undefined;
-  /** O envio que este service worker está rodando e o seu bilhete (só em memória: nunca persistido nem logado). */
-  let active: { id: string; ticket: string; used: boolean } | undefined;
+  /**
+   * O envio que este service worker está rodando e o seu bilhete (só em memória: nunca persistido nem logado). used: o send_draft já
+   * gastou o bilhete (dando certo ou não); sentChat: a conversa do send_draft que foi autorizado (só se deu certo); saveUsed (sessão
+   * 4.4): o save_contact já gastou a vez dele (dando certo ou não).
+   */
+  let active: { id: string; ticket: string; used: boolean; sentChat?: string; saveUsed?: boolean } | undefined;
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: (s: SendState) => Promise<T> | T): Promise<T> => {
     const run = chain.then(async () => fn(await load()));
@@ -474,13 +554,31 @@ export function createSendQueue(opts: {
       if (reply.ok && reply.outcome.ok) {
         const verified = reply.outcome.sent.verified;
         s.sends = s.sends.filter((x) => x.id !== id);
-        s.lastSend = { chat, ok: true, verified, at: t };
+        // Sessão 4.4: só um envio com saveContact tem o resultado do salvar. Sem contact na resposta (uma bridge que não fez o passo),
+        // vale como não salvo (CONTACT_SAVE_SKIPPED): o painel nunca diz que salvou sem a bridge dizer.
+        const contact: SaveContactOutcome | undefined = e?.saveContact !== undefined
+          ? reply.outcome.contact ?? {
+            ok: false, error: { code: ErrorCode.CONTACT_SAVE_SKIPPED, message: 'A bridge não fez o passo de salvar o contato.' },
+          }
+          : undefined;
+        s.lastSend = {
+          chat, ok: true, verified, at: t,
+          ...(contact ? { contactSaved: contact.ok } : {}),
+          ...(contact?.ok && e?.saveContact !== undefined ? { contactName: e.saveContact } : {}),
+        };
+        const contactError = contact && !contact.ok ? contactFailure(contact) : undefined;
         if (!verified) {
+          // A parada do envio não verificado tem precedência (o código fica SEND_UNVERIFIED); o salvar contato, que nem foi tentado
+          // (CONTACT_SAVE_SKIPPED), entra como uma frase a mais.
           s.halted = {
             code: SEND_UNVERIFIED,
-            message: 'A mensagem para "' + chat + '" saiu, mas não apareceu na conversa como esperado; confira a conversa.',
+            message: 'A mensagem para "' + chat + '" saiu, mas não apareceu na conversa como esperado; confira a conversa.' +
+              (contactError ? ' O contato não foi salvo.' : ''),
             at: t,
           };
+        } else if (contactError) {
+          // A mensagem saiu e foi verificada, mas o contato não foi salvo (ou não dá para saber): a fila para até o usuário conferir.
+          s.halted = { code: contactError.code, message: contactError.message, at: t };
         }
       } else {
         const error = sendFailure(reply, e?.quote !== undefined, e?.newChat === true, e?.newNumber === true);
@@ -568,7 +666,8 @@ export function createSendQueue(opts: {
       ...(s.halted ? { halted: { code: s.halted.code, at: s.halted.at } } : {}),
       today: await today(),
       ...(s.nextSendAt !== undefined ? { nextSendAt: s.nextSendAt } : {}),
-      ...(s.lastSend ? { lastSend: { ...s.lastSend } } : {}),
+      // O nome do contato salvo (contactName) fica só no painel: o list_sends diz só se salvou (contactSaved).
+      ...(s.lastSend ? { lastSend: (({ contactName: _name, ...rest }) => rest)(s.lastSend) } : {}),
     })),
 
     authorize: (params) => serial(async (s) => {
@@ -617,6 +716,8 @@ export function createSendQueue(opts: {
       } catch {
         return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para guardar a contagem de envios de hoje: nada foi enviado.');
       }
+      // Sessão 4.4: só um send_draft autorizado abre a vez do save_contact, e na mesma conversa.
+      a.sentChat = parsed.data.chat;
       // A citação também vem da fila: o content script confere a pendente contra essa mensagem antes do Enter. Num item newNumber
       // (sessão 4.3), o número da fila também: o content script só aperta Enter na conversa que o open_number abriu para ele.
       return {
@@ -626,6 +727,26 @@ export function createSendQueue(opts: {
           ...(e.newNumber ? { number: e.chat } : {}),
         },
       };
+    }),
+
+    authorizeSave: (params) => serial(async (s) => {
+      const parsed = saveContactParamsSchema.safeParse(params ?? {});
+      const a = active;
+      if (!a) return saveNotAuthorized();
+      // Uso único: a primeira chamada queima a vez, dê certo ou não (um bilhete errado também queima a vez do certo).
+      const fresh = a.saveUsed !== true;
+      a.saveUsed = true;
+      if (!parsed.success || !fresh || parsed.data.ticket !== a.ticket) return saveNotAuthorized();
+      // O send_draft deste envio já foi autorizado (a mensagem foi à aba), e o salvar é na mesma conversa em que ela saiu.
+      if (!a.used || a.sentChat === undefined || parsed.data.chat !== a.sentChat) return saveNotAuthorized();
+      const e = find(s, a.id);
+      if (!e || e.status !== 'sending' || !e.newNumber || e.saveContact === undefined) return saveNotAuthorized();
+      // Como no authorize: o título tem os dígitos do número da fila, ou é o título do perfil que o usuário confirmou.
+      const titleOk = samePhone(parsed.data.chat, e.chat) || (e.profile !== undefined && sameChatName(parsed.data.chat, e.profile.title));
+      if (!titleOk) return saveNotAuthorized();
+      const value = saveContactContentParamsSchema.safeParse({ chat: parsed.data.chat, number: e.chat, name: e.saveContact });
+      if (!value.success) return saveNotAuthorized();
+      return { ok: true, value: value.data };
     }),
 
     tick: (ctx) => serial(async (s): Promise<TickResult> => {

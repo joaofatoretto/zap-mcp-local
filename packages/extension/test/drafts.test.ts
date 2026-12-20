@@ -1,4 +1,4 @@
-import { DRAFT_QUEUE_MAX } from '@zap/shared';
+import { DRAFT_QUEUE_MAX, draftSummarySchema } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { AcceptReply } from '../src/connection';
 import { ACCEPT_LOST, REMARK_SENTENCES, STALE_ACCEPT_MS, acceptFailure, boxWarning, acceptedNotice, createDraftQueue, draftTextProblem, parseDraftState } from '../src/drafts';
@@ -681,5 +681,96 @@ describe('fila de rascunhos: número novo (newNumber, sessão 4.3)', () => {
     const a = await queue.accept('id-1', async () => ({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'NUMBER_PROFILE_CHANGED', message: 'x' }, quote: 'none' } }));
     if (a.ok) await a.value.done;
     expect((await queue.state()).drafts[0]).toMatchObject({ status: 'failed', error: { code: 'NUMBER_PROFILE_CHANGED', message: expect.stringContaining('perfil diferente') } });
+  });
+});
+
+describe('fila de rascunhos: salvar contato novo (saveContact, sessão 4.4)', () => {
+  // Dados inventados: número só da faixa reservada para ficção; nomes claramente inventados.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const NAME = 'Fulano de Tal Dentista';
+  function setupS() {
+    let n = 0;
+    const saves: DraftState[] = [];
+    const queue = createDraftQueue({
+      store: { load: async () => ({}), save: (s) => void saves.push(JSON.parse(JSON.stringify(s))) },
+      now: () => 1_000_000,
+      newId: () => 'id-' + ++n,
+      numbers: { find: async (num) => (num === UK ? { ...PROFILE } : undefined) },
+      sendNumbers: async () => [],
+    });
+    return { queue, saves };
+  }
+  const proposal = (over: object = {}) => ({ chat: UK, text: 'Oi, quero marcar uma consulta.', newNumber: true, saveContact: NAME, ...over });
+
+  it('com newNumber: a entrada guarda o nome; list_drafts mostra o nome; o aceite (só digitar) nunca o manda à bridge', async () => {
+    const { queue, saves } = setupS();
+    expect(await queue.propose(proposal())).toEqual({ ok: true, value: { id: 'id-1', chat: UK, queued: 1 } });
+    expect(saves.at(-1)!.drafts).toMatchObject([{ id: 'id-1', chat: UK, newNumber: true, profile: PROFILE, saveContact: NAME, status: 'pending' }]);
+    const sum = (await queue.summaries()).drafts;
+    expect(sum).toEqual([
+      { id: 'id-1', chat: UK, status: 'pending', length: 30, quoting: false, newNumber: true, saveContact: NAME, createdAt: 1_000_000, updatedAt: 1_000_000 },
+    ]);
+    expect(draftSummarySchema.safeParse(sum[0]).success).toBe(true);
+    let sent: unknown;
+    const a = await queue.accept('id-1', async (d) => ((sent = d), { ok: true, outcome: OK_OUTCOME }));
+    if (a.ok) await a.value.done;
+    // toEqual: nenhuma chave a mais (sem saveContact).
+    expect(sent).toEqual({ chat: UK, text: 'Oi, quero marcar uma consulta.', newNumber: true, profile: PROFILE });
+  });
+
+  it('sem newNumber (conversa da lista ou newChat) ou nome inválido: BAD_REQUEST sem repetir o nome, nada na fila', async () => {
+    const { queue } = setupS();
+    const bads = [
+      { chat: 'Fulana Teste', text: 'oi', saveContact: NAME },
+      { chat: 'Fulana Teste', text: 'oi', newChat: true, saveContact: NAME },
+      proposal({ saveContact: '' }),
+      proposal({ saveContact: ' ' + NAME }),
+      proposal({ saveContact: 'Fulano @dentista' }),
+      proposal({ saveContact: '+44 7700 900999' }),
+      proposal({ saveContact: 'Fulano 123456' }),
+      proposal({ saveContact: 'Fulano' + String.fromCodePoint(0x202e) + 'Dentista' }),
+      proposal({ saveContact: 'x'.repeat(101) }),
+      proposal({ saveContact: 42 }),
+    ];
+    for (const bad of bads) {
+      const r = await queue.propose(bad);
+      expect(r, JSON.stringify(bad)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(r)).not.toMatch(/Fulano|dentista|7700/i);
+    }
+    expect((await queue.state()).drafts).toEqual([]);
+  });
+
+  it('a proposta nova do mesmo número substitui com o saveContact dela (ou nenhum)', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal());
+    expect(await queue.propose(proposal({ saveContact: 'Consultório Exemplo Oftalmologista' }))).toMatchObject({ ok: true, value: { replaced: true } });
+    expect((await queue.state()).drafts).toMatchObject([{ id: 'id-2', saveContact: 'Consultório Exemplo Oftalmologista' }]);
+    const { saveContact: _omit, ...withoutSave } = proposal();
+    expect(await queue.propose(withoutSave)).toMatchObject({ ok: true, value: { replaced: true } });
+    const [d] = (await queue.state()).drafts;
+    expect(d!.id).toBe('id-3');
+    expect(d!.saveContact).toBeUndefined();
+    expect((await queue.summaries()).drafts[0]!.saveContact).toBeUndefined();
+  });
+
+  it('take e restore levam o nome; relido do storage, saveContact sem newNumber ou inválido faz a entrada sair', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal());
+    const taken = await queue.take('id-1', 'Oi, quero marcar uma consulta.');
+    expect(taken).toMatchObject({ ok: true, value: { saveContact: NAME } });
+    if (!taken.ok) throw new Error('take');
+    expect(await queue.restore(taken.value)).toEqual({ ok: true, value: { restored: true } });
+    expect((await queue.state()).drafts).toMatchObject([{ id: 'id-1', saveContact: NAME, status: 'pending' }]);
+    const base = { id: 'id-1', chat: UK, text: 'oi', status: 'pending', createdAt: 1, updatedAt: 1, newNumber: true, profile: PROFILE };
+    expect(parseDraftState({ drafts: [{ ...base, saveContact: NAME }] }).drafts).toEqual([{ ...base, saveContact: NAME }]);
+    for (const bad of [
+      { ...base, saveContact: 'Fulano @x' },
+      { ...base, saveContact: '' },
+      { ...base, saveContact: 7 },
+      { id: 'id-1', chat: 'Fulana Teste', text: 'oi', status: 'pending', createdAt: 1, updatedAt: 1, saveContact: NAME },
+    ]) {
+      expect(parseDraftState({ drafts: [bad] }).drafts, JSON.stringify(bad)).toEqual([]);
+    }
   });
 });

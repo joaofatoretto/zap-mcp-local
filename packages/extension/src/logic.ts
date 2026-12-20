@@ -8,10 +8,11 @@ import {
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
   searchProbeParamsSchema, searchProbeResultSchema, checkNewChatParamsSchema, checkNewChatResultSchema,
   lookupNumberParamsSchema, lookupNumberResultSchema, openNumberParamsSchema, openNumberResultSchema,
+  saveContactParamsSchema, saveContactResultSchema,
 } from '@zap/shared';
 import type {
   DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, RequestMessage,
-  ResponseMessage, SendDraftContentParams,
+  ResponseMessage, SaveContactContentParams, SendDraftContentParams,
 } from '@zap/shared';
 import { probeDom } from './probe';
 import type { ActionLimiter } from './ratelimit';
@@ -67,6 +68,12 @@ export const CONTENT_LOOKUP_NUMBER = 'zap:lookupNumber';
  * só com exatamente um resultado com o número e o mesmo perfil da consulta (o primeiro passo do aceite e do envio com newNumber).
  */
 export const CONTENT_OPEN_NUMBER = 'zap:openNumber';
+/**
+ * Mensagem interna service worker -> content script (sessão 4.4): salva o número da conversa nova como contato (formulário "Novo
+ * contato"). Só depois de o service worker autorizar o save_contact da bridge (SendQueue.authorizeSave); params:
+ * saveContactContentParamsSchema {chat, number, name}, com o número e o nome tirados da fila de envios.
+ */
+export const CONTENT_SAVE_CONTACT = 'zap:saveContact';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -138,6 +145,12 @@ export interface SendMethods {
    * content script, com o texto da fila da extensão (nunca dos parâmetros do RPC).
    */
   authorize(params: unknown): Promise<Outcome<SendDraftContentParams>>;
+  /**
+   * Sessão 4.4: o save_contact da bridge: só uma vez por envio, com o bilhete do envio em andamento, depois do send_draft dele, num
+   * número novo com saveContact. Devolve o que vai ao content script, com o número e o nome da fila (nunca dos parâmetros do RPC).
+   * Sem ele, nenhum save_contact passa.
+   */
+  authorizeSave?(params: unknown): Promise<Outcome<SaveContactContentParams>>;
   /** list_sends: só leitura, sem texto nem bilhete. */
   list(): Promise<ListSendsResult>;
 }
@@ -175,6 +188,8 @@ async function handleDraftRequest(req: RequestMessage, drafts: DraftMethods): Pr
 }
 
 const NOT_AUTHORIZED_MESSAGE = 'Envio sem autorização do painel: nada foi enviado.';
+/** Sessão 4.4: nunca repete o número, o nome nem o bilhete. */
+const SAVE_NOT_AUTHORIZED_MESSAGE = 'Salvar contato sem um envio aprovado com esse pedido em andamento: nada foi salvo.';
 const NO_NUMBERS_MESSAGE = 'A extensão não tem o registro das consultas de número: nada foi consultado.';
 
 /** O chrome.tabs.sendMessage rejeitou porque ninguém na aba recebeu a mensagem (nada chegou ao content script). */
@@ -195,6 +210,8 @@ export async function handleRequest(
   let resultSchema: ResultParser;
   /** Só o send_draft: autoriza (e dá os parâmetros do content script) depois da aba e da trava. */
   let sendAuthorize: (() => Promise<Outcome<SendDraftContentParams>>) | undefined;
+  /** Só o save_contact (sessão 4.4): autoriza (e dá os parâmetros do content script) depois da aba e da trava, como o send_draft. */
+  let saveAuthorize: (() => Promise<Outcome<SaveContactContentParams>>) | undefined;
   /** Só o lookup_number (sessão 4.3): o número pedido (canônico), para contar no teto antes da aba e guardar a consulta depois. */
   let lookup: { number: string; numbers: NumberMethods } | undefined;
   if (req.method === Method.reload_extension && control) {
@@ -329,6 +346,17 @@ export async function handleRequest(
     sendAuthorize = () => sends.authorize(req.params ?? {});
     message = { type: CONTENT_SEND_DRAFT };
     resultSchema = sendDraftResultSchema;
+  } else if (req.method === Method.save_contact) {
+    // Sessão 4.4: só um passo do envio aprovado (a bridge o recusa pelo /rpc), depois do send_draft, com o mesmo bilhete. Roteado como
+    // o send_draft: o authorizeSave roda depois de achar a aba e passar pela trava, e o que vai à aba (número e nome) vem da fila.
+    const sends = control?.sends;
+    const authorizeSave = sends?.authorizeSave;
+    if (!sends || !authorizeSave || !saveContactParamsSchema.safeParse(req.params ?? {}).success) {
+      return err(req.id, ErrorCode.CONTACT_SAVE_NOT_AUTHORIZED, SAVE_NOT_AUTHORIZED_MESSAGE);
+    }
+    saveAuthorize = () => authorizeSave.call(sends, req.params ?? {});
+    message = { type: CONTENT_SAVE_CONTACT };
+    resultSchema = saveContactResultSchema;
   } else {
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }
@@ -359,6 +387,16 @@ export async function handleRequest(
     if (!authorized.ok) return err(req.id, authorized.error.code, authorized.error.message);
     message = { type: CONTENT_SEND_DRAFT, params: authorized.value };
   }
+  if (saveAuthorize) {
+    let authorized: Outcome<SaveContactContentParams>;
+    try {
+      authorized = await saveAuthorize();
+    } catch {
+      authorized = { ok: false, error: { code: ErrorCode.CONTACT_SAVE_NOT_AUTHORIZED, message: SAVE_NOT_AUTHORIZED_MESSAGE } };
+    }
+    if (!authorized.ok) return err(req.id, authorized.error.code, authorized.error.message);
+    message = { type: CONTENT_SAVE_CONTACT, params: authorized.value };
+  }
   if (lookup) {
     // Sessão 4.3: conta no teto diário de consultas antes de ir à aba (depois da aba e da trava: uma consulta que nem chega a uma aba
     // não gasta o teto). Consultar números em massa também é abuso.
@@ -383,6 +421,11 @@ export async function handleRequest(
       // do Enter.
       if (sendAuthorize && !isNoReceiverError(e)) {
         return err(req.id, ErrorCode.CONTENT_SCRIPT_UNAVAILABLE, 'A aba do WhatsApp parou de responder no meio do envio: não dá para saber se a mensagem saiu; confira a conversa.');
+      }
+      // Sessão 4.4: o save_contact também vai para UMA aba só (a do envio); uma falha que não é "ninguém recebeu" pode ter vindo depois
+      // do clique em salvar.
+      if (saveAuthorize && !isNoReceiverError(e)) {
+        return err(req.id, ErrorCode.CONTENT_SCRIPT_UNAVAILABLE, 'A aba do WhatsApp parou de responder no meio do salvar contato: não dá para saber se o contato foi salvo; confira os contatos.');
       }
     }
   }

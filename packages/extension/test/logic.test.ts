@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_CHECK_NEW_CHAT, CONTENT_LOOKUP_NUMBER, CONTENT_OPEN_NUMBER, CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { createDraftQueue } from '../src/drafts';
+import { createSendQueue } from '../src/sends';
+import { CONTENT_SAVE_CONTACT, CONTENT_CHECK_NEW_CHAT, CONTENT_LOOKUP_NUMBER, CONTENT_OPEN_NUMBER, CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { DraftMethods, NumberMethods, SendMethods, TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -781,5 +783,152 @@ describe('handleRequest: lookup_number e open_number (sessão 4.3)', () => {
       expect(r).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
       expect(JSON.stringify(r)).not.toMatch(/7700|900123|Fulana/);
     }
+  });
+});
+
+describe('handleRequest: save_contact (sessão 4.4)', () => {
+  // Dados inventados: número só da faixa reservada para ficção; nome claramente inventado.
+  const UK = '+447700900123';
+  const NAME = 'Fulano de Tal Dentista';
+  const ticket = 'ticket-000000000001';
+  const rq = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'c1', method, ...(params === undefined ? {} : { params }) });
+  const saved = { saved: true, name: NAME, synced: true };
+  function sendsFake(allow: boolean) {
+    const asked: unknown[] = [];
+    const sends: SendMethods = {
+      authorize: async () => { throw new Error('não deveria autorizar envio'); },
+      authorizeSave: async (p) => {
+        asked.push(p);
+        return allow
+          ? { ok: true, value: { chat: '+44 7700 900123', number: UK, name: NAME } }
+          : { ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED', message: 'Salvar contato sem um envio aprovado com esse pedido em andamento: nada foi salvo.' } };
+      },
+      list: async () => ({ sends: [], today: { day: '2026-03-12', count: 0, cap: 20 } }),
+    };
+    return { sends, asked };
+  }
+  const noTabs = tabs({
+    query: async () => { throw new Error('não deveria procurar abas'); },
+    sendMessage: async () => { throw new Error('não deveria falar com o content script'); },
+  });
+
+  it('sem a fila de envios, sem authorizeSave ou com parâmetros fora do formato: CONTACT_SAVE_NOT_AUTHORIZED na hora, sem aba nem trava', async () => {
+    const limiter = { take: async () => { throw new Error('não deveria contar'); } };
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), noTabs)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    const { authorizeSave: _a, ...withoutSave } = sendsFake(true).sends;
+    void _a;
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), noTabs, { scheduleReload: () => {}, sends: withoutSave }, limiter))
+      .toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    const { sends, asked } = sendsFake(true);
+    for (const p of [{ chat: '+44 7700 900123' }, { chat: '+44 7700 900123', ticket, number: '+447700900999', name: 'Outro Nome' }, { chat: '+44 7700 900123', ticket: 'curto' }]) {
+      const res = await handleRequest(rq('save_contact', p), noTabs, { scheduleReload: () => {}, sends }, limiter);
+      expect(res, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+      expect(JSON.stringify(res)).not.toMatch(/Outro Nome|900999|ticket-/);
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('recusa da fila: o erro passa, nada vai à aba; ordem aba, trava, authorizeSave; conta como uma ação', async () => {
+    const { sends, asked } = sendsFake(false);
+    const order: string[] = [];
+    const taken: (string | undefined)[] = [];
+    const limiter = { take: async (m?: string) => (order.push('trava'), taken.push(m), { ok: true as const }) };
+    const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }),
+      tabs({ query: async () => (order.push('aba'), [{ id: 7 }]), sendMessage: async () => { throw new Error('não deveria tocar a aba'); } }),
+      { scheduleReload: () => {}, sends: { ...sends, authorizeSave: async (p) => (order.push('authorizeSave'), sends.authorizeSave!(p)) } }, limiter);
+    expect(res).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    expect(JSON.stringify(res)).not.toContain(ticket);
+    expect(order).toEqual(['aba', 'trava', 'authorizeSave']);
+    expect(taken).toEqual(['save_contact']);
+    expect(asked).toEqual([{ chat: '+44 7700 900123', ticket }]);
+  });
+
+  it('sem aba ou com a trava recusando: a vez de salvar não é gasta', async () => {
+    const { sends, asked } = sendsFake(true);
+    const control = { scheduleReload: () => {}, sends };
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ query: async () => [] }), control))
+      .toMatchObject({ ok: false, error: { code: 'NO_WHATSAPP_TAB' } });
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }),
+      control, { take: async () => ({ ok: false, message: 'devagar' }) })).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+    expect(asked).toEqual([]);
+  });
+
+  it('autorizado: manda à aba a conversa, o número e o nome da fila (não do RPC) e confere o resultado', async () => {
+    const { sends } = sendsFake(true);
+    let sent: unknown;
+    const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), saved) }), { scheduleReload: () => {}, sends });
+    expect(sent).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME } });
+    expect(CONTENT_SAVE_CONTACT).toBe('zap:saveContact');
+    expect(res).toEqual({ type: 'response', id: 'c1', ok: true, result: saved });
+    for (const bad of [{ saved: false, name: NAME }, { saved: true }, { saved: true, name: '' }]) {
+      expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => bad }), { scheduleReload: () => {}, sends }))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_RESPONSE' } });
+    }
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'CONTACT_EXISTS', message: 'x' } }) }), { scheduleReload: () => {}, sends }))
+      .toMatchObject({ ok: false, error: { code: 'CONTACT_EXISTS' } });
+  });
+
+  it('authorizeSave que lança: CONTACT_SAVE_NOT_AUTHORIZED; uma aba só (falha no meio é CONTENT_SCRIPT_UNAVAILABLE "não dá para saber")', async () => {
+    const throwing: SendMethods = { ...sendsFake(true).sends, authorizeSave: async () => { throw new Error('segredo'); } };
+    const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }), { scheduleReload: () => {}, sends: throwing });
+    expect(res).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    expect(JSON.stringify(res)).not.toContain('segredo');
+    const { sends } = sendsFake(true);
+    const tried: number[] = [];
+    const closed = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({
+      query: async () => [{ id: 1, active: true }, { id: 2 }],
+      sendMessage: async (id) => {
+        tried.push(id);
+        throw new Error('The message port closed before a response was received.');
+      },
+    }), { scheduleReload: () => {}, sends });
+    expect(tried).toEqual([1]);
+    expect(closed).toMatchObject({ ok: false, error: { code: 'CONTENT_SCRIPT_UNAVAILABLE', message: expect.stringContaining('não dá para saber se o contato foi salvo') } });
+  });
+
+  it('com a fila de verdade: o save_contact da bridge só chega à aba depois do send_draft, com o número e o nome da fila', async () => {
+    const PROFILE = { title: 'Clínica Exemplo' };
+    const TEXT = 'Oi, quero marcar uma consulta.';
+    async function started() {
+      let t = 1_000_000;
+      const drafts = createDraftQueue({
+        store: { load: async () => ({}), save: () => {} }, now: () => t,
+        numbers: { find: async (n) => (n === UK ? PROFILE : undefined) }, sendNumbers: async () => [],
+      });
+      const queue = createSendQueue({
+        store: { load: async () => ({}), save: () => {} },
+        countStore: { load: async () => undefined, save: () => {} },
+        newNumberCountStore: { load: async () => undefined, save: () => {} },
+        drafts, now: () => t, random: () => 0, newTicket: () => ticket,
+      });
+      const p = await drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME });
+      if (!p.ok) throw new Error('propose');
+      if (!(await queue.approve(p.value.id, TEXT)).ok) throw new Error('approve');
+      t += 60_000;
+      if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: () => new Promise(() => {}) })).started) throw new Error('tick');
+      const control = { scheduleReload: () => {}, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
+      const seen: { type: string; params?: unknown }[] = [];
+      const tab = tabs({
+        sendMessage: async (_id, m) => {
+          seen.push(m as { type: string });
+          return (m as { type: string }).type === CONTENT_SAVE_CONTACT ? saved : { chat: '+44 7700 900123', sent: true, verified: true, durationMs: 1 };
+        },
+      });
+      return { control, seen, tab };
+    }
+    // Antes do send_draft: recusa sem tocar a aba (e queima a vez).
+    const a = await started();
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), a.tab, a.control)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    expect(a.seen).toEqual([]);
+    expect(await handleRequest(rq('send_draft', { chat: '+44 7700 900123', ticket }), a.tab, a.control)).toMatchObject({ ok: true });
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), a.tab, a.control)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    expect(a.seen.map((m) => m.type)).toEqual([CONTENT_SEND_DRAFT]);
+    // Na ordem certa: send_draft e depois save_contact, com o número e o nome da fila; uma segunda vez é recusada.
+    const b = await started();
+    expect(await handleRequest(rq('send_draft', { chat: '+44 7700 900123', ticket }), b.tab, b.control)).toMatchObject({ ok: true });
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), b.tab, b.control)).toMatchObject({ ok: true, result: saved });
+    expect(b.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME } });
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), b.tab, b.control)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    expect(b.seen).toHaveLength(2);
   });
 });

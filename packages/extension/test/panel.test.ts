@@ -4,6 +4,7 @@ import type { DraftEntry } from '../src/drafts';
 import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
+import { SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE, nameRepeatsProfile, saveContactLine } from '../src/panelview';
 import { CONFIRM_SEND_GUARD_MS, NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, createPanel, newNumberLine, newNumberProfileLine, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
 import panelViewSource from '../src/panelview.ts?raw';
@@ -935,5 +936,115 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     const lines = [...m.root.querySelectorAll('.new-number-profile')].map((l) => l.textContent);
     expect(lines).toHaveLength(3);
     expect(lines.every((l) => l === 'O WhatsApp mostra: ' + evil.title + ' · ' + evil.subtitle)).toBe(true);
+  });
+});
+
+describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
+  // Dados inventados: número só da faixa reservada para ficção; nomes e perfil inventados.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const NAME = 'Fulano de Tal Dentista';
+  const num = (over: Partial<DraftEntry> = {}) =>
+    draft({ id: 'p1', chat: UK, text: 'Oi, quero marcar uma consulta.', newNumber: true, profile: PROFILE, saveContact: NAME, ...over });
+
+  it('o cartão mostra o nome, a nota da agenda do celular e a nota do Aceitar; sem saveContact, nada disso', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num(), num({ id: 'p2', saveContact: undefined }), draft()], sends: sendsView() });
+    await m.panel.refresh();
+    const [row, noSave, plain] = [...m.root.querySelectorAll('.draft')];
+    expect(row!.querySelector('.save-contact-name')!.textContent).toBe('Ao enviar, salva o contato como: ' + NAME);
+    expect(saveContactLine(NAME)).toBe('Ao enviar, salva o contato como: ' + NAME);
+    expect(row!.querySelector('.save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
+    expect(SAVE_CONTACT_SYNC_NOTE).toBe('O contato sincroniza com a agenda do celular. Para não salvar, descarte este rascunho e peça de novo sem salvar.');
+    expect(row!.querySelector('.save-contact-warn')).toBeNull();
+    const note = row!.querySelector('.save-contact-accept-note')!;
+    expect(note.textContent).toBe('Aceitar só digita: o contato só é salvo no envio aprovado.');
+    expect(SAVE_CONTACT_ACCEPT_NOTE).toBe(note.textContent);
+    // Perto do Aceitar: logo antes dos botões; e na dica do próprio botão.
+    expect(note.nextElementSibling!.classList.contains('actions')).toBe(true);
+    const accept = [...row!.querySelectorAll('button')].find((b) => b.textContent === 'Aceitar')!;
+    expect(accept.title).toContain(SAVE_CONTACT_ACCEPT_NOTE);
+    for (const r of [noSave!, plain!]) {
+      expect(r.querySelector('.save-contact-box, .save-contact-name, .save-contact-accept-note')).toBeNull();
+      expect([...r.querySelectorAll('button')].find((b) => b.textContent === 'Aceitar')!.title).not.toContain('contato');
+    }
+  });
+
+  it('o nome que repete o perfil da consulta (texto de terceiros) ganha o aviso', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num({ saveContact: 'Clínica Exemplo Dentista' })], sends: sendsView() });
+    await m.panel.refresh();
+    const warn = m.root.querySelector('.save-contact-warn')!;
+    expect(warn.textContent).toBe('O nome repete o que o perfil do WhatsApp mostra (texto de terceiros): confira se é o nome que você quer.');
+    expect(SAVE_CONTACT_PROFILE_WARNING).toBe(warn.textContent);
+    expect(nameRepeatsProfile('Clínica Exemplo Dentista', PROFILE)).toBe(true);
+    expect(nameRepeatsProfile('clínica exemplo', PROFILE)).toBe(true);
+    expect(nameRepeatsProfile('Clínica Exemplo\u{FE0F}', { title: 'Clínica Exemplo' })).toBe(true);
+    expect(nameRepeatsProfile(NAME, PROFILE)).toBe(false);
+    expect(nameRepeatsProfile('Clínica', PROFILE)).toBe(false);
+    expect(nameRepeatsProfile(NAME, undefined)).toBe(false);
+    expect(nameRepeatsProfile(NAME, { title: '+44 7700 900123' })).toBe(false);
+  });
+
+  it('a confirmação do envio repete "e salvar o contato como", com a nota da agenda, antes do Confirmar envio', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num({ saveContact: 'Clínica Exemplo Dentista' })], sends: sendsView({ newNumbers: { count: 0, cap: 3 } }) });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    const box = m.root.querySelector('.confirm-send')!;
+    expect(box.querySelector('.confirm-send-title')!.textContent).toBe('Enviar esta mensagem para "+447700900123" e salvar o contato como: Clínica Exemplo Dentista?');
+    const save = box.querySelector('.confirm-send-save')!;
+    expect(save.querySelector('.save-contact-name')!.textContent).toBe('Ao enviar, salva o contato como: Clínica Exemplo Dentista');
+    expect(save.querySelector('.save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
+    expect(save.querySelector('.save-contact-warn')!.textContent).toBe(SAVE_CONTACT_PROFILE_WARNING);
+    const all = [...m.root.querySelectorAll('.confirm-send-save, button')];
+    expect(all.indexOf(save)).toBeLessThan(all.indexOf(m.buttons('Confirmar envio')[0]!));
+    // A aprovação continua só com o id e o texto (o nome vem da fila do service worker).
+    m.advance(CONFIRM_SEND_GUARD_MS);
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.' });
+  });
+
+  it('fila de envios: o item mostra o nome; o último envio diz "contato salvo como …" ou que não salvou', async () => {
+    const m = mount({
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({
+        sends: [sendItem({ id: 's1', chat: UK, newNumber: true, profile: PROFILE, saveContact: NAME })],
+        lastSend: { chat: '+447700900456', ok: true, verified: true, at: NOW, contactSaved: true, contactName: 'Consultório Exemplo Oftalmologista' },
+        today: { day: 'd', count: 1, cap: 20 },
+      }),
+    });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.send-item .save-contact-name')!.textContent).toBe('Ao enviar, salva o contato como: ' + NAME);
+    const shown = ([...m.root.querySelectorAll('.notice')] as HTMLElement[]).filter((n) => !n.hidden);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.querySelector('.notice-text')!.textContent).toBe('Mensagem enviada para "+447700900456". Contato salvo como "Consultório Exemplo Oftalmologista".');
+    expect(shown[0]!.classList.contains('notice-warn')).toBe(false);
+    const f = mount({
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({
+        lastSend: { chat: '+447700900456', ok: true, verified: true, at: NOW, contactSaved: false },
+        halted: { code: 'CONTACT_EXISTS', message: 'A mensagem saiu; o contato não foi salvo: o WhatsApp diz que esse número já está nos seus contatos; nada foi salvo.', at: NOW },
+        today: { day: 'd', count: 1, cap: 20 },
+      }),
+    });
+    await f.panel.refresh();
+    const n = ([...f.root.querySelectorAll('.notice')] as HTMLElement[]).find((x) => !x.hidden)!;
+    expect(n.textContent).toContain('O contato não foi salvo');
+    expect(n.classList.contains('notice-warn')).toBe(true);
+    expect(f.root.querySelector('.halt-text')!.textContent).toContain('o contato não foi salvo');
+  });
+
+  it('o nome entra só como texto: nenhum elemento criado a partir dele', async () => {
+    const evil = 'Fulano <img src=x onerror="alert(1)"> Dentista';
+    const m = mount({
+      conn: conn('connected'), drafts: [num({ saveContact: evil })],
+      sends: sendsView({ sends: [sendItem({ id: 's9', chat: '+447700900456', newNumber: true, profile: PROFILE, saveContact: evil })] }),
+    });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    expect(m.root.querySelector('img, script')).toBeNull();
+    expect(m.root.querySelector('.confirm-send-title')!.textContent).toContain(evil);
+    const lines = [...m.root.querySelectorAll('.save-contact-name')].map((l) => l.textContent);
+    // O cartão, a confirmação e o item da fila de envios.
+    expect(lines).toEqual(Array(3).fill('Ao enviar, salva o contato como: ' + evil));
   });
 });

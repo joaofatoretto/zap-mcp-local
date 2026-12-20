@@ -10,6 +10,8 @@ import type { RpcResponse } from '@zap/shared';
  * parâmetros em geral (como o bilhete de um envio aprovado). O nome da conversa entra: o arquivo é do próprio usuário, na máquina dele.
  * Telefones não entram (sessão 4.3): um valor com forma de telefone (o número de um lookup_number, de um open_number ou de uma conversa
  * com número não salvo, onde o título é o próprio número) sai como "[número]" (maskPhoneLike); nem o perfil que o WhatsApp mostra.
+ * save_contact (sessão 4.4): a conversa sai só de params.chat (mascarada como as outras), nunca de params.name nem do resultado (o
+ * name do resultado é o nome com que o contato foi salvo); o número e o nome do contato nunca entram.
  */
 export const AUDIT_FILE = 'audit.log';
 /** Antes de uma escrita que passaria disto, audit.log vira audit.log.1 (substituindo o .1 antigo). */
@@ -49,7 +51,7 @@ export interface AuditEntry {
 const ERROR_CODE_PATTERN = /^[A-Z_]{1,64}$/;
 const OUTCOME_BOOLEANS = [
   'opened', 'wasUnread', 'alreadyUnread', 'alreadyRead', 'markedUnread', 'read', 'verified', 'cancelled', 'cleared', 'alreadyQuoted',
-  'tabHidden', 'notAtBottom', 'confirmed', 'windowUnfocused', 'sent',
+  'tabHidden', 'notAtBottom', 'confirmed', 'windowUnfocused', 'sent', 'saved', 'synced',
 ] as const;
 const OUTCOME_NUMBERS = ['typed', 'lines', 'unreadBelow'] as const;
 const KNOWN_STOPS: ReadonlySet<string> = new Set<string>([...LIST_CHATS_STOPS, ...READ_MESSAGES_STOPS]);
@@ -94,7 +96,10 @@ export interface AuditInput {
 export function buildAuditEntry(i: AuditInput): AuditEntry {
   const params = isRecord(i.params) ? i.params : undefined;
   const result = i.response.ok ? i.response.result : undefined;
-  const chat = (params && nameOf(params)) ?? (isRecord(result) ? nameOf(result) : undefined);
+  // save_contact: só a conversa dos params (o nome do contato, em params.name de um pedido forjado ou no name do resultado, nunca).
+  const chat = i.method === 'save_contact'
+    ? (typeof params?.chat === 'string' && params.chat.length > 0 ? params.chat : undefined)
+    : (params && nameOf(params)) ?? (isRecord(result) ? nameOf(result) : undefined);
   const index = params?.index;
   const outcome = i.response.ok ? auditOutcome(result) : undefined;
   return {

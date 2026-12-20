@@ -1,10 +1,12 @@
+import { draftPayloadSchema, saveContactContentParamsSchema } from '@zap/shared';
+import type { SaveContactOutcome } from '@zap/shared';
 import { NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX, listSendsResultSchema, sendDraftContentParamsSchema } from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { SendReply } from '../src/connection';
 import { createDraftQueue } from '../src/drafts';
 import type { DraftState } from '../src/drafts';
-import { SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, createSendQueue, localDay, nextLocalMidnight, sendFailure, sentNotice } from '../src/sends';
+import { CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, localDay, nextLocalMidnight, parseSendState, sendFailure, sentNotice } from '../src/sends';
 import type { SendState, TickContext } from '../src/sends';
 
 // Dados inventados.
@@ -850,5 +852,283 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
       const s = createSendQueue({ store: { load: async () => ({ sends: [bad] }), save: () => {} }, countStore: { load: async () => undefined, save: () => {} }, drafts: createDraftQueue({ store: { load: async () => ({}), save: () => {} } }), now: () => T0 });
       expect((await s.state()).sends, JSON.stringify(bad)).toEqual([]);
     }
+  });
+});
+
+describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () => {
+  // Dados inventados: números só das faixas reservadas para ficção; nomes claramente inventados.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const NAME = 'Fulano de Tal Dentista';
+  const TEXT = 'Oi, quero marcar uma consulta.';
+  const TITLE = '+44 7700 900123';
+  function setupC() {
+    let t = T0;
+    let n = 0;
+    let tk = 0;
+    const sendSaves: SendState[] = [];
+    let numberCount: unknown;
+    const drafts = createDraftQueue({
+      store: { load: async () => ({}), save: () => {} },
+      now: () => t,
+      newId: () => 'd' + ++n,
+      sendBusy: () => sends.busy(),
+      numbers: { find: async (num) => (num === UK ? { ...PROFILE } : undefined) },
+      sendNumbers: () => sends.newNumbers(),
+    });
+    let count: unknown;
+    const sends = createSendQueue({
+      store: { load: async () => ({}), save: (s) => void sendSaves.push(JSON.parse(JSON.stringify(s))) },
+      countStore: { load: async () => count, save: (c) => void (count = { ...c }) },
+      newNumberCountStore: { load: async () => numberCount, save: (c) => void (numberCount = { ...c }) },
+      drafts,
+      now: () => t,
+      random: () => 0,
+      newTicket: () => 'ticket-' + String(++tk).padStart(12, '0'),
+    });
+    const calls: { ticket: string; draft: DraftPayload }[] = [];
+    let pending: ((reply: SendReply) => void) | undefined;
+    const ctx: TickContext = {
+      connected: true, acceptBusy: () => false,
+      send: (ticket, draft) => (calls.push({ ticket, draft }), new Promise((res) => (pending = res))),
+    };
+    return {
+      drafts, sends, ctx, calls, sendSaves,
+      advance: (ms: number) => (t += ms),
+      reply: (x: SendReply) => pending!(x),
+      setNumberCount: (c: unknown) => (numberCount = c),
+    };
+  }
+  type C = ReturnType<typeof setupC>;
+  async function approveC(s: C, over: object = {}) {
+    const p = await s.drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME, ...over });
+    if (!p.ok) throw new Error('propose: ' + p.error.code);
+    const a = await s.sends.approve(p.value.id, TEXT);
+    if (!a.ok) throw new Error('approve: ' + a.error.code);
+    return p.value.id;
+  }
+  async function startC(s: C, over: object = {}) {
+    const id = await approveC(s, over);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx);
+    if (!r.started) throw new Error('não começou');
+    return { id, done: r.started.done, ticket: s.calls.at(-1)!.ticket };
+  }
+  /** Começa o envio e autoriza o send_draft (como a bridge faz antes do save_contact). */
+  async function sentC(s: C, chat = TITLE, over: object = {}) {
+    const st = await startC(s, over);
+    const a = await s.sends.authorize({ chat, ticket: st.ticket });
+    if (!a.ok) throw new Error('authorize: ' + a.error.code);
+    return st;
+  }
+  const NOT = { ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } };
+  const outcome = (contact?: SaveContactOutcome, verified = true): SendFlowOutcome => ({
+    ok: true,
+    opened: { name: TITLE, opened: true },
+    sent: { chat: TITLE, sent: true, verified, durationMs: 1500 },
+    ...(contact ? { contact } : {}),
+  });
+
+  it('a aprovação guarda o nome; o payload do envio o leva; list_sends e o painel mostram; cancelar o devolve aos rascunhos', async () => {
+    const s = setupC();
+    const { id } = await startC(s);
+    expect(s.calls[0]!.draft).toEqual({ chat: UK, text: TEXT, newNumber: true, profile: PROFILE, saveContact: NAME });
+    expect(draftPayloadSchema.safeParse(s.calls[0]!.draft).success).toBe(true);
+    const sum = await s.sends.summaries();
+    expect(listSendsResultSchema.safeParse(sum).success).toBe(true);
+    expect(sum.sends[0]).toMatchObject({ id, newNumber: true, saveContact: NAME });
+    expect((await s.sends.state()).sends[0]).toMatchObject({ saveContact: NAME });
+    const c = setupC();
+    const cid = await approveC(c);
+    expect(await c.sends.cancel(cid)).toEqual({ ok: true, value: { cancelled: true } });
+    expect((await c.drafts.state()).drafts).toMatchObject([{ id: cid, newNumber: true, profile: PROFILE, saveContact: NAME, status: 'pending' }]);
+  });
+
+  it('authorizeSave sem envio em andamento, com bilhete errado ou parâmetros fora do formato: recusa, sem repetir bilhete, número ou nome', async () => {
+    const s = setupC();
+    expect(await s.sends.authorizeSave({ chat: TITLE, ticket: 'ticket-000000000001' })).toMatchObject(NOT);
+    const { ticket } = await sentC(s);
+    // Bilhete errado queima a vez do certo (falha fechada).
+    const wrong = await s.sends.authorizeSave({ chat: TITLE, ticket: 'ticket-999999999999' });
+    expect(wrong).toMatchObject(NOT);
+    expect(JSON.stringify(wrong)).not.toMatch(/ticket-|7700|Fulano|Clínica/);
+    expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
+    // Número e nome nos parâmetros (strict): recusa e queima; nunca vêm do RPC.
+    const b = setupC();
+    const tb = (await sentC(b)).ticket;
+    expect(await b.sends.authorizeSave({ chat: TITLE, ticket: tb, number: '+447700900999', name: 'Outro Nome Inventado' })).toMatchObject(NOT);
+    expect(await b.sends.authorizeSave({ chat: TITLE, ticket: tb })).toMatchObject(NOT);
+    for (const bad of [undefined, null, {}, { chat: TITLE }, { ticket: tb }, { chat: '', ticket: tb }, 'x']) {
+      const c = setupC();
+      const tc = (await sentC(c)).ticket;
+      expect(await c.sends.authorizeSave(bad), JSON.stringify(bad)).toMatchObject(NOT);
+      expect(await c.sends.authorizeSave({ chat: TITLE, ticket: tc })).toMatchObject(NOT);
+    }
+  });
+
+  it('antes do send_draft autorizado: recusa e queima (nem depois do send_draft passa)', async () => {
+    const s = setupC();
+    const { ticket } = await startC(s);
+    expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
+    expect((await s.sends.authorize({ chat: TITLE, ticket })).ok).toBe(true);
+    expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
+  });
+
+  it('send_draft recusado (teto de números novos): o save_contact também é recusado', async () => {
+    const s = setupC();
+    const { ticket } = await startC(s);
+    s.setNumberCount({ day: localDay(T0), count: NEW_NUMBER_DAILY_CAP });
+    expect(await s.sends.authorize({ chat: TITLE, ticket })).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_DAILY_CAP' } });
+    expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
+  });
+
+  it('certo: devolve a conversa, e o número e o nome da fila; uso único', async () => {
+    for (const title of [TITLE, 'Clínica Exemplo']) {
+      const s = setupC();
+      const { ticket } = await sentC(s, title);
+      const r = await s.sends.authorizeSave({ chat: title, ticket });
+      // toEqual: nenhuma chave a mais.
+      expect(r, title).toEqual({ ok: true, value: { chat: title, number: UK, name: NAME } });
+      expect(saveContactContentParamsSchema.safeParse(r.ok ? r.value : null).success).toBe(true);
+      expect(await s.sends.authorizeSave({ chat: title, ticket }), title).toMatchObject(NOT);
+    }
+  });
+
+  it('item sem saveContact, conversa que não confere ou diferente da do send_draft: recusa', async () => {
+    const a = setupC();
+    const ta = (await sentC(a, TITLE, { saveContact: undefined })).ticket;
+    expect(await a.sends.authorizeSave({ chat: TITLE, ticket: ta })).toMatchObject(NOT);
+    // O send_draft no título do número; o save_contact no título do perfil (outra conversa para o RPC): recusa.
+    const b = setupC();
+    const tb = (await sentC(b, TITLE)).ticket;
+    expect(await b.sends.authorizeSave({ chat: 'Clínica Exemplo', ticket: tb })).toMatchObject(NOT);
+    // Uma conversa da lista nunca salva contato.
+    const c = setupC();
+    const p = await c.drafts.propose({ chat: 'Fulana Teste', text: 'oi' });
+    if (!p.ok) throw new Error('propose');
+    await c.sends.approve(p.value.id, 'oi');
+    c.advance(SEND_FIRST_DELAY_MAX_MS);
+    await c.sends.tick(c.ctx);
+    const tc = c.calls.at(-1)!.ticket;
+    expect((await c.sends.authorize({ chat: 'Fulana Teste', ticket: tc })).ok).toBe(true);
+    expect(await c.sends.authorizeSave({ chat: 'Fulana Teste', ticket: tc })).toMatchObject(NOT);
+  });
+
+  it('o send_draft numa conversa que não confere com o número nunca chega a abrir a vez do salvar', async () => {
+    const s = setupC();
+    const { ticket } = await startC(s);
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(await s.sends.authorizeSave({ chat: 'Fulana Teste', ticket })).toMatchObject(NOT);
+  });
+
+  it('depois do fim do envio, o bilhete não vale para salvar', async () => {
+    const s = setupC();
+    const { ticket, done } = await sentC(s);
+    s.reply({ ok: true, outcome: outcome({ ok: true, result: { saved: true, name: NAME } }) });
+    await done;
+    expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
+  });
+
+  it('finish com o contato salvo: lastSend.contactSaved true, o nome só no painel (não no list_sends), sem parada', async () => {
+    const s = setupC();
+    const { done } = await sentC(s);
+    s.reply({ ok: true, outcome: outcome({ ok: true, result: { saved: true, name: 'Nome lido da tela', synced: true } }) });
+    await done;
+    const st = await s.sends.state();
+    expect(st.sends).toEqual([]);
+    expect(st.halted).toBeUndefined();
+    expect(st.lastSend).toEqual({ chat: UK, ok: true, verified: true, at: T0 + SEND_FIRST_DELAY_MAX_MS, contactSaved: true, contactName: NAME });
+    // O nome com que salvou é o da fila, nunca o que a tela mostrou.
+    expect(JSON.stringify(st)).not.toContain('Nome lido da tela');
+    expect(sentNotice(st.lastSend!)).toBe('Mensagem enviada para "' + UK + '". Contato salvo como "' + NAME + '".');
+    const sum = await s.sends.summaries();
+    expect(sum.lastSend).toEqual({ chat: UK, ok: true, verified: true, at: T0 + SEND_FIRST_DELAY_MAX_MS, contactSaved: true });
+    expect(listSendsResultSchema.safeParse(sum).success).toBe(true);
+    // Relido do storage, o nome continua para o painel.
+    expect(parseSendState(s.sendSaves.at(-1)).lastSend).toMatchObject({ contactSaved: true, contactName: NAME });
+  });
+
+  it('finish com o salvar recusado antes do clique: a fila para com o código e a mensagem, sem nome nem número', async () => {
+    const cases: [string, RegExp][] = [
+      ['CONTACT_FORM_UNEXPECTED', /formulário "Novo contato" do WhatsApp não estava como o esperado/],
+      ['CONTACT_EXISTS', /já está nos seus contatos/],
+      ['CONTACT_SAVE_NOT_AUTHORIZED', /não deu para conferir que a conversa aberta/],
+      ['CHAT_MISMATCH', /não deu para conferir que a conversa aberta/],
+      ['TAB_HIDDEN', /segundo plano/],
+      ['CODIGO_INVENTADO', /não deu certo \(CODIGO_INVENTADO\)/],
+    ];
+    for (const [code, re] of cases) {
+      const s = setupC();
+      const { done } = await sentC(s);
+      s.reply({ ok: true, outcome: outcome({ ok: false, error: { code, message: 'detalhe com ' + NAME + ' e ' + UK } }) });
+      await done;
+      const st = await s.sends.state();
+      expect(st.halted, code).toMatchObject({ code });
+      expect(st.halted!.message.startsWith(CONTACT_NOT_SAVED), code).toBe(true);
+      expect(st.halted!.message, code).toMatch(re);
+      expect(st.halted!.message, code).not.toMatch(/Fulano|7700|detalhe/);
+      expect(st.lastSend, code).toMatchObject({ ok: true, verified: true, contactSaved: false });
+      expect(st.lastSend!.contactName).toBeUndefined();
+      expect(sentNotice(st.lastSend!)).toContain('O contato não foi salvo');
+    }
+  });
+
+  it('finish sem saber se salvou (unknown): a fila para com "confira os contatos antes de salvar à mão"', async () => {
+    for (const code of ['TIMEOUT', 'CONTACT_SAVE_UNCONFIRMED', 'INVALID_RESPONSE']) {
+      const s = setupC();
+      const { done } = await sentC(s);
+      s.reply({ ok: true, outcome: outcome({ ok: false, unknown: true, error: { code, message: 'x' } }) });
+      await done;
+      const st = await s.sends.state();
+      expect(st.halted, code).toEqual({ code, message: CONTACT_SAVE_MAYBE, at: T0 + SEND_FIRST_DELAY_MAX_MS });
+      expect(CONTACT_SAVE_MAYBE).toBe('A mensagem saiu, mas não dá para saber se o contato foi salvo; confira os contatos no WhatsApp antes de salvar à mão.');
+      expect(st.lastSend).toMatchObject({ contactSaved: false });
+    }
+  });
+
+  it('envio não verificado (CONTACT_SAVE_SKIPPED): a parada SEND_UNVERIFIED tem precedência e diz que o contato não foi salvo', async () => {
+    const s = setupC();
+    const { done } = await sentC(s);
+    s.reply({ ok: true, outcome: outcome({ ok: false, error: { code: 'CONTACT_SAVE_SKIPPED', message: 'x' } }, false) });
+    await done;
+    const st = await s.sends.state();
+    expect(st.halted).toMatchObject({ code: SEND_UNVERIFIED });
+    expect(st.halted!.message).toMatch(/não apareceu na conversa como esperado; confira a conversa\. O contato não foi salvo\.$/);
+    expect(st.lastSend).toMatchObject({ ok: true, verified: false, contactSaved: false });
+    // Sozinho (sem a parada do não verificado), o CONTACT_SAVE_SKIPPED também tem mensagem própria.
+    expect(contactFailure({ ok: false, error: { code: 'CONTACT_SAVE_SKIPPED', message: 'x' } }).message).toMatch(/^A mensagem saiu; o contato não foi salvo: o envio não foi verificado/);
+  });
+
+  it('item com saveContact e resposta sem contact (bridge que não fez o passo): vale como não salvo (CONTACT_SAVE_SKIPPED)', async () => {
+    const s = setupC();
+    const { done } = await sentC(s);
+    s.reply({ ok: true, outcome: outcome() });
+    await done;
+    const st = await s.sends.state();
+    expect(st.halted).toMatchObject({ code: 'CONTACT_SAVE_SKIPPED' });
+    expect(st.lastSend).toMatchObject({ contactSaved: false });
+  });
+
+  it('sem saveContact, nada muda: sem contactSaved e sem parada (mesmo que a resposta traga um contact)', async () => {
+    const s = setupC();
+    const { done } = await sentC(s, TITLE, { saveContact: undefined });
+    s.reply({ ok: true, outcome: outcome({ ok: false, error: { code: 'CONTACT_EXISTS', message: 'x' } }) });
+    await done;
+    const st = await s.sends.state();
+    expect(st.halted).toBeUndefined();
+    expect(st.lastSend).toEqual({ chat: UK, ok: true, verified: true, at: T0 + SEND_FIRST_DELAY_MAX_MS });
+  });
+
+  it('relido do storage: saveContact sem newNumber ou inválido faz a entrada sair; contactName só com contactSaved true e válido', async () => {
+    const base = { id: 'd1', chat: UK, text: TEXT, status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0, newNumber: true, profile: PROFILE };
+    expect(parseSendState({ sends: [{ ...base, saveContact: NAME }] }).sends).toHaveLength(1);
+    for (const bad of [{ ...base, saveContact: 'a@b' }, { ...base, saveContact: '' }, { ...base, newNumber: undefined, profile: undefined, chat: 'Fulana Teste', saveContact: NAME }]) {
+      expect(parseSendState({ sends: [bad] }).sends, JSON.stringify(bad)).toEqual([]);
+    }
+    const last = { chat: UK, ok: true, at: 1 };
+    expect(parseSendState({ lastSend: { ...last, contactSaved: true, contactName: NAME } }).lastSend).toEqual({ ...last, contactSaved: true, contactName: NAME });
+    expect(parseSendState({ lastSend: { ...last, contactSaved: false, contactName: NAME } }).lastSend).toEqual({ ...last, contactSaved: false });
+    expect(parseSendState({ lastSend: { ...last, contactSaved: true, contactName: 'a@b' } }).lastSend).toEqual({ ...last, contactSaved: true });
+    expect(sentNotice({ ...last, contactSaved: true })).toBe('Mensagem enviada para "' + UK + '". Contato salvo.');
   });
 });

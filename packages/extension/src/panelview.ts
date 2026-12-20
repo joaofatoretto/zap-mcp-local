@@ -1,4 +1,4 @@
-import { DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_DAILY_CAP, SEND_QUEUE_MAX, formatPhoneForDisplay } from '@zap/shared';
+import { DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_DAILY_CAP, SEND_QUEUE_MAX, chatNameKey, formatPhoneForDisplay } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
@@ -170,6 +170,28 @@ export function newNumberProfileLine(profile: NumberProfile | undefined): string
   return 'O WhatsApp mostra: ' + profile.title + (profile.subtitle !== undefined ? ' · ' + profile.subtitle : '');
 }
 
+/** Sessão 4.4: a linha do cartão de um número novo com saveContact (o nome veio de quem propôs, montado do que o usuário disse). */
+export function saveContactLine(name: string): string {
+  return 'Ao enviar, salva o contato como: ' + name;
+}
+/** Sessão 4.4: salvar escreve na conta do usuário e vai para a agenda do celular; como não salvar. */
+export const SAVE_CONTACT_SYNC_NOTE = 'O contato sincroniza com a agenda do celular. Para não salvar, descarte este rascunho e peça de novo sem salvar.';
+/** Sessão 4.4: o nome proposto repete o perfil que o WhatsApp mostrou para o número (texto de terceiros). */
+export const SAVE_CONTACT_PROFILE_WARNING =
+  'O nome repete o que o perfil do WhatsApp mostra (texto de terceiros): confira se é o nome que você quer.';
+/** Sessão 4.4: perto do "Aceitar" de um rascunho com saveContact. */
+export const SAVE_CONTACT_ACCEPT_NOTE = 'Aceitar só digita: o contato só é salvo no envio aprovado.';
+
+/**
+ * Sessão 4.4: o nome a salvar contém o título do perfil da consulta (chatNameKey, sem diferença de maiúsculas)? Um título que é só o
+ * número (perfil sem nome) nunca cabe num nome válido (no máximo 5 dígitos).
+ */
+export function nameRepeatsProfile(name: string, profile: NumberProfile | undefined): boolean {
+  if (!profile) return false;
+  const title = chatNameKey(profile.title).toLocaleLowerCase('pt-BR');
+  return title !== '' && chatNameKey(name).toLocaleLowerCase('pt-BR').includes(title);
+}
+
 /** Envios a números novos hoje (sessão 4.3), como o painel os conta; sem a contagem, o teto (falha fechada, como no service worker). */
 export function newNumbersToday(view: SendsView): { count: number; cap: number } {
   return view.newNumbers ?? { count: NEW_NUMBER_DAILY_CAP, cap: NEW_NUMBER_DAILY_CAP };
@@ -256,6 +278,20 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const warn = el('p', 'new-number-warn', NEW_NUMBER_WARNING);
     warn.setAttribute('role', 'note');
     box.append(el('p', 'new-number-number', newNumberLine(number)), el('p', 'new-number-profile', newNumberProfileLine(profile)), warn);
+    return box;
+  };
+  /**
+   * Sessão 4.4: o bloco do salvar contato de um número novo: o nome (de quem propôs, só por textContent), a nota da sincronização com
+   * o celular e, se o nome repete o perfil da consulta (texto de terceiros), o aviso.
+   */
+  const saveContactBox = (name: string, profile: NumberProfile | undefined, cls: string): HTMLElement => {
+    const box = el('div', cls + ' save-contact-box');
+    box.append(el('p', 'save-contact-name', saveContactLine(name)), el('p', 'save-contact-sync', SAVE_CONTACT_SYNC_NOTE));
+    if (nameRepeatsProfile(name, profile)) {
+      const warn = el('p', 'save-contact-warn', SAVE_CONTACT_PROFILE_WARNING);
+      warn.setAttribute('role', 'note');
+      box.append(warn);
+    }
     return box;
   };
   /** O nome que o cabeçalho do cartão mostra: o número formatado, num número novo. */
@@ -524,6 +560,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     row.append(head);
     if (d.newChat) row.append(el('p', 'new-chat-line', newChatLine(d.chat)));
     if (d.newNumber) row.append(numberBox(d.chat, d.profile, 'new-chat-line'));
+    const saveName = d.newNumber ? d.saveContact : undefined;
+    if (saveName !== undefined) row.append(saveContactBox(saveName, d.profile, 'new-chat-line'));
     if (d.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
 
     const editing = ui.editing?.id === d.id;
@@ -552,10 +590,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const numbersToday = newNumbersToday(sendsView());
       const numberNote = d.newNumber ? numberBox(d.chat, d.profile, 'confirm-send-newchat confirm-send-newnumber') : null;
       numberNote?.append(el('p', 'new-number-today', 'Números novos hoje: ' + numbersToday.count + ' de ' + numbersToday.cap));
+      // Sessão 4.4: com saveContact, a pergunta repete o nome com que o contato vai ser salvo, e o bloco do salvar vem junto.
       box.append(
-        el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + chatLabel(d) + '"?'),
+        el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + chatLabel(d) + '"' +
+          (saveName !== undefined ? ' e salvar o contato como: ' + saveName : '') + '?'),
         ...(d.newChat ? [el('p', 'confirm-send-newchat', newChatConfirm(d.chat))] : []),
         ...(numberNote ? [numberNote] : []),
+        ...(saveName !== undefined ? [saveContactBox(saveName, d.profile, 'confirm-send-newchat confirm-send-save')] : []),
         full,
         el('p', 'confirm-send-stats', sendTextStats(ui.confirmSend.text)),
       );
@@ -601,7 +642,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       }
       if (focusNext?.id === d.id && focusNext.target === 'send') focusEl = sendBtn;
       const acceptBtn = button('Aceitar', 'btn', () => void accept(d));
-      acceptBtn.title = ACCEPT_HINT;
+      acceptBtn.title = ACCEPT_HINT + (saveName !== undefined ? ' ' + SAVE_CONTACT_ACCEPT_NOTE : '');
       if (block !== null) {
         acceptBtn.disabled = true;
         acceptBtn.title = block;
@@ -622,6 +663,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
           render();
         }),
       );
+      // Sessão 4.4: logo acima dos botões, à vista (a dica do botão só aparece com o mouse em cima).
+      if (saveName !== undefined) row.append(el('p', 'save-contact-accept-note', SAVE_CONTACT_ACCEPT_NOTE));
     }
     row.append(actions);
     return row;
@@ -681,7 +724,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const editing = ui.editing?.id === d.id;
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
-        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.text, d.error, d.createdAt, editing,
+        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.text, d.error, d.createdAt, editing,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         ui.confirmSend?.id === d.id ? (d.newNumber ? [whenNumber, numbersToday] : when) : null, ui.approving === d.id, sendsFull,
       ]);
@@ -708,7 +751,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const last = sendsView().lastSend;
     const show = !!last && last.ok && last.at > ui.sendDismissedAt && now() - last.at < NOTICE_TTL_MS;
     sendNotice.hidden = !show;
-    sendNotice.className = 'notice' + (last?.verified === false ? ' notice-warn' : '');
+    sendNotice.className = 'notice' + (last?.verified === false || last?.contactSaved === false ? ' notice-warn' : '');
     sendNoticeText.textContent = show && last ? sentNotice(last) : '';
   }
 
@@ -726,6 +769,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     row.append(head);
     if (e.newChat) row.append(el('p', 'new-chat-line', newChatLine(e.chat)));
     if (e.newNumber) row.append(numberBox(e.chat, e.profile, 'new-chat-line'));
+    // Sessão 4.4: o nome com que o contato vai ser salvo depois do envio (do rascunho aprovado).
+    if (e.newNumber && e.saveContact !== undefined) row.append(el('p', 'new-chat-line save-contact-name', saveContactLine(e.saveContact)));
     if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
     row.append(el('div', 'text', e.text));
     const state = el('p', 'send-state' + (e.status === 'sending' ? ' typing' : ''));
@@ -809,7 +854,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.text, e.error, e.approvedAt,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.text, e.error, e.approvedAt,
         ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);

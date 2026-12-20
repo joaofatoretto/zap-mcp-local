@@ -48,6 +48,11 @@ export interface DraftEntry {
    * ainda mostrar esse perfil; o painel o mostra por textContent.
    */
   profile?: NumberProfile;
+  /**
+   * Sessão 4.4, só com newNumber: o nome com que o número é salvo como contato no envio aprovado (e verificado). Veio de quem propôs
+   * (montado do que o usuário disse; contactNameSchema), nunca da tela. O aceite (só digitar) nunca salva: o payloadOf daqui não o leva.
+   */
+  saveContact?: string;
   status: DraftStatus;
   /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
   error?: ProtocolError;
@@ -125,6 +130,8 @@ function parseEntry(raw: unknown): DraftEntry | null {
     // rascunho de conversa da lista).
     ...(r.newNumber !== undefined ? { newNumber: r.newNumber } : {}),
     ...(r.profile !== undefined ? { profile: r.profile } : {}),
+    // Sessão 4.4: saveContact estragado ou sem newNumber faz o schema recusar a entrada (sai da fila; nunca salva com um nome inválido).
+    ...(r.saveContact !== undefined ? { saveContact: r.saveContact } : {}),
   });
   if (!id.success || !payload.success) return null;
   if (!(DRAFT_STATUSES as readonly unknown[]).includes(r.status)) return null;
@@ -159,12 +166,17 @@ export function summarize(d: DraftEntry): DraftSummary {
   return {
     id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: d.text.length,
     quoting: d.quote !== undefined, ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
+    // Sessão 4.4: o nome veio de quem propôs (do usuário), não da tela.
+    ...(d.newNumber && d.saveContact !== undefined ? { saveContact: d.saveContact } : {}),
     ...(d.error ? { error: d.error.code } : {}),
     createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
 }
 
-/** O que o aceite manda à bridge: só os campos do draftPayloadSchema (com newNumber, o perfil da consulta vai junto). */
+/**
+ * O que o aceite manda à bridge: só os campos do draftPayloadSchema (com newNumber, o perfil da consulta vai junto). Nunca o
+ * saveContact (sessão 4.4): o aceite só digita; o contato só é salvo no envio aprovado (sends.ts).
+ */
 export function payloadOf(d: DraftEntry): DraftPayload {
   return {
     chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...(d.quote !== undefined ? { quote: d.quote } : {}),
@@ -336,6 +348,8 @@ export interface DraftQueue {
    * Número novo (newNumber, sessão 4.3): só com uma consulta recente desse número (NUMBER_NOT_CHECKED), cujo perfil vai para o
    * rascunho; uma conversa nova com número de cada vez, somando esta fila e a de envios (NEW_NUMBER_BUSY); o mesmo número substitui
    * o rascunho pendente, mas não um envio já aprovado.
+   * Salvar contato (saveContact, sessão 4.4): só com newNumber (senão BAD_REQUEST, sem repetir o nome); a proposta nova do mesmo número
+   * leva o saveContact dela (ou nenhum), nunca o do rascunho substituído.
    */
   propose(params: unknown): Promise<QueueResult<ProposeDraftResult>>;
   /** A fila e o último aceite (com o texto: só para o painel). */
@@ -478,7 +492,7 @@ export function createDraftQueue(opts: {
         const parsed = proposeDraftParamsSchema.safeParse(params ?? {});
         if (!parsed.success) {
           // O texto e o número nunca vão para a mensagem de erro.
-          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat).');
+          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres).');
         }
         let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = parsed.data;
         if (p.newNumber) {
@@ -633,6 +647,7 @@ export function createDraftQueue(opts: {
         id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
         ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...(entry.newChat ? { newChat: true as const } : {}),
         ...(entry.newNumber ? { newNumber: true as const } : {}), ...(entry.newNumber && entry.profile ? { profile: { ...entry.profile } } : {}),
+        ...(entry.newNumber && entry.saveContact !== undefined ? { saveContact: entry.saveContact } : {}),
         status: 'pending', createdAt: entry.createdAt, updatedAt: t,
       }];
       await save(s);

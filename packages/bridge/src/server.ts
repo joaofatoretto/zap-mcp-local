@@ -3,7 +3,7 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
   AUTH_TIMEOUT_MS, CALL_END_PATH, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
-  REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, Method, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds,
+  REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, SAVE_CONTACT_RPC_TIMEOUT_MS, TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, Method, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds,
   rpcRequestSchema, runDraftFlow, runRemarkFlow, runSendFlow, sendTicketSchema,
 } from '@zap/shared';
 import type {
@@ -22,6 +22,8 @@ export interface BridgeOptions {
   configDir: string;
   extensionId: string;
   requestTimeoutMs?: number;
+  /** Quanto a bridge espera um save_contact (padrão SAVE_CONTACT_RPC_TIMEOUT_MS, 45 s; os outros métodos esperam requestTimeoutMs). */
+  saveContactTimeoutMs?: number;
   authTimeoutMs?: number;
   /** Conexão autenticada sem nenhuma mensagem por este tempo é derrubada. */
   idleTimeoutMs?: number;
@@ -84,6 +86,7 @@ function fail(code: string, message: string): RpcResponse {
 
 export function createBridge(options: BridgeOptions): Bridge {
   const requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const saveContactTimeoutMs = options.saveContactTimeoutMs ?? SAVE_CONTACT_RPC_TIMEOUT_MS;
   const authTimeoutMs = options.authTimeoutMs ?? AUTH_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
   const log = options.logger ?? (() => {});
@@ -152,12 +155,15 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return Promise.resolve(fail(ErrorCode.EXTENSION_NOT_CONNECTED, 'A extensão não está conectada à bridge.'));
     }
+    // O save_contact (sessão 4.4) digita como pessoa um nome de até 100 caracteres: tem timeout próprio, acima do prazo do content
+    // script (SAVE_CONTACT_DEADLINE_MS); os outros métodos esperam REQUEST_TIMEOUT_MS.
+    const timeoutMs = method === Method.save_contact ? saveContactTimeoutMs : requestTimeoutMs;
     return new Promise<RpcResponse>((resolve) => {
       const id = randomUUID();
       const timer = setTimeout(() => {
         pending.delete(id);
         resolve(fail(ErrorCode.TIMEOUT, 'A extensão não respondeu a tempo.'));
-      }, requestTimeoutMs);
+      }, timeoutMs);
       pending.set(id, { ws, timer, settle: resolve });
       const msg: BridgeMessage = { type: 'request', id, method, ...(params === undefined ? {} : { params }) };
       ws.send(JSON.stringify(msg));
@@ -250,6 +256,17 @@ export function createBridge(options: BridgeOptions): Bridge {
       return {
         status: 403,
         body: fail(ErrorCode.FORBIDDEN, 'open_number não é aceito pelo /rpc: só os fluxos do painel do Zap (depois do lookup_number e da confirmação do usuário) abrem uma conversa com um número não salvo. Nada foi aberto.'),
+      };
+    }
+    // O save_contact (sessão 4.4) salva um número como contato na conta do usuário (sincroniza com a agenda do celular) e nunca é uma
+    // ação do Claude: só o envio aprovado no painel, que a bridge roda pelo WebSocket, o chama, depois do send_draft verificado e com o
+    // mesmo bilhete. Pelo /rpc, nunca, com ou sem token nem bilhete: recusado antes do limite de ritmo, como o send_draft e o
+    // open_number. A linha de auditoria leva só a conversa (mascarada se tiver forma de telefone), nunca o número nem o nome.
+    if (parsed.data.method === Method.save_contact) {
+      log('/rpc: save_contact recusado');
+      return {
+        status: 403,
+        body: fail(ErrorCode.FORBIDDEN, 'save_contact não é aceito pelo /rpc: um contato só é salvo no envio aprovado pelo usuário no painel do Zap. Nada foi salvo.'),
       };
     }
     // O open_contact (sessão 4.2) anota a marca de abertura do envio (baseline.ts, na extensão): pelo /rpc, no meio de um aceite ou
@@ -432,7 +449,9 @@ export function createBridge(options: BridgeOptions): Bridge {
       // Conversa nova (contato salvo, sessão 4.2, ou número não salvo, sessão 4.3; este leva o perfil conferido): o fluxo abre pelo painel
       // "Nova conversa" e não aceita allowMarked.
       const fresh = draft.data.newChat === true || draft.data.newNumber === true;
-      outcome = await runDraftFlow(step, fresh ? draft.data : { ...draft.data, allowMarked: true });
+      // O aceite só digita: nunca salva contato (sessão 4.4). O saveContact do rascunho fica fora do fluxo do aceite.
+      const { saveContact: _neverInAccept, ...typing } = draft.data;
+      outcome = await runDraftFlow(step, fresh ? typing : { ...typing, allowMarked: true });
       // Depois de tudo (da digitação e do cancel_quote, se houve): remarcar antes poderia ser desfeito pela digitação.
       const opened = outcome.opened;
       if (opened && draft.data.newNumber !== true && (opened.wasUnread === true || opened.unreadRow === true)) {
@@ -460,7 +479,8 @@ export function createBridge(options: BridgeOptions): Bridge {
   /**
    * Envio aprovado no painel (sessão 4.1): a extensão manda send_approved quando o agendador dela começa um envio que o usuário
    * aprovou. Roda o fluxo de envio (runSendFlow: open_chat sem allowUnread, ou open_contact com newChat, ou open_number com newNumber (sessão 4.3), quote_message, type_draft e, só se a caixa conferiu, o
-   * send_draft com o bilhete) com cada passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool send_approved e um
+   * send_draft com o bilhete; com saveContact, sessão 4.4, depois do send_draft verificado, o save_contact com o mesmo bilhete, cujo
+   * resultado vai em outcome.contact) com cada passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool send_approved e um
    * X-Zap-Call novo por envio; uma linha do log de auditoria por passo) e responde send_approved_result com o mesmo id, se a conexão
    * ainda for a atual. Os passos só vão para a conexão que pediu o envio: se ela for trocada no meio, o resto do fluxo não sai. O
    * texto e o bilhete nunca vão para log nem para mensagem de erro; é o service worker quem confere o bilhete no send_draft.
@@ -468,7 +488,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   async function sendApproved(ws: WebSocket, id: string, rawTicket: unknown, raw: unknown): Promise<void> {
     const reply = (outcome: SendFlowOutcome): void => {
       const code = outcome.ok ? 'ok' : ERROR_CODE_PATTERN.test(outcome.error.code) ? outcome.error.code : 'desconhecido';
-      log('envio do painel: ' + code);
+      // Sessão 4.4: com saveContact, o log diz também como terminou o salvar (só o código, nunca o nome nem o número).
+      const contact = !outcome.ok || outcome.contact === undefined ? ''
+        : ' (contato: ' + (outcome.contact.ok ? 'salvo' : ERROR_CODE_PATTERN.test(outcome.contact.error.code) ? outcome.contact.error.code : 'desconhecido') + ')';
+      log('envio do painel: ' + code + contact);
       if (current !== ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({ type: 'send_approved_result', id, outcome } satisfies BridgeMessage));
     };
@@ -491,6 +514,8 @@ export function createBridge(options: BridgeOptions): Bridge {
           : { status: 503, body: fail(ErrorCode.EXTENSION_DISCONNECTED, 'A conexão com a extensão mudou no meio do envio; o resto do fluxo não foi feito.') };
         audit.record({ startedAt, endedAt: clock(), ...ctx, response: r.body });
         return r.body;
+      // O payload inteiro vai ao fluxo, saveContact incluído (sessão 4.4: só com newNumber, conferido pelo draftPayloadSchema acima e
+      // de novo no runSendFlow); o save_contact sai só depois do send_draft verificado, com o mesmo bilhete.
       }, { ...draft.data, ticket: ticket.data });
     } catch {
       // Não deveria acontecer (o rpc acima não lança); não dá para saber onde o fluxo parou, nem se a mensagem saiu.

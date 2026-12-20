@@ -4,7 +4,7 @@ import { probeDom } from '../src/probe';
 import {
   CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, COMPOSER_SELECTORS, CONVERSATION_SELECTORS, MARK_READ_LABELS, MARK_UNREAD_LABELS, MENU_ITEM_LABELS,
   PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
-  KNOWN_UI_LABELS, MESSAGE_MENU_SELECTORS, NEW_CHAT_SELECTORS, REPLY_LABELS, SEARCH_PROBE_CANDIDATES, SEARCH_RESULT_SELECTORS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
+  KNOWN_UI_LABELS, MESSAGE_MENU_SELECTORS, NEW_CHAT_SELECTORS, NEW_CONTACT_SELECTORS, REPLY_LABELS, SEARCH_PROBE_CANDIDATES, SEARCH_RESULT_SELECTORS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
   parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
   readComposerText, readMessageMeta, readPoll, readVideoDuration, selectorList,
 } from '../src/selectors';
@@ -580,7 +580,7 @@ describe('higiene dos seletores', () => {
     ...Object.values(PROBE_ROOT_SELECTORS),
     PERSONAL_ZONE_SELECTOR,
     ...Object.values(SEARCH_PROBE_CANDIDATES),
-    ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS, MESSAGE_MENU_SELECTORS, SEARCH_RESULT_SELECTORS].flatMap((group) =>
+    ...[...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, NEW_CONTACT_SELECTORS, CHAT_MENU_SELECTORS, MESSAGE_MENU_SELECTORS, SEARCH_RESULT_SELECTORS].flatMap((group) =>
       Object.values(group as Record<string, SelectorEntry>).flatMap((e) => [...selectorList(e), ...(e.notInside ? [e.notInside] : [])]),
     ),
   ];
@@ -603,7 +603,7 @@ describe('higiene dos seletores', () => {
 
   it('todo seletor é válido para o jsdom e as entradas não repetem seletores', () => {
     for (const s of all()) expect(() => document.querySelector(s), s).not.toThrow();
-    for (const group of [...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, CHAT_MENU_SELECTORS, MESSAGE_MENU_SELECTORS, SEARCH_RESULT_SELECTORS]) {
+    for (const group of [...Object.values(SELECTOR_GROUPS), NEW_CHAT_SELECTORS, NEW_CONTACT_SELECTORS, CHAT_MENU_SELECTORS, MESSAGE_MENU_SELECTORS, SEARCH_RESULT_SELECTORS]) {
       for (const [key, e] of Object.entries(group as Record<string, SelectorEntry>)) {
         const list = selectorList(e);
         expect(new Set(list).size, key).toBe(list.length);

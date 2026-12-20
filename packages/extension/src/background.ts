@@ -107,7 +107,8 @@ const conn = new Connection({
     handleRequest(req, tabsApi, {
       scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
       drafts: draftMethods,
-      sends: { authorize: (params) => sends.authorize(params), list: () => sends.summaries() },
+      // Sessão 4.4: o save_contact passa pela mesma fila (authorizeSave), com o bilhete do envio em andamento.
+      sends: { authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries() },
       numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
     }, limiter),
   now: () => Date.now(),

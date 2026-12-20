@@ -257,6 +257,53 @@ export interface PanelSearchOptions<E> {
 }
 
 /**
+ * Passos 1 e 2 de toda operação no painel (também do save_contact, sessão 4.4): clica em "Nova conversa" e espera o painel mostrar a
+ * pesquisa dele. null: o painel está aberto. Falha (com o código code): sem o botão ou com ele desabilitado (nada clicado), ou o painel
+ * sem a pesquisa no prazo (fechado pelo Voltar, se abriu).
+ */
+export async function openNewChatPanel<E>(
+  run: PanelRun<E>, opts: { panelWaitMs?: number | undefined; code: string; msg: Pick<PanelSearchMessages, 'noButton' | 'disabled' | 'noSearch'> },
+): Promise<Failure | null> {
+  const { page, pace, deadline, pause, closeAndFail } = run;
+  const button = page.newChatButton();
+  if (button === null) return fail(opts.code, opts.msg.noButton);
+  if (button.disabled) return fail(opts.code, opts.msg.disabled);
+  await pause(CLICK_PACE.hoverMs);
+  await page.click(button.el, pace);
+  const panelUntil = Math.min(deadline, pace.now() + (opts.panelWaitMs ?? CONTACT_PANEL_WAIT_MS));
+  while (!page.hasSearch() && pace.now() < panelUntil) await pace.sleep(POLL_MS);
+  if (!page.hasSearch()) return closeAndFail(opts.code, opts.msg.noSearch);
+  return null;
+}
+
+/**
+ * A digitação de pessoa do painel (também a do formulário "Novo contato", sessão 4.4): text um grafema por vez por insert (o
+ * execCommand insertText no campo com o foco, nunca eventos de tecla), com as pausas de TYPING_PACE (nenhuma com a aba escondida).
+ * Faltando tempo para o ritmo inteiro até o fim do orçamento (budgetMs, cortado em stopAt), o resto vai sem pausas, ainda um
+ * caractere por vez. 'late': passou de stopAt antes do fim; 'rejected': o campo recusou um caractere. Nunca confere o campo: quem
+ * chama relê o valor.
+ */
+export async function typeLikePerson<E>(
+  run: PanelRun<E>, text: string, insert: (ch: string) => boolean, opts: { stopAt: number; budgetMs: number },
+): Promise<'ok' | 'late' | 'rejected'> {
+  const { pace, pause } = run;
+  const chars = graphemes(text);
+  const meanChar = (TYPING_PACE.charMs[0] + TYPING_PACE.charMs[1]) / 2;
+  const typingEnd = Math.min(pace.now() + opts.budgetMs, opts.stopAt);
+  for (let i = 0; i < chars.length; i++) {
+    if (pace.now() > opts.stopAt) return 'late';
+    const ch = chars[i]!;
+    if (!insert(ch)) return 'rejected';
+    const remaining = chars.length - i - 1;
+    // Sem tempo para o ritmo inteiro: o resto vai sem pausas.
+    if (remaining === 0 || typingEnd - pace.now() < remaining * meanChar) continue;
+    await pause(TYPING_PACE.charMs);
+    if (/\s/u.test(ch) && pace.random() < TYPING_PACE.wordPauseChance) await pause(TYPING_PACE.wordPauseMs);
+  }
+  return 'ok';
+}
+
+/**
  * Passos 1 a 4 de toda operação no painel: clica em "Nova conversa", espera a pesquisa do painel, clica nela e digita query um
  * caractere por vez (nunca a tecla de confirmar), confere que a pesquisa ficou com exatamente query e espera os resultados
  * assentarem (um mínimo e depois duas leituras seguidas iguais). Devolve os resultados assentados ou a falha (com o painel já
@@ -267,35 +314,19 @@ export async function searchInPanel<E>(run: PanelRun<E>, query: string, opts: Pa
   const msg = opts.msg;
   const keyOf = opts.key ?? resultsKey;
 
-  // (1) O botão "Nova conversa".
-  const button = page.newChatButton();
-  if (button === null) return fail(ErrorCode.CONTACT_SEARCH_FAILED, msg.noButton);
-  if (button.disabled) return fail(ErrorCode.CONTACT_SEARCH_FAILED, msg.disabled);
-  await pause(CLICK_PACE.hoverMs);
-  await page.click(button.el, pace);
-
-  // (2) Espera o painel mostrar a pesquisa.
-  const panelUntil = Math.min(deadline, pace.now() + (opts.panelWaitMs ?? CONTACT_PANEL_WAIT_MS));
-  while (!page.hasSearch() && pace.now() < panelUntil) await pace.sleep(POLL_MS);
-  if (!page.hasSearch()) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.noSearch);
+  // (1) e (2) O botão "Nova conversa" e a espera do painel com a pesquisa.
+  const panel = await openNewChatPanel(run, { panelWaitMs: opts.panelWaitMs, code: ErrorCode.CONTACT_SEARCH_FAILED, msg });
+  if (panel !== null) return panel;
 
   // (3) Clique na pesquisa e digitação, um caractere por vez, com pausas de pessoa (nenhuma com a aba escondida).
   await pause(TYPING_PACE.lookMs);
   if (!(await page.focusSearch(pace))) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.noFocus);
   await pause(TYPING_PACE.startMs);
-  const chars = graphemes(query);
-  const meanChar = (TYPING_PACE.charMs[0] + TYPING_PACE.charMs[1]) / 2;
-  const typingEnd = Math.min(pace.now() + (opts.typingBudgetMs ?? CONTACT_TYPING_BUDGET_MS), deadline - MIN_WAIT_AFTER_CLICK_MS);
-  for (let i = 0; i < chars.length; i++) {
-    if (pace.now() > deadline - MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.lateTyping);
-    const ch = chars[i]!;
-    if (!page.insertText(ch)) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.rejected);
-    const remaining = chars.length - i - 1;
-    // Sem tempo para o ritmo inteiro: o resto vai sem pausas.
-    if (remaining === 0 || typingEnd - pace.now() < remaining * meanChar) continue;
-    await pause(TYPING_PACE.charMs);
-    if (/\s/u.test(ch) && pace.random() < TYPING_PACE.wordPauseChance) await pause(TYPING_PACE.wordPauseMs);
-  }
+  const typed = await typeLikePerson(run, query, (ch) => page.insertText(ch), {
+    stopAt: deadline - MIN_WAIT_AFTER_CLICK_MS, budgetMs: opts.typingBudgetMs ?? CONTACT_TYPING_BUDGET_MS,
+  });
+  if (typed === 'late') return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.lateTyping);
+  if (typed === 'rejected') return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.rejected);
   if (page.searchValue() !== query) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.notTyped);
 
   // (4) Espera os resultados assentarem: um mínimo e depois duas leituras seguidas iguais.

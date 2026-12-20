@@ -546,6 +546,87 @@ export const NEW_CHAT_SELECTORS = {
 export const CONTACT_SECTION_LABELS: ReadonlySet<string> = new Set(['Contatos', 'Contacts', 'Contatos no WhatsApp', 'Contacts on WhatsApp']);
 
 /**
+ * Formulário "Novo contato" (sessão 4.4, save_contact): a célula "Novo contato" do painel "Nova conversa" abre um formulário com
+ * nome, sobrenome, país, telefone, o interruptor de sincronizar com o telefone e o botão de salvar. SÓ a célula foi vista ao vivo
+ * (sonda do painel de 2026-12-18: [role=button][data-testid=new-chat-drawer-new-contact-cell] com aria-label "Novo contato"); TUDO
+ * o mais aqui é SUPOSIÇÃO de confiança baixa, com alternativas por aria-label, placeholder e data-testid em pt-BR e en, até a sonda
+ * ao vivo do formulário (docs/dom-map.md, "Formulário Novo contato"). O save_contact falha fechado em qualquer diferença: os campos
+ * são procurados pela UNIÃO de todos os seletores de cada entrada (um campo achado por dois seletores diferentes, ou dois campos,
+ * não passam), e qualquer campo editável fora dos três mapeados derruba a operação. Fora do SELECTOR_GROUPS (a fixture da página
+ * não tem o formulário); os escopos estão no teste do save_contact, com a fixture newcontact-2026-12.
+ */
+export const NEW_CONTACT_SELECTORS = {
+  /** Relativo ao painel "Nova conversa": a célula "Novo contato" (vista ao vivo; confiança média-alta). */
+  cell: entry('[data-testid="new-chat-drawer-new-contact-cell"]', [
+    '[role="button"][aria-label="Novo contato"]', '[role="button"][aria-label="New contact"]',
+  ]),
+  /**
+   * O formulário aberto (SUPOSIÇÃO). Sem nenhum destes, o formulário é o painel da coluna da esquerda (NEW_CHAT_SELECTORS.host) cujo
+   * cabeçalho (panelHeader) tem um título de NEW_CONTACT_TITLES (o pai do cabeçalho, se ele tem só esse cabeçalho).
+   */
+  form: entry('[data-testid="new-contact-drawer"]', ['[data-testid="contact-form"]', '[data-testid="add-contact-drawer"]']),
+  /** Relativo à coluna da esquerda: os cabeçalhos dos painéis (para achar o formulário pelo título). */
+  panelHeader: entry('header'),
+  /** Relativo ao formulário: o campo do nome (SUPOSIÇÃO). */
+  firstName: entry('input[aria-label="Nome"]', [
+    'input[placeholder="Nome"]', 'input[aria-label="First name"]', 'input[placeholder="First name"]',
+  ]),
+  /** Relativo ao formulário: o campo do sobrenome (SUPOSIÇÃO). Fica sempre vazio. */
+  lastName: entry('input[aria-label="Sobrenome"]', [
+    'input[placeholder="Sobrenome"]', 'input[aria-label="Last name"]', 'input[placeholder="Last name"]',
+  ]),
+  /** Relativo ao formulário: o campo do telefone (SUPOSIÇÃO): recebe só a parte nacional, depois do +CC do país. */
+  phone: entry('input[type="tel"]', [
+    'input[aria-label="Telefone"]', 'input[placeholder="Telefone"]', 'input[aria-label="Número de telefone"]',
+    'input[aria-label="Phone"]', 'input[placeholder="Phone"]', 'input[aria-label="Phone number"]',
+  ]),
+  /**
+   * Relativo ao formulário: todo campo em que se digita (input de texto, textarea, contenteditable). Os desabilitados e os só de
+   * leitura não contam. Tem que ser exatamente os três campos acima.
+   */
+  editable: entry(
+    'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
+    ['textarea', '[contenteditable]:not([contenteditable="false"])'],
+  ),
+  /** Relativo ao formulário: o seletor de país, que mostra o código ("+55") (SUPOSIÇÃO). Nunca é clicado. */
+  country: entry('[data-testid="country-selector"]', [
+    'button[aria-label^="País"]', 'button[aria-label^="Country"]', '[role="combobox"]', 'button[aria-haspopup="listbox"]',
+  ]),
+  /** Relativo ao formulário: o interruptor de sincronizar com o telefone (SUPOSIÇÃO). Só lido (aria-checked ou checked), nunca clicado. */
+  syncSwitch: entry('[role="switch"]', ['input[type="checkbox"]']),
+  /** Relativo ao formulário: o botão de salvar pelo rótulo (SUPOSIÇÃO); também vale um botão cujo texto é de NEW_CONTACT_SAVE_LABELS. */
+  save: entry('button[aria-label="Salvar"]', [
+    'button[aria-label="Save"]', '[role="button"][aria-label="Salvar"]', '[role="button"][aria-label="Save"]',
+  ]),
+  /** Relativo ao formulário: os botões (para achar o de salvar pelo texto). */
+  button: entry('button', ['[role="button"]']),
+  /** Relativo ao formulário: avisos (o de número já salvo, o de número sem WhatsApp, outros) (SUPOSIÇÃO). */
+  alert: entry('[role="alert"]', ['[aria-live="assertive"]']),
+  /** Relativo ao cabeçalho do formulário: o botão de voltar (fecha o formulário sem salvar) (SUPOSIÇÃO). */
+  back: entry('button[aria-label="Voltar"]', ['button[aria-label="Back"]', '[role="button"][aria-label="Voltar"]', '[role="button"][aria-label="Back"]']),
+} as const;
+
+/** Título do painel do formulário (texto fixo da interface; comparado sem maiúsculas nem acentos). SUPOSIÇÃO. */
+export const NEW_CONTACT_TITLES: ReadonlySet<string> = new Set(['Novo contato', 'New contact']);
+/** Texto ou rótulo do botão de salvar (comparado sem maiúsculas nem acentos). SUPOSIÇÃO. */
+export const NEW_CONTACT_SAVE_LABELS: ReadonlySet<string> = new Set(['Salvar', 'Save']);
+/**
+ * Trechos do aviso de que o número já está nos contatos (procurados no texto do formulário, sem maiúsculas nem acentos): CONTACT_EXISTS.
+ * SUPOSIÇÃO: o texto real não foi visto.
+ */
+export const NEW_CONTACT_EXISTS_TEXTS: readonly string[] = [
+  'já está nos seus contatos', 'já está na sua lista de contatos', 'já está salvo', 'já é um contato', 'contato já existe',
+  'already in your contacts', 'already a contact', 'already saved', 'contact already exists',
+];
+/**
+ * Trechos do aviso de que o número não tem WhatsApp (sem maiúsculas nem acentos): o número acabou de receber a mensagem, então esse
+ * aviso quer dizer que o formulário não é o esperado. SUPOSIÇÃO.
+ */
+export const NEW_CONTACT_NOT_ON_WHATSAPP_TEXTS: readonly string[] = [
+  'não está no whatsapp', 'não tem whatsapp', 'não usa o whatsapp', 'not on whatsapp', "isn't on whatsapp", 'is not on whatsapp',
+];
+
+/**
  * Menu da conversa (sessão 1.4): o menu da linha da lista (aberto pela seta, context-btn, que aparece quando o ponteiro passa por
  * cima da linha; o clique com o botão direito na linha é a alternativa) e o menu "Mais opções" do cabeçalho da conversa aberta. Os itens do menu são achados pelo texto fixo da interface (MENU_ITEM_LABELS).
  */

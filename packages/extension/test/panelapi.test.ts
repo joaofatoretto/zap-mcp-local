@@ -108,6 +108,7 @@ describe('service worker: só o painel aprova, cancela, descarta ou retoma envio
   });
   it('nenhum método da bridge aprova envios: handleRequest não conhece approve/resume/cancel', () => {
     expect(backgroundSource).not.toMatch(/approve:\s*\(/);
-    expect(backgroundSource).toContain("sends: { authorize: (params) => sends.authorize(params), list: () => sends.summaries() }");
+    // Sessão 4.4: só authorize, authorizeSave (o save_contact, com o bilhete do envio) e list.
+    expect(backgroundSource).toContain("sends: { authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries() }");
   });
 });

@@ -10,6 +10,7 @@
 // Origem (sessão 4.3): o open_number anota na marca que a conversa foi aberta por ele, para um número canônico; o type_draft a leva
 // para a linha de base, e o send_draft de um item newNumber só aperta Enter com essa origem e exatamente esse número. O open_chat e o
 // open_contact anotam a marca sem origem, e todo open_chat, open_contact, open_number e open_self_chat apaga a marca no começo.
+// Sessão 4.4: a abertura pelo número (takeNumberOpening) fica à parte da marca, para o save_contact, que vem depois do send_draft.
 import { sameChatName } from '@zap/shared';
 import { between } from './chatlist';
 import type { Pace } from './chatlist';
@@ -73,15 +74,42 @@ export interface OpenMark {
 
 let openMark: OpenMark | null = null;
 
-/** Anota a marca de abertura (troca a anterior). */
+/**
+ * Sessão 4.4: a última abertura pelo open_number (o título que ele deixou no cabeçalho, o número canônico e a hora), para o
+ * save_contact conferir que a conversa aberta é a que o open_number abriu para esse número. Anotada junto com a marca de abertura
+ * de origem number; o type_draft NÃO a consome (takeOpenMark não mexe nela); todo open_chat, open_contact, open_number e
+ * open_self_chat a apaga no começo (clearOpenMark), e uma marca sem origem number a apaga. Só o save_contact a consome (uso único).
+ * Só memória da aba, sem texto de mensagem.
+ */
+export interface NumberOpening {
+  chat: string;
+  number: string;
+  at: number;
+}
+
+let numberOpening: NumberOpening | null = null;
+
+/** Anota a marca de abertura (troca a anterior). Com origem number, anota também a abertura pelo número (sessão 4.4). */
 export function noteOpenMark(m: OpenMark): void {
   const origin = copyOrigin(m.origin);
   openMark = { chat: m.chat, lastId: m.lastId, at: m.at, ...(origin === undefined ? {} : { origin }) };
+  numberOpening = origin?.kind === 'number' ? { chat: m.chat, number: origin.number, at: m.at } : null;
 }
 
-/** Esquece a marca de abertura (um open_chat, open_contact, open_number ou open_self_chat novo começou). */
+/**
+ * Esquece a marca de abertura (um open_chat, open_contact, open_number ou open_self_chat novo começou), e com ela a abertura pelo
+ * número.
+ */
 export function clearOpenMark(): void {
   openMark = null;
+  numberOpening = null;
+}
+
+/** Devolve a abertura pelo número (sessão 4.4) e a apaga (uso único: o save_contact a consome, dê certo ou não). */
+export function takeNumberOpening(): NumberOpening | null {
+  const o = numberOpening;
+  numberOpening = null;
+  return o === null ? null : { chat: o.chat, number: o.number, at: o.at };
 }
 
 /** Devolve a marca de abertura e a apaga (uso único: o type_draft a consome, comece a digitar ou não). */
