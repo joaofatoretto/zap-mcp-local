@@ -161,6 +161,43 @@ describe('prepareChatList', () => {
     expect(f.log).toEqual(['click:back-2', 'click:back-1']);
   });
 
+  it('sessão 4.5: depois de fechar o painel ou apagar a pesquisa, espera o foco parar (até 1 s) e tira o foco da pesquisa', async () => {
+    // O foco muda 3 vezes nos primeiros 300 ms (o WhatsApp devolvendo o foco) e depois para.
+    for (const o of [{ panels: [{ back: true }] }, { text: 'abc' }]) {
+      const f = fakePage(o);
+      const pace = fakePace();
+      const t0 = { v: -1 };
+      const seq = ['a', 'b', 'c'];
+      let blurs = 0;
+      f.page.activeElement = () => {
+        if (t0.v < 0) t0.v = pace.t();
+        return seq[Math.min(seq.length - 1, Math.floor((pace.t() - t0.v) / 100))];
+      };
+      f.page.blurSearch = () => { blurs++; };
+      const before = pace.t();
+      expect(await prepareChatList(f.page, pace)).toMatchObject({ panelsClosed: o.panels ? 1 : 0 });
+      expect(blurs).toBe(1);
+      // Esperou o foco parar 300 ms depois da última mudança (aos 200 ms), sem passar de 1 s.
+      expect(pace.t() - before).toBeGreaterThanOrEqual(500);
+      // Um foco que nunca para: no máximo LIST_PREP.focusSettleMaxMs.
+      const g = fakePage(o);
+      const pace2 = fakePace();
+      let n = 0;
+      g.page.activeElement = () => ++n;
+      await prepareChatList(g.page, pace2);
+      expect(pace2.t()).toBeLessThanOrEqual(LIST_PREP.focusSettleMaxMs + 3_000);
+    }
+    // Nada a fazer: não espera nem mexe no foco.
+    const h = fakePage();
+    let calls = 0;
+    h.page.activeElement = () => ++calls;
+    h.page.blurSearch = () => { calls += 100; };
+    const pace3 = fakePace();
+    await prepareChatList(h.page, pace3);
+    expect(calls).toBe(0);
+    expect(pace3.t()).toBe(0);
+  });
+
   it('aba em segundo plano: TAB_HIDDEN sem fechar o painel nem apagar a pesquisa', async () => {
     for (const o of [{ panels: [{ back: true }] }, { text: 'abc' }]) {
       const f = fakePage({ ...o, hidden: true });
@@ -242,6 +279,36 @@ describe('a página de verdade (fixtures)', () => {
     expect(touched).toEqual([]);
     expect(composer.innerHTML).toBe(before);
     document.removeEventListener('click', onBack);
+  });
+
+  it('sessão 4.5: o WhatsApp devolve o foco à pesquisa da lista logo depois de o painel fechar: a preparação tira o foco dela', async () => {
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    document.querySelector('#app')!.insertAdjacentHTML('beforeend', drawerHtml({ query: 'x' }));
+    const list = document.querySelector('#side input') as HTMLInputElement;
+    const onBack = (e: Event): void => {
+      if (!(e.target as Element).closest('[data-testid="new-chat-drawer"] button[aria-label="Voltar"]')) return;
+      document.querySelector('[data-testid="drawer-left"]')?.remove();
+    };
+    document.addEventListener('click', onBack);
+    const pace = fakePace();
+    // 200 ms depois do fechamento, o foco vai para a pesquisa da lista.
+    let closedAt = -1;
+    const orig = pace.sleep;
+    pace.sleep = async (ms) => {
+      await orig(ms);
+      if (closedAt < 0 && document.querySelector('[data-testid="drawer-left"]') === null) closedAt = pace.t();
+      if (closedAt >= 0 && pace.t() - closedAt >= 200 && pace.t() - closedAt < 300) {
+        list.focus();
+        stolen = true;
+      }
+    };
+    let stolen = false;
+    const r = await prepareChatList(domListPrepPage(document, fakeEditor(document)), pace);
+    document.removeEventListener('click', onBack);
+    expect(r).toEqual({ panelsClosed: 1, searchCleared: false });
+    // A preparação esperou o foco assentar (ele foi para a pesquisa no meio da espera) e o tirou de lá.
+    expect(stolen).toBe(true);
+    expect(document.activeElement).not.toBe(list);
   });
 
   it('preparedPage: a página do método (a lista, o scroller) só é montada DEPOIS da preparação; sem ela, CHAT_LIST_NOT_FOUND', async () => {

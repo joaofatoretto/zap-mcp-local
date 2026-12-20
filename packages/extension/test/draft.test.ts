@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { answerListChats } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import {
+  DRAFT_REFOCUS_MAX,
   TYPING_PACE, answerClearDraft, answerTypeDraft, burstEnd, clearDraft, comparableDraft, dispatchEditInput, graphemes,
   typeDraft,
 } from '../src/draft';
@@ -196,8 +197,12 @@ describe('typeDraft', () => {
     expect(await typeDraft(f.page, fakePace().pace, opts('Oi'))).toMatchObject({ ok: false, error: { code: 'COMPOSER_NOT_FOUND' } });
     const g = fakeComposer({ rejectFrom: 2 });
     const r = await typeDraft(g.page, fakePace().pace, opts('Olá, tudo bem?'));
-    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('nada foi enviado') } });
+    // Sessão 4.5: o foco é posto de volta no máximo DRAFT_REFOCUS_MAX vezes; depois para dizendo o motivo e apaga o que era nosso.
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringMatching(/perdeu o foco.*2 de 14 caracteres.*foi apagado.*Nada foi enviado/) } });
     expect(g.inserts()).toEqual(['O', 'l']);
+    expect(g.actions.filter((a) => a.kind === 'focus')).toHaveLength(1 + DRAFT_REFOCUS_MAX + 1);
+    expect(g.actions.at(-1)).toEqual({ kind: 'clear' });
+    expect(g.box).toBe('');
   });
 
   it('o cabeçalho muda no meio da digitação: DRAFT_INTERRUPTED e nenhuma ação depois', async () => {
@@ -205,7 +210,7 @@ describe('typeDraft', () => {
       after: (a, ff) => { if (a.kind === 'insertText' && ff.inserts().length === 3) ff.header = 'Bruno Teste'; },
     });
     const r = await typeDraft(f.page, fakePace().pace, opts('Olá, tudo bem?'));
-    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('Parte do rascunho') } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringMatching(/a conversa aberta mudou.*3 de 14.*não foi tocada/) } });
     expect(f.inserts()).toEqual(['O', 'l', 'á']);
     // A última ação é a inserção do 3º caractere: nada depois da conferência.
     expect(f.actions.at(-1)).toEqual({ kind: 'insertText', value: 'á' });
@@ -318,8 +323,9 @@ describe('typeDraft', () => {
     const typedBefore = f.inserts().join('');
     expect(typedBefore.length).toBeGreaterThan(0);
     expect(typedBefore.length).toBeLessThan(10);
-    // Nenhuma ação depois da pausa longa: o resto não foi digitado de uma vez.
-    expect(f.box).toBe(typedBefore);
+    // Nenhuma inserção depois da pausa longa: o resto não foi digitado de uma vez. Sessão 4.5: o que era nosso foi apagado.
+    expect(f.actions.at(-1)).toEqual({ kind: 'clear' });
+    expect(f.box).toBe('');
     expect(f.actions.some((a) => a.kind === 'insertLineBreak')).toBe(false);
   });
 
@@ -342,8 +348,51 @@ describe('typeDraft', () => {
     f.page.insertLineBreak = () => { f.actions.push({ kind: 'insertLineBreak' }); return false; };
     const r = await typeDraft(f.page, fakePace().pace, opts('Oi\nAté'));
     expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED' } });
-    expect(f.actions.at(-1)).toEqual({ kind: 'insertLineBreak' });
+    // Tenta de novo com o foco de volta (no máximo 2 vezes), nunca digita a segunda linha e apaga o que era nosso.
+    expect(f.actions.filter((a) => a.kind === 'insertLineBreak')).toHaveLength(1 + DRAFT_REFOCUS_MAX);
+    expect(f.actions.at(-1)).toEqual({ kind: 'clear' });
     expect(f.inserts()).toEqual(['O', 'i']);
+  });
+
+  it('sessão 4.5: o foco sai da caixa no meio com o texto intacto: volta o foco como uma pessoa e termina verified', async () => {
+    const f = fakeComposer();
+    const insert = f.page.insertText.bind(f.page);
+    let calls = 0;
+    // A 4ª inserção é recusada uma vez (o foco tinha saído); a caixa continua só com o nosso texto.
+    f.page.insertText = (s) => (++calls === 4 ? false : insert(s));
+    const r = await typeDraft(f.page, fakePace().pace, opts('Olá, tudo bem?'));
+    expect(r).toMatchObject({ verified: true });
+    expect(f.box).toBe('Olá, tudo bem?');
+    expect(f.actions.filter((a) => a.kind === 'focus')).toHaveLength(2);
+    expect(f.actions.some((a) => a.kind === 'clear')).toBe(false);
+  });
+
+  it('sessão 4.5: o foco sai e a caixa ganhou outro texto: para (o texto mudou) e não apaga o que não é nosso', async () => {
+    const f = fakeComposer();
+    const insert = f.page.insertText.bind(f.page);
+    let calls = 0;
+    f.page.insertText = (s) => {
+      if (++calls === 4) {
+        f.box += 'X';
+        return false;
+      }
+      return insert(s);
+    };
+    const r = await typeDraft(f.page, fakePace().pace, opts('Olá, tudo bem?'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringMatching(/o texto da caixa mudou.*não mexi nele/) } });
+    expect(f.box).toBe('OláX');
+    expect(f.actions.some((a) => a.kind === 'clear')).toBe(false);
+    expect(f.actions.filter((a) => a.kind === 'focus')).toHaveLength(1);
+  });
+
+  it('sessão 4.5: o foco sai logo depois de uma quebra de linha: não refoca (o cursor ficaria antes dela), para e apaga o que era nosso', async () => {
+    const f = fakeComposer();
+    const insert = f.page.insertText.bind(f.page);
+    f.page.insertText = (s) => (f.box.endsWith('\n') ? false : insert(s));
+    const r = await typeDraft(f.page, fakePace().pace, opts('Oi\nAté'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('foi apagado') } });
+    expect(f.actions.filter((a) => a.kind === 'focus')).toHaveLength(2);
+    expect(f.box).toBe('');
   });
 
   it('CRLF vira quebra de linha (insertLineBreak)', async () => {
@@ -616,9 +665,24 @@ describe('domComposerPage (fixture)', () => {
     // O foco sai depois de alguns caracteres já digitados.
     const { pace } = fakePace({ onSleep: () => { if (readComposerText(box()).length >= 3) search.focus(); } });
     const r = await answerTypeDraft(document, { chat: 'Ana Exemplo', text: 'Olá, tudo bem com você?' }, pace);
-    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED' } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('perdeu o foco') } });
     expect(search.value).toBe('');
-    expect(readComposerText(box()).length).toBeGreaterThan(0);
+    // Sessão 4.5: o foco volta no máximo 2 vezes; roubado de novo, para e apaga o que era nosso (a caixa tinha só ele).
+    expect(readComposerText(box())).toBe('');
+    expect(events.filter((e) => e.type === 'beforeinput').map((e) => e.inputType)).toEqual(['deleteContentBackward']);
+    neverSends();
+  });
+
+  it('sessão 4.5: o foco sai uma vez no meio da digitação: volta com um clique na caixa e termina verified', async () => {
+    const search = document.querySelector('[data-testid="chat-list-search-container"] input') as HTMLInputElement;
+    let stolen = false;
+    const { pace } = fakePace({ onSleep: () => { if (!stolen && readComposerText(box()).length >= 3) { stolen = true; search.focus(); } } });
+    const text = 'Olá, tudo bem com você?';
+    const r = await answerTypeDraft(document, { chat: 'Ana Exemplo', text }, pace);
+    expect(r).toMatchObject({ verified: true });
+    expect(readComposerText(box())).toBe(text);
+    expect(search.value).toBe('');
+    expect(events.filter((e) => e.type === 'click' && e.inBox)).toHaveLength(2);
     neverSends();
   });
 
@@ -626,10 +690,13 @@ describe('domComposerPage (fixture)', () => {
     lexicalHandles = false;
     const r = await answerTypeDraft(document, { chat: 'Ana Exemplo', text: 'Oi\nAté' }, fakePace().pace);
     expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED' } });
-    expect(readComposerText(box())).toBe('Oi');
     expect(commands).toEqual(['insertText', 'insertText']);
-    // A última coisa que saiu foi o beforeinput da quebra (sem tratamento); nada depois.
-    expect(events.at(-1)).toMatchObject({ type: 'beforeinput', inputType: 'insertLineBreak' });
+    // A quebra sem tratamento é tentada de novo com o foco de volta (no máximo 2 vezes) e nada mais é digitado; o editor também não
+    // trata o apagar, então o que era nosso fica e a mensagem diz isso.
+    expect(events.filter((e) => e.type === 'beforeinput').map((e) => e.inputType))
+      .toEqual(['insertLineBreak', 'insertLineBreak', 'insertLineBreak', 'deleteContentBackward']);
+    expect(readComposerText(box())).toBe('Oi');
+    expect(r).toMatchObject({ error: { message: expect.stringContaining('Tentei apagar') } });
     neverSends();
   });
 

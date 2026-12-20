@@ -1,4 +1,4 @@
-import { DRAFT_QUEUE_MAX, draftSummarySchema } from '@zap/shared';
+import { DRAFT_QUEUE_MAX, DRAFT_TYPED_CLEARED, draftSummarySchema } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { AcceptReply } from '../src/connection';
 import { ACCEPT_LOST, REMARK_SENTENCES, STALE_ACCEPT_MS, acceptFailure, boxWarning, acceptedNotice, createDraftQueue, draftTextProblem, parseDraftState } from '../src/drafts';
@@ -384,6 +384,11 @@ describe('acceptFailure', () => {
     expect(amb).not.toContain('index');
     expect(acceptFailure(out('TAB_HIDDEN'), false, true)).toEqual({ code: 'TAB_HIDDEN', message: 'mensagem da bridge' });
     expect(acceptFailure(out('DRAFT_INTERRUPTED', { stage: 'type' }), false).message).toMatch(/parte do texto/);
+    // Sessão 4.5: a mensagem da extensão (motivo e contagens) vai junto; se ela já apagou o que digitou, não manda conferir a caixa.
+    const cleared = 'Parei a digitação: a caixa de texto perdeu o foco (3 de 9 caracteres digitados). ' + DRAFT_TYPED_CLEARED + ' Nada foi enviado.';
+    const m = acceptFailure(out('DRAFT_INTERRUPTED', { stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: cleared } }), false).message;
+    expect(m).toContain('perdeu o foco');
+    expect(m).not.toMatch(/parte do texto|Confira a caixa/);
     expect(acceptFailure(out('TIMEOUT', { stage: 'type', unknown: true }), false).message).toMatch(/parte do texto/);
     expect(acceptFailure(out('MESSAGE_NOT_FOUND', { stage: 'quote' }), true).message).toMatch(/mensagem citada não está na tela/);
     expect(acceptFailure(out('COMPOSER_NOT_FOUND'), false)).toEqual({ code: 'COMPOSER_NOT_FOUND', message: 'mensagem da bridge' });

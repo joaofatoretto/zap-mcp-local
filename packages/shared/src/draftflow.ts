@@ -64,6 +64,17 @@ export const NUMBER_OPENED_MISMATCH_MESSAGE =
 export const VERIFY_ROW_UNREAD_MESSAGE =
   'A conversa tem mensagens não lidas (a linha dela na lista mostra não lida): o fluxo parou antes de citar e digitar; nada foi digitado nem enviado.';
 
+/**
+ * Fim da mensagem do DRAFT_INTERRUPTED quando a extensão apagou o que tinha digitado (sessão 4.5: a caixa tinha exatamente o nosso
+ * texto e ficou vazia). Com ele, o fluxo não diz que o texto pode ter ficado na caixa.
+ */
+export const DRAFT_TYPED_CLEARED = 'O que eu tinha digitado foi apagado: a caixa de texto ficou vazia.';
+
+/** A falha do type_draft diz que o que foi digitado já foi apagado. */
+export function typedCleared(error: ProtocolError): boolean {
+  return error.code === 'DRAFT_INTERRUPTED' && error.message.includes(DRAFT_TYPED_CLEARED);
+}
+
 type DraftFailure = Extract<DraftFlowOutcome, { ok: false }>;
 
 // Literais (e não ErrorCode.X): index.ts reexporta este módulo e pode ainda não ter terminado de carregar quando ele é avaliado.

@@ -476,6 +476,10 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(s.countSaves).toEqual([]);
     expect(sendFailure({ ok: true, outcome: { ok: false, stage: 'send', error: { code: 'SEND_HOURLY_CAP', message: 'x' }, quote: 'none' } }, false).message)
       .toBe('O limite de 10 conversas por hora foi atingido (esta conversa não tinha recebido na última hora); nada foi enviado.');
+    // Sessão 4.5: a digitação interrompida traz o motivo da extensão (só motivo e contagens) e, se ela apagou o que digitou, sem typedLeft.
+    const why = 'Parei a digitação: a caixa de texto perdeu o foco (3 de 9 caracteres digitados). O que eu tinha digitado foi apagado: a caixa de texto ficou vazia. Nada foi enviado.';
+    expect(sendFailure({ ok: true, outcome: { ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED', message: why }, quote: 'none' } }, false).message)
+      .toBe('A digitação foi interrompida (nada foi enviado). ' + why);
   });
 
   it('virada do dia: os resumos de ontem são apagados do storage (o sal fica) e a contagem zera', async () => {

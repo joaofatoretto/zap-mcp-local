@@ -26,6 +26,10 @@ export const LIST_PREP = {
   maxBackClicks: 2,
   /** Depois de esvaziar a pesquisa, quanto esperar a lista de verdade voltar. */
   listWaitMs: 2_000,
+  /** Depois de fechar um painel ou apagar a pesquisa: o foco tem que ficar parado este tempo... */
+  focusStableMs: 300,
+  /** ...esperando no máximo isto. */
+  focusSettleMaxMs: 1_000,
   pollMs: 100,
 } as const;
 
@@ -45,6 +49,10 @@ export interface ListPrepPage<B = unknown> {
    * aria-rowcount 0) ou 'results' (o resto: resultados da pesquisa, ou nada montado ainda).
    */
   gridState(): 'list' | 'empty' | 'results';
+  /** O elemento com o foco agora (document.activeElement), só para comparar. Sem isto (páginas de teste), não espera o foco. */
+  activeElement?(): unknown;
+  /** Tira o foco da pesquisa da lista, só se ele estiver nela. */
+  blurSearch?(): void;
 }
 
 /** A lista está pronta para ler. panelsClosed: quantos cliques em botões de voltar; searchCleared: o texto da pesquisa foi apagado. */
@@ -99,8 +107,10 @@ export const LIST_PREP_MSG = {
  *    verdade voltar (linhas com data-chatlist-index; ou o grid vazio com aria-rowcount 0, depois de mudar). A caixa que não ficou
  *    vazia (o foco sai dela também nesse caso), ou a lista que não voltou: SEARCH_NOT_EMPTY. Pesquisa vazia, ou a caixa não achada,
  *    com o grid mostrando outra coisa que não a lista (gridState 'results'): CHAT_LIST_NOT_FOUND.
- * Em toda falha, nenhuma linha foi lida nem clicada. Pior caso: 2 × (0,52 + 0,14 + 1,5 s) + o apagar (~0,8 s) + 2 s ≈ 7,1 s; o
- * comum (um painel e a pesquisa) ~1,5–2,5 s. Esse tempo sai do prazo do método que chama (nunca passa dele).
+ * 3. depois de fechar um painel ou apagar a pesquisa, espera o foco assentar (settleFocus: até 1 s) e tira o foco da pesquisa da
+ *    lista se ele ficou nela.
+ * Em toda falha, nenhuma linha foi lida nem clicada. Pior caso: 2 × (0,52 + 0,14 + 1,5 s) + o apagar (~0,8 s) + 2 s + 1 s ≈ 8,1 s; o
+ * comum (um painel e a pesquisa) ~2–3 s. Esse tempo sai do prazo do método que chama (nunca passa dele).
  */
 export async function prepareChatList<B>(page: ListPrepPage<B>, pace: Pace): Promise<ListPrepared | Failure> {
   let panelsClosed = 0;
@@ -128,6 +138,7 @@ export async function prepareChatList<B>(page: ListPrepPage<B>, pace: Pace): Pro
     // Sem texto (ou sem a caixa achada), o grid ainda tem que ser a lista: resultados (linhas sem data-chatlist-index) ou nada montado
     // com um total diferente de 0 não são a lista de conversas.
     if (page.gridState() === 'results') return fail(ErrorCode.CHAT_LIST_NOT_FOUND, LIST_PREP_MSG.notList);
+    if (panelsClosed > 0) await settleFocus(page, pace);
     return { panelsClosed, searchCleared: false };
   }
   if (page.isHidden()) return fail(ErrorCode.TAB_HIDDEN, LIST_PREP_MSG.searchHidden);
@@ -149,7 +160,30 @@ export async function prepareChatList<B>(page: ListPrepPage<B>, pace: Pace): Pro
     if (page.searchText() !== '') return fail(ErrorCode.SEARCH_NOT_EMPTY, LIST_PREP_MSG.searchNotCleared(page.searchText()?.length ?? -1, true));
     return fail(ErrorCode.SEARCH_NOT_EMPTY, LIST_PREP_MSG.listNotBack(LIST_PREP.listWaitMs / 1000));
   }
+  await settleFocus(page, pace);
   return { panelsClosed, searchCleared: true };
+}
+
+/**
+ * Depois de fechar um painel ou apagar a pesquisa (sessão 4.5): o WhatsApp pode mover o foco sozinho um instante depois (devolver o
+ * foco a quem abriu o painel, à pesquisa...). Espera o foco (activeElement) ficar parado por LIST_PREP.focusStableMs, no máximo
+ * LIST_PREP.focusSettleMaxMs, e tira o foco da pesquisa da lista se ele ficou nela. Só olha e tira o foco: nunca clica.
+ */
+async function settleFocus<B>(page: ListPrepPage<B>, pace: Pace): Promise<void> {
+  if (page.activeElement) {
+    const t0 = pace.now();
+    let last = page.activeElement();
+    let since = t0;
+    while (pace.now() - since < LIST_PREP.focusStableMs && pace.now() - t0 < LIST_PREP.focusSettleMaxMs) {
+      await pace.sleep(LIST_PREP.pollMs);
+      const now = page.activeElement();
+      if (now !== last) {
+        last = now;
+        since = pace.now();
+      }
+    }
+  }
+  page.blurSearch?.();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -192,6 +226,9 @@ export function domListPrepPage(doc: Document, editor?: SearchEditor): ListPrepP
     click: (el, pace) => humanClick(el, pace),
     searchText: () => readSearchText(doc),
     box: ed === null ? null : domSearchPage(doc, ed),
+    activeElement: () => doc.activeElement,
+    // Só o blur da página da pesquisa (nenhum comando de edição é usado aqui).
+    blurSearch: () => domSearchPage(doc, ed ?? { insertText: () => false, delete: () => false }).blur(),
     gridState() {
       const rows = queryAllFirst(doc, CHAT_LIST_SELECTORS.row);
       if (rows.length === 0) return readChatTotal(doc) === 0 ? 'empty' : 'results';

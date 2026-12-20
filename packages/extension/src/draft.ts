@@ -7,7 +7,7 @@
 // é um beforeinput "deleteContentBackward" com todo o conteúdo selecionado. Os comandos insertLineBreak e delete do execCommand
 // NÃO servem: o primeiro corrompe o estado do Lexical, o segundo não apaga nada. Conferido com o lexical 0.54 no Chromium;
 // ainda não no WhatsApp real.
-import { ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
+import { DRAFT_TYPED_CLEARED, ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
@@ -148,6 +148,18 @@ export interface TypeDraftOptions {
   onStart?: (chat: string) => void;
 }
 
+/** Por que a digitação parou (DRAFT_INTERRUPTED): vai na mensagem, sem conteúdo nenhum. */
+export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline';
+export const DRAFT_STOP_REASONS: Readonly<Record<DraftStopReason, string>> = {
+  chat: 'a conversa aberta mudou (o cabeçalho mostra outro nome)',
+  text: 'o texto da caixa mudou (não é mais o que eu tinha digitado)',
+  quote: 'a resposta (citação) pendente acima da caixa mudou',
+  focus: 'a caixa de texto perdeu o foco e não o recuperou (ou parou de aceitar o texto)',
+  deadline: 'o prazo do type_draft acabou (a página ficou lenta, aba em segundo plano?)',
+};
+/** Quantas vezes o foco é posto de volta na caixa quando sai dela no meio da digitação (com o texto intacto). */
+export const DRAFT_REFOCUS_MAX = 2;
+
 const MSG = {
   mismatch: 'A conversa aberta não é a pedida (o cabeçalho mostra outro nome): nada foi digitado.',
   unread:
@@ -159,14 +171,8 @@ const MSG = {
     'A caixa de texto ganhou texto logo depois do clique (o usuário começou a escrever?): nada foi digitado. Peça ao usuário para enviar ou apagar esse texto antes.',
   noFocus: 'Não consegui pôr o foco na caixa de texto: nada foi digitado.',
   rejected: 'A caixa de texto não aceitou o texto: nada foi digitado.',
-  interrupted:
-    'A conversa ou a caixa de texto mudou enquanto eu digitava (alguém mexeu na tela?): parei na hora. Parte do rascunho pode estar na caixa; nada foi enviado.',
   lateStart:
     'O tempo acabou antes de começar a digitar (a página está lenta, aba em segundo plano?): nada foi digitado. Tente de novo.',
-  deadline:
-    'O prazo do type_draft acabou no meio da digitação (a página ficou lenta, aba em segundo plano?): parei. Parte do rascunho pode estar na caixa; nada foi enviado.',
-  lostFocus:
-    'A caixa de texto parou de aceitar o texto (perdeu o foco?): parei na hora. Parte do rascunho pode estar na caixa; nada foi enviado.',
   quotePending:
     'Há uma resposta pendente na caixa de texto (a faixa de uma mensagem citada, acima da caixa), provavelmente do usuário: o rascunho ' +
     'viraria resposta a ela, então nada foi digitado nem tocado.',
@@ -254,6 +260,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   const lines = text.split('\n');
   const units = lines.map(graphemes);
   let remainingChars = units.reduce((n, l) => n + l.length, 0);
+  /** Caracteres do rascunho como o usuário os vê, mais as quebras de linha (para as mensagens: só contagens). */
+  const totalChars = remainingChars + lines.length - 1;
   let remainingBreaks = lines.length - 1;
   const typingEnd = Math.min(pace.now() + (opts.budgetMs ?? TYPE_DRAFT_BUDGET_MS), deadline - TYPING_FINISH_RESERVE_MS);
   let typed = '';
@@ -274,22 +282,74 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     typingEnd - TYPING_RUSH_RESERVE_MS - pace.now() - remainingChars * sleepCost() - remainingBreaks * breakCost();
   const shouldRush = (): boolean => rushing || typingEnd - pace.now() < TYPING_RUSH_RESERVE_MS;
 
-  /** (g) A conversa, a caixa e a citação continuam como deixamos? Uma segunda olhada depois de uma pausa curta antes de desistir. */
-  const consistent = async (): Promise<boolean> => {
-    const ok = (): boolean => sameChat() && comparableDraft(page.text()) === comparableDraft(typed) && sameQuote();
-    if (ok()) return true;
-    await pace.sleep(between(pace, TYPING_PACE.settleMs));
-    return ok();
+  /** (g) O que mudou em relação ao que deixamos (null: nada): a conversa, a citação pendente ou o texto da caixa. */
+  const changed = (): DraftStopReason | null => {
+    if (!sameChat()) return 'chat';
+    if (!sameQuote()) return 'quote';
+    if (comparableDraft(page.text()) !== comparableDraft(typed)) return 'text';
+    return null;
   };
-  const insertFailed = (): Failure =>
-    actions === 0 ? fail(ErrorCode.COMPOSER_NOT_FOUND, MSG.rejected) : fail(ErrorCode.DRAFT_INTERRUPTED, MSG.lostFocus);
+  /** (g) A conversa, a caixa e a citação continuam como deixamos? Uma segunda olhada depois de uma pausa curta antes de desistir. */
+  const consistent = async (): Promise<DraftStopReason | null> => {
+    if (changed() === null) return null;
+    await pace.sleep(between(pace, TYPING_PACE.settleMs));
+    return changed();
+  };
+  /**
+   * Para a digitação (DRAFT_INTERRUPTED) dizendo por quê, só com o motivo e contagens. Se a conversa é a pedida e a caixa tem
+   * EXATAMENTE o que digitamos até aqui, apaga isso (como o clear_draft: foco, todo o conteúdo selecionado e beforeinput
+   * deleteContentBackward) e confere vazia; com qualquer outra coisa na caixa (ou outra conversa aberta), não toca.
+   */
+  const stop = async (reason: DraftStopReason): Promise<Failure> => {
+    const done = graphemes(typed).length;
+    const head = 'Parei a digitação: ' + DRAFT_STOP_REASONS[reason] + ' (' + done + ' de ' + totalChars + ' caracteres digitados).';
+    let tail: string;
+    const ours = (): boolean => sameChat() && comparableDraft(page.text()) === comparableDraft(typed);
+    if (typed === '') tail = ' Nada tinha sido digitado.';
+    else if (ours()) {
+      let cleared = false;
+      if (await page.focus(pace) && ours() && page.clear()) {
+        await pace.sleep(between(pace, TYPING_PACE.settleMs));
+        cleared = page.text() === '';
+      }
+      tail = cleared ? ' ' + DRAFT_TYPED_CLEARED
+        : ' Tentei apagar o que eu tinha digitado e não consegui: parte do rascunho pode ter ficado na caixa.';
+    } else if (!sameChat()) tail = ' A caixa da conversa pedida não foi tocada de novo: parte do rascunho pode ter ficado nela.';
+    else tail = ' A caixa tem outro texto: não mexi nele (parte do rascunho pode estar lá).';
+    return fail(ErrorCode.DRAFT_INTERRUPTED, head + tail + ' Nada foi enviado.');
+  };
+  /**
+   * A caixa recusou a inserção (o foco saiu dela). Se a conversa, a citação e o texto continuam exatamente como deixamos, põe o foco
+   * de volta como uma pessoa (clique na caixa, cursor no fim) e devolve null para tentar de novo, no máximo DRAFT_REFOCUS_MAX vezes;
+   * senão o motivo da parada. Logo depois de uma quebra de linha não refoca: o cursor no fim do último texto ficaria antes dela.
+   */
+  let refocuses = 0;
+  const regainFocus = async (): Promise<DraftStopReason | null> => {
+    const why = await consistent();
+    if (why !== null) return why;
+    if (refocuses >= DRAFT_REFOCUS_MAX || typed.endsWith('\n')) return 'focus';
+    refocuses++;
+    if (!page.isHidden()) await pace.sleep(between(pace, TYPING_PACE.settleMs));
+    if (!(await page.focus(pace))) return 'focus';
+    return changed();
+  };
+  /** Insere com uma nova tentativa depois de recuperar o foco. Devolve null quando inseriu, ou a falha. */
+  const insertOrStop = async (fn: () => boolean): Promise<Failure | null> => {
+    for (;;) {
+      if (fn()) return null;
+      const why = await regainFocus();
+      if (why !== null) return actions === 0 && why === 'focus' ? fail(ErrorCode.COMPOSER_NOT_FOUND, MSG.rejected) : stop(why);
+      const late = pastDeadline();
+      if (late) return late;
+    }
+  };
   /**
    * Prazo duro, conferido antes de TODA inserção e quebra de linha (também na reta final): uma pausa que demorou demais (aba
    * congelada, timers de 1 min) não pode fazer o resto do texto ser digitado depois de a bridge desistir.
    */
-  const pastDeadline = (): Failure | null => {
+  const pastDeadline = (): Promise<Failure> | null => {
     if (pace.now() <= deadline - TYPING_FINISH_RESERVE_MS) return null;
-    return actions === 0 ? fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart) : fail(ErrorCode.DRAFT_INTERRUPTED, MSG.deadline);
+    return actions === 0 ? Promise.resolve(fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart)) : stop('deadline');
   };
   const insert = (chunk: string, count: number): boolean => {
     // Só o execCommand: o Chrome gera o input dele (isTrusted). Sem keydown/keyup sintéticos em volta (sessão 0.5): um input do
@@ -308,14 +368,19 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
       rushing = shouldRush();
       if (!rushing) {
         await pace.sleep(between(pace, TYPING_PACE.lineBreakMs));
-        if (!(await consistent())) return fail(ErrorCode.DRAFT_INTERRUPTED, MSG.interrupted);
+        const why = await consistent();
+        if (why !== null) return stop(why);
       }
       const late = pastDeadline();
       if (late) return late;
-      if (!page.insertLineBreak()) return insertFailed();
-      typed += '\n';
-      actions++;
-      remainingBreaks--;
+      const failed = await insertOrStop(() => {
+        if (!page.insertLineBreak()) return false;
+        typed += '\n';
+        actions++;
+        remainingBreaks--;
+        return true;
+      });
+      if (failed) return failed;
     }
     let pos = 0;
     while (pos < line.length) {
@@ -324,14 +389,17 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
       rushing = shouldRush();
       if (rushing) {
         // Orçamento no fim: o resto da linha de uma vez (as quebras de linha continuam separadas).
-        if (!insert(line.slice(pos).join(''), line.length - pos)) return insertFailed();
+        const rest = line.slice(pos).join('');
+        const failed = await insertOrStop(() => insert(rest, line.length - pos));
+        if (failed) return failed;
         pos = line.length;
         continue;
       }
       const size = burstSize();
       const end = burstEnd(line, pos, size);
       const chunk = line.slice(pos, end).join('');
-      if (!insert(chunk, end - pos)) return insertFailed();
+      const failed = await insertOrStop(() => insert(chunk, end - pos));
+      if (failed) return failed;
       pos = end;
       await charSleep(between(pace, TYPING_PACE.charMs));
       // Pausas a mais só no ritmo de um caractere por vez e quando sobra tempo para elas.
@@ -341,7 +409,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
         if (pace.random() < TYPING_PACE.thinkChance) extra += between(pace, TYPING_PACE.thinkMs);
         if (extra > 0 && slack() > extra) await pace.sleep(extra);
       }
-      if (!(await consistent())) return fail(ErrorCode.DRAFT_INTERRUPTED, MSG.interrupted);
+      const why = await consistent();
+      if (why !== null) return stop(why);
     }
   }
 

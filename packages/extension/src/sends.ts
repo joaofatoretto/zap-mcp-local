@@ -437,7 +437,8 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
         message = 'A extensão não reconheceu o pedido de envio (bilhete inválido ou já usado); nada foi enviado.';
         break;
       case ErrorCode.DRAFT_INTERRUPTED:
-        message = 'A digitação foi interrompida (nada foi enviado).';
+        // A mensagem da extensão diz por que parou e se apagou o que tinha digitado (só motivo e contagens, nunca o texto).
+        message = 'A digitação foi interrompida (nada foi enviado). ' + error.message;
         break;
       case ErrorCode.MESSAGE_NOT_FOUND:
         message = quoting

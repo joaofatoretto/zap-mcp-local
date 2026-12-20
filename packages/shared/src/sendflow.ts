@@ -3,7 +3,7 @@
 // manda send_approved; o service worker só deixa o send_draft chegar ao content script com o bilhete do envio aprovado em andamento.
 // Sessão 4.4: com saveContact (só num número novo), depois do send_draft verificado, o save_contact com o mesmo bilhete; a falha
 // dele não é falha do envio (a mensagem já saiu): vai em contact. Sem dependências de Node.
-import { runDraftFlow, thrownError } from './draftflow';
+import { runDraftFlow, thrownError, typedCleared } from './draftflow';
 import type { DraftRpc } from './draftflow';
 import { contactNameSchema, saveContactResultSchema } from './index';
 import type { ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, SaveContactOutcome, SendDraftResult, SendFlowOutcome } from './index';
@@ -120,7 +120,8 @@ export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<Se
     ...(args.newChat === true || args.newNumber === true ? {} : { verifyRow: true as const }),
   });
   if (!draft.ok) {
-    const typedLeft = draft.stage === 'type' && (draft.unknown === true || draft.error.code === 'DRAFT_INTERRUPTED');
+    // Sessão 4.5: um DRAFT_INTERRUPTED em que a extensão já apagou o que digitou (a caixa ficou vazia) não deixa texto na caixa.
+    const typedLeft = draft.stage === 'type' && (draft.unknown === true || (draft.error.code === 'DRAFT_INTERRUPTED' && !typedCleared(draft.error)));
     return { ...draft, ...(typedLeft ? { typedLeft: true as const } : {}) };
   }
   const kept = quoting ? ('kept' as const) : ('none' as const);

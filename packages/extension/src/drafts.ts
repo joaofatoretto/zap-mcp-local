@@ -1,5 +1,6 @@
 import {
   DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, NUMBER_CHECK_TTL_MS, chatNameKey, draftIdSchema, draftPayloadSchema, draftTextSchema, proposeDraftParamsSchema,
+  typedCleared,
 } from '@zap/shared';
 import type {
   AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError,
@@ -311,7 +312,10 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
           : 'Há mais de uma conversa com esse nome; nada foi digitado. Peça ao Claude para propor de novo indicando qual (index).';
         break;
       case ErrorCode.DRAFT_INTERRUPTED:
-        message = 'A digitação foi interrompida: pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX;
+        // A mensagem da extensão diz por que parou e se apagou o que tinha digitado (só motivo e contagens, nunca o texto).
+        message = typedCleared(error)
+          ? 'A digitação foi interrompida (nada foi enviado). ' + error.message
+          : 'A digitação foi interrompida: pode ter ficado parte do texto na caixa (nada foi enviado). ' + error.message + ' ' + CHECK_BOX;
         break;
       case ErrorCode.MESSAGE_NOT_FOUND:
         message = quoting

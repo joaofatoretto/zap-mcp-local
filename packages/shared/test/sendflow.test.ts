@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CHECK_UNKNOWN_SENTENCE, CONTACT_SAVE_SKIPPED_MESSAGE, VERIFY_ROW_UNREAD_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, runSendFlow, sendFlowOutcomeSchema,
+  CHECK_UNKNOWN_SENTENCE, CONTACT_SAVE_SKIPPED_MESSAGE, DRAFT_TYPED_CLEARED, VERIFY_ROW_UNREAD_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, runSendFlow,
+  sendFlowOutcomeSchema,
 } from '../src/index';
 import type { RpcResponse, SendFlowArgs } from '../src/index';
 
@@ -161,6 +162,11 @@ describe('runSendFlow', () => {
       expect(o).toMatchObject({ ok: false, ...want });
       checked(o, f);
     }
+    // Sessão 4.5: a extensão já apagou o que tinha digitado (a mensagem diz isso): sem typedLeft.
+    const c = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED', 'Parei a digitação: motivo (3 de 9 caracteres digitados). ' + DRAFT_TYPED_CLEARED + ' Nada foi enviado.') });
+    const co = await runSendFlow(c.rpc, plain);
+    expect(co).toMatchObject({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED' } });
+    expect(co).not.toHaveProperty('typedLeft');
     // Com a citação que criamos: ela fica (kept), como no fluxo do rascunho.
     const g = fakeRpc({ type_draft: err('DRAFT_INTERRUPTED') });
     expect(await runSendFlow(g.rpc, withQuote)).toMatchObject({ stage: 'type', quote: 'kept', typedLeft: true });
@@ -421,6 +427,22 @@ describe('runSendFlow com saveContact (sessão 4.4: salvar o número novo como c
     // synced é opcional.
     const g = fakeRpc({ ...base, save_contact: ok({ saved: true, name: NAME }) });
     expect(await runSendFlow(g.rpc, args)).toEqual({ ok: true, opened, sent, contact: { ok: true, result: { saved: true, name: NAME } } });
+  });
+
+  it('sessão 4.5: DRAFT_INTERRUPTED com o que digitamos apagado (DRAFT_TYPED_CLEARED), num número novo com saveContact: sem typedLeft, sem send_draft nem save_contact', async () => {
+    const cleared = err('DRAFT_INTERRUPTED', 'Parei a digitação: motivo (3 de 9 caracteres digitados). ' + DRAFT_TYPED_CLEARED + ' Nada foi enviado.');
+    for (const a of [args, { ...args, saveContact: undefined }]) {
+      const f = fakeRpc({ ...base, type_draft: cleared });
+      const o = await runSendFlow(f.rpc, a);
+      expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+      expect(o).toMatchObject({ ok: false, stage: 'type', error: { code: 'DRAFT_INTERRUPTED' } });
+      expect(o).not.toHaveProperty('typedLeft');
+      expect(o).not.toHaveProperty('contact');
+    }
+    // Sem o apagado: o texto pode ter ficado na caixa (typedLeft), como antes.
+    const g = fakeRpc({ ...base, type_draft: err('DRAFT_INTERRUPTED') });
+    expect(await runSendFlow(g.rpc, args)).toMatchObject({ ok: false, stage: 'type', typedLeft: true });
+    expect(g.methods()).not.toContain('save_contact');
   });
 
   it('sem saveContact: nenhum save_contact e nenhum contact (o fluxo da 4.3 fica igual)', async () => {
