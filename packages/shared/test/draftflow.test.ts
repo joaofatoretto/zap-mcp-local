@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHECK_UNKNOWN_SENTENCE, draftFlowOutcomeSchema, runDraftFlow, thrownError } from '../src/index';
+import { CHECK_UNKNOWN_SENTENCE, NUMBER_OPENED_MISMATCH_MESSAGE, draftFlowOutcomeSchema, runDraftFlow, thrownError } from '../src/index';
 import type { DraftFlowArgs, RpcResponse } from '../src/index';
 
 // Dados inventados.
@@ -288,5 +288,121 @@ describe('runDraftFlow com newChat (sessões 4.2 e 4.6: conversa nova com um con
     const f = fakeRpc({ check_new_chat: checked(), open_contact: contact });
     await runDraftFlow(f.rpc, { chat: 'Ana Exemplo', text: 'Oi' });
     expect(f.methods()).toEqual(['open_chat', 'type_draft']);
+  });
+});
+
+describe('runDraftFlow com newNumber (sessão 4.3: conversa nova com um número não salvo)', () => {
+  // Número da faixa reservada para ficção (Reino Unido); perfil inventado.
+  const NUMBER = '+447700900123';
+  const profile = { title: 'Fulana Teste', subtitle: 'Disponível' };
+  const openedNumber = ok({ name: '+44 7700 900123', opened: true });
+  const checked = (existing = false) => ok({ existing });
+  const newNumber: DraftFlowArgs = { chat: NUMBER, text: 'Olá! Gostaria de marcar um horário.', newNumber: true, profile };
+
+  it('ordem: check_new_chat {number}, open_number {number, profile} e type_draft no título aberto; nunca open_chat, open_contact nem allowUnread', async () => {
+    for (const existing of [false, true]) {
+      const f = fakeRpc({ check_new_chat: checked(existing), open_number: openedNumber });
+      const o = await runDraftFlow(f.rpc, newNumber);
+      expect(f.seen).toEqual([
+        { method: 'check_new_chat', params: { number: NUMBER } },
+        { method: 'open_number', params: { number: NUMBER, profile } },
+        { method: 'type_draft', params: { chat: '+44 7700 900123', text: 'Olá! Gostaria de marcar um horário.' } },
+      ]);
+      expect(f.seen.every((s) => !('allowUnread' in s.params) && !('allowMarked' in s.params) && !('verifyRow' in s.params))).toBe(true);
+      expect(o).toEqual({ ok: true, opened: { name: '+44 7700 900123', opened: true }, typed });
+      expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+  });
+
+  it('o cabeçalho com o título do perfil (a menos do FE0F) também vale', async () => {
+    const f = fakeRpc({ check_new_chat: checked(), open_number: ok({ name: 'Fulana Teste \u{2764}', opened: true, tabHidden: true }) });
+    const o = await runDraftFlow(f.rpc, { ...newNumber, profile: { title: 'Fulana Teste \u{2764}\u{fe0f}' } });
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+    expect(f.seen[2]!.params.chat).toBe('Fulana Teste \u{2764}');
+    expect(o.ok).toBe(true);
+  });
+
+  it('erros do check_new_chat param antes do open_number (sem resposta: a frase de conferir a pesquisa)', async () => {
+    for (const code of ['CHAT_UNREAD', 'CHAT_AMBIGUOUS', 'TAB_HIDDEN', 'SEARCH_NOT_EMPTY', 'SEARCH_NOT_FOUND', 'SEARCH_INTERRUPTED', 'RATE_LIMITED', 'BUSY', 'TIMEOUT', 'EXTENSION_DISCONNECTED']) {
+      const f = fakeRpc({ check_new_chat: err(code), open_number: openedNumber });
+      const o = await runDraftFlow(f.rpc, newNumber);
+      expect(f.methods(), code).toEqual(['check_new_chat']);
+      const unknown = code === 'TIMEOUT' || code === 'EXTENSION_DISCONNECTED';
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: unknown ? 'x ' + CHECK_UNKNOWN_SENTENCE : 'x' }, quote: 'none' });
+    }
+    const g = fakeRpc({ check_new_chat: coded('BRIDGE_DOWN', 'caiu'), open_number: openedNumber });
+    expect(await runDraftFlow(g.rpc, newNumber)).toEqual({ ok: false, stage: 'open', error: { code: 'BRIDGE_DOWN', message: 'caiu ' + CHECK_UNKNOWN_SENTENCE }, thrown: true, quote: 'none' });
+    for (const reply of [ok(undefined), ok({}), ok({ existing: 'sim' })]) {
+      const h = fakeRpc({ check_new_chat: reply, open_number: openedNumber });
+      expect(await runDraftFlow(h.rpc, newNumber)).toMatchObject({ ok: false, stage: 'open', error: { code: 'INVALID_RESPONSE' } });
+      expect(h.methods()).toEqual(['check_new_chat']);
+    }
+  });
+
+  it('erros do open_number param no stage open, sem digitar nada', async () => {
+    for (const code of [
+      'NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'NUMBER_PROFILE_CHANGED', 'CONTACT_SEARCH_FAILED', 'CHAT_UNREAD', 'CHAT_OPEN_FAILED',
+      'RATE_LIMITED', 'BUSY', 'TIMEOUT',
+    ]) {
+      const f = fakeRpc({ check_new_chat: checked(), open_number: err(code) });
+      const o = await runDraftFlow(f.rpc, newNumber);
+      expect(f.methods(), code).toEqual(['check_new_chat', 'open_number']);
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: 'x' }, quote: 'none' });
+      expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+    const g = fakeRpc({ check_new_chat: checked(), open_number: coded('BRIDGE_DOWN', 'caiu') });
+    expect(await runDraftFlow(g.rpc, newNumber)).toEqual({ ok: false, stage: 'open', error: { code: 'BRIDGE_DOWN', message: 'caiu' }, thrown: true, quote: 'none' });
+    expect(g.methods()).toEqual(['check_new_chat', 'open_number']);
+  });
+
+  it('open_number fora do formato: INVALID_RESPONSE sem digitar; cabeçalho sem o número nem o perfil: CHAT_MISMATCH com opened, sem digitar', async () => {
+    for (const reply of [ok(undefined), ok({ name: 'Fulana Teste', opened: false }), ok({ opened: true })]) {
+      const f = fakeRpc({ check_new_chat: checked(), open_number: reply });
+      const o = await runDraftFlow(f.rpc, newNumber);
+      expect(f.methods()).toEqual(['check_new_chat', 'open_number']);
+      expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'INVALID_RESPONSE' }, quote: 'none' });
+      expect(o).not.toHaveProperty('opened');
+    }
+    for (const name of ['Outra Pessoa', '+44 7700 900124', 'Fulana']) {
+      const f = fakeRpc({ check_new_chat: checked(), open_number: ok({ name, opened: true }) });
+      const o = await runDraftFlow(f.rpc, newNumber);
+      expect(f.methods(), name).toEqual(['check_new_chat', 'open_number']);
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code: 'CHAT_MISMATCH', message: NUMBER_OPENED_MISMATCH_MESSAGE }, quote: 'none', opened: { name, opened: true } });
+      expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+  });
+
+  it('type_draft falha depois do open_number: stage type com opened, sem cancel_quote', async () => {
+    const f = fakeRpc({ check_new_chat: checked(), open_number: openedNumber, type_draft: err('DRAFT_EXISTS') });
+    expect(await runDraftFlow(f.rpc, newNumber)).toEqual({
+      ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS', message: 'x' }, quote: 'none', opened: { name: '+44 7700 900123', opened: true },
+    });
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+  });
+
+  it('BAD_REQUEST sem nenhum RPC e sem repetir o número: index, quote, allowUnread, allowMarked, newChat, verifyRow, número fora da forma canônica, perfil inválido ou ausente', async () => {
+    const bad: DraftFlowArgs[] = [
+      { ...newNumber, index: 0 }, { ...newNumber, quote: 'MSG1' }, { ...newNumber, allowUnread: false }, { ...newNumber, allowUnread: true },
+      { ...newNumber, allowMarked: true }, { ...newNumber, newChat: true }, { ...newNumber, verifyRow: true },
+      { ...newNumber, chat: '+44 7700 900123' }, { ...newNumber, chat: '447700900123' }, { ...newNumber, chat: 'Fulana Teste' }, { ...newNumber, chat: '+5511800000000' },
+      { ...newNumber, profile: undefined }, { ...newNumber, profile: { title: '' } }, { ...newNumber, profile: { title: 'Fulana', extra: 1 } as never },
+    ];
+    for (const args of bad) {
+      const f = fakeRpc({ check_new_chat: checked(), open_number: openedNumber });
+      const o = await runDraftFlow(f.rpc, args);
+      expect(f.seen, JSON.stringify(args)).toEqual([]);
+      expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(o.ok === false && o.error.message).toContain('Nada foi aberto nem digitado');
+      expect(JSON.stringify(o)).not.toContain('7700');
+      expect(JSON.stringify(o)).not.toContain('Fulana');
+    }
+  });
+
+  it('profile sem newNumber: BAD_REQUEST sem nenhum RPC (nem na conversa da lista, nem com newChat)', async () => {
+    for (const args of [{ chat: 'Fulana Teste', text: 'Oi', profile }, { chat: 'Fulana Teste', text: 'Oi', newChat: true as const, profile }]) {
+      const f = fakeRpc();
+      expect(await runDraftFlow(f.rpc, args)).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' } });
+      expect(f.seen).toEqual([]);
+    }
   });
 });

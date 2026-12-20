@@ -4,7 +4,7 @@
 // Sem dependências de Node.
 import { runDraftFlow, thrownError } from './draftflow';
 import type { DraftRpc } from './draftflow';
-import type { ErrorCodeValue, OpenChatResult, ProtocolError, SendDraftResult, SendFlowOutcome } from './index';
+import type { ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, SendDraftResult, SendFlowOutcome } from './index';
 
 export interface SendFlowArgs {
   chat: string;
@@ -15,6 +15,10 @@ export interface SendFlowArgs {
   ticket: string;
   /** Sessão 4.2: conversa nova com um contato salvo (open_contact no lugar do open_chat). */
   newChat?: true | undefined;
+  /** Sessão 4.3: conversa nova com um número não salvo (check_new_chat {number} e open_number no lugar do open_chat). */
+  newNumber?: true | undefined;
+  /** Sessão 4.3, só com newNumber: o perfil que o usuário confirmou (o do rascunho aprovado, da fila da extensão). */
+  profile?: NumberProfile | undefined;
 }
 
 type SendFailure = Extract<SendFlowOutcome, { ok: false }>;
@@ -28,6 +32,8 @@ type SendFailure = Extract<SendFlowOutcome, { ok: false }>;
 const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
   'SEND_MISMATCH', 'SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'RATE_LIMITED', 'BUSY', 'BAD_REQUEST', 'CHAT_NOT_OPEN', 'NO_WHATSAPP_TAB',
   'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
+  // Sessão 4.3: o teto de envios a números novos, conferido no authorize, antes de ir à aba.
+  'NEW_NUMBER_DAILY_CAP',
 ]);
 
 /**
@@ -44,8 +50,13 @@ export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<Se
     ...(quoting ? { quote: args.quote } : {}),
     // A conversa tem que estar lida: o open_chat confere a linha mesmo no atalho "já aberta" (verifyRow; nunca com allowUnread nem
     // allowMarked, que este objeto nunca leva). O open_contact não recebe verifyRow: na conversa nova, o check_new_chat (sessão 4.6)
-    // confere antes, pela pesquisa da lista, que não há conversa com esse nome não lida.
-    ...(args.newChat === true ? { newChat: true as const } : { verifyRow: true as const }),
+    // confere antes, pela pesquisa da lista, que não há conversa com esse nome não lida. Com número (sessão 4.3), o mesmo: o
+    // check_new_chat {number} confere antes do open_number, que também não recebe verifyRow. newChat, newNumber e profile vão como
+    // vieram (o runDraftFlow recusa as combinações inválidas, sem nenhum RPC).
+    ...(args.newChat === true ? { newChat: true as const } : {}),
+    ...(args.newNumber === true ? { newNumber: true as const } : {}),
+    ...(args.profile === undefined ? {} : { profile: args.profile }),
+    ...(args.newChat === true || args.newNumber === true ? {} : { verifyRow: true as const }),
   });
   if (!draft.ok) {
     const typedLeft = draft.stage === 'type' && (draft.unknown === true || draft.error.code === 'DRAFT_INTERRUPTED');

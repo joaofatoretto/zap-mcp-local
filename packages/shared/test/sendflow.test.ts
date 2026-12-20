@@ -322,3 +322,78 @@ describe('runDraftFlow com verifyRow (sessão 4.1)', () => {
     expect(g.seen[1]).toEqual({ method: 'open_contact', params: { name: 'Ana Exemplo' } });
   });
 });
+
+describe('runSendFlow com newNumber (sessão 4.3)', () => {
+  // Número da faixa reservada para ficção (EUA); perfil inventado.
+  const NUMBER = '+12025550123';
+  const profile = { title: 'Clínica Exemplo' };
+  const openedNumber = ok({ name: 'Clínica Exemplo', opened: true });
+  const newNumber: SendFlowArgs = { chat: NUMBER, text: 'Olá! Gostaria de marcar uma consulta.', ticket: TICKET, newNumber: true, profile };
+
+  it('check_new_chat {number}, open_number {number, profile}, type_draft e send_draft com o bilhete; nunca open_chat, verifyRow nem allowUnread', async () => {
+    const f = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: openedNumber, type_draft: ok({ ...typed, chat: 'Clínica Exemplo' }) });
+    const o = await runSendFlow(f.rpc, newNumber);
+    expect(f.seen).toEqual([
+      { method: 'check_new_chat', params: { number: NUMBER } },
+      { method: 'open_number', params: { number: NUMBER, profile } },
+      { method: 'type_draft', params: { chat: 'Clínica Exemplo', text: 'Olá! Gostaria de marcar uma consulta.' } },
+      { method: 'send_draft', params: { chat: 'Clínica Exemplo', ticket: TICKET } },
+    ]);
+    expect(f.seen.every((s) => !('verifyRow' in s.params))).toBe(true);
+    expect(o).toEqual({ ok: true, opened: { name: 'Clínica Exemplo', opened: true }, sent });
+    checked(o, f);
+  });
+
+  it('falhas do check_new_chat e do open_number: nada aberto nem enviado', async () => {
+    for (const code of ['CHAT_UNREAD', 'CHAT_AMBIGUOUS', 'TAB_HIDDEN', 'TIMEOUT']) {
+      const f = fakeRpc({ check_new_chat: err(code), open_number: openedNumber });
+      const o = await runSendFlow(f.rpc, newNumber);
+      expect(f.methods(), code).toEqual(['check_new_chat']);
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: code === 'TIMEOUT' ? 'x ' + CHECK_UNKNOWN_SENTENCE : 'x' }, quote: 'none' });
+      checked(o, f);
+    }
+    for (const code of ['NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'NUMBER_PROFILE_CHANGED', 'CONTACT_SEARCH_FAILED', 'RATE_LIMITED']) {
+      const f = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: err(code) });
+      const o = await runSendFlow(f.rpc, newNumber);
+      expect(f.methods(), code).toEqual(['check_new_chat', 'open_number']);
+      expect(o).toEqual({ ok: false, stage: 'open', error: { code, message: 'x' }, quote: 'none' });
+      expect(o).not.toHaveProperty('typedLeft');
+      checked(o, f);
+    }
+    const g = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: ok({ name: 'Outra Pessoa', opened: true }) });
+    expect(await runSendFlow(g.rpc, newNumber)).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_MISMATCH' } });
+    expect(g.methods()).toEqual(['check_new_chat', 'open_number']);
+  });
+
+  it('o send_draft só sai depois de um type_draft verified', async () => {
+    const f = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: openedNumber, type_draft: ok({ ...typed, verified: false }) });
+    expect(await runSendFlow(f.rpc, newNumber)).toMatchObject({ ok: false, stage: 'type', error: { code: 'SEND_MISMATCH' }, typedLeft: true });
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+    const g = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: openedNumber, type_draft: err('DRAFT_EXISTS') });
+    expect(await runSendFlow(g.rpc, newNumber)).toMatchObject({ ok: false, stage: 'type', error: { code: 'DRAFT_EXISTS' } });
+    expect(g.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+  });
+
+  it('NEW_NUMBER_DAILY_CAP no send_draft é recusa antes do Enter (sem unknown)', async () => {
+    const f = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: openedNumber, send_draft: err('NEW_NUMBER_DAILY_CAP') });
+    const o = await runSendFlow(f.rpc, newNumber);
+    expect(o).toMatchObject({ ok: false, stage: 'send', error: { code: 'NEW_NUMBER_DAILY_CAP' }, typedLeft: true });
+    expect(o).not.toHaveProperty('unknown');
+    checked(o, f);
+  });
+
+  it('BAD_REQUEST sem nenhum RPC: index, quote, newChat junto, número fora da forma canônica, sem perfil, perfil sem newNumber', async () => {
+    const { newNumber: _n, ...noFlag } = newNumber;
+    for (const args of [
+      { ...newNumber, index: 1 }, { ...newNumber, quote: 'MSG1' }, { ...newNumber, newChat: true as const }, { ...newNumber, chat: '+1 202-555-0123' },
+      { ...newNumber, profile: undefined }, { ...noFlag, chat: 'Clínica Exemplo' },
+    ]) {
+      const f = fakeRpc({ check_new_chat: ok({ existing: false }), open_number: openedNumber });
+      const o = await runSendFlow(f.rpc, args);
+      expect(f.seen, JSON.stringify(args)).toEqual([]);
+      expect(o).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(JSON.stringify(o)).not.toContain('555');
+      expect(sendFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    }
+  });
+});

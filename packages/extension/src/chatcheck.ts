@@ -4,7 +4,7 @@
 // caixa de texto. Falha fechada: na dúvida (aba escondida, sem pesquisa, resultados que não vêm ou que não dá para conferir inteiros,
 // pesquisa que não ficou limpa), o fluxo para antes do open_contact. As mensagens trazem só contagens, nunca nomes lidos da tela.
 // Não é tool do MCP.
-import { CHECK_NEW_CHAT_DEADLINE_MS, ErrorCode, checkNewChatParamsSchema } from '@zap/shared';
+import { CHECK_NEW_CHAT_DEADLINE_MS, ErrorCode, checkNewChatNameParamsSchema } from '@zap/shared';
 import type { CheckNewChatResult, ProtocolError } from '@zap/shared';
 import { domFilterPage } from './chatfilter';
 import { isUnread, realPace } from './chatlist';
@@ -165,7 +165,7 @@ export function readActiveFilter(chips: readonly { label: string; pressed: boole
 export async function answerCheckNewChat(
   doc: Document, rawParams: unknown, pace: Pace = realPace, editor?: SearchEditor,
 ): Promise<CheckNewChatResult | Failure> {
-  const parsed = checkNewChatParamsSchema.safeParse(rawParams ?? {});
+  const parsed = checkNewChatNameParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) {
     return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para check_new_chat (name: o nome de um contato salvo, sem @, sem forma de telefone).');
   }

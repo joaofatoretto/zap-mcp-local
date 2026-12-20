@@ -2,9 +2,13 @@
 // ter digitado nada, cancelar a citação que nós criamos. Um só fluxo para o draft_reply do MCP e para o aceite do painel (que a
 // bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Uma falha depois de abrir a conversa
 // traz opened (sessão 2.5), para quem chama devolver a marca de não lida (remarkflow.ts). Sem dependências de Node.
-import { checkNewChatResultSchema, contactNameSchema, draftTextSchema, messageIdSchema } from './index';
+import {
+  checkNewChatResultSchema, contactNameSchema, draftTextSchema, e164Schema, messageIdSchema, numberProfileSchema, openNumberResultSchema,
+  sameChatName, samePhone,
+} from './index';
 import type {
-  DraftFlowOutcome, ErrorCodeValue, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse, TypeDraftResult,
+  DraftFlowOutcome, ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse,
+  TypeDraftResult,
 } from './index';
 
 /** Um RPC à extensão. Pode lançar (no MCP, BridgeError: a bridge caiu ou não respondeu): vira falha com thrown. */
@@ -37,11 +41,24 @@ export interface DraftFlowArgs {
    * antes de citar e digitar.
    */
   verifyRow?: true | undefined;
+  /**
+   * Sessão 4.3: chat é um número não salvo na forma canônica (e164Schema), que o usuário deu e confirmou depois do lookup_number. A
+   * conversa é aberta com check_new_chat {number} (uma conversa com esse número não lida: CHAT_UNREAD, nada aberto) e open_number
+   * {number, profile} (só clica se o WhatsApp ainda mostrar o perfil confirmado). Sem index, quote, allowUnread, allowMarked, newChat
+   * nem verifyRow, e com profile.
+   */
+  newNumber?: true | undefined;
+  /** Sessão 4.3, só com newNumber: o perfil que o usuário confirmou (o do rascunho na fila, anexado pelo service worker). */
+  profile?: NumberProfile | undefined;
 }
 
 /** Conversa nova: a conferência pela pesquisa (check_new_chat) ficou sem resposta. */
 export const CHECK_UNKNOWN_SENTENCE =
   'Nenhuma conversa foi aberta nem digitada; confira se a caixa de pesquisa da lista do WhatsApp ficou vazia.';
+
+/** Número novo: o cabeçalho aberto pelo open_number não tem o número nem o título do perfil confirmado. */
+export const NUMBER_OPENED_MISMATCH_MESSAGE =
+  'A conversa aberta não mostra o número nem o perfil confirmados: o fluxo parou antes de digitar; nada foi digitado nem enviado.';
 
 /** O fluxo com verifyRow abriu (ou achou aberta) uma conversa com não lidas: para antes de citar e digitar. */
 export const VERIFY_ROW_UNREAD_MESSAGE =
@@ -82,6 +99,29 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   if (args.quote !== undefined && !messageIdSchema.safeParse(args.quote).success) {
     return fail('open', { code: 'BAD_REQUEST', message: 'quote inválido (o id de uma mensagem como o read_messages devolve). Nada foi aberto nem digitado.' });
   }
+  if (args.newNumber === true) {
+    // As mensagens nunca repetem o número.
+    if (
+      args.index !== undefined || args.quote !== undefined || args.allowUnread !== undefined || args.allowMarked !== undefined ||
+      args.newChat !== undefined || args.verifyRow !== undefined
+    ) {
+      return fail('open', {
+        code: 'BAD_REQUEST',
+        message: 'Conversa nova com número: sem index, quote, allowUnread, allowMarked, newChat nem verifyRow. Nada foi aberto nem digitado.',
+      });
+    }
+    if (!e164Schema.safeParse(args.chat).success) {
+      return fail('open', {
+        code: 'BAD_REQUEST',
+        message: 'Número inválido para conversa nova (forma canônica: + e 8 a 15 dígitos, com o código do país). Nada foi aberto nem digitado.',
+      });
+    }
+    if (!numberProfileSchema.safeParse(args.profile).success) {
+      return fail('open', { code: 'BAD_REQUEST', message: 'Conversa nova com número sem o perfil conferido. Nada foi aberto nem digitado.' });
+    }
+  } else if (args.profile !== undefined) {
+    return fail('open', { code: 'BAD_REQUEST', message: 'profile só vale numa conversa nova com número. Nada foi aberto nem digitado.' });
+  }
   if (args.newChat === true) {
     if (args.index !== undefined || args.quote !== undefined || args.allowUnread !== undefined) {
       return fail('open', { code: 'BAD_REQUEST', message: 'Conversa nova com contato: sem index, quote nem allowUnread. Nada foi aberto nem digitado.' });
@@ -104,14 +144,16 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   const thrown = (s: { thrown?: true }) => (s.thrown ? { thrown: true as const } : {});
   const allow = args.allowUnread === undefined ? {} : { allowUnread: args.allowUnread };
 
-  if (args.newChat === true) {
-    // Conversa nova (sessões 4.2 e 4.6): o open_contact só vê as não lidas de uma conversa que já existe se a linha dela estiver
-    // montada na lista (cerca de uma tela), e o clique no contato abriria uma conversa com não lidas fora da tela. Antes dele, o
+  const fresh = args.newChat === true || args.newNumber === true;
+  if (fresh) {
+    // Conversa nova (sessões 4.2 e 4.6; com número, 4.3): o open_contact só vê as não lidas de uma conversa que já existe se a
+    // linha dela estiver montada na lista (cerca de uma tela), e o clique no contato abriria uma conversa com não lidas fora da tela. Antes dele, o
     // check_new_chat procura o nome pela pesquisa da lista, sem clicar em nada, e sempre a limpa: uma conversa com esse nome não lida
     // (em qualquer posição da lista) para o fluxo com CHAT_UNREAD; homônimas ou resultados que não dá para conferir inteiros, com
     // CHAT_AMBIGUOUS; aba em segundo plano, pesquisa com texto do usuário ou sem resultados a tempo, com o erro dele. Falha fechada:
     // sem a resposta certa, nada é aberto. Lida ou nenhuma: segue para o open_contact.
-    const c = await step('check_new_chat', { name: args.chat });
+    // Com número (sessão 4.3), a mesma conferência: a pesquisa da lista com o número canônico, as linhas casadas pelos dígitos.
+    const c = await step('check_new_chat', args.newNumber === true ? { number: args.chat } : { name: args.chat });
     if (!c.ok) {
       // Sem resposta, a conferência pode ter ficado no meio: o que pode ter sobrado é o nome na pesquisa da lista (nada foi aberto).
       const unknown = c.thrown === true || UNKNOWN_CODES.has(c.error.code);
@@ -124,7 +166,9 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
       });
     }
   }
-  const o = args.newChat === true
+  const o = args.newNumber === true
+    ? await step('open_number', { number: args.chat, profile: args.profile })
+    : args.newChat === true
     ? await step('open_contact', { name: args.chat })
     : await step('open_chat', {
       name: args.chat,
@@ -134,6 +178,20 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
       ...(args.verifyRow === true ? { verifyRow: true } : {}),
     });
   if (!o.ok) return fail('open', o.error, thrown(o));
+  if (args.newNumber === true) {
+    // Falha fechada: um resultado fora do formato não diz o que foi aberto (nada é digitado).
+    if (!openNumberResultSchema.safeParse(o.result).success) {
+      return fail('open', {
+        code: 'INVALID_RESPONSE',
+        message: 'A abertura da conversa com o número veio fora do formato: não dá para saber qual conversa ficou aberta. Nada foi digitado.',
+      });
+    }
+    // Defesa em profundidade (o open_number já confere): o cabeçalho tem o número (os mesmos dígitos) ou o título do perfil confirmado.
+    const name = (o.result as OpenChatResult).name;
+    if (!samePhone(name, args.chat) && !sameChatName(name, (args.profile as NumberProfile).title)) {
+      return fail('open', { code: 'CHAT_MISMATCH', message: NUMBER_OPENED_MISMATCH_MESSAGE }, { opened: o.result as OpenChatResult });
+    }
+  }
   const opened = o.result as OpenChatResult;
   if (args.verifyRow === true && (opened.unreadRow === true || opened.wasUnread === true)) {
     return fail('open', { code: 'CHAT_UNREAD', message: VERIFY_ROW_UNREAD_MESSAGE }, { opened });

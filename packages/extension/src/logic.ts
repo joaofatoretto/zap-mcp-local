@@ -56,6 +56,16 @@ export const CONTENT_CANCEL_QUOTE = 'zap:cancelQuote';
 export const CONTENT_SEARCH_PROBE = 'zap:searchProbe';
 /** Envio aprovado (sessão 4.1): o service worker só manda depois de autorizar o bilhete do send_draft; params: sendDraftContentParamsSchema. */
 export const CONTENT_SEND_DRAFT = 'zap:sendDraft';
+/**
+ * Mensagem interna service worker -> content script (sessão 4.3): abre "Nova conversa", digita o número na pesquisa do painel, lê o
+ * que o WhatsApp mostra para ele e fecha o painel sem clicar em nenhum resultado.
+ */
+export const CONTENT_LOOKUP_NUMBER = 'zap:lookupNumber';
+/**
+ * Mensagem interna service worker -> content script (sessão 4.3): abre a conversa com um número não salvo pelo painel "Nova conversa",
+ * só com exatamente um resultado com o número e o mesmo perfil da consulta (o primeiro passo do aceite e do envio com newNumber).
+ */
+export const CONTENT_OPEN_NUMBER = 'zap:openNumber';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
