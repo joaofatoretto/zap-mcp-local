@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DRAFT_TEXT_MAX, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS } from '@zap/shared';
+import { DRAFT_TEXT_MAX, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, canonicalDraft } from '@zap/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { answerListChats } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
@@ -352,6 +352,22 @@ describe('typeDraft', () => {
     expect(f.actions.filter((a) => a.kind === 'insertLineBreak')).toHaveLength(1 + DRAFT_REFOCUS_MAX);
     expect(f.actions.at(-1)).toEqual({ kind: 'clear' });
     expect(f.inserts()).toEqual(['O', 'i']);
+  });
+
+  it('sessão 4.5: o WhatsApp troca emoticons por emoji na hora ("<3", ":)"): a digitação segue, termina verified e o clear_draft apaga', async () => {
+    // Como o WhatsApp: logo depois de cada inserção, os emoticons da tabela viram emoji na caixa.
+    const f = fakeComposer({ after: (a, ff) => { if (a.kind === 'insertText') ff.box = canonicalDraft(ff.box); } });
+    const text = 'Oi <3 tudo :) bem';
+    const r = await typeDraft(f.page, fakePace().pace, opts(text));
+    expect(r).toMatchObject({ verified: true });
+    expect(f.box).toBe('Oi \u{2764} tudo \u{1F642} bem');
+    expect(f.actions.some((a) => a.kind === 'clear')).toBe(false);
+    expect(await clearDraft(f.page, fakePace().pace, { chat: 'Ana Exemplo', text })).toEqual({ cleared: true });
+    expect(f.box).toBe('');
+    // Outra troca (um emoji que não é o do emoticon) não passa: para e não apaga o que não é nosso.
+    const g = fakeComposer({ after: (a, gg) => { if (a.kind === 'insertText') gg.box = gg.box.replace('<3', '\u{1F60D}'); } });
+    expect(await typeDraft(g.page, fakePace().pace, opts('Oi <3 tudo'))).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('o texto da caixa mudou') } });
+    expect(g.actions.some((a) => a.kind === 'clear')).toBe(false);
   });
 
   it('sessão 4.5: o foco sai da caixa no meio com o texto intacto: volta o foco como uma pessoa e termina verified', async () => {

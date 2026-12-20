@@ -1791,6 +1791,8 @@ export * from './remarkflow';
 // Envio aprovado no painel (sessão 4.1) ----------------------------------------------
 // As variáveis do envio (tetos, esperas, intervalos, prazos, fila, trava de cliques) moram em sendconfig.ts.
 export * from './sendconfig';
+// Emoticons que o WhatsApp Web troca por emoji na caixa (sessão 4.5) e as comparações do texto da caixa.
+export * from './emoticons';
 
 /** send_draft (bridge -> extensão; só do fluxo de envio da bridge): a conversa em que o texto foi digitado e o bilhete. */
 export const sendDraftParamsSchema = z.object({

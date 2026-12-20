@@ -7,7 +7,7 @@
 // é um beforeinput "deleteContentBackward" com todo o conteúdo selecionado. Os comandos insertLineBreak e delete do execCommand
 // NÃO servem: o primeiro corrompe o estado do Lexical, o segundo não apaga nada. Conferido com o lexical 0.54 no Chromium;
 // ainda não no WhatsApp real.
-import { DRAFT_TYPED_CLEARED, ErrorCode, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
+import { DRAFT_TYPED_CLEARED, ErrorCode, draftMatches, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
@@ -98,13 +98,9 @@ export function dispatchEditInput(target: Element, inputType: EditInputType): bo
 // Comparação e divisão do texto
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Forma de comparar o texto da caixa com o pedido: CRLF vira \n, NFC, NBSP vira espaço, sem caracteres invisíveis de formato
- * (\p{Cf}, como o readComposerText) nem seletores de variação de emoji (o WhatsApp pode desenhar o emoji sem eles).
- */
-export function comparableDraft(s: string): string {
-  return normalizeDraftText(s).normalize('NFC').replace(/\xa0/g, ' ').replace(/\p{Cf}/gu, '').replace(/[\u{FE0E}\u{FE0F}]/gu, '');
-}
+// A forma de comparar o texto da caixa (comparableDraft) e as trocas de emoticons do WhatsApp (draftMatches) moram no shared
+// (emoticons.ts, sessão 4.5); comparableDraft continua exportada daqui para quem já a importa.
+export { comparableDraft } from '@zap/shared';
 
 /** Divide em grafemas (um emoji composto é um só), para nunca inserir meio caractere. */
 export function graphemes(s: string): string[] {
@@ -286,7 +282,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   const changed = (): DraftStopReason | null => {
     if (!sameChat()) return 'chat';
     if (!sameQuote()) return 'quote';
-    if (comparableDraft(page.text()) !== comparableDraft(typed)) return 'text';
+    if (!draftMatches(page.text(), typed)) return 'text';
     return null;
   };
   /** (g) A conversa, a caixa e a citação continuam como deixamos? Uma segunda olhada depois de uma pausa curta antes de desistir. */
@@ -304,7 +300,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     const done = graphemes(typed).length;
     const head = 'Parei a digitação: ' + DRAFT_STOP_REASONS[reason] + ' (' + done + ' de ' + totalChars + ' caracteres digitados).';
     let tail: string;
-    const ours = (): boolean => sameChat() && comparableDraft(page.text()) === comparableDraft(typed);
+    const ours = (): boolean => sameChat() && draftMatches(page.text(), typed);
     if (typed === '') tail = ' Nada tinha sido digitado.';
     else if (ours()) {
       let cleared = false;
@@ -416,7 +412,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
 
   // (h) Conferência final: nunca "conserta" uma diferença digitando de novo; só avisa.
   await pace.sleep(between(pace, TYPING_PACE.settleMs));
-  const verified = sameChat() && comparableDraft(page.text()) === comparableDraft(text) && sameQuote();
+  // Sessão 4.5: o WhatsApp troca alguns emoticons por emoji na hora (emoticons.ts); só essas trocas são aceitas.
+  const verified = sameChat() && draftMatches(page.text(), text) && sameQuote();
   return {
     chat: target,
     // Caracteres como o usuário os vê (um emoji composto conta 1), mais as quebras de linha.
@@ -442,7 +439,6 @@ export interface ClearDraftOptions {
  */
 export async function clearDraft(page: ComposerPage, pace: Pace, opts: ClearDraftOptions): Promise<ClearDraftResult | Failure> {
   const target = cleanText(opts.chat);
-  const want = comparableDraft(opts.text);
   const sameChat = (): boolean => {
     const title = page.headerTitle();
     return title !== null && sameChatName(title, target);
@@ -450,11 +446,11 @@ export async function clearDraft(page: ComposerPage, pace: Pace, opts: ClearDraf
   const mismatch = fail(ErrorCode.DRAFT_MISMATCH, 'O texto da caixa não é exatamente o rascunho informado: nada foi apagado.');
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa aberta não é a pedida: nada foi apagado.');
   if (!page.hasComposer()) return fail(ErrorCode.COMPOSER_NOT_FOUND, 'A conversa aberta não tem a caixa de texto.');
-  if (comparableDraft(page.text()) !== want) return mismatch;
+  if (!draftMatches(page.text(), opts.text)) return mismatch;
   if (!(await page.focus(pace))) return fail(ErrorCode.COMPOSER_NOT_FOUND, 'Não consegui pôr o foco na caixa de texto: nada foi apagado.');
   // Confere de novo logo antes de apagar: o usuário pode ter mexido no meio.
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa aberta não é a pedida: nada foi apagado.');
-  if (comparableDraft(page.text()) !== want) return mismatch;
+  if (!draftMatches(page.text(), opts.text)) return mismatch;
   if (!page.clear()) return fail(ErrorCode.COMPOSER_NOT_FOUND, 'A caixa de texto não aceitou apagar: nada foi apagado.');
   await pace.sleep(between(pace, TYPING_PACE.settleMs));
   if (page.text() !== '') return fail(ErrorCode.DRAFT_INTERRUPTED, 'Mandei apagar, mas a caixa de texto não ficou vazia: confira a tela.');

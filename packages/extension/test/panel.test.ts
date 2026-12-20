@@ -823,6 +823,12 @@ describe('painel: envios aprovados', () => {
 });
 
 describe('painel: avisos do texto que vai sair (revisão de segurança)', () => {
+  it('sessão 4.5: emoticons que o WhatsApp troca por emoji: uma nota no cartão, sem mudar o texto; fora da tabela, nada', () => {
+    const w = sendTextWarnings('Oi <3 tudo :) bem <3');
+    expect(w).toEqual(['O WhatsApp troca alguns emoticons por emoji ao digitar ("<3" vira \u{2764}, ":)" vira \u{1F642}): a mensagem sai com o emoji; o texto aqui não muda.']);
+    expect(sendTextWarnings('Oi :p tudo :o e >:( bem')).toEqual([]);
+  });
+
   it('avisos: link, 3+ linhas em branco seguidas, linhas em branco no começo ou no fim', () => {
     expect(sendTextWarnings('Oi, tudo bem?\n\nAté quinta.')).toEqual([]);
     for (const t of ['veja https://exemplo.test/x', 'veja http://a.b', 'veja www.exemplo.test', 'veja exemplo.com.br/promo', 'site.io/']) {
@@ -936,6 +942,15 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     expect(NEW_NUMBER_WARNING).toBe('Não está nos seus contatos: confira se é a pessoa certa antes de enviar.');
     expect(plain!.querySelector('.new-number-tag, .new-number-box')).toBeNull();
     expect([...row!.querySelectorAll('.actions button')].map((b) => b.textContent)).toEqual(['Enviar', 'Aceitar', 'Editar', 'Descartar']);
+  });
+
+  it('sessão 4.5: a nota de emoticon (o WhatsApp troca "<3" pelo coração) aparece também no cartão de um número novo, antes do Enviar', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num({ text: 'Obrigado pela consulta <3' })], sends: sendsView({ newNumbers: { count: 0, cap: 3 } }) });
+    await m.panel.refresh();
+    const row = m.root.querySelector('.draft')!;
+    const warns = [...row.querySelectorAll('.send-warn')].map((w) => w.textContent);
+    expect(warns.some((w) => w!.includes('"<3" vira'))).toBe(true);
+    expect(row.querySelector('.text')!.textContent).toBe('Obrigado pela consulta <3');
   });
 
   it('número do Brasil aparece formatado; perfil sem linha de baixo mostra só o título', async () => {

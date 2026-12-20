@@ -1,6 +1,6 @@
 import {
   DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_CLICK_LOCK_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS,
-  SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, SEND_QUEUE_MAX, foldChatName, formatPhoneForDisplay,
+  SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, SEND_QUEUE_MAX, WHATSAPP_EMOTICONS, foldChatName, formatPhoneForDisplay, whatsAppEmoticonsIn,
 } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
@@ -157,7 +157,19 @@ export function sendTextWarnings(text: string): string[] {
   if (lines.length > 1 && (isBlankLine(lines[0]!) || isBlankLine(lines[lines.length - 1]!))) {
     out.push('A mensagem começa ou termina com linhas em branco.');
   }
+  const emoticons = whatsAppEmoticonsIn(text);
+  if (emoticons.length > 0) out.push(emoticonNote(emoticons));
   return out;
+}
+
+/**
+ * Sessão 4.5: a nota do cartão quando o texto tem emoticons que o WhatsApp troca por emoji ao digitar (WHATSAPP_EMOTICONS): por
+ * exemplo, "<3" vira o coração. O texto aprovado não muda; a conferência do Zap aceita essas trocas.
+ */
+export function emoticonNote(emoticons: readonly string[]): string {
+  const shown = emoticons.slice(0, 3).map((e) => '"' + e + '" vira ' + WHATSAPP_EMOTICONS[e]).join(', ');
+  return 'O WhatsApp troca alguns emoticons por emoji ao digitar (' + shown + (emoticons.length > 3 ? ', …' : '') +
+    '): a mensagem sai com o emoji; o texto aqui não muda.';
 }
 
 /** O selo do cartão de um rascunho ou envio de conversa nova com um contato salvo (sessão 4.2). */

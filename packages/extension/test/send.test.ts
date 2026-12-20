@@ -388,6 +388,38 @@ describe('sendDraft (página falsa)', () => {
   });
 });
 
+describe('sessão 4.5: emoticons que o WhatsApp troca por emoji na caixa', () => {
+  const T = 'Oi <3 tudo :) bem';
+  const SWAPPED = 'Oi \u{2764} tudo \u{1F642} bem';
+  it('send_draft aceita a caixa com as trocas da tabela (uma, as duas ou nenhuma) e envia', async () => {
+    for (const box of [SWAPPED, 'Oi \u{2764} tudo :) bem', T]) {
+      const f = fakeSendPage({ box, appends: raw('NEW1', { dir: 'out', text: SWAPPED }) });
+      const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text: T }));
+      expect(r, box).toMatchObject({ sent: true, verified: true });
+      expect(f.enters).toBe(1);
+    }
+  });
+  it('send_draft recusa qualquer outra troca: outro emoji, ":p" trocado, a direção contrária (SEND_MISMATCH, sem Enter)', async () => {
+    for (const [box, text] of [
+      ['Oi \u{1F60D} tudo \u{1F642} bem', T],
+      ['Oi \u{1F61B}', 'Oi :p'],
+      ['Oi <3', 'Oi \u{2764}'],
+      [SWAPPED + '!', T],
+    ] as const) {
+      const f = fakeSendPage({ box });
+      const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text }));
+      expect(r, box).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(f.enters).toBe(0);
+    }
+  });
+  it('isSentBubble aceita o balão com o emoji (e com a formatação), recusa outro emoji', () => {
+    const before = new Set(['M1', 'M2']);
+    expect(isSentBubble(raw('N', { dir: 'out', text: SWAPPED }), before, T)).toBe(true);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi \u{2764}\u{FE0F} tudo bem \u{1F618}' }), before, '*Oi* <3 tudo bem :-*')).toBe(true);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi \u{1F60D} tudo \u{1F642} bem' }), before, T)).toBe(false);
+  });
+});
+
 describe('isSentBubble', () => {
   const before = new Set(['M1', 'M2']);
   it('nova, minha e com o texto (espaços e quebras de linha juntados)', () => {

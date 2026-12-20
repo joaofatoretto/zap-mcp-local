@@ -21,6 +21,7 @@ import type { Baseline } from './baseline';
 import { between, cleanText, isUnread, readVisibleChats, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { comparableDraft } from './draft';
+import { canonicalDraft, draftMatches } from '@zap/shared';
 import { exclusive } from './lock';
 import { readMountedMessages, readUnreadBelow } from './messages';
 import type { Quoted, RawMessage } from './messages';
@@ -106,9 +107,12 @@ const MSG = {
     'os envios.',
 } as const;
 
-/** Texto para conferir o balão enviado: como o da caixa (comparableDraft), com os espaços juntados e sem as pontas. */
+/**
+ * Texto para conferir o balão enviado: como o da caixa, com os emoticons que o WhatsApp troca já trocados (canonicalDraft, sessão
+ * 4.5, aplicada aos dois lados: a mensagem já saiu, isto só decide o verified), com os espaços juntados e sem as pontas.
+ */
 function bubbleComparable(s: string): string {
-  return comparableDraft(s).replace(/\s+/gu, ' ').trim();
+  return canonicalDraft(s).replace(/\s+/gu, ' ').trim();
 }
 const ELLIPSIS_END_RE = /\s*(?:…|\.\.\.)$/u;
 
@@ -128,7 +132,8 @@ const FORMAT_MARK_RE = /[*_~`]/gu;
  * da pontuação ficam, na mesma ordem.
  */
 function looseForms(s: string): [string, string] {
-  const bare = comparableDraft(s).replace(LINE_PREFIX_RE, '').replace(FORMAT_MARK_RE, '');
+  // Os emoticons são trocados antes de tirar os marcadores (":-*" e "^_^" têm * e _).
+  const bare = canonicalDraft(s).replace(LINE_PREFIX_RE, '').replace(FORMAT_MARK_RE, '');
   return [
     bare.replace(/\s+/gu, ' ').trim(),
     bare.replace(/[^\S\n]*\n\s*/gu, '').replace(/\s+/gu, ' ').trim(),
@@ -199,7 +204,8 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
     // Estrita: só o FE0E/FE0F não conta (sameChatName); maiúsculas, acentos e o resto valem.
     if (title === null || !sameChatName(title, target)) return fail(ErrorCode.SEND_MISMATCH, MSG.noChat);
     if (!page.hasComposer()) return fail(ErrorCode.SEND_MISMATCH, MSG.noComposer);
-    if (want === '' || comparableDraft(page.text()) !== want) return fail(ErrorCode.SEND_MISMATCH, MSG.text);
+    // Estrita, menos as trocas de emoticons que o WhatsApp faz na caixa (draftMatches, sessão 4.5).
+    if (want === '' || !draftMatches(page.text(), opts.text)) return fail(ErrorCode.SEND_MISMATCH, MSG.text);
     const strip = page.pendingQuote();
     if (opts.quoting && strip === null) return fail(ErrorCode.SEND_MISMATCH, MSG.quoteMissing);
     if (!opts.quoting && strip !== null) return fail(ErrorCode.SEND_MISMATCH, MSG.quotePending);

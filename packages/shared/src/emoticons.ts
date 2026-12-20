@@ -1,0 +1,128 @@
+// Emoticons que o WhatsApp Web troca por emoji na caixa de texto (sessão 4.5). Ao vivo, o WhatsApp troca alguns emoticons por um
+// emoji NA HORA em que o último caractere deles é digitado (também no meio do texto: "A <3 B" virou "A " + U+2764 logo depois do 3).
+// Um rascunho aprovado com "<3" ficava diferente na caixa e a conferência do type_draft parava (DRAFT_INTERRUPTED).
+// Decisão: o texto aprovado NUNCA muda; as conferências do texto da caixa aceitam exatamente estas trocas, nada além.
+// Fonte: sonda ao vivo de 2026-12-20 na conversa consigo mesmo (type_draft de "Teste <emoticon>", leitura mascarada da caixa): o
+// emoji fica num span de texto, sem img, com o caractere abaixo, sem FE0F. SÓ ENTRA AQUI O QUE FOI VISTO AO VIVO. Vistos e NÃO
+// trocados (ficam fora de propósito): ":p" ":*" "B)" "xD" "XD" ":|" "</3" ":o" ":-O" ":/" "8)" ":3" ">:(" ":S" ":$" ";P" ":d".
+// Não visto: se troca sem espaço antes ("oi:)"); por isso cada ocorrência pode vir trocada ou não (draftMatches).
+
+/** Emoticon digitado -> o emoji que o WhatsApp Web põe no lugar (sonda ao vivo de 2026-12-20). */
+export const WHATSAPP_EMOTICONS: Readonly<Record<string, string>> = {
+  '<3': '\u{2764}',
+  ':)': '\u{1F642}',
+  ':-)': '\u{1F642}',
+  ':(': '\u{1F641}',
+  ':-(': '\u{1F641}',
+  ':D': '\u{1F600}',
+  ':-D': '\u{1F600}',
+  ';)': '\u{1F609}',
+  ';-)': '\u{1F609}',
+  ':P': '\u{1F61B}',
+  ':-P': '\u{1F61B}',
+  ':O': '\u{1F62E}',
+  ":'(": '\u{1F622}',
+  '(y)': '\u{1F44D}',
+  '^_^': '\u{1F601}',
+  ':-*': '\u{1F618}',
+};
+
+/**
+ * Vistos ao vivo e NÃO trocados que contêm um emoticon da tabela (">:(" contém ":("): nessas posições o texto vale como está.
+ */
+export const WHATSAPP_NOT_SWAPPED: readonly string[] = ['>:('];
+
+/** Os emoticons, os mais longos primeiro (em cada posição vale o mais longo que casar). */
+const EMOTICONS_LONGEST_FIRST: readonly string[] = Object.keys(WHATSAPP_EMOTICONS).sort((a, b) => b.length - a.length);
+
+/**
+ * Forma de comparar o texto da caixa com o pedido: CRLF vira \n, NFC, NBSP vira espaço, sem caracteres invisíveis de formato
+ * (\p{Cf}, como o readComposerText) nem seletores de variação de emoji (o WhatsApp pode desenhar o emoji sem eles).
+ */
+export function comparableDraft(s: string): string {
+  return s.replace(/\r\n?/g, '\n').normalize('NFC').replace(/\xa0/g, ' ').replace(/\p{Cf}/gu, '').replace(/[\u{FE0E}\u{FE0F}]/gu, '');
+}
+
+/**
+ * O que começa em s[i]: um trecho visto e não trocado (WHATSAPP_NOT_SWAPPED: { keep }), o emoticon da tabela mais longo ({ e }),
+ * ou null.
+ */
+function tokenAt(s: string, i: number): { keep: string } | { e: string } | null {
+  for (const k of WHATSAPP_NOT_SWAPPED) if (s.startsWith(k, i)) return { keep: k };
+  for (const e of EMOTICONS_LONGEST_FIRST) if (s.startsWith(e, i)) return { e };
+  return null;
+}
+
+/** O texto tem algum emoticon da tabela (o painel avisa que o WhatsApp vai trocá-lo; o texto não muda). */
+export function hasWhatsAppEmoticon(s: string): boolean {
+  return whatsAppEmoticonsIn(s).length > 0;
+}
+
+/** Os emoticons da tabela que aparecem no texto, sem repetir, na ordem (para a nota do painel). */
+export function whatsAppEmoticonsIn(s: string): string[] {
+  const t = comparableDraft(s);
+  const out: string[] = [];
+  for (let i = 0; i < t.length; ) {
+    const tok = tokenAt(t, i);
+    if (tok === null) i++;
+    else if ('keep' in tok) i += tok.keep.length;
+    else {
+      if (!out.includes(tok.e)) out.push(tok.e);
+      i += tok.e.length;
+    }
+  }
+  return out;
+}
+
+/** comparableDraft com as trocas da tabela aplicadas (o mais longo primeiro). Simétrica: só para a conferência do balão já enviado. */
+export function canonicalDraft(s: string): string {
+  const t = comparableDraft(s);
+  let out = '';
+  for (let i = 0; i < t.length; ) {
+    const tok = tokenAt(t, i);
+    if (tok === null) {
+      out += t[i];
+      i++;
+    } else if ('keep' in tok) {
+      out += tok.keep;
+      i += tok.keep.length;
+    } else {
+      out += WHATSAPP_EMOTICONS[tok.e]!;
+      i += tok.e.length;
+    }
+  }
+  return out;
+}
+
+/** Escapa para uma RegExp com a flag u (só os caracteres de sintaxe e a barra: o hífen não pode ser escapado fora de classe). */
+const escapeRe = (s: string): string => s.replace(/[\^$\\.*+?()[\]{}|/]/g, '\\$&');
+
+/**
+ * A caixa (actual) tem o texto pedido (expected), na forma comparableDraft, aceitando só as trocas do WhatsApp: cada emoticon da
+ * tabela no texto pedido pode estar na caixa como ele mesmo ou como o emoji dele, cada ocorrência por si (não se sabe se o
+ * WhatsApp troca sem espaço antes). Só nessa direção: um emoji no texto pedido nunca casa com o emoticon na caixa, e nada fora da
+ * tabela é aceito (outro emoji, ":p" trocado...). Usada em toda conferência do texto da caixa antes do envio.
+ */
+export function draftMatches(actual: string, expected: string): boolean {
+  const got = comparableDraft(actual);
+  const want = comparableDraft(expected);
+  if (got === want) return true;
+  let pattern = '';
+  let swaps = false;
+  for (let i = 0; i < want.length; ) {
+    const tok = tokenAt(want, i);
+    if (tok === null) {
+      const ch = String.fromCodePoint(want.codePointAt(i)!);
+      pattern += escapeRe(ch);
+      i += ch.length;
+    } else if ('keep' in tok) {
+      pattern += escapeRe(tok.keep);
+      i += tok.keep.length;
+    } else {
+      pattern += '(?:' + escapeRe(tok.e) + '|' + escapeRe(WHATSAPP_EMOTICONS[tok.e]!) + ')';
+      swaps = true;
+      i += tok.e.length;
+    }
+  }
+  return swaps && new RegExp('^' + pattern + '$', 'u').test(got);
+}
