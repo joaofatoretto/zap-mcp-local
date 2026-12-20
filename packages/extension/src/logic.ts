@@ -7,10 +7,11 @@ import {
   quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
   searchProbeParamsSchema, searchProbeResultSchema, checkNewChatParamsSchema, checkNewChatResultSchema,
+  lookupNumberParamsSchema, lookupNumberResultSchema, openNumberParamsSchema, openNumberResultSchema,
 } from '@zap/shared';
 import type {
-  DomProbeResult, ListDraftsResult, ListSendsResult, PingResult, ProposeDraftResult, ProtocolError, RequestMessage, ResponseMessage,
-  SendDraftContentParams,
+  DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, RequestMessage,
+  ResponseMessage, SendDraftContentParams,
 } from '@zap/shared';
 import { probeDom } from './probe';
 import type { ActionLimiter } from './ratelimit';
@@ -115,6 +116,19 @@ export interface ExtensionControl {
   drafts?: DraftMethods;
   /** Fila de envios aprovados (sessão 4.1): autoriza o send_draft e atende o list_sends. Sem ela, nenhum send_draft passa. */
   sends?: SendMethods;
+  /**
+   * Consultas de número (sessão 4.3, numberchecks.ts): o teto diário do lookup_number e o registro das consultas que deram certo
+   * (o propose_draft com newNumber exige uma). Sem elas, nenhum lookup_number passa.
+   */
+  numbers?: NumberMethods;
+}
+
+/** O que o handleRequest usa das consultas de número (numberchecks.ts; injetável para os testes). */
+export interface NumberMethods {
+  /** Conta a consulta no teto do dia antes de ela ir à aba (guardada antes); no teto ou sem conseguir contar, recusa. */
+  takeLookup(): Promise<Outcome<unknown>>;
+  /** Guarda a consulta que deu certo (número canônico e o perfil que o WhatsApp mostrou). */
+  record(number: string, profile: NumberProfile): Promise<void>;
 }
 
 /** O que o handleRequest usa da fila de envios (sends.ts; injetável para os testes). */
@@ -161,6 +175,7 @@ async function handleDraftRequest(req: RequestMessage, drafts: DraftMethods): Pr
 }
 
 const NOT_AUTHORIZED_MESSAGE = 'Envio sem autorização do painel: nada foi enviado.';
+const NO_NUMBERS_MESSAGE = 'A extensão não tem o registro das consultas de número: nada foi consultado.';
 
 /** O chrome.tabs.sendMessage rejeitou porque ninguém na aba recebeu a mensagem (nada chegou ao content script). */
 export function isNoReceiverError(e: unknown): boolean {
@@ -180,6 +195,8 @@ export async function handleRequest(
   let resultSchema: ResultParser;
   /** Só o send_draft: autoriza (e dá os parâmetros do content script) depois da aba e da trava. */
   let sendAuthorize: (() => Promise<Outcome<SendDraftContentParams>>) | undefined;
+  /** Só o lookup_number (sessão 4.3): o número pedido (canônico), para contar no teto antes da aba e guardar a consulta depois. */
+  let lookup: { number: string; numbers: NumberMethods } | undefined;
   if (req.method === Method.reload_extension && control) {
     // Usado pelo deploy (deploy:win): a extensão relê os arquivos do disco sem ninguém abrir chrome://extensions.
     control.scheduleReload();
@@ -246,12 +263,31 @@ export async function handleRequest(
     resultSchema = openContactResultSchema;
   } else if (req.method === Method.check_new_chat) {
     // O nome nunca vai para a mensagem de erro.
+    // O nome e o número nunca vão para a mensagem de erro.
     const params = checkNewChatParamsSchema.safeParse(req.params ?? {});
     if (!params.success) {
-      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para check_new_chat (name: o nome de um contato salvo, sem @, sem forma de telefone).');
+      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para check_new_chat (name: o nome de um contato salvo, sem @, sem forma de telefone; ou number: o número na forma canônica, + e o código do país).');
     }
     message = { type: CONTENT_CHECK_NEW_CHAT, params: params.data };
     resultSchema = checkNewChatResultSchema;
+  } else if (req.method === Method.lookup_number) {
+    // Sessão 4.3. O número nunca vai para a mensagem de erro.
+    const params = lookupNumberParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) {
+      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para lookup_number (number: o número na forma canônica, + e o código do país).');
+    }
+    if (!control?.numbers) return err(req.id, ErrorCode.INTERNAL, NO_NUMBERS_MESSAGE);
+    lookup = { number: params.data.number, numbers: control.numbers };
+    message = { type: CONTENT_LOOKUP_NUMBER, params: params.data };
+    resultSchema = lookupNumberResultSchema;
+  } else if (req.method === Method.open_number) {
+    // Sessão 4.3: só um passo dos fluxos do painel (a bridge recusa pelo /rpc). O número e o perfil nunca vão para a mensagem de erro.
+    const params = openNumberParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) {
+      return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_number (number: o número na forma canônica; profile: o perfil confirmado).');
+    }
+    message = { type: CONTENT_OPEN_NUMBER, params: params.data };
+    resultSchema = openNumberResultSchema;
   } else if (req.method === Method.menu_probe) {
     const params = menuProbeParamsSchema.safeParse(req.params ?? {});
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para menu_probe.');
@@ -323,6 +359,17 @@ export async function handleRequest(
     if (!authorized.ok) return err(req.id, authorized.error.code, authorized.error.message);
     message = { type: CONTENT_SEND_DRAFT, params: authorized.value };
   }
+  if (lookup) {
+    // Sessão 4.3: conta no teto diário de consultas antes de ir à aba (depois da aba e da trava: uma consulta que nem chega a uma aba
+    // não gasta o teto). Consultar números em massa também é abuso.
+    let taken: Outcome<unknown>;
+    try {
+      taken = await lookup.numbers.takeLookup();
+    } catch {
+      taken = { ok: false, error: { code: ErrorCode.INTERNAL, message: NO_NUMBERS_MESSAGE } };
+    }
+    if (!taken.ok) return err(req.id, taken.error.code, taken.error.message);
+  }
   let raw: unknown;
   let answered = false;
   for (const tabId of tabIds) {
@@ -346,6 +393,16 @@ export async function handleRequest(
   if (contentError.success) return err(req.id, contentError.data.error.code, contentError.data.error.message);
   const parsed = resultSchema.safeParse(raw);
   if (!parsed.success) return err(req.id, ErrorCode.INVALID_RESPONSE, 'Resposta inválida do content script.');
+  if (lookup) {
+    // Só uma resposta do número pedido vale (e só ela é guardada para o propose_draft com newNumber).
+    const r = parsed.data as { number: string; profile: NumberProfile };
+    if (r.number !== lookup.number) return err(req.id, ErrorCode.INVALID_RESPONSE, 'Resposta inválida do content script (outro número).');
+    try {
+      await lookup.numbers.record(r.number, r.profile);
+    } catch {
+      return err(req.id, ErrorCode.INTERNAL, 'A consulta deu certo, mas não deu para guardá-la (o rascunho com esse número seria recusado): consulte de novo.');
+    }
+  }
   return { type: 'response', id: req.id, ok: true, result: parsed.data };
 }
 

@@ -798,6 +798,7 @@ type NewChatScope = 'doc' | 'drawer' | 'list' | 'selfItem' | 'contactItem' | 'he
 const NEW_CHAT_SCOPES: Record<keyof typeof NEW_CHAT_SELECTORS, NewChatScope> = {
   button: 'doc', drawer: 'doc', host: 'doc', selfRow: 'drawer', youLabel: 'selfItem', entryName: 'selfItem', back: 'drawer',
   search: 'drawer', contactList: 'drawer', resultItem: 'list', sectionHeader: 'headerItem', resultTitle: 'contactItem', resultClickTarget: 'contactItem',
+  resultSubtitle: 'contactItem',
 };
 
 describe('painel "Nova conversa" (NEW_CHAT_SELECTORS)', () => {
@@ -822,6 +823,9 @@ describe('painel "Nova conversa" (NEW_CHAT_SELECTORS)', () => {
     expect(found.get('sectionHeader')?.textContent).toBe('Contatos');
     expect(found.get('resultTitle')?.getAttribute('title')).toBe('Bruno Teste');
     expect(found.get('resultClickTarget')?.parentElement).toBe(roots.contactItem);
+    // A linha de baixo (sessão 4.3) não é o título.
+    expect(found.get('resultSubtitle')?.getAttribute('title')).toBe('Recado inventado');
+    expect(queryFirst(roots.headerItem, NEW_CHAT_SELECTORS.resultSubtitle)).toBeNull();
     // O cabeçalho não tem linha; a linha de contato não tem cabeçalho nem rótulo "(você)".
     expect(queryFirst(roots.headerItem, NEW_CHAT_SELECTORS.resultTitle)).toBeNull();
     expect(queryFirst(roots.contactItem, NEW_CHAT_SELECTORS.sectionHeader)).toBeNull();

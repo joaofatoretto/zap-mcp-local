@@ -2,7 +2,7 @@ import { DRAFTS_KEY, LAST_ACCEPT_KEY, parseDraftState } from './drafts';
 import { CONN_STATUS_KEY } from './panelapi';
 import type { ConnStatusRecord } from './panelapi';
 import { createPanel } from './panelview';
-import { SEND_COUNT_KEY, SEND_QUEUE_KEY } from './sends';
+import { NEW_NUMBER_COUNT_KEY, SEND_COUNT_KEY, SEND_QUEUE_KEY } from './sends';
 
 // Painel lateral (sessão 2.3): pede a fila e o status ao service worker ao abrir e depois reage ao storage.session.
 const root = document.getElementById('app');
@@ -19,8 +19,11 @@ if (root) {
       : null;
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    // A fila de envios (storage.session) e a contagem do dia (storage.local): pede o retrato inteiro ao service worker.
-    if ((area === 'session' && SEND_QUEUE_KEY in changes) || (area === 'local' && SEND_COUNT_KEY in changes)) void panel.refresh();
+    // A fila de envios (storage.session) e as contagens do dia (storage.local; a dos números novos é da sessão 4.3): pede o retrato
+    // inteiro ao service worker.
+    if ((area === 'session' && SEND_QUEUE_KEY in changes) || (area === 'local' && (SEND_COUNT_KEY in changes || NEW_NUMBER_COUNT_KEY in changes))) {
+      void panel.refresh();
+    }
     if (area !== 'session') return;
     if (CONN_STATUS_KEY in changes) panel.set({ conn: asConn(changes[CONN_STATUS_KEY]?.newValue) });
     if (DRAFTS_KEY in changes || LAST_ACCEPT_KEY in changes) {

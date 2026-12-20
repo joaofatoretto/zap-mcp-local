@@ -1200,3 +1200,97 @@ describe('check_new_chat com emoji no nome (sessão 4.5: só o FE0E/FE0F não co
     expect(log).toEqual([]);
   });
 });
+
+describe('check_new_chat com number (sessão 4.3): a pesquisa com o número canônico, as linhas pelos dígitos', () => {
+  // Números só das faixas de ficção (Reino Unido +44 7700 900xxx, EUA +1 202-555-01xx).
+  const NUMBER = '+447700900123';
+  const check = (number: string, pace = fakePace(), ed = fakeEditor(document)) => answerCheckNewChat(document, { number }, pace, ed);
+  const onlySearch = (log: string[]): void => expect(clicks(log)).toEqual(['click:search', 'search:0']);
+  const row = (title: string, unread = false) => ({
+    spec: { title, time: '01/11/2026', preview: 'x', ...(unread ? { unreadLabel: '1 mensagem não lida', unreadText: '1' } : {}) },
+  });
+  const results = (...rows: ReturnType<typeof row>[]) => (): SearchSectionSpec[] => [{ label: 'Conversas', rows }, { label: 'Mensagens', rows: [] }];
+  const noDigits = (r: unknown): void => expect(JSON.stringify(r).replace(/[\s\-().+]/g, '')).not.toMatch(/\d{8,}/);
+
+  it('digita exatamente o número canônico na pesquisa da lista e limpa no fim', async () => {
+    const log = installFakeWhatsApp({ results: results(row('+44 7700 900123')), rowCountFromResults: true });
+    const ed = fakeEditor(document);
+    expect(await check(NUMBER, fakePace(), ed)).toEqual({ existing: true });
+    expect(ed.inserted.join('')).toBe(NUMBER);
+    onlySearch(log);
+    cleared();
+  });
+
+  it('uma conversa com os mesmos dígitos (outra formatação, marcas de direção) e não lida: CHAT_UNREAD (mensagem do número)', async () => {
+    for (const title of ['+44 7700 900123', '\u{202a}+44 7700 900123\u{202c}', '+447700900123', '+44 (7700) 900-123']) {
+      const log = installFakeWhatsApp({ results: results(row(title, true)), rowCountFromResults: true });
+      const r = await check(NUMBER);
+      expect(r, title).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unreadNumber } });
+      noDigits(r);
+      onlySearch(log);
+      cleared();
+    }
+  });
+
+  it('outro número, um prefixo ou um nome com os dígitos não contam: existing false', async () => {
+    for (const title of ['+44 7700 900456', '+44 7700 90012', 'Clínica 447700900123', 'Fulana Teste']) {
+      const log = installFakeWhatsApp({ results: results(row(title, true)), rowCountFromResults: true });
+      expect(await check(NUMBER), title).toEqual({ existing: false });
+      onlySearch(log);
+      cleared();
+    }
+  });
+
+  it('duas conversas com os mesmos dígitos: CHAT_AMBIGUOUS (mensagem do número), pesquisa limpa', async () => {
+    const log = installFakeWhatsApp({ results: results(row('+44 7700 900123'), row('+447700900123')), rowCountFromResults: true });
+    const r = await check(NUMBER);
+    expect(r).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.homonymsNumber(2) } });
+    noDigits(r);
+    onlySearch(log);
+    cleared();
+  });
+
+  it('a seção passa das linhas desenhadas: CHAT_AMBIGUOUS (mensagem do número)', async () => {
+    const log = installFakeWhatsApp({ results: () => SEARCH_SCENARIOS.twinBeyondMounted, mountedUpTo: 20, rowCountFromResults: true });
+    expect(await check(NUMBER)).toEqual({ ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.incompleteNumber } });
+    onlySearch(log);
+    cleared();
+  });
+
+  it('uma linha montada da lista com os mesmos dígitos e não lida: CHAT_UNREAD sem digitar nada', async () => {
+    const log = installFakeWhatsApp({ extraRows: [{ index: 8, title: '+44 7700 900123', time: 'ontem', preview: 'x', unreadLabel: 'Não lidas' }] });
+    const ed = fakeEditor(document);
+    expect(await check(NUMBER, fakePace(), ed)).toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unreadNumber } });
+    expect(ed.inserted).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it('o resto é o do name: aba escondida, pesquisa com texto, filtro; {name} continua com as mensagens de antes', async () => {
+    let log = installFakeWhatsApp();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    expect(await check(NUMBER)).toEqual({ ok: false, error: { code: 'TAB_HIDDEN', message: CHECK_MSG.hidden } });
+    expect(log).toEqual([]);
+    Reflect.deleteProperty(document, 'visibilityState');
+    log = installFakeWhatsApp();
+    input().value = 'texto do usuário';
+    expect(await check(NUMBER)).toEqual({ ok: false, error: { code: 'SEARCH_NOT_EMPTY', message: CHECK_MSG.searchNotEmpty } });
+    expect(log).toEqual([]);
+    log = installFakeWhatsApp({ results: results(row('Yara Longe', true)) });
+    expect(await answerCheckNewChat(document, { name: 'Yara Longe' }, fakePace(), fakeEditor(document)))
+      .toEqual({ ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } });
+    onlySearch(log);
+  });
+
+  it('parâmetros inválidos (número fora da forma canônica, name e number juntos, campo a mais): BAD_REQUEST sem tocar em nada', async () => {
+    const log = installFakeWhatsApp();
+    for (const params of [
+      { number: '+44 7700 900123' }, { number: '447700900123' }, { number: NUMBER, name: 'Yara Longe' }, { number: NUMBER, allowUnread: true },
+      { number: '+55119000000000' },
+    ]) {
+      const r = await answerCheckNewChat(document, params, fakePace(), fakeEditor(document));
+      expect(r, JSON.stringify(params)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      noDigits(r);
+    }
+    expect(log).toEqual([]);
+  });
+});

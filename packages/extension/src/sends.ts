@@ -1,10 +1,10 @@
 import {
-  ErrorCode, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX,
-  SEND_STATUSES, SEND_TIMEOUT_MS, draftIdSchema, draftPayloadSchema, sendDraftParamsSchema,
+  ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX,
+  SEND_STATUSES, SEND_TIMEOUT_MS, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, sendDraftParamsSchema,
 } from '@zap/shared';
-import type { DraftPayload, ListSendsResult, ProtocolError, SendDraftContentParams, SendStatus, SendSummary } from '@zap/shared';
+import type { DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SendDraftContentParams, SendStatus, SendSummary } from '@zap/shared';
 import type { SendReply } from './connection';
-import { CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO } from './drafts';
+import { CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
 
@@ -22,6 +22,8 @@ import { foldName } from './openchat';
 export const SEND_QUEUE_KEY = 'sendQueue';
 /** Chave do chrome.storage.local com a contagem do dia: {day: 'AAAA-MM-DD' (data local), count}. */
 export const SEND_COUNT_KEY = 'sendCount';
+/** Sessão 4.3: chave do chrome.storage.local com a contagem do dia dos envios a números novos (newNumber), na mesma forma. */
+export const NEW_NUMBER_COUNT_KEY = 'newNumberSendCount';
 
 /** Um 'sending' mais velho que isto, que não é o envio deste service worker, sobrou de um service worker que morreu no meio. */
 export const STALE_SEND_MS = SEND_TIMEOUT_MS + 60_000;
@@ -40,6 +42,10 @@ export interface SendEntry {
   quote?: string;
   /** Sessão 4.2: conversa nova com um contato salvo (o fluxo abre a conversa com open_contact). Sem index nem quote. */
   newChat?: true;
+  /** Sessão 4.3: conversa nova com um número não salvo (chat é o número canônico; check_new_chat {number} e open_number). */
+  newNumber?: true;
+  /** Sessão 4.3, só com newNumber: o perfil que o usuário confirmou (o da consulta, vindo do rascunho aprovado). */
+  profile?: NumberProfile;
   status: SendStatus;
   /** Por que falhou (pt-BR, sem o texto). */
   error?: ProtocolError;
@@ -66,6 +72,8 @@ export interface SendState {
 /** O que o painel mostra (com o texto): a fila e a contagem de hoje. */
 export interface SendsView extends SendState {
   today: SendToday;
+  /** Sessão 4.3: os envios a números novos contados hoje e o teto deles (só o painel; ilegível aparece como o teto). */
+  newNumbers?: { count: number; cap: number };
 }
 
 export interface SendStore {
@@ -95,7 +103,10 @@ export interface TickResult {
 }
 
 export interface SendQueue {
-  /** Aprovação do painel: tira o rascunho da fila de rascunhos (texto idêntico) e põe aqui como approved. */
+  /**
+   * Aprovação do painel: tira o rascunho da fila de rascunhos (texto idêntico) e põe aqui como approved. Um número novo (sessão 4.3)
+   * só se não houver outro item com número nesta fila (NEW_NUMBER_BUSY).
+   */
   approve(id: unknown, text: unknown): Promise<QueueResult<{ approved: true; notBefore: number }>>;
   /** Volta o envio (approved ou failed) à fila de rascunhos como pending. */
   cancel(id: unknown): Promise<QueueResult<{ cancelled: true }>>;
@@ -113,6 +124,8 @@ export interface SendQueue {
   tick(ctx: TickContext): Promise<TickResult>;
   /** Há um envio deste service worker em andamento. */
   busy(): boolean;
+  /** Sessão 4.3: os números (canônicos) dos itens newNumber desta fila, em qualquer estado (uma conversa nova com número de cada vez). */
+  newNumbers(): Promise<string[]>;
 }
 
 const fail = (code: string, message: string): { ok: false; error: ProtocolError } => ({ ok: false, error: { code, message } });
@@ -144,6 +157,10 @@ function parseEntry(raw: unknown): SendEntry | null {
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
     // Um newChat que não é true (estragado) faz o schema recusar a entrada.
     ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
+    // Sessão 4.3: newNumber estragado, sem o perfil, ou perfil sem newNumber: o schema recusa (a entrada sai; nunca vira um envio a
+    // uma conversa da lista).
+    ...(r.newNumber !== undefined ? { newNumber: r.newNumber } : {}),
+    ...(r.profile !== undefined ? { profile: r.profile } : {}),
   });
   if (!id.success || !payload.success) return null;
   if (!(SEND_STATUSES as readonly unknown[]).includes(r.status)) return null;
@@ -194,7 +211,8 @@ export function parseSendState(raw: unknown): SendState {
 export function summarizeSend(e: SendEntry): SendSummary {
   return {
     id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
-    quoting: e.quote !== undefined, ...(e.newChat ? { newChat: true as const } : {}), notBefore: e.notBefore, ...(e.error ? { error: e.error.code } : {}),
+    quoting: e.quote !== undefined, ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
+    notBefore: e.notBefore, ...(e.error ? { error: e.error.code } : {}),
     approvedAt: e.approvedAt, updatedAt: e.updatedAt,
   };
 }
@@ -203,6 +221,18 @@ function payloadOf(e: SendEntry): DraftPayload {
   return {
     chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}),
     ...(e.newChat ? { newChat: true as const } : {}),
+    // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
+    ...(e.newNumber ? { newNumber: true as const } : {}),
+    ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
+  };
+}
+
+/** Os campos de destino de uma entrada (conversa nova com contato ou com número), para passar entre as filas. */
+function targetOf(e: { newChat?: true | undefined; newNumber?: true | undefined; profile?: NumberProfile | undefined }) {
+  return {
+    ...(e.newChat ? { newChat: true as const } : {}),
+    ...(e.newNumber ? { newNumber: true as const } : {}),
+    ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
   };
 }
 
@@ -214,9 +244,9 @@ const QUOTE_LEFT = 'Ficou uma citação na caixa: cancele-a no X da faixa acima 
 
 /**
  * Mensagem para o usuário (pt-BR) de um envio que não deu certo. Nunca traz o texto nem o bilhete. newChat: o envio é para uma
- * conversa nova com um contato salvo (sessão 4.2).
+ * conversa nova com um contato salvo (sessão 4.2); newNumber: com um número não salvo (sessão 4.3; nunca repete o número).
  */
-export function sendFailure(reply: SendReply, quoting: boolean, newChat = false): ProtocolError {
+export function sendFailure(reply: SendReply, quoting: boolean, newChat = false, newNumber = false): ProtocolError {
   if (!reply.ok) {
     switch (reply.code) {
       case 'NOT_CONNECTED':
@@ -241,6 +271,10 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false)
     message = stage === 'type'
       ? 'Não deu para saber como a digitação terminou (nada foi enviado).'
       : 'Não deu para saber como terminou (' + error.message + '). ' + NOTHING_SENT;
+  } else if (newNumber && (Object.prototype.hasOwnProperty.call(NUMBER_FAILURES, error.code) || error.code === ErrorCode.CHAT_UNREAD || error.code === ErrorCode.CHAT_AMBIGUOUS)) {
+    message = error.code === ErrorCode.CHAT_UNREAD
+      ? NEW_NUMBER_UNREAD + ' Nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.'
+      : (error.code === ErrorCode.CHAT_AMBIGUOUS ? NEW_NUMBER_AMBIGUOUS : NUMBER_FAILURES[error.code]) + ' Nada foi digitado nem enviado.';
   } else {
     switch (error.code) {
       case ErrorCode.CHAT_UNREAD:
@@ -277,6 +311,9 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false)
       case ErrorCode.SEND_DAILY_CAP:
         message = 'O teto de ' + SEND_DAILY_CAP + ' envios por dia foi atingido; nada foi enviado.';
         break;
+      case ErrorCode.NEW_NUMBER_DAILY_CAP:
+        message = 'O teto de ' + NEW_NUMBER_DAILY_CAP + ' envios por dia a números novos foi atingido; nada foi enviado.';
+        break;
       case ErrorCode.SEND_NOT_AUTHORIZED:
         message = 'A extensão não reconheceu o pedido de envio (bilhete inválido ou já usado); nada foi enviado.';
         break;
@@ -307,6 +344,11 @@ export function sentNotice(last: LastSend): string {
 export function createSendQueue(opts: {
   store: SendStore;
   countStore: CountStore;
+  /**
+   * Sessão 4.3: a contagem do dia dos envios a números novos (chrome.storage.local, NEW_NUMBER_COUNT_KEY). Sem ela, nenhum item
+   * newNumber é autorizado nem começa (falha fechada).
+   */
+  newNumberCountStore?: CountStore;
   drafts: Pick<DraftQueue, 'take' | 'restore'>;
   now?: () => number;
   /** Sorteio em [0, 1). */
@@ -379,10 +421,15 @@ export function createSendQueue(opts: {
    * fechada) e é regravado assim, para a virada do dia zerar.
    */
   async function readCount(t: number): Promise<{ ok: true; day: string; count: number } | { ok: false }> {
+    return readCountFrom(t, opts.countStore, SEND_DAILY_CAP);
+  }
+
+  async function readCountFrom(t: number, store: CountStore | undefined, cap: number): Promise<{ ok: true; day: string; count: number } | { ok: false }> {
     const today = localDay(t);
+    if (!store) return { ok: false };
     let raw: unknown;
     try {
-      raw = await opts.countStore.load();
+      raw = await store.load();
     } catch {
       return { ok: false };
     }
@@ -390,19 +437,28 @@ export function createSendQueue(opts: {
     const r = raw as { day?: unknown; count?: unknown };
     if (typeof r !== 'object' || typeof r.day !== 'string' || !DAY_RE.test(r.day) || typeof r.count !== 'number' || !Number.isInteger(r.count) || r.count < 0) {
       try {
-        await opts.countStore.save({ day: today, count: SEND_DAILY_CAP });
+        await store.save({ day: today, count: cap });
       } catch {
         // Fica estragado: continua contando como teto atingido.
       }
-      return { ok: true, day: today, count: SEND_DAILY_CAP };
+      return { ok: true, day: today, count: cap };
     }
     return { ok: true, day: today, count: r.day === today ? r.count : 0 };
   }
+
+  /** Sessão 4.3: a contagem de hoje dos envios a números novos (mesmas regras: ilegível recusa, estragado conta como teto). */
+  const readNumberCount = (t: number) => readCountFrom(t, opts.newNumberCountStore, NEW_NUMBER_DAILY_CAP);
 
   async function today(): Promise<SendToday> {
     const t = now();
     const c = await readCount(t);
     return { day: localDay(t), count: c.ok ? c.count : 0, cap: SEND_DAILY_CAP };
+  }
+
+  /** Para o painel: ilegível aparece como o teto (é assim que o authorize e o tick o tratam). */
+  async function numbersToday(): Promise<{ count: number; cap: number }> {
+    const c = await readNumberCount(now());
+    return { count: c.ok ? c.count : NEW_NUMBER_DAILY_CAP, cap: NEW_NUMBER_DAILY_CAP };
   }
 
   const find = (s: SendState, id: unknown): SendEntry | undefined =>
@@ -427,7 +483,7 @@ export function createSendQueue(opts: {
           };
         }
       } else {
-        const error = sendFailure(reply, e?.quote !== undefined, e?.newChat === true);
+        const error = sendFailure(reply, e?.quote !== undefined, e?.newChat === true, e?.newNumber === true);
         if (e) {
           e.status = 'failed';
           e.error = error;
@@ -449,13 +505,21 @@ export function createSendQueue(opts: {
       if (s.sends.length >= SEND_QUEUE_MAX) {
         return fail(ErrorCode.SEND_QUEUE_FULL, 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou cancele algum. Nada foi aprovado.');
       }
-      const taken = await opts.drafts.take(id, text);
+      // Sessão 4.3: uma conversa nova com número de cada vez. Conferido dentro do take (antes de tirar o rascunho), com esta fila
+      // parada (estamos na fila de operações daqui): qualquer outro item com número aqui, em qualquer estado, recusa.
+      const taken = await opts.drafts.take(id, text, (d) =>
+        d.newNumber && s.sends.some((x) => x.newNumber)
+          ? {
+            code: ErrorCode.NEW_NUMBER_BUSY,
+            message: 'Já há um envio a um número novo na fila (um de cada vez): espere ele sair, ou cancele ou descarte aquele. Nada foi aprovado.',
+          }
+          : null);
       if (!taken.ok) return taken;
       const d: DraftEntry = taken.value;
       const t = now();
       const entry: SendEntry = {
         id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text,
-        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...(d.newChat ? { newChat: true as const } : {}), status: 'approved',
+        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...targetOf(d), status: 'approved',
         createdAt: d.createdAt, approvedAt: t, notBefore: t + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS), updatedAt: t,
       };
       s.sends = [...s.sends, entry];
@@ -469,7 +533,7 @@ export function createSendQueue(opts: {
       if (e.status === 'sending') return sendingNow();
       const r = await opts.drafts.restore({
         id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text,
-        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...(e.newChat ? { newChat: true as const } : {}), status: 'pending',
+        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...targetOf(e), status: 'pending',
         createdAt: e.createdAt, updatedAt: e.updatedAt,
       });
       if (!r.ok) return r;
@@ -497,7 +561,7 @@ export function createSendQueue(opts: {
       return { ok: true, value: { resumed: true as const } };
     }),
 
-    state: () => serial(async (s) => ({ ...copy(s), today: await today() })),
+    state: () => serial(async (s) => ({ ...copy(s), today: await today(), newNumbers: await numbersToday() })),
 
     summaries: () => serial(async (s) => ({
       sends: s.sends.map(summarizeSend),
@@ -520,12 +584,32 @@ export function createSendQueue(opts: {
       }
       const e = find(s, a.id);
       if (!e || e.status !== 'sending') return notAuthorized();
-      if (foldName(parsed.data.chat) !== foldName(e.chat)) return notAuthorized();
+      if (e.newNumber) {
+        // Sessão 4.3: o título em que o type_draft digitou tem os dígitos do número da fila (ou é o título do perfil que o usuário
+        // confirmou, como o fluxo da bridge também aceita: uma conta comercial mostra o nome no cabeçalho).
+        const titleOk = samePhone(parsed.data.chat, e.chat) || (e.profile !== undefined && sameChatName(parsed.data.chat, e.profile.title));
+        if (!titleOk) return notAuthorized();
+      } else if (foldName(parsed.data.chat) !== foldName(e.chat)) {
+        return notAuthorized();
+      }
       const t = now();
       const c = await readCount(t);
       if (!c.ok) return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para ler a contagem de envios de hoje: nada foi enviado.');
       if (c.count >= SEND_DAILY_CAP) {
         return fail(ErrorCode.SEND_DAILY_CAP, 'O teto de ' + SEND_DAILY_CAP + ' envios por dia foi atingido: nada foi enviado.');
+      }
+      if (e.newNumber) {
+        const nc = await readNumberCount(t);
+        if (!nc.ok) return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para ler a contagem de envios a números novos de hoje: nada foi enviado.');
+        if (nc.count >= NEW_NUMBER_DAILY_CAP) {
+          return fail(ErrorCode.NEW_NUMBER_DAILY_CAP, 'O teto de ' + NEW_NUMBER_DAILY_CAP + ' envios por dia a números novos foi atingido: nada foi enviado.');
+        }
+        try {
+          // As duas contagens são guardadas antes de liberar (a de números novos primeiro): se uma falhar, nada sai.
+          await opts.newNumberCountStore!.save({ day: nc.day, count: nc.count + 1 });
+        } catch {
+          return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para guardar a contagem de envios a números novos de hoje: nada foi enviado.');
+        }
       }
       try {
         // Conta antes de liberar: se o service worker morrer depois do Enter, o envio já está contado.
@@ -564,11 +648,19 @@ export function createSendQueue(opts: {
       if (!c.ok) return {};
       // No teto não há o que acordar: os aprovados de hoje vencem na virada do dia.
       if (c.count >= SEND_DAILY_CAP) return {};
+      // Sessão 4.3: no teto de números novos (ou contagem ilegível), os itens com número esperam (e vencem como no teto geral); os
+      // outros, atrás deles, seguem.
+      let eligible = approved;
+      if (approved.some((e) => e.newNumber)) {
+        const nc = await readNumberCount(t);
+        if (!nc.ok || nc.count >= NEW_NUMBER_DAILY_CAP) eligible = approved.filter((e) => !e.newNumber);
+      }
+      if (eligible.length === 0) return {};
       t = now();
       if (s.nextSendAt !== undefined && t < s.nextSendAt) return { wakeAt: s.nextSendAt };
-      const ready = approved.filter((e) => e.notBefore <= t).sort((a, b) => a.approvedAt - b.approvedAt);
+      const ready = eligible.filter((e) => e.notBefore <= t).sort((a, b) => a.approvedAt - b.approvedAt);
       const next = ready[0];
-      if (!next) return { wakeAt: Math.min(...approved.map((e) => e.notBefore)) };
+      if (!next) return { wakeAt: Math.min(...eligible.map((e) => e.notBefore)) };
       // Daqui até marcar o envio não há await: o aceite confere busy() do mesmo jeito.
       if (ctx.acceptBusy()) return {};
       const ticket = newTicket();
@@ -601,5 +693,7 @@ export function createSendQueue(opts: {
     }),
 
     busy: () => active !== undefined,
+
+    newNumbers: () => serial((s) => s.sends.filter((e) => e.newNumber).map((e) => e.chat)),
   };
 }

@@ -1,4 +1,4 @@
-import { SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX, listSendsResultSchema, sendDraftContentParamsSchema } from '@zap/shared';
+import { NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_QUEUE_MAX, listSendsResultSchema, sendDraftContentParamsSchema } from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
 import type { SendReply } from '../src/connection';
@@ -625,5 +625,228 @@ describe('sessão 4.5: emoji no nome da conversa (o FE0F só no title da lista)'
     const other = await s.drafts.propose({ chat: 'Fulana Teste \u{1f499}', text: SECRET });
     expect(other).toMatchObject({ ok: true, value: { queued: 2 } });
     expect(other.ok && 'replaced' in other.value).toBe(false);
+  });
+});
+
+describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
+  // Dados inventados: números só das faixas reservadas para ficção.
+  const UK = '+447700900123';
+  const UK2 = '+447700900456';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const TEXT = 'Oi, quero marcar uma consulta.';
+  function setupN(opts: { count?: unknown; numberCount?: unknown; noNumberStore?: boolean; failNumberSave?: boolean; failNumberLoad?: boolean; failCountSave?: boolean } = {}) {
+    let t = T0;
+    let n = 0;
+    let tk = 0;
+    let count: unknown = opts.count;
+    let numberCount: unknown = opts.numberCount;
+    let failNumberLoad = opts.failNumberLoad === true;
+    const order: string[] = [];
+    const checks: Record<string, { title: string; subtitle?: string }> = { [UK]: PROFILE, [UK2]: { title: '+44 7700 900456' } };
+    const drafts = createDraftQueue({
+      store: { load: async () => ({}), save: () => {} },
+      now: () => t,
+      newId: () => 'd' + ++n,
+      sendBusy: () => sends.busy(),
+      numbers: { find: async (num) => checks[num] },
+      sendNumbers: () => sends.newNumbers(),
+    });
+    const sends = createSendQueue({
+      store: { load: async () => ({}), save: () => {} },
+      countStore: {
+        load: async () => count,
+        save: (c) => {
+          if (opts.failCountSave) throw new Error('disco');
+          order.push('geral');
+          count = { ...c };
+        },
+      },
+      ...(opts.noNumberStore ? {} : {
+        newNumberCountStore: {
+          load: async () => {
+            if (failNumberLoad) throw new Error('disco');
+            return numberCount;
+          },
+          save: (c: { day: string; count: number }) => {
+            if (opts.failNumberSave) throw new Error('disco');
+            order.push('números');
+            numberCount = { ...c };
+          },
+        },
+      }),
+      drafts,
+      now: () => t,
+      random: () => 0,
+      newTicket: () => 'ticket-' + String(++tk).padStart(12, '0'),
+    });
+    const calls: { ticket: string; draft: DraftPayload }[] = [];
+    const ctx: TickContext = { connected: true, acceptBusy: () => false, send: (ticket, draft) => (calls.push({ ticket, draft }), new Promise(() => {})) };
+    return { drafts, sends, ctx, calls, order, advance: (ms: number) => (t += ms), count: () => count, numberCount: () => numberCount, setNumberCount: (c: unknown) => (numberCount = c), failNumberLoadNow: () => (failNumberLoad = true) };
+  }
+  async function approveNumber(s: ReturnType<typeof setupN>, chat = UK) {
+    const p = await s.drafts.propose({ chat, text: TEXT, newNumber: true });
+    if (!p.ok) throw new Error('propose: ' + p.error.code);
+    const a = await s.sends.approve(p.value.id, TEXT);
+    if (!a.ok) throw new Error('approve: ' + a.error.code);
+    return p.value.id;
+  }
+  async function startNumber(s: ReturnType<typeof setupN>) {
+    const id = await approveNumber(s);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx);
+    if (!r.started) throw new Error('não começou');
+    return { id, ticket: s.calls.at(-1)!.ticket };
+  }
+
+  it('a aprovação guarda newNumber e o perfil; o payload à bridge leva os dois; list_sends só newNumber', async () => {
+    const s = setupN();
+    await startNumber(s);
+    expect(s.calls[0]!.draft).toEqual({ chat: UK, text: TEXT, newNumber: true, profile: PROFILE });
+    const sum = await s.sends.summaries();
+    expect(listSendsResultSchema.safeParse(sum).success).toBe(true);
+    expect(sum.sends[0]).toMatchObject({ chat: UK, newNumber: true });
+    expect(JSON.stringify(sum)).not.toContain('Clínica');
+    expect(await s.sends.newNumbers()).toEqual([UK]);
+    const view = await s.sends.state();
+    expect(view.sends[0]).toMatchObject({ newNumber: true, profile: PROFILE });
+    expect(view.newNumbers).toEqual({ count: 0, cap: NEW_NUMBER_DAILY_CAP });
+  });
+
+  it('aprovar um número com outro item com número na fila de envios: NEW_NUMBER_BUSY e o rascunho fica', async () => {
+    const s = setupN();
+    await approveNumber(s);
+    // Um rascunho de outro número entra pelo restore (uma corrida que a proposta não viu): a aprovação o barra.
+    const restored = await s.drafts.restore({ id: 'd9', chat: UK2, text: TEXT, newNumber: true, profile: { title: '+44 7700 900456' }, status: 'pending', createdAt: T0, updatedAt: T0 });
+    expect(restored.ok).toBe(true);
+    const r = await s.sends.approve('d9', TEXT);
+    expect(r).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_BUSY' } });
+    expect(JSON.stringify(r)).not.toMatch(/7700|900456/);
+    expect((await s.drafts.state()).drafts.map((d) => d.id)).toEqual(['d9']);
+    // Uma conversa da lista continua sendo aprovada normalmente.
+    const p = await s.drafts.propose({ chat: 'Fulana Teste', text: 'oi' });
+    if (!p.ok) throw new Error('propose');
+    expect(await s.sends.approve(p.value.id, 'oi')).toMatchObject({ ok: true });
+    // E uma proposta nova com número fica barrada enquanto houver um na fila de envios (o mesmo número também).
+    expect(await s.drafts.propose({ chat: UK, text: 'outra', newNumber: true })).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_BUSY' } });
+  });
+
+  it('cancelar volta newNumber e o perfil aos rascunhos', async () => {
+    const s = setupN();
+    const id = await approveNumber(s);
+    expect(await s.sends.cancel(id)).toEqual({ ok: true, value: { cancelled: true } });
+    expect((await s.drafts.state()).drafts).toMatchObject([{ id, chat: UK, newNumber: true, profile: PROFILE, status: 'pending' }]);
+    expect(await s.sends.newNumbers()).toEqual([]);
+  });
+
+  it('authorize compara os dígitos do título (ou o título do perfil confirmado), não o nome dobrado', async () => {
+    const bidi = String.fromCodePoint(0x202a) + '+44 7700 900123' + String.fromCodePoint(0x202c);
+    for (const title of ['+44 7700 900123', bidi, 'Clínica Exemplo']) {
+      const s = setupN();
+      const { ticket } = await startNumber(s);
+      const r = await s.sends.authorize({ chat: title, ticket });
+      expect(r, title).toMatchObject({ ok: true, value: { chat: title, text: TEXT, quoting: false } });
+      expect(sendDraftContentParamsSchema.safeParse(r.ok ? r.value : null).success).toBe(true);
+    }
+    for (const title of ['+44 7700 900124', 'Fulana Teste', 'clinica exemplo', '447700900123x']) {
+      const s = setupN();
+      const { ticket } = await startNumber(s);
+      expect(await s.sends.authorize({ chat: title, ticket }), title).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    }
+  });
+
+  it('conta as duas contagens antes de liberar (a de números novos primeiro)', async () => {
+    const s = setupN();
+    const { ticket } = await startNumber(s);
+    expect(await s.sends.authorize({ chat: '+44 7700 900123', ticket })).toMatchObject({ ok: true });
+    expect(s.order).toEqual(['números', 'geral']);
+    expect(s.numberCount()).toEqual({ day: '2026-03-12', count: 1 });
+    expect(s.count()).toEqual({ day: '2026-03-12', count: 1 });
+  });
+
+  it('no teto de números novos: NEW_NUMBER_DAILY_CAP, nada contado', async () => {
+    const s = setupN();
+    const { ticket } = await startNumber(s);
+    s.setNumberCount({ day: '2026-03-12', count: NEW_NUMBER_DAILY_CAP });
+    const r = await s.sends.authorize({ chat: UK, ticket });
+    expect(r).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_DAILY_CAP' } });
+    expect(s.order).toEqual([]);
+  });
+
+  it('qualquer falha de leitura ou de gravação das contagens: SEND_NOT_AUTHORIZED, nada liberado', async () => {
+    for (const opts of [{ failNumberLoad: true }, { failNumberSave: true }, { failCountSave: true }, { noNumberStore: true }]) {
+      const s = setupN(opts);
+      const id = await approveNumber(s);
+      s.advance(SEND_FIRST_DELAY_MAX_MS);
+      // Sem a contagem de números legível, o item nem começa (o tick o pula).
+      if (opts.failNumberLoad || opts.noNumberStore) {
+        expect(await s.sends.tick(s.ctx), JSON.stringify(opts)).toEqual({});
+        continue;
+      }
+      const r0 = await s.sends.tick(s.ctx);
+      expect(r0.started?.id).toBe(id);
+      const r = await s.sends.authorize({ chat: UK, ticket: s.calls.at(-1)!.ticket });
+      expect(r, JSON.stringify(opts)).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    }
+  });
+
+  it('sem a contagem de números novos legível, o authorize também recusa (se o item chegou a começar)', async () => {
+    const s = setupN();
+    const { ticket } = await startNumber(s);
+    // A contagem fica ilegível depois de começar: o authorize lê de novo e recusa, sem contar nada.
+    s.failNumberLoadNow();
+    expect(await s.sends.authorize({ chat: UK, ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(s.order).toEqual([]);
+  });
+
+  it('contagem de números novos estragada conta como teto', async () => {
+    const s = setupN({ numberCount: 'estragado' });
+    await approveNumber(s);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect(await s.sends.tick(s.ctx)).toEqual({});
+    expect(s.numberCount()).toEqual({ day: '2026-03-12', count: NEW_NUMBER_DAILY_CAP });
+    expect((await s.sends.state()).newNumbers).toEqual({ count: NEW_NUMBER_DAILY_CAP, cap: NEW_NUMBER_DAILY_CAP });
+  });
+
+  it('tick: no teto de números novos o item com número espera; uma conversa da lista atrás dele sai', async () => {
+    const s = setupN({ numberCount: { day: '2026-03-12', count: NEW_NUMBER_DAILY_CAP } });
+    await approveNumber(s);
+    s.advance(1000);
+    const p = await s.drafts.propose({ chat: 'Fulana Teste', text: 'oi' });
+    if (!p.ok) throw new Error('propose');
+    await s.sends.approve(p.value.id, 'oi');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx);
+    expect(r.started?.id).toBe(p.value.id);
+    expect(s.calls.map((c) => c.draft.chat)).toEqual(['Fulana Teste']);
+    // Só o item com número, no teto: nada começa nem há o que acordar (vence como no teto geral).
+    const s2 = setupN({ numberCount: { day: '2026-03-12', count: NEW_NUMBER_DAILY_CAP } });
+    await approveNumber(s2);
+    s2.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect(await s2.sends.tick(s2.ctx)).toEqual({});
+  });
+
+  it('sendFailure em modo número: mensagens para os erros do open_number, da conferência e do teto, sem o número', () => {
+    const fail = (code: string, stage: 'open' | 'send' = 'open') =>
+      sendFailure({ ok: true, outcome: { ok: false, stage, error: { code, message: 'detalhe' }, quote: 'none' } }, false, false, true);
+    expect(fail('NUMBER_NOT_FOUND').message).toMatch(/não mostrou esse número.*Nada foi digitado nem enviado\.$/);
+    expect(fail('NUMBER_AMBIGUOUS').message).toContain('mais de um resultado com esse número');
+    expect(fail('NUMBER_IS_CONTACT').message).toContain('já está nos seus contatos');
+    expect(fail('NUMBER_PROFILE_CHANGED').message).toContain('perfil diferente do que você confirmou');
+    expect(fail('CHAT_UNREAD').message).toBe('Já existe uma conversa com esse número, com mensagens não lidas; ela não foi aberta. Nada foi enviado. Leia você mesmo no WhatsApp e aprove de novo.');
+    expect(fail('CHAT_AMBIGUOUS').message).toContain('mais de uma conversa com esse número');
+    expect(fail('NEW_NUMBER_DAILY_CAP', 'send').message).toBe('O teto de ' + NEW_NUMBER_DAILY_CAP + ' envios por dia a números novos foi atingido; nada foi enviado.');
+    for (const code of ['NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'NUMBER_PROFILE_CHANGED', 'CHAT_UNREAD', 'CHAT_AMBIGUOUS']) {
+      expect(fail(code).message).not.toMatch(/\d{4}/);
+    }
+  });
+
+  it('relido do storage: envio com newNumber sem o perfil ou com perfil estragado sai da fila (nunca vira conversa da lista)', async () => {
+    const base = { id: 'd1', chat: UK, text: TEXT, status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0 };
+    expect((await createSendQueue({ store: { load: async () => ({ sends: [{ ...base, newNumber: true, profile: PROFILE }] }), save: () => {} }, countStore: { load: async () => undefined, save: () => {} }, drafts: createDraftQueue({ store: { load: async () => ({}), save: () => {} } }), now: () => T0 }).state()).sends)
+      .toHaveLength(1);
+    for (const bad of [{ ...base, newNumber: true }, { ...base, profile: PROFILE }, { ...base, newNumber: true, profile: { title: '' } }]) {
+      const s = createSendQueue({ store: { load: async () => ({ sends: [bad] }), save: () => {} }, countStore: { load: async () => undefined, save: () => {} }, drafts: createDraftQueue({ store: { load: async () => ({}), save: () => {} } }), now: () => T0 });
+      expect((await s.state()).sends, JSON.stringify(bad)).toEqual([]);
+    }
   });
 });

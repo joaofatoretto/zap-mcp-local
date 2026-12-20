@@ -270,7 +270,9 @@ describe('propose_draft com new_chat (sessão 4.2: conversa nova com um contato 
       expect(r.isError, chat).toBe(true);
       const t = textOf(r);
       expect(t.startsWith('BAD_REQUEST: com new_chat: true, chat é o nome de um contato salvo')).toBe(true);
-      expect(t).toContain('para número não salvo ainda não há suporte');
+      expect(t).toContain('para um número não salvo');
+      expect(t).toContain('lookup_number');
+      expect(t).toContain('new_number');
       expect(t).toContain('Nada foi posto na fila.');
       expect(t).not.toContain(chat.trim());
       expect(t).not.toContain(UNTRUSTED_OPEN);

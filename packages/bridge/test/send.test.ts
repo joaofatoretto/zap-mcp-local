@@ -441,6 +441,99 @@ describe('envio aprovado de uma conversa nova com um contato salvo (newChat, ses
   });
 });
 
+describe('envio aprovado de uma conversa nova com um número não salvo (newNumber, sessão 4.3)', () => {
+  const NUMBER = '+447700900123';
+  const TITLE = '+44 7700 900123';
+  const profile = { title: 'Fulana Teste', subtitle: 'Recado inventado do perfil' };
+  const numberTyped = { ...typed, chat: TITLE };
+  const numberSent = { ...sent, chat: TITLE };
+  const flow = {
+    check_new_chat: { ok: true, result: { existing: false } },
+    open_number: { ok: true, result: { name: TITLE, opened: true } },
+    type_draft: { ok: true, result: numberTyped },
+    send_draft: { ok: true, result: numberSent },
+  };
+  const draft = { chat: NUMBER, text: SECRET_TEXT, newNumber: true, profile };
+
+  it('o fluxo: check_new_chat {number}, open_number {number, profile}, type_draft e send_draft {chat, ticket}; contado e auditado com tool send_approved, sem o número', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod(flow));
+    const res = await ext.send('nn1', draft);
+    expect(res.outcome).toEqual({ ok: true, opened: { name: TITLE, opened: true }, sent: numberSent });
+    expect(ext.seen).toEqual([
+      { method: 'check_new_chat', params: { number: NUMBER } },
+      { method: 'open_number', params: { number: NUMBER, profile } },
+      { method: 'type_draft', params: { chat: TITLE, text: SECRET_TEXT } },
+      { method: 'send_draft', params: { chat: TITLE, ticket: TICKET } },
+    ]);
+    const lines = s.lines();
+    expect(lines.map((l) => l.method)).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft']);
+    expect(lines.every((l) => l.tool === 'send_approved' && l.result === 'ok')).toBe(true);
+    expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation', 'continuation']);
+    expect(new Set(lines.map((l) => l.call)).size).toBe(1);
+    expect(lines.every((l) => l.chat === '[número]')).toBe(true);
+    // O call do log de auditoria é um UUID aleatório (pode ter 8 dígitos seguidos): fora da conferência.
+    for (const text of [s.raw().replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, ''), s.logs.join('\n')]) {
+      expect(text).not.toMatch(/\d{8}/);
+      for (const secret of [SECRET_TEXT, TICKET, '7700', 'Fulana', 'Recado inventado']) expect(text).not.toContain(secret);
+    }
+    expect(s.logs).toContain('envio do painel: ok');
+  });
+
+  it('recusas da conferência e da abertura: nada digitado, nenhum send_draft', async () => {
+    const s = await setup();
+    for (const code of ['CHAT_UNREAD', 'CHAT_AMBIGUOUS', 'TAB_HIDDEN']) {
+      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...flow, check_new_chat: { ok: false, error: { code, message: '1 conversa' } } }));
+      const res = await ext.send('c-' + code, draft);
+      expect(ext.methods(), code).toEqual(['check_new_chat']);
+      expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code, message: '1 conversa' }, quote: 'none' });
+      ext.ws.close();
+      await ext.closed;
+    }
+    for (const code of ['NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'NUMBER_PROFILE_CHANGED']) {
+      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...flow, open_number: { ok: false, error: { code, message: 'sem o número' } } }));
+      const res = await ext.send('o-' + code, draft);
+      expect(ext.methods(), code).toEqual(['check_new_chat', 'open_number']);
+      expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code, message: 'sem o número' }, quote: 'none' });
+      expect(s.logs).toContain('envio do painel: ' + code);
+      ext.ws.close();
+      await ext.closed;
+    }
+  });
+
+  it('o teto diário de envios a números novos (NEW_NUMBER_DAILY_CAP) no send_draft: recusa antes do Enter, nada enviado', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...flow, send_draft: { ok: false, error: { code: 'NEW_NUMBER_DAILY_CAP', message: 'teto' } } }));
+    const res = await ext.send('cap', draft);
+    expect(ext.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft']);
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'send', error: { code: 'NEW_NUMBER_DAILY_CAP' }, typedLeft: true });
+    expect(res.outcome.unknown).toBeUndefined();
+  });
+
+  it('o type_draft não conferiu: o send_draft não sai', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...flow, type_draft: { ok: true, result: { ...numberTyped, verified: false } } }));
+    const res = await ext.send('nv', draft);
+    expect(ext.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'type', error: { code: 'SEND_MISMATCH' } });
+  });
+
+  it('newNumber inválido (sem profile, com index, com quote, com newChat, número fora da forma canônica): BAD_REQUEST sem nenhum passo', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod(flow));
+    const { profile: _p, ...noProfile } = draft;
+    const bad = [noProfile, { ...draft, index: 1 }, { ...draft, quote: 'MSG1' }, { ...draft, newChat: true }, { ...draft, chat: '+44 7700 900123' }, { ...draft, chat: '07700900123' }];
+    for (const [i, d] of bad.entries()) {
+      const res = await ext.send('nnb' + i, d);
+      expect(res.outcome, JSON.stringify(d)).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(JSON.stringify(res)).not.toContain(SECRET_TEXT);
+      expect(JSON.stringify(res)).not.toContain('7700');
+    }
+    expect(ext.seen).toEqual([]);
+    expect(s.lines()).toEqual([]);
+  });
+});
+
 describe('envio do painel solta a reserva no fim (sessão 2.5)', () => {
   it('depois do envio, os passos que ele não usou ficam livres na hora: um começo que caberia só sem a reserva passa', async () => {
     const s = await setup({ perMinute: 8 });

@@ -1,5 +1,9 @@
-import { DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, chatNameKey, draftIdSchema, draftPayloadSchema, draftTextSchema } from '@zap/shared';
-import type { AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, ProposeDraftResult, ProtocolError } from '@zap/shared';
+import {
+  DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, NUMBER_CHECK_TTL_MS, chatNameKey, draftIdSchema, draftPayloadSchema, draftTextSchema, proposeDraftParamsSchema,
+} from '@zap/shared';
+import type {
+  AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError,
+} from '@zap/shared';
 import type { AcceptReply } from './connection';
 
 /**
@@ -32,6 +36,18 @@ export interface DraftEntry {
    * a conversa pela pesquisa de "Nova conversa" (open_contact). Sem index nem quote.
    */
   newChat?: true;
+  /**
+   * Sessão 4.3: conversa nova com um número não salvo; chat é o número na forma canônica (e164Schema), que o usuário deu e conferiu
+   * com o lookup_number. O aceite e o envio abrem a conversa pelo painel "Nova conversa" (check_new_chat {number} e open_number). Sem
+   * index, quote nem newChat, e sempre com profile.
+   */
+  newNumber?: true;
+  /**
+   * Sessão 4.3, só com newNumber: o que o WhatsApp mostrou para o número na consulta (texto de terceiros), anexado pelo service
+   * worker a partir da própria consulta guardada (numberchecks.ts), nunca vindo de quem propõe. O open_number só clica se o WhatsApp
+   * ainda mostrar esse perfil; o painel o mostra por textContent.
+   */
+  profile?: NumberProfile;
   status: DraftStatus;
   /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
   error?: ProtocolError;
@@ -78,8 +94,12 @@ const fail = (code: string, message: string): { ok: false; error: ProtocolError 
 const notFound = () => fail(ErrorCode.DRAFT_NOT_FOUND, 'Esse rascunho não está mais na fila (já foi aceito ou descartado).');
 const busyEntry = () => fail(ErrorCode.BUSY, 'Esse rascunho está sendo digitado agora; espere o aceite terminar.');
 
-/** Uma conversa da fila: o nome (chatNameKey: só o FE0E/FE0F não conta) e o index (homônimas). */
-const chatKey = (d: { chat: string; index?: number | undefined }): string => JSON.stringify([chatNameKey(d.chat), d.index ?? null]);
+/**
+ * Uma conversa da fila: o nome (chatNameKey: só o FE0E/FE0F não conta) e o index (homônimas). Um número novo (sessão 4.3) tem chave
+ * própria (o número canônico): nunca se confunde com uma conversa da lista cujo nome seja um número.
+ */
+const chatKey = (d: { chat: string; index?: number | undefined; newNumber?: true | undefined }): string =>
+  d.newNumber ? JSON.stringify(['número', d.chat]) : JSON.stringify([chatNameKey(d.chat), d.index ?? null]);
 
 /** Explica por que um texto de rascunho não vale (sem repetir o texto). null: vale. */
 export function draftTextProblem(text: string): string | null {
@@ -101,6 +121,10 @@ function parseEntry(raw: unknown): DraftEntry | null {
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
     // Um newChat que não é true (estragado) faz o schema recusar a entrada: nunca vira um rascunho de conversa da lista.
     ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
+    // Sessão 4.3: newNumber estragado, sem o perfil, ou perfil sem newNumber: o schema recusa (a entrada sai; nunca vira um
+    // rascunho de conversa da lista).
+    ...(r.newNumber !== undefined ? { newNumber: r.newNumber } : {}),
+    ...(r.profile !== undefined ? { profile: r.profile } : {}),
   });
   if (!id.success || !payload.success) return null;
   if (!(DRAFT_STATUSES as readonly unknown[]).includes(r.status)) return null;
@@ -134,16 +158,20 @@ export function parseDraftState(raw: { drafts?: unknown; lastAccept?: unknown })
 export function summarize(d: DraftEntry): DraftSummary {
   return {
     id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: d.text.length,
-    quoting: d.quote !== undefined, ...(d.newChat ? { newChat: true as const } : {}), ...(d.error ? { error: d.error.code } : {}),
+    quoting: d.quote !== undefined, ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
+    ...(d.error ? { error: d.error.code } : {}),
     createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
 }
 
-/** O que o aceite manda à bridge: só os campos do draftPayloadSchema. */
+/** O que o aceite manda à bridge: só os campos do draftPayloadSchema (com newNumber, o perfil da consulta vai junto). */
 export function payloadOf(d: DraftEntry): DraftPayload {
   return {
     chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...(d.quote !== undefined ? { quote: d.quote } : {}),
     ...(d.newChat ? { newChat: true as const } : {}),
+    // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
+    ...(d.newNumber ? { newNumber: true as const } : {}),
+    ...(d.newNumber && d.profile ? { profile: { ...d.profile } } : {}),
   };
 }
 
@@ -172,6 +200,30 @@ export const NEW_CHAT_AMBIGUOUS_WHAT_TO_DO =
 export const CONTACT_WHAT_TO_DO =
   'Confira como o contato está salvo no celular e peça ao Claude uma proposta nova com o nome exato (número não salvo não vale aqui).';
 
+/**
+ * Mensagens (pt-BR) dos erros da abertura de uma conversa nova com um número não salvo (sessão 4.3: open_number; o mesmo painel
+ * "Nova conversa"), sem o fim ("nada foi digitado" no aceite, "nada foi digitado nem enviado" no envio), que quem chama acrescenta.
+ * Nunca trazem o número nem texto da tela (o open_number só devolve contagens).
+ */
+export const NUMBER_FAILURES: Readonly<Record<string, string>> = {
+  [ErrorCode.NUMBER_NOT_FOUND]:
+    'Número novo: a pesquisa de "Nova conversa" do WhatsApp não mostrou esse número; nada foi aberto. Confira o número, com o código do país (ele pode não ter WhatsApp), e peça ao Claude para consultá-lo de novo.',
+  [ErrorCode.NUMBER_AMBIGUOUS]:
+    'Número novo: a pesquisa de "Nova conversa" do WhatsApp mostrou mais de um resultado com esse número, ou resultados que não deu para conferir todos; nada foi aberto.',
+  [ErrorCode.NUMBER_IS_CONTACT]:
+    'Número novo: esse número já está nos seus contatos; nada foi aberto. Peça ao Claude uma proposta para o contato salvo, pelo nome como está no celular.',
+  [ErrorCode.NUMBER_PROFILE_CHANGED]:
+    'Número novo: o WhatsApp agora mostra para esse número um perfil diferente do que você confirmou; nada foi aberto. Peça ao Claude para consultar o número de novo e confira quem é antes de enviar.',
+  [ErrorCode.CONTACT_SEARCH_FAILED]:
+    'Número novo: a pesquisa de "Nova conversa" do WhatsApp não funcionou desta vez (o painel ou a pesquisa não apareceram, ou o tempo acabou); nada foi aberto. Deixe a aba do WhatsApp visível e tente de novo.',
+};
+/** CHAT_UNREAD de um número novo: a pesquisa da lista achou uma conversa com esse número não lida (sem o fim). */
+export const NEW_NUMBER_UNREAD =
+  'Já existe uma conversa com esse número, com mensagens não lidas; ela não foi aberta.';
+/** CHAT_AMBIGUOUS de um número novo: a pesquisa da lista mostrou mais de uma conversa com esse número ou não deu para conferir. */
+export const NEW_NUMBER_AMBIGUOUS =
+  'Número novo: a pesquisa da lista do WhatsApp mostrou mais de uma conversa com esse número, ou resultados que não deu para conferir todos; nada foi aberto. Se a conversa já existe, abra-a você mesmo no WhatsApp.';
+
 const CHECK_BOX = 'Confira a caixa de texto da conversa no WhatsApp antes de aceitar de novo.';
 const QUOTE_LEFT_SENTENCE = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
 /** Aceite sem resposta na hora de abrir uma conversa da lista (sessão 2.5: o aceite abre uma só marcada como não lida). */
@@ -188,10 +240,10 @@ export function boxWarning(error: ProtocolError | undefined): boolean {
 
 /**
  * Mensagem para o usuário (pt-BR) de um aceite que não deu certo. Nunca traz o texto do rascunho. newChat: o rascunho é de uma
- * conversa nova com um contato salvo (sessão 4.2). Com a remarcação no fim (reply.remark, sessão 2.5), acrescenta a frase sobre a
- * marca de não lida.
+ * conversa nova com um contato salvo (sessão 4.2); newNumber: com um número não salvo (sessão 4.3; nunca repete o número). Com a
+ * remarcação no fim (reply.remark, sessão 2.5), acrescenta a frase sobre a marca de não lida.
  */
-export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = false): ProtocolError {
+export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = false, newNumber = false): ProtocolError {
   if (!reply.ok) {
     switch (reply.code) {
       case 'NOT_CONNECTED':
@@ -211,7 +263,11 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
   if (outcome.unknown) {
     message = stage === 'type'
       ? 'Não deu para saber como a digitação terminou: pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX
-      : 'Não deu para saber como terminou (' + error.message + '). ' + CHECK_BOX + (stage === 'open' && !newChat ? ' ' + OPEN_UNKNOWN_MARK : '');
+      : 'Não deu para saber como terminou (' + error.message + '). ' + CHECK_BOX + (stage === 'open' && !newChat && !newNumber ? ' ' + OPEN_UNKNOWN_MARK : '');
+  } else if (newNumber && (Object.prototype.hasOwnProperty.call(NUMBER_FAILURES, error.code) || error.code === ErrorCode.CHAT_UNREAD || error.code === ErrorCode.CHAT_AMBIGUOUS)) {
+    message = error.code === ErrorCode.CHAT_UNREAD
+      ? NEW_NUMBER_UNREAD + ' Nada foi digitado. Abra e leia você mesmo no WhatsApp e aceite de novo.'
+      : (error.code === ErrorCode.CHAT_AMBIGUOUS ? NEW_NUMBER_AMBIGUOUS : NUMBER_FAILURES[error.code]) + ' Nada foi digitado.';
   } else {
     switch (error.code) {
       case ErrorCode.CHAT_UNREAD:
@@ -277,6 +333,9 @@ export interface DraftQueue {
    * na edição (sessão 2.5). Uma
    * proposta de conversa nova (newChat, sessão 4.2) tem a mesma chave de um rascunho sem newChat e sem index para o mesmo nome: uma
    * substitui a outra, como qualquer proposta nova da mesma conversa (o cartão mostra o modo).
+   * Número novo (newNumber, sessão 4.3): só com uma consulta recente desse número (NUMBER_NOT_CHECKED), cujo perfil vai para o
+   * rascunho; uma conversa nova com número de cada vez, somando esta fila e a de envios (NEW_NUMBER_BUSY); o mesmo número substitui
+   * o rascunho pendente, mas não um envio já aprovado.
    */
   propose(params: unknown): Promise<QueueResult<ProposeDraftResult>>;
   /** A fila e o último aceite (com o texto: só para o painel). */
@@ -299,9 +358,10 @@ export interface DraftQueue {
   busy(): boolean;
   /**
    * Tira um rascunho da fila para a fila de envios (sessão 4.1): só pending ou failed, e só se o texto for idêntico ao que o painel
-   * mostrou (expectedText). Devolve a entrada tirada.
+   * mostrou (expectedText). check (sessão 4.3), se vier, olha a entrada antes de tirá-la: um erro recusa e a entrada fica. Devolve a
+   * entrada tirada.
    */
-  take(id: unknown, expectedText: unknown): Promise<QueueResult<DraftEntry>>;
+  take(id: unknown, expectedText: unknown, check?: (d: DraftEntry) => ProtocolError | null): Promise<QueueResult<DraftEntry>>;
   /** Devolve à fila, como pending e com o mesmo id, um envio cancelado. Já há rascunho dessa conversa ou a fila está cheia: erro. */
   restore(entry: DraftEntry): Promise<QueueResult<{ restored: true }>>;
 }
@@ -310,6 +370,17 @@ export function createDraftQueue(opts: {
   store: DraftStore; now?: () => number; newId?: () => string;
   /** Um envio aprovado está saindo agora (sends.ts): o aceite espera (aceite e envio nunca correm juntos). */
   sendBusy?: () => boolean;
+  /**
+   * Sessão 4.3: as consultas de número que o service worker viu (numberchecks.ts). Sem elas, nenhum propose_draft com newNumber
+   * passa (NUMBER_NOT_CHECKED).
+   */
+  numbers?: { find(number: string): Promise<NumberProfile | undefined> };
+  /**
+   * Sessão 4.3: os números (canônicos) dos itens newNumber da fila de envios, em qualquer estado (sends.ts). Lido antes de entrar na
+   * fila de operações daqui (a fila de envios chama o take daqui dentro da dela). Sem ele, ou se falhar: NEW_NUMBER_BUSY (falha
+   * fechada).
+   */
+  sendNumbers?: () => Promise<string[]>;
 }): DraftQueue {
   const now = opts.now ?? Date.now;
   const newId = opts.newId ?? (() => crypto.randomUUID());
@@ -367,7 +438,7 @@ export function createDraftQueue(opts: {
   const find = (s: DraftState, id: unknown): DraftEntry | undefined =>
     typeof id === 'string' ? s.drafts.find((d) => d.id === id) : undefined;
 
-  function finish(id: string, chat: string, quoting: boolean, newChat: boolean, reply: AcceptReply): Promise<void> {
+  function finish(id: string, chat: string, quoting: boolean, newChat: boolean, newNumber: boolean, reply: AcceptReply): Promise<void> {
     return serial(async (s) => {
       if (activeId === id) activeId = undefined;
       const t = now();
@@ -376,7 +447,7 @@ export function createDraftQueue(opts: {
         s.drafts = s.drafts.filter((x) => x.id !== id);
         s.lastAccept = { chat, ok: true, verified: reply.outcome.typed.verified, at: t, ...(remark ? { remark } : {}) };
       } else {
-        const error = acceptFailure(reply, quoting, newChat);
+        const error = acceptFailure(reply, quoting, newChat, newNumber);
         const d = find(s, id);
         if (d) {
           d.status = 'failed';
@@ -390,36 +461,68 @@ export function createDraftQueue(opts: {
   }
 
   return {
-    propose: (params) => serial(async (s) => {
-      const parsed = draftPayloadSchema.safeParse(params ?? {});
-      if (!parsed.success) {
-        // O texto nunca vai para a mensagem de erro.
-        return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote).');
+    propose: async (params) => {
+      // Os números da fila de envios são lidos antes de entrar na fila de operações daqui: a de envios chama o take daqui dentro da
+      // dela (ler dentro daria um impasse). Uma aprovação que passe no meio é barrada pela própria aprovação (sends.ts).
+      const raw = (params ?? {}) as { newNumber?: unknown };
+      let sendNumbers: string[] | null = [];
+      if (typeof raw === 'object' && raw !== null && raw.newNumber === true) {
+        try {
+          sendNumbers = opts.sendNumbers ? await opts.sendNumbers() : null;
+        } catch {
+          sendNumbers = null;
+        }
       }
-      const p = parsed.data;
-      const key = chatKey(p);
-      const old = s.drafts.find((d) => chatKey(d) === key);
-      if (old?.status === 'accepting') return fail(ErrorCode.BUSY, 'O rascunho dessa conversa está sendo digitado agora; proponha de novo depois que o aceite terminar.');
-      if (!old && s.drafts.length >= DRAFT_QUEUE_MAX) {
-        return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila do painel está cheia (' + DRAFT_QUEUE_MAX + ' rascunhos); peça ao usuário para aceitar ou descartar alguns.');
-      }
-      const t = now();
-      // Uma proposta nova não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou passa para o rascunho novo e
-      // fica até o usuário dispensá-lo ou aceitar de novo, como na edição (sessão 2.5).
-      const warning = old?.status === 'failed' && boxWarning(old.error) ? old.error : undefined;
-      const entry: DraftEntry = warning
-        ? { id: newId(), ...p, status: 'failed', error: { ...warning }, createdAt: t, updatedAt: t }
-        : { id: newId(), ...p, status: 'pending', createdAt: t, updatedAt: t };
-      s.drafts = [...s.drafts.filter((d) => d !== old), entry];
-      await save(s);
-      return {
-        ok: true,
-        value: {
-          id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(old ? { replaced: true as const } : {}),
-          ...(warning ? { keptWarning: true as const } : {}),
-        },
-      };
-    }),
+      return serial(async (s) => {
+        // Quem propõe nunca manda o perfil (proposeDraftParamsSchema recusa profile): ele vem da consulta guardada.
+        const parsed = proposeDraftParamsSchema.safeParse(params ?? {});
+        if (!parsed.success) {
+          // O texto e o número nunca vão para a mensagem de erro.
+          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat).');
+        }
+        let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = parsed.data;
+        if (p.newNumber) {
+          const number = p.chat;
+          let profile: NumberProfile | undefined;
+          try {
+            profile = await opts.numbers?.find(number);
+          } catch {
+            profile = undefined;
+          }
+          if (!profile) {
+            return fail(ErrorCode.NUMBER_NOT_CHECKED, 'Esse número não foi consultado com o lookup_number nos últimos ' + NUMBER_CHECK_TTL_MS / 60_000 + ' minutos: nada foi posto na fila. Consulte o número, mostre ao usuário o que o WhatsApp exibe e espere a confirmação dele.');
+          }
+          // Uma conversa nova com número de cada vez: outro número na fila de rascunhos, ou qualquer item com número (este também, já
+          // aprovado e congelado) na fila de envios.
+          if (sendNumbers === null || sendNumbers.length > 0 || s.drafts.some((d) => d.newNumber && d.chat !== number)) {
+            return fail(ErrorCode.NEW_NUMBER_BUSY, 'Já há uma conversa nova com número na fila de rascunhos ou de envios (uma de cada vez): nada foi posto na fila. Peça ao usuário para enviar, cancelar ou descartar aquela no painel antes.');
+          }
+          p = { ...p, profile };
+        }
+        const key = chatKey(p);
+        const old = s.drafts.find((d) => chatKey(d) === key);
+        if (old?.status === 'accepting') return fail(ErrorCode.BUSY, 'O rascunho dessa conversa está sendo digitado agora; proponha de novo depois que o aceite terminar.');
+        if (!old && s.drafts.length >= DRAFT_QUEUE_MAX) {
+          return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila do painel está cheia (' + DRAFT_QUEUE_MAX + ' rascunhos); peça ao usuário para aceitar ou descartar alguns.');
+        }
+        const t = now();
+        // Uma proposta nova não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou passa para o rascunho novo e
+        // fica até o usuário dispensá-lo ou aceitar de novo, como na edição (sessão 2.5).
+        const warning = old?.status === 'failed' && boxWarning(old.error) ? old.error : undefined;
+        const entry: DraftEntry = warning
+          ? { id: newId(), ...p, status: 'failed', error: { ...warning }, createdAt: t, updatedAt: t }
+          : { id: newId(), ...p, status: 'pending', createdAt: t, updatedAt: t };
+        s.drafts = [...s.drafts.filter((d) => d !== old), entry];
+        await save(s);
+        return {
+          ok: true,
+          value: {
+            id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(old ? { replaced: true as const } : {}),
+            ...(warning ? { keptWarning: true as const } : {}),
+          },
+        };
+      });
+    },
 
     state: () => serial((s) => ({ drafts: s.drafts.map((d) => ({ ...d })), ...(s.lastAccept ? { lastAccept: { ...s.lastAccept } } : {}) })),
 
@@ -482,6 +585,7 @@ export function createDraftQueue(opts: {
       const { id: draftId, chat } = d;
       const quoting = d.quote !== undefined;
       const newChat = d.newChat === true;
+      const newNumber = d.newNumber === true;
       // Roda fora da fila de operações: editar e descartar os outros continuam valendo enquanto digita.
       const done = (async () => {
         let reply: AcceptReply;
@@ -490,14 +594,14 @@ export function createDraftQueue(opts: {
         } catch {
           reply = { ok: false, code: 'DISCONNECTED' };
         }
-        await finish(draftId, chat, quoting, newChat, reply);
+        await finish(draftId, chat, quoting, newChat, newNumber, reply);
       })();
       return { ok: true, value: { started: true as const, done } };
     }),
 
     busy: () => activeId !== undefined,
 
-    take: (id, expectedText) => serial(async (s) => {
+    take: (id, expectedText, check) => serial(async (s) => {
       const d = find(s, id);
       if (!d) return notFound();
       if (d.status === 'accepting') return busyEntry();
@@ -505,6 +609,8 @@ export function createDraftQueue(opts: {
       if (typeof expectedText !== 'string' || expectedText !== d.text) {
         return fail(ErrorCode.BAD_REQUEST, 'O rascunho mudou; confira e aprove de novo.');
       }
+      const refused = check?.(d);
+      if (refused) return { ok: false as const, error: refused };
       s.drafts = s.drafts.filter((x) => x !== d);
       await save(s);
       return { ok: true, value: { ...d } };
@@ -515,6 +621,10 @@ export function createDraftQueue(opts: {
       if (s.drafts.some((d) => d.id === entry.id || chatKey(d) === key)) {
         return fail(ErrorCode.BUSY, 'Já há um rascunho dessa conversa no painel; descarte ou resolva aquele antes de cancelar este envio.');
       }
+      // Uma conversa nova com número de cada vez (sessão 4.3).
+      if (entry.newNumber && s.drafts.some((d) => d.newNumber)) {
+        return fail(ErrorCode.NEW_NUMBER_BUSY, 'Já há uma conversa nova com número nos rascunhos; descarte ou resolva aquela antes de cancelar este envio.');
+      }
       if (s.drafts.length >= DRAFT_QUEUE_MAX) {
         return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila de rascunhos está cheia (' + DRAFT_QUEUE_MAX + '); aceite ou descarte algum antes de cancelar este envio.');
       }
@@ -522,6 +632,7 @@ export function createDraftQueue(opts: {
       s.drafts = [...s.drafts, {
         id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
         ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...(entry.newChat ? { newChat: true as const } : {}),
+        ...(entry.newNumber ? { newNumber: true as const } : {}), ...(entry.newNumber && entry.profile ? { profile: { ...entry.profile } } : {}),
         status: 'pending', createdAt: entry.createdAt, updatedAt: t,
       }];
       await save(s);

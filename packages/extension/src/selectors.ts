@@ -529,6 +529,13 @@ export const NEW_CHAT_SELECTORS = {
   resultTitle: entry('[data-testid="cell-frame-title"] span[title]', ['[data-testid="cell-frame-title"] span[dir="auto"]']),
   /** Relativo ao item: onde a pessoa clica (o [role=button] filho do item, como na linha "(você)"). */
   resultClickTarget: entry(':scope > [role="button"]', ['[role="button"]']),
+  /**
+   * Relativo ao item: a linha de baixo da linha de resultado (sessão 4.3: o recado de um contato; para um número digitado, talvez o
+   * nome do perfil ou o recado). SUPOSIÇÃO de confiança baixa: segue a linha "(você)" da sonda de 2026-12-18 e a linha da lista de
+   * conversas (cell-frame-secondary); nenhuma linha de resultado com um número digitado foi vista. O texto é o atributo title do
+   * span e, sem ele, o texto com os emojis (plainText). A confirmar pela sonda ao vivo (docs/dom-map.md, "Pesquisa por número").
+   */
+  resultSubtitle: entry('[data-testid="cell-frame-secondary"] span[title]', ['[data-testid="cell-frame-secondary"] span[dir="auto"]']),
 } as const;
 
 /**

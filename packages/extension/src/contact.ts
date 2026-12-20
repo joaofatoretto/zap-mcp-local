@@ -6,6 +6,8 @@
 // Em toda falha depois de abrir o painel, fecha o painel pelo botão Voltar sem clicar em nenhuma linha. As mensagens de erro
 // trazem só contagens: nunca nomes, títulos ou cabeçalhos lidos da tela.
 // Não é tool do MCP: é o método open_contact da bridge, o primeiro passo do aceite e do envio de um rascunho com newChat.
+// O condutor do painel (startPanelRun, searchInPanel, clickResultAndWait) e a página (domContactPage) servem também ao lookup_number e
+// ao open_number da sessão 4.3 (number.ts), cada um com as próprias mensagens e a própria conferência dos resultados.
 import { CONTACT_RESULTS_MAX, ErrorCode, OPEN_CONTACT_DEADLINE_MS, contactNameSchema, openContactParamsSchema } from '@zap/shared';
 import type { OpenContactResult, ProtocolError } from '@zap/shared';
 import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
@@ -16,7 +18,7 @@ import { exclusive } from './lock';
 import { CLICK_PACE, MIN_WAIT_AFTER_CLICK_MS, foldName, humanClick, readHeaderTitle, waitForOpen } from './openchat';
 import { CHAT_LIST_SELECTORS, CONTACT_SECTION_LABELS, CONVERSATION_SELECTORS, NEW_CHAT_SELECTORS, plainText, queryAllFirst, queryFirst } from './selectors';
 
-type Failure = { ok: false; error: ProtocolError };
+export type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
 
 /** Quanto esperar o painel "Nova conversa" mostrar a pesquisa dele (cortado ao prazo). */
@@ -42,6 +44,11 @@ export type ContactItem<E> =
     title: string | null;
     /** A linha da própria pessoa (rótulo "(você)"): nunca é candidata. */
     self: boolean;
+    /**
+     * A linha de baixo (o recado do contato, ou o que o WhatsApp mostra para um número; sessão 4.3), ou null sem ela. Ausente nas
+     * páginas que não a leem: o open_contact não a usa.
+     */
+    subtitle?: string | null;
   };
 
 /**
@@ -151,7 +158,7 @@ function resultsKey<E>(r: ContactResults<E>): string {
   return JSON.stringify([r.complete, r.items.map((i) => (i.kind === 'header' ? ['h', i.text] : ['r', i.title, i.self]))]);
 }
 
-const MSG = {
+export const MSG = {
   noButton: 'Não achei o botão "Nova conversa" no topo da lista; nada foi clicado.',
   disabled: 'O botão "Nova conversa" está desabilitado no WhatsApp Web agora; nada foi clicado. Tente de novo mais tarde.',
   noSearch: 'O painel "Nova conversa" não mostrou a pesquisa de contatos; fechei o painel sem abrir nada.',
@@ -179,17 +186,42 @@ const MSG = {
   unread: 'A conversa com esse contato tem mensagens não lidas: não foi aberta (fechei o painel).',
   changed: 'Os resultados da pesquisa mudaram antes do clique; fechei o painel sem abrir nada.',
   late: 'O tempo acabou antes do clique no contato (página lenta?); fechei o painel sem abrir nada.',
+  notClosed: (s: string): string =>
+    'Cliquei no contato, mas o painel "Nova conversa" não fechou em ' + s + ' s: o clique não pegou (fechei o painel; nada foi digitado).',
+  sameBefore: 'A conversa aberta antes do clique já tinha esse nome e o cabeçalho não mudou: não deu para ' +
+    'confirmar que o clique abriu o contato (nada foi digitado; confira a tela antes de repetir).',
+  notLoaded: (s: string): string =>
+    'Cliquei no contato, mas a conversa não carregou em ' + s + ' s (ela pode ter aberto: confira a tela antes de repetir).',
 } as const;
 
-export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: OpenContactOptions): Promise<OpenContactResult | Failure> {
+// ---------------------------------------------------------------------------------------------
+// O condutor do painel (sessão 4.3): abrir, digitar, esperar, fechar e clicar, comum ao open_contact, ao lookup_number e ao
+// open_number. Cada operação traz as próprias mensagens e a própria conferência dos resultados.
+// ---------------------------------------------------------------------------------------------
+
+/** Uma operação no painel "Nova conversa": a página, o prazo, as pausas de pessoa e o fechamento pelo Voltar. */
+export interface PanelRun<E> {
+  readonly page: ContactPage<E>;
+  readonly pace: Pace;
+  /** Fim do prazo da operação inteira (relógio do pace). */
+  readonly deadline: number;
+  /** A aba estava escondida no começo. */
+  readonly hidden: boolean;
+  /** Pausa de pessoa (nenhuma com a aba escondida). */
+  pause(range: readonly [number, number]): Promise<void>;
+  /** Fecha o painel pelo botão de voltar (se ele estiver aberto), sem abrir nada. */
+  closePanel(): Promise<void>;
+  /** Fecha o painel e devolve a falha. */
+  closeAndFail(code: string, message: string): Promise<Failure>;
+}
+
+export function startPanelRun<E>(page: ContactPage<E>, pace: Pace, deadlineMs: number): PanelRun<E> {
   const t0 = pace.now();
-  const deadline = t0 + (opts.deadlineMs ?? OPEN_CONTACT_DEADLINE_MS);
-  const name = opts.name;
+  const deadline = t0 + deadlineMs;
   const hidden = page.isHidden();
   const pause = async (range: readonly [number, number]): Promise<void> => {
     if (!page.isHidden()) await pace.sleep(between(pace, range));
   };
-  /** Fecha o painel pelo botão de voltar (se ele estiver aberto), sem abrir nada. */
   const closePanel = async (): Promise<void> => {
     const back = page.backButton();
     if (back === null) return;
@@ -200,37 +232,71 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
     await closePanel();
     return fail(code, message);
   };
+  return { page, pace, deadline, hidden, pause, closePanel, closeAndFail };
+}
+
+/** Mensagens das falhas do painel antes da conferência (só contagens, nunca o texto digitado nem o da tela). */
+export interface PanelSearchMessages {
+  noButton: string;
+  disabled: string;
+  noSearch: string;
+  noFocus: string;
+  rejected: string;
+  notTyped: string;
+  lateTyping: string;
+  panelGone: string;
+  unstable: string;
+}
+
+export interface PanelSearchOptions<E> {
+  panelWaitMs?: number | undefined;
+  typingBudgetMs?: number | undefined;
+  /** Forma comparável dos resultados, para saber se pararam de mudar (padrão: títulos, "(você)" e cabeçalhos). */
+  key?: ((r: ContactResults<E>) => string) | undefined;
+  msg: PanelSearchMessages;
+}
+
+/**
+ * Passos 1 a 4 de toda operação no painel: clica em "Nova conversa", espera a pesquisa do painel, clica nela e digita query um
+ * caractere por vez (nunca a tecla de confirmar), confere que a pesquisa ficou com exatamente query e espera os resultados
+ * assentarem (um mínimo e depois duas leituras seguidas iguais). Devolve os resultados assentados ou a falha (com o painel já
+ * fechado, se ele chegou a abrir). Não confere nada dos resultados.
+ */
+export async function searchInPanel<E>(run: PanelRun<E>, query: string, opts: PanelSearchOptions<E>): Promise<ContactResults<E> | Failure> {
+  const { page, pace, deadline, pause, closeAndFail } = run;
+  const msg = opts.msg;
+  const keyOf = opts.key ?? resultsKey;
 
   // (1) O botão "Nova conversa".
   const button = page.newChatButton();
-  if (button === null) return fail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.noButton);
-  if (button.disabled) return fail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.disabled);
+  if (button === null) return fail(ErrorCode.CONTACT_SEARCH_FAILED, msg.noButton);
+  if (button.disabled) return fail(ErrorCode.CONTACT_SEARCH_FAILED, msg.disabled);
   await pause(CLICK_PACE.hoverMs);
   await page.click(button.el, pace);
 
   // (2) Espera o painel mostrar a pesquisa.
   const panelUntil = Math.min(deadline, pace.now() + (opts.panelWaitMs ?? CONTACT_PANEL_WAIT_MS));
   while (!page.hasSearch() && pace.now() < panelUntil) await pace.sleep(POLL_MS);
-  if (!page.hasSearch()) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.noSearch);
+  if (!page.hasSearch()) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.noSearch);
 
   // (3) Clique na pesquisa e digitação, um caractere por vez, com pausas de pessoa (nenhuma com a aba escondida).
   await pause(TYPING_PACE.lookMs);
-  if (!(await page.focusSearch(pace))) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.noFocus);
+  if (!(await page.focusSearch(pace))) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.noFocus);
   await pause(TYPING_PACE.startMs);
-  const chars = graphemes(name);
+  const chars = graphemes(query);
   const meanChar = (TYPING_PACE.charMs[0] + TYPING_PACE.charMs[1]) / 2;
   const typingEnd = Math.min(pace.now() + (opts.typingBudgetMs ?? CONTACT_TYPING_BUDGET_MS), deadline - MIN_WAIT_AFTER_CLICK_MS);
   for (let i = 0; i < chars.length; i++) {
-    if (pace.now() > deadline - MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.lateTyping);
+    if (pace.now() > deadline - MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.lateTyping);
     const ch = chars[i]!;
-    if (!page.insertText(ch)) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.rejected);
+    if (!page.insertText(ch)) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.rejected);
     const remaining = chars.length - i - 1;
     // Sem tempo para o ritmo inteiro: o resto vai sem pausas.
     if (remaining === 0 || typingEnd - pace.now() < remaining * meanChar) continue;
     await pause(TYPING_PACE.charMs);
     if (/\s/u.test(ch) && pace.random() < TYPING_PACE.wordPauseChance) await pause(TYPING_PACE.wordPauseMs);
   }
-  if (page.searchValue() !== name) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.notTyped);
+  if (page.searchValue() !== query) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.notTyped);
 
   // (4) Espera os resultados assentarem: um mínimo e depois duas leituras seguidas iguais.
   await pace.sleep(CONTACT_RESULTS_WAIT.minWaitMs);
@@ -245,14 +311,72 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
       previous = null;
       break;
     }
-    if (resultsKey(current) === resultsKey(previous)) {
+    if (keyOf(current) === keyOf(previous)) {
       settled = current;
       break;
     }
     previous = current;
   }
-  if (previous === null) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.panelGone);
-  if (settled === null) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.unstable);
+  if (previous === null) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.panelGone);
+  if (settled === null) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, msg.unstable);
+  return settled;
+}
+
+/** Mensagens do clique na linha conferida e da espera da conversa (só tempos, nunca texto da tela). */
+export interface PanelOpenMessages {
+  late: string;
+  notClosed: (seconds: string) => string;
+  sameBefore: string;
+  notLoaded: (seconds: string) => string;
+}
+
+/**
+ * Passos finais: com tempo para a conversa carregar, clica na linha el e espera a conversa abrir com um título que matches aceita,
+ * o painel fechado (clicar numa linha o fecha; aberto, o clique não pegou) e, se a conversa aberta antes do clique já tinha um
+ * título que matches aceita, o cabeçalho num nó novo (o WhatsApp redesenhou a conversa). Devolve o título aberto ou a falha (com
+ * o painel fechado).
+ */
+export async function clickResultAndWait<E>(
+  run: PanelRun<E>, el: E, matches: (title: string) => boolean, opts: { openWaitMs?: number | undefined; msg: PanelOpenMessages },
+): Promise<string | Failure> {
+  const { page, pace, deadline, closePanel, closeAndFail } = run;
+  // Aba escondida, timers lentos: sem tempo para a conversa carregar antes do timeout da bridge, não clica.
+  if (deadline - pace.now() < MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, opts.msg.late);
+  // A conversa aberta antes do clique: se o título dela já casa, o título sozinho não prova que o clique abriu a conversa certa;
+  // aí o cabeçalho tem que ser outro nó.
+  const before = page.conversation();
+  const sameTitleBefore = before !== null && before.title !== null && matches(before.title);
+  await page.click(el, pace);
+
+  const switched = (): boolean => {
+    if (!sameTitleBefore) return true;
+    // Sem o nó do cabeçalho (antes ou agora) não dá para provar a troca: falha (o lado seguro).
+    const now = page.conversation();
+    return now !== null && now.node !== null && before.node !== null && now.node !== before.node;
+  };
+  const waitMs = Math.max(0, Math.min(opts.openWaitMs ?? CONTACT_OPEN_WAIT_MS, deadline - pace.now()));
+  const opened = await page.waitOpen(matches, () => !page.panelOpen() && switched(), waitMs, pace);
+  if (opened !== null) return opened;
+  const seconds = (waitMs / 1000).toFixed(1);
+  const stillOpen = page.panelOpen();
+  await closePanel();
+  if (stillOpen) return fail(ErrorCode.CHAT_OPEN_FAILED, opts.msg.notClosed(seconds));
+  if (sameTitleBefore && !switched()) return fail(ErrorCode.CHAT_OPEN_FAILED, opts.msg.sameBefore);
+  return fail(ErrorCode.CHAT_OPEN_FAILED, opts.msg.notLoaded(seconds));
+}
+
+// ---------------------------------------------------------------------------------------------
+// open_contact
+// ---------------------------------------------------------------------------------------------
+
+export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: OpenContactOptions): Promise<OpenContactResult | Failure> {
+  const run = startPanelRun(page, pace, opts.deadlineMs ?? OPEN_CONTACT_DEADLINE_MS);
+  const { closeAndFail, pause } = run;
+  const name = opts.name;
+
+  // (1) a (4): o painel, a digitação do nome e os resultados assentados.
+  const settled = await searchInPanel(run, name, { panelWaitMs: opts.panelWaitMs, typingBudgetMs: opts.typingBudgetMs, msg: MSG });
+  if ('ok' in settled) return settled;
 
   // (5) Confere o contato: só uma linha com esse nome, na seção de contatos, e nenhuma outra com ele.
   const match = matchContacts(settled.items, name);
@@ -282,42 +406,13 @@ export async function openContact<E>(page: ContactPage<E>, pace: Pace, opts: Ope
   }
   // Segunda conferência das não lidas (pode ter chegado mensagem durante a pausa).
   if (page.listedUnread(target.title) === true) return closeAndFail(ErrorCode.CHAT_UNREAD, MSG.unread);
-  // Aba escondida, timers lentos: sem tempo para a conversa carregar antes do timeout da bridge, não clica.
-  if (deadline - pace.now() < MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, MSG.late);
-  // A conversa aberta antes do clique: se ela já tem esse nome (um grupo, a própria pessoa, alguém fora dos contatos), o título
-  // sozinho não prova que o clique abriu o contato; aí o cabeçalho tem que ser outro nó (o WhatsApp redesenhou a conversa).
-  const key = foldName(target.title);
-  const before = page.conversation();
-  const sameTitleBefore = before !== null && before.title !== null && foldName(before.title) === key;
-  await page.click(target.el, pace);
 
-  // (8) Espera a conversa abrir com o nome da linha: o painel fechou (clicar num contato o fecha; aberto, o clique não pegou) e,
-  // se o título de antes já casava, o cabeçalho é outro.
-  const switched = (): boolean => {
-    if (!sameTitleBefore) return true;
-    // Sem o nó do cabeçalho (antes ou agora) não dá para provar a troca: falha (o lado seguro).
-    const now = page.conversation();
-    return now !== null && now.node !== null && before.node !== null && now.node !== before.node;
-  };
-  const waitMs = Math.max(0, Math.min(opts.openWaitMs ?? CONTACT_OPEN_WAIT_MS, deadline - pace.now()));
-  const opened = await page.waitOpen((t) => foldName(t) === key, () => !page.panelOpen() && switched(), waitMs, pace);
-  if (opened === null) {
-    const stillOpen = page.panelOpen();
-    await closePanel();
-    if (stillOpen) {
-      return fail(ErrorCode.CHAT_OPEN_FAILED, 'Cliquei no contato, mas o painel "Nova conversa" não fechou em ' + (waitMs / 1000).toFixed(1) +
-        ' s: o clique não pegou (fechei o painel; nada foi digitado).');
-    }
-    if (sameTitleBefore && !switched()) {
-      return fail(ErrorCode.CHAT_OPEN_FAILED, 'A conversa aberta antes do clique já tinha esse nome e o cabeçalho não mudou: não deu para ' +
-        'confirmar que o clique abriu o contato (nada foi digitado; confira a tela antes de repetir).');
-    }
-    return fail(
-      ErrorCode.CHAT_OPEN_FAILED,
-      'Cliquei no contato, mas a conversa não carregou em ' + (waitMs / 1000).toFixed(1) + ' s (ela pode ter aberto: confira a tela antes de repetir).',
-    );
-  }
-  return { name: cleanText(opened), opened: true, ...(hidden || page.isHidden() ? { tabHidden: true as const } : {}) };
+  // (8) Clica e espera a conversa abrir com o nome da linha (se a conversa de antes já tinha esse nome — um grupo, a própria
+  // pessoa, alguém fora dos contatos —, o cabeçalho tem que ser outro nó).
+  const key = foldName(target.title);
+  const opened = await clickResultAndWait(run, target.el, (t) => foldName(t) === key, { openWaitMs: opts.openWaitMs, msg: MSG });
+  if (typeof opened !== 'string') return opened;
+  return { name: cleanText(opened), opened: true, ...(run.hidden || page.isHidden() ? { tabHidden: true as const } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -362,14 +457,23 @@ function orderedItems(list: Element): { items: Element[]; complete: boolean } {
   return { items: sorted.map((x) => x.el), complete: contiguous && !scrolls };
 }
 
-/** Lê um item da lista: cabeçalho de seção ou linha (o nome pelo atributo title; sem ele, o texto com os emojis, como no cabeçalho). */
+/**
+ * Lê um item da lista: cabeçalho de seção ou linha (o nome pelo atributo title; sem ele, o texto com os emojis, como no cabeçalho;
+ * e a linha de baixo do mesmo jeito).
+ */
 function readItem(item: Element): ContactItem<Element> {
   const header = queryFirst(item, NEW_CHAT_SELECTORS.sectionHeader);
   if (header) return { kind: 'header', text: cleanText(header.textContent ?? '') };
   const titleEl = queryFirst(item, NEW_CHAT_SELECTORS.resultTitle);
   const title = titleEl ? cleanText(titleEl.getAttribute('title') || plainText(titleEl)) : '';
   const self = queryFirst(item, NEW_CHAT_SELECTORS.selfRow) !== null || queryFirst(item, NEW_CHAT_SELECTORS.youLabel) !== null;
-  return { kind: 'row', el: queryFirst(item, NEW_CHAT_SELECTORS.resultClickTarget) ?? item, title: title === '' ? null : title, self };
+  // A linha de baixo (sessão 4.3), lida como o nome: o atributo title e, sem ele, o texto com os emojis.
+  const subEl = queryFirst(item, NEW_CHAT_SELECTORS.resultSubtitle);
+  const subtitle = subEl ? cleanText(subEl.getAttribute('title') || plainText(subEl)) : '';
+  return {
+    kind: 'row', el: queryFirst(item, NEW_CHAT_SELECTORS.resultClickTarget) ?? item, title: title === '' ? null : title, self,
+    subtitle: subtitle === '' ? null : subtitle,
+  };
 }
 
 export function domContactPage(doc: Document): ContactPage<Element> {

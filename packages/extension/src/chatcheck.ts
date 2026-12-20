@@ -4,7 +4,7 @@
 // caixa de texto. Falha fechada: na dúvida (aba escondida, sem pesquisa, resultados que não vêm ou que não dá para conferir inteiros,
 // pesquisa que não ficou limpa), o fluxo para antes do open_contact. As mensagens trazem só contagens, nunca nomes lidos da tela.
 // Não é tool do MCP.
-import { CHECK_NEW_CHAT_DEADLINE_MS, ErrorCode, checkNewChatNameParamsSchema } from '@zap/shared';
+import { CHECK_NEW_CHAT_DEADLINE_MS, ErrorCode, checkNewChatParamsSchema, phoneDigits } from '@zap/shared';
 import type { CheckNewChatResult, ProtocolError } from '@zap/shared';
 import { domFilterPage } from './chatfilter';
 import { isUnread, realPace } from './chatlist';
@@ -50,13 +50,22 @@ export const CHECK_MSG = {
     'A pesquisa do WhatsApp mostrou mais conversas do que as desenhadas na tela: não dá para conferir todas as com esse nome.' + NOTHING_OPENED +
     ' Use o nome completo do contato como está salvo.',
   notCleared: 'A conferência pela pesquisa terminou, mas a pesquisa do WhatsApp não ficou vazia: o contato não foi aberto.',
+  // Sessão 4.3, check_new_chat {number}: as mesmas falhas, ditas para um número (nunca o número).
+  unreadNumber: 'Já existe uma conversa com esse número com mensagens não lidas (vista na lista ou na pesquisa do WhatsApp).' + NOTHING_OPENED,
+  homonymsNumber: (n: number): string =>
+    n + ' conversas com esse número na pesquisa do WhatsApp (nenhuma com mensagens não lidas): não dá para saber qual delas o número ' +
+    'abriria.' + NOTHING_OPENED,
+  incompleteNumber:
+    'A pesquisa do WhatsApp mostrou mais conversas do que as desenhadas na tela: não dá para conferir todas as com esse número.' +
+    NOTHING_OPENED,
+  notClearedNumber: 'A conferência pela pesquisa terminou, mas a pesquisa do WhatsApp não ficou vazia: a conversa com o número não foi aberta.',
 } as const;
 
-export interface CheckNewChatOptions {
-  name: string;
+/** Exatamente um: name (contato salvo, casa pelo nome dobrado) ou number (sessão 4.3: canônico, casa pelos dígitos). */
+export type CheckNewChatOptions = ({ name: string; number?: undefined } | { number: string; name?: undefined }) & {
   /** Prazo do método inteiro, contado do começo (padrão CHECK_NEW_CHAT_DEADLINE_MS). */
   deadlineMs?: number;
-}
+};
 
 /**
  * O filtro ligado na fileira acima da lista: 'all' ("Tudo"), 'unread' ("Não lidas"), 'other' (outro, como "Grupos" ou uma lista do
@@ -86,21 +95,32 @@ function unreadItem(item: ChatRow['item']): boolean {
  *    lida com o nome) ou não;
  * 5. limpa a pesquisa sempre (também numa falha ou exceção) e espera a lista voltar; se a caixa não ficou vazia, falha (o sucesso
  *    vira CHAT_OPEN_FAILED), e a mensagem diz como ela ficou.
+ * Com number (sessão 4.3, o número canônico de um rascunho com newNumber), o mesmo, digitando o número na pesquisa e casando as
+ * linhas pelos dígitos do título (phoneDigits igual aos dígitos do número) em vez do nome dobrado; as mensagens dizem "número".
  */
 export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opts: CheckNewChatOptions): Promise<CheckNewChatResult | Failure> {
   const t0 = pace.now();
   const deadline = t0 + (opts.deadlineMs ?? CHECK_NEW_CHAT_DEADLINE_MS);
   if (searchHasText(page)) return fail(ErrorCode.SEARCH_NOT_EMPTY, CHECK_MSG.searchNotEmpty);
-  // Sem maiúsculas nem acentos (foldName, que parte da chatNameKey: o FE0E/FE0F também não conta, sessão 4.5).
-  const folded = foldName(opts.name);
-  const same = (item: ChatRow['item']): boolean => foldName(item.name) === folded;
-  if (page.rows().some((r) => same(r.item) && unreadItem(r.item))) return fail(ErrorCode.CHAT_UNREAD, CHECK_MSG.unread);
+  // Um nome: sem maiúsculas nem acentos (foldName, que parte da chatNameKey: o FE0E/FE0F também não conta, sessão 4.5). Um número
+  // (sessão 4.3): a linha cujo título tem forma de telefone com os mesmos dígitos (phoneDigits); a pesquisa recebe o número canônico.
+  const byNumber = opts.number !== undefined;
+  const text = opts.number ?? opts.name;
+  const folded = foldName(text);
+  const digits = byNumber ? text.slice(1) : '';
+  const same = byNumber
+    ? (item: ChatRow['item']): boolean => phoneDigits(item.name) === digits
+    : (item: ChatRow['item']): boolean => foldName(item.name) === folded;
+  const msg = byNumber
+    ? { unread: CHECK_MSG.unreadNumber, homonyms: CHECK_MSG.homonymsNumber, incomplete: CHECK_MSG.incompleteNumber, notCleared: CHECK_MSG.notClearedNumber }
+    : { unread: CHECK_MSG.unread, homonyms: CHECK_MSG.homonyms, incomplete: CHECK_MSG.incomplete, notCleared: CHECK_MSG.notCleared };
+  if (page.rows().some((r) => same(r.item) && unreadItem(r.item))) return fail(ErrorCode.CHAT_UNREAD, msg.unread);
   if (page.isHidden()) return fail(ErrorCode.TAB_HIDDEN, CHECK_MSG.hidden);
   // Com outro filtro ligado (ou sem saber qual), a pesquisa pode esconder a conversa: falha fechada, sem mexer no filtro.
   const filter = page.activeFilter();
   if (filter !== 'all' && filter !== 'unread') return fail(ErrorCode.CHAT_OPEN_FAILED, CHECK_MSG.filter);
   const search = page.search;
-  const query = searchQuery(opts.name);
+  const query = searchQuery(text);
   if (!search || query === '') return fail(ErrorCode.SEARCH_NOT_FOUND, CHECK_MSG.noSearch);
   const box = search.box;
   const sigBefore = box.resultsSignature();
@@ -131,13 +151,13 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
       const elsewhere = (seen?.items ?? []).filter(same);
       // Sem o cabeçalho "Conversas" (rótulo mudou? outro idioma?), as homônimas são contadas em todas as seções fora de "Mensagens".
       const named = seen === undefined || seen.chatsHeader ? chats.length : Math.max(chats.length, elsewhere.length);
-      if (chats.some((r) => unreadItem(r.item)) || elsewhere.some(unreadItem)) verdict = fail(ErrorCode.CHAT_UNREAD, CHECK_MSG.unread);
+      if (chats.some((r) => unreadItem(r.item)) || elsewhere.some(unreadItem)) verdict = fail(ErrorCode.CHAT_UNREAD, msg.unread);
       else if (seen !== undefined && seen.unreadable > 0) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.unreadable(seen.unreadable));
-      else if (named > 1) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.homonyms(named));
+      else if (named > 1) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, msg.homonyms(named));
       // Nenhuma linha de resultado (só cabeçalhos, ou nada): só vale como "nenhum resultado" com a contagem do grid em 0 (senão pode
       // ser um estado de carregamento).
       else if (seen !== undefined && seen.rows === 0) verdict = seen.total === 0 ? { existing: false } : fail(ErrorCode.SEARCH_INTERRUPTED, CHECK_MSG.noResults);
-      else if (!search.complete()) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, CHECK_MSG.incomplete);
+      else if (!search.complete()) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, msg.incomplete);
       else verdict = { existing: named === 1 };
     }
   } catch (e) {
@@ -150,7 +170,7 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
   if (c === null || c.empty) return verdict;
   // A pesquisa não ficou vazia: falha fechada (o open_contact não roda), dizendo como a caixa ficou.
   if ('ok' in verdict) return fail(verdict.error.code, verdict.error.message + searchStateTail(c));
-  return fail(ErrorCode.CHAT_OPEN_FAILED, CHECK_MSG.notCleared + searchStateTail(c));
+  return fail(ErrorCode.CHAT_OPEN_FAILED, msg.notCleared + searchStateTail(c));
 }
 
 /** O filtro ligado, pelos botões da fileira (só lê; nunca clica). Nenhum ou mais de um ligado, ou sem a fileira: null. */
@@ -165,13 +185,18 @@ export function readActiveFilter(chips: readonly { label: string; pressed: boole
 export async function answerCheckNewChat(
   doc: Document, rawParams: unknown, pace: Pace = realPace, editor?: SearchEditor,
 ): Promise<CheckNewChatResult | Failure> {
-  const parsed = checkNewChatNameParamsSchema.safeParse(rawParams ?? {});
+  const parsed = checkNewChatParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) {
-    return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para check_new_chat (name: o nome de um contato salvo, sem @, sem forma de telefone).');
+    return fail(
+      ErrorCode.BAD_REQUEST,
+      'Parâmetros inválidos para check_new_chat (exatamente um: name, o nome de um contato salvo, sem @, sem forma de telefone; ou number, ' +
+        'o número na forma canônica).',
+    );
   }
   const base = domOpenChatPage(doc, editor);
   if (!base) return fail(ErrorCode.CHAT_LIST_NOT_FOUND, 'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' + NOTHING_OPENED);
   const filters = domFilterPage(doc, pace);
   const page: CheckNewChatPage<Element> = { ...base, activeFilter: () => readActiveFilter(filters.chips()) };
-  return exclusive(() => checkNewChat(page, pace, { name: parsed.data.name }));
+  const target = 'number' in parsed.data ? { number: parsed.data.number } : { name: parsed.data.name };
+  return exclusive(() => checkNewChat(page, pace, target));
 }

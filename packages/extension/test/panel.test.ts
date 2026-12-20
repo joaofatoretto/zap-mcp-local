@@ -4,7 +4,7 @@ import type { DraftEntry } from '../src/drafts';
 import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
-import { CONFIRM_SEND_GUARD_MS, NEW_CHAT_TAG, createPanel, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
+import { CONFIRM_SEND_GUARD_MS, NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, createPanel, newNumberLine, newNumberProfileLine, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
 import panelViewSource from '../src/panelview.ts?raw';
 
@@ -838,5 +838,102 @@ describe('painel: conversa nova com um contato salvo (newChat, sessão 4.2)', ()
     expect(m.root.querySelector('img')).toBeNull();
     expect(m.root.querySelector('.confirm-send-newchat')!.textContent).toContain(evil);
     expect([...m.root.querySelectorAll('.new-chat-line')].every((l) => l.textContent!.includes(evil))).toBe(true);
+  });
+});
+
+describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.3)', () => {
+  // Dados inventados: números só das faixas reservadas para ficção; o perfil é inventado.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const num = (over: Partial<DraftEntry> = {}) =>
+    draft({ id: 'p1', chat: UK, text: 'Oi, quero marcar uma consulta.', newNumber: true, profile: PROFILE, ...over });
+
+  it('o cartão mostra o selo "Número novo", o número, o que o WhatsApp mostra e o aviso; sem newNumber, nada disso', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num(), draft()], sends: sendsView({ newNumbers: { count: 1, cap: 3 } }) });
+    await m.panel.refresh();
+    const [row, plain] = [...m.root.querySelectorAll('.draft')];
+    expect(row!.querySelector('.chat')!.textContent).toBe('+447700900123');
+    const tag = row!.querySelector('.new-number-tag')!;
+    expect(tag.textContent).toBe(NEW_NUMBER_TAG);
+    expect(NEW_NUMBER_TAG).toBe('Número novo');
+    // Mesma aparência do selo da conversa nova (sessão 4.2).
+    expect(tag.classList.contains('new-chat-tag')).toBe(true);
+    expect(row!.querySelector('.new-number-number')!.textContent).toBe('Número: +447700900123');
+    expect(row!.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: Clínica Exemplo · Atendimento de segunda a sexta');
+    expect(row!.querySelector('.new-number-warn')!.textContent).toBe('Não está nos seus contatos: confira se é a pessoa certa antes de enviar.');
+    expect(NEW_NUMBER_WARNING).toBe('Não está nos seus contatos: confira se é a pessoa certa antes de enviar.');
+    expect(plain!.querySelector('.new-number-tag, .new-number-box')).toBeNull();
+    expect([...row!.querySelectorAll('.actions button')].map((b) => b.textContent)).toEqual(['Enviar…', 'Aceitar', 'Editar', 'Descartar']);
+  });
+
+  it('número do Brasil aparece formatado; perfil sem linha de baixo mostra só o título', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num({ chat: '+5511999990000', profile: { title: '+55 11 99999-0000' } })], sends: sendsView() });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.draft .chat')!.textContent).toBe('+55 11 99999-0000');
+    expect(newNumberLine('+5511999990000')).toBe('Número: +55 11 99999-0000');
+    expect(m.root.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: +55 11 99999-0000');
+    expect(newNumberProfileLine({ title: 'A', subtitle: 'B' })).toBe('O WhatsApp mostra: A · B');
+  });
+
+  it('a confirmação repete o número, o perfil, o aviso e os números novos de hoje, antes do Confirmar envio', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView({ newNumbers: { count: 2, cap: 3 } }) });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    const box = m.root.querySelector('.confirm-send')!;
+    expect(box.querySelector('.confirm-send-title')!.textContent).toBe('Enviar esta mensagem para "+447700900123"?');
+    const note = box.querySelector('.confirm-send-newnumber')!;
+    expect(note.querySelector('.new-number-number')!.textContent).toBe('Número: +447700900123');
+    expect(note.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: Clínica Exemplo · Atendimento de segunda a sexta');
+    expect(note.querySelector('.new-number-warn')!.textContent).toBe(NEW_NUMBER_WARNING);
+    expect(note.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 2 de 3');
+    expect(box.querySelector('.confirm-send-detail')!.textContent).toContain('Ela sai sozinha');
+    const all = [...m.root.querySelectorAll('.confirm-send-newnumber, .confirm-send-text, button')];
+    const go = m.buttons('Confirmar envio')[0]!;
+    expect(all.indexOf(note)).toBeLessThan(all.indexOf(box.querySelector('.confirm-send-text')!));
+    expect(all.indexOf(note)).toBeLessThan(all.indexOf(go));
+    m.advance(CONFIRM_SEND_GUARD_MS);
+    go.click();
+    await settle();
+    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.' });
+  });
+
+  it('no teto de números novos, a confirmação diz que ela não sai hoje; a linha do dia mostra a contagem', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView({ today: { day: '2026-03-12', count: 4, cap: 20 }, newNumbers: { count: 3, cap: 3 } }) });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    expect(m.root.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 3 de 3');
+    expect(m.root.querySelector('.confirm-send-detail')!.textContent).toBe('O teto de hoje para números novos (3 envios) foi atingido: ela não sai hoje e a aprovação vence na virada do dia.');
+    expect(m.root.querySelector('.today-line')!.textContent).toBe('Hoje: 4 de 20 envios · números novos: 3 de 3');
+  });
+
+  it('o envio aprovado com número mostra selo, número, perfil e aviso; no teto de números, espera e a conversa da lista vai antes', async () => {
+    const view = sendsView({
+      sends: [
+        sendItem({ id: 's1', chat: UK, newNumber: true, profile: PROFILE, approvedAt: NOW - 5_000, notBefore: NOW - 1_000 }),
+        sendItem({ id: 's2', chat: 'Fulana Teste', approvedAt: NOW - 2_000, notBefore: NOW - 1_000 }),
+      ],
+      newNumbers: { count: 3, cap: 3 },
+    });
+    const m = mount({ conn: conn('connected'), drafts: [], sends: view });
+    await m.panel.refresh();
+    const [numRow, plainRow] = [...m.root.querySelectorAll('.send-item')];
+    expect(numRow!.querySelector('.chat')!.textContent).toBe('+447700900123');
+    expect(numRow!.querySelector('.new-number-tag')!.textContent).toBe('Número novo');
+    expect(numRow!.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: Clínica Exemplo · Atendimento de segunda a sexta');
+    expect(numRow!.querySelector('.new-number-warn')!.textContent).toBe(NEW_NUMBER_WARNING);
+    expect(numRow!.querySelector('.send-state')!.textContent).toBe('Teto de números novos de hoje atingido: não sai hoje (vence na virada do dia)');
+    expect(plainRow!.querySelector('.send-state')!.textContent).toBe('Saindo…');
+    expect(plainRow!.querySelector('.new-number-tag')).toBeNull();
+  });
+
+  it('o perfil (texto de terceiros) entra só como texto: nenhum elemento criado a partir dele', async () => {
+    const evil = { title: 'Clínica <img src=x onerror="alert(1)">', subtitle: '<script>alert(2)</script>' };
+    const m = mount({ conn: conn('connected'), drafts: [num({ profile: evil })], sends: sendsView({ sends: [sendItem({ id: 's9', chat: '+447700900456', newNumber: true, profile: evil })] }) });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    expect(m.root.querySelector('img, script')).toBeNull();
+    const lines = [...m.root.querySelectorAll('.new-number-profile')].map((l) => l.textContent);
+    expect(lines).toHaveLength(3);
+    expect(lines.every((l) => l === 'O WhatsApp mostra: ' + evil.title + ' · ' + evil.subtitle)).toBe(true);
   });
 });

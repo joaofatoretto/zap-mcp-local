@@ -1,5 +1,5 @@
-import { DRAFT_TEXT_MAX, SEND_DAILY_CAP, SEND_QUEUE_MAX } from '@zap/shared';
-import type { ProtocolError } from '@zap/shared';
+import { DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_DAILY_CAP, SEND_QUEUE_MAX, formatPhoneForDisplay } from '@zap/shared';
+import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
 import {
@@ -94,9 +94,12 @@ export function formatWait(ms: number): string {
  * O que a confirmação do "Enviar…" diz sobre quando a mensagem sai (a fila pode estar parada, no teto ou sem conexão: então ela
  * espera).
  */
-export function sendWhen(view: SendsView, conn: ConnStatusRecord | null): string {
+export function sendWhen(view: SendsView, conn: ConnStatusRecord | null, newNumber = false): string {
   if (view.halted) return 'Os envios estão parados: ela só sai depois que você retomar.';
   if (view.today.count >= view.today.cap) return 'O teto de hoje (' + view.today.cap + ' envios) foi atingido: ela não sai hoje e a aprovação vence na virada do dia.';
+  if (newNumber && numberCapped(view)) {
+    return 'O teto de hoje para números novos (' + newNumbersToday(view).cap + ' envios) foi atingido: ela não sai hoje e a aprovação vence na virada do dia.';
+  }
   if (conn?.state !== 'connected') return 'Sem conexão com a bridge: ela espera a conexão para sair (a aprovação vence em 60 min).';
   return 'Ela sai sozinha daqui a alguns segundos, com intervalo entre envios. Até sair, dá para cancelar em "Envios aprovados".';
 }
@@ -151,15 +154,44 @@ export function newChatConfirm(name: string): string {
     'aberta e a mensagem vai para ela.';
 }
 
+/** O selo do cartão de um rascunho ou envio de conversa nova com um número não salvo (sessão 4.3). */
+export const NEW_NUMBER_TAG = 'Número novo';
+/** O aviso do cartão e da confirmação de um número novo (sessão 4.3). */
+export const NEW_NUMBER_WARNING = 'Não está nos seus contatos: confira se é a pessoa certa antes de enviar.';
+
+/** A linha do número de uma conversa nova com número (o número vem do usuário, pelo Claude). */
+export function newNumberLine(number: string): string {
+  return 'Número: ' + formatPhoneForDisplay(number);
+}
+
+/** O que o WhatsApp mostrou para o número na consulta (texto de terceiros: entra só por textContent). */
+export function newNumberProfileLine(profile: NumberProfile | undefined): string {
+  if (!profile) return 'O WhatsApp mostra: (perfil não conferido)';
+  return 'O WhatsApp mostra: ' + profile.title + (profile.subtitle !== undefined ? ' · ' + profile.subtitle : '');
+}
+
+/** Envios a números novos hoje (sessão 4.3), como o painel os conta; sem a contagem, o teto (falha fechada, como no service worker). */
+export function newNumbersToday(view: SendsView): { count: number; cap: number } {
+  return view.newNumbers ?? { count: NEW_NUMBER_DAILY_CAP, cap: NEW_NUMBER_DAILY_CAP };
+}
+const numberCapped = (view: SendsView): boolean => {
+  const n = newNumbersToday(view);
+  return n.count >= n.cap;
+};
+
 /** O estado de um envio da fila, em poucas palavras (a contagem regressiva muda a cada segundo). */
 export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRecord | null, now: number): string {
   if (e.status === 'sending') return 'Enviando…';
   if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (view.today.count >= view.today.cap) return 'Teto de hoje atingido: não sai hoje (vence na virada do dia)';
+  if (e.newNumber && numberCapped(view)) return 'Teto de números novos de hoje atingido: não sai hoje (vence na virada do dia)';
   if (conn?.state !== 'connected') return 'Esperando a conexão com a bridge';
   if (view.sends.some((x) => x.status === 'sending')) return 'Aguardando a vez';
-  const first = view.sends.filter((x) => x.status === 'approved').sort((a, b) => a.approvedAt - b.approvedAt)[0];
+  // Os itens com número no teto deles não saem: o próximo é o primeiro dos outros (como no agendador).
+  const first = view.sends
+    .filter((x) => x.status === 'approved' && !(x.newNumber && numberCapped(view)))
+    .sort((a, b) => a.approvedAt - b.approvedAt)[0];
   if (first?.id !== e.id) return 'Aguardando a vez';
   const eta = Math.max(e.notBefore, view.nextSendAt ?? 0);
   return eta > now ? 'Sai em ' + formatWait(eta - now) : 'Saindo…';
@@ -215,6 +247,19 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     if (text !== undefined) e.textContent = text;
     return e;
   };
+  /**
+   * Sessão 4.3: o bloco do cartão de um número novo: o número (do usuário), o que o WhatsApp mostrou na consulta (texto de terceiros,
+   * só por textContent) e o aviso de que não está nos contatos. Na mesma cor do selo "Conversa nova" da sessão 4.2.
+   */
+  const numberBox = (number: string, profile: NumberProfile | undefined, cls: string): HTMLElement => {
+    const box = el('div', cls + ' new-number-box');
+    const warn = el('p', 'new-number-warn', NEW_NUMBER_WARNING);
+    warn.setAttribute('role', 'note');
+    box.append(el('p', 'new-number-number', newNumberLine(number)), el('p', 'new-number-profile', newNumberProfileLine(profile)), warn);
+    return box;
+  };
+  /** O nome que o cabeçalho do cartão mostra: o número formatado, num número novo. */
+  const chatLabel = (e: { chat: string; newNumber?: true | undefined }): string => (e.newNumber ? formatPhoneForDisplay(e.chat) : e.chat);
   const button = (label: string, cls: string, onClick: () => void): HTMLButtonElement => {
     const b = el('button', cls, label);
     b.type = 'button';
@@ -469,14 +514,16 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const accepting = d.status === 'accepting' || ui.starting === d.id;
     const row = el('article', 'draft' + (d.status === 'failed' ? ' is-failed' : '') + (accepting ? ' is-accepting' : ''));
     const head = el('div', 'draft-head');
-    const chat = el('span', 'chat', d.chat);
+    const chat = el('span', 'chat', chatLabel(d));
     head.append(chat);
     if (d.index !== undefined) head.append(el('span', 'chat-index', 'nº ' + (d.index + 1)));
     if (d.newChat) head.append(el('span', 'new-chat-tag', NEW_CHAT_TAG));
+    if (d.newNumber) head.append(el('span', 'new-chat-tag new-number-tag', NEW_NUMBER_TAG));
     const when = el('time', 'when', formatWhen(d.createdAt, now()));
     head.append(when);
     row.append(head);
     if (d.newChat) row.append(el('p', 'new-chat-line', newChatLine(d.chat)));
+    if (d.newNumber) row.append(numberBox(d.chat, d.profile, 'new-chat-line'));
     if (d.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
 
     const editing = ui.editing?.id === d.id;
@@ -502,9 +549,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       box.tabIndex = -1;
       if (focusNext?.id === d.id && focusNext.target === 'confirm') focusEl = box;
       const full = el('div', 'confirm-send-text', ui.confirmSend.text);
+      const numbersToday = newNumbersToday(sendsView());
+      const numberNote = d.newNumber ? numberBox(d.chat, d.profile, 'confirm-send-newchat confirm-send-newnumber') : null;
+      numberNote?.append(el('p', 'new-number-today', 'Números novos hoje: ' + numbersToday.count + ' de ' + numbersToday.cap));
       box.append(
-        el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + d.chat + '"?'),
+        el('p', 'confirm-send-title', 'Enviar esta mensagem para "' + chatLabel(d) + '"?'),
         ...(d.newChat ? [el('p', 'confirm-send-newchat', newChatConfirm(d.chat))] : []),
+        ...(numberNote ? [numberNote] : []),
         full,
         el('p', 'confirm-send-stats', sendTextStats(ui.confirmSend.text)),
       );
@@ -513,7 +564,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         warn.setAttribute('role', 'alert');
         box.append(warn);
       }
-      box.append(el('p', 'confirm-send-detail', sendWhen(sendsView(), data.conn)));
+      box.append(el('p', 'confirm-send-detail', sendWhen(sendsView(), data.conn, d.newNumber === true)));
       const approving = ui.approving === d.id;
       const go = button(approving ? 'Aprovando…' : 'Confirmar envio', 'btn send', () => void approveSend(d.id));
       go.disabled = approving;
@@ -622,15 +673,17 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     }
     const sendsFull = sendsView().sends.length >= SEND_QUEUE_MAX;
     const when = sendWhen(sendsView(), data.conn);
+    const whenNumber = sendWhen(sendsView(), data.conn, true);
+    const numbersToday = newNumbersToday(sendsView());
     lostLine.hidden = !ui.lostEdit;
     let cursor: ChildNode | null = list.firstChild;
     for (const d of data.drafts) {
       const editing = ui.editing?.id === d.id;
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
-        d.status, d.chat, d.index, d.quote, d.newChat === true, d.text, d.error, d.createdAt, editing, ui.confirmDiscard === d.id,
-        editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
-        ui.confirmSend?.id === d.id ? when : null, ui.approving === d.id, sendsFull,
+        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.text, d.error, d.createdAt, editing,
+        ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
+        ui.confirmSend?.id === d.id ? (d.newNumber ? [whenNumber, numbersToday] : when) : null, ui.approving === d.id, sendsFull,
       ]);
       let entry = rows.get(d.id);
       if (!entry || entry.sig !== sig) {
@@ -665,12 +718,14 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   function buildSendRow(e: SendEntry): { node: HTMLElement; state: HTMLElement } {
     const row = el('article', 'draft send-item' + (e.status === 'failed' ? ' is-failed' : '') + (e.status === 'sending' ? ' is-sending' : ''));
     const head = el('div', 'draft-head');
-    head.append(el('span', 'chat', e.chat));
+    head.append(el('span', 'chat', chatLabel(e)));
     if (e.index !== undefined) head.append(el('span', 'chat-index', 'nº ' + (e.index + 1)));
     if (e.newChat) head.append(el('span', 'new-chat-tag', NEW_CHAT_TAG));
+    if (e.newNumber) head.append(el('span', 'new-chat-tag new-number-tag', NEW_NUMBER_TAG));
     head.append(el('time', 'when', 'aprovado ' + formatWhen(e.approvedAt, now())));
     row.append(head);
     if (e.newChat) row.append(el('p', 'new-chat-line', newChatLine(e.chat)));
+    if (e.newNumber) row.append(numberBox(e.chat, e.profile, 'new-chat-line'));
     if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
     row.append(el('div', 'text', e.text));
     const state = el('p', 'send-state' + (e.status === 'sending' ? ' typing' : ''));
@@ -736,7 +791,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       : '';
     sendsBox.hidden = items.length === 0 && !view.halted && view.today.count === 0;
     sendsCount.textContent = items.length ? String(items.length) : '';
-    todayLine.textContent = 'Hoje: ' + view.today.count + ' de ' + view.today.cap + ' envios';
+    // Sessão 4.3: a contagem dos envios a números novos, com o teto próprio deles.
+    todayLine.textContent = 'Hoje: ' + view.today.count + ' de ' + view.today.cap + ' envios' +
+      (view.newNumbers ? ' · números novos: ' + view.newNumbers.count + ' de ' + view.newNumbers.cap : '');
     sendsWait.textContent = items.some((e) => e.status === 'approved') && data.conn?.state !== 'connected'
       ? 'Sem conexão com a bridge: os aprovados esperam a conexão para sair.'
       : '';
@@ -752,7 +809,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.text, e.error, e.approvedAt, ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.text, e.error, e.approvedAt,
+        ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);
       if (!entry || entry.sig !== sig) {

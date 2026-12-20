@@ -242,16 +242,29 @@ export function createBridge(options: BridgeOptions): Bridge {
         body: fail(ErrorCode.FORBIDDEN, 'allowMarked só vale no aceite do painel; pelo /rpc, use allowUnread com autorização explícita do usuário. Nada foi aberto.'),
       };
     }
+    // O open_number (sessão 4.3) abre uma conversa com um número não salvo e nunca é uma ação do Claude: só os fluxos do painel (o aceite e o
+    // envio aprovado, que a bridge roda pelo WebSocket, depois do lookup_number e da confirmação do usuário) o chamam. Pelo /rpc, nunca,
+    // com ou sem token: recusado antes do limite de ritmo, como o send_draft. A linha de auditoria não leva o número (maskPhoneLike).
+    if (parsed.data.method === Method.open_number) {
+      log('/rpc: open_number recusado');
+      return {
+        status: 403,
+        body: fail(ErrorCode.FORBIDDEN, 'open_number não é aceito pelo /rpc: só os fluxos do painel do Zap (depois do lookup_number e da confirmação do usuário) abrem uma conversa com um número não salvo. Nada foi aberto.'),
+      };
+    }
     // O open_contact (sessão 4.2) anota a marca de abertura do envio (baseline.ts, na extensão): pelo /rpc, no meio de um aceite ou
     // envio do painel, ele poderia reabrir a conversa do envio e regravar a marca depois de uma mensagem nova. Espera o fluxo acabar.
     // O check_new_chat (sessão 4.6) também espera: ele digita na pesquisa da lista, e no meio de um fluxo do painel a lista com os
     // resultados (ou a pesquisa que não ficou limpa) atrapalharia as conferências dos passos seguintes.
-    if ((parsed.data.method === Method.open_contact || parsed.data.method === Method.check_new_chat) && panelFlowBusy) {
+    // O lookup_number (sessão 4.3) usa o mesmo painel "Nova conversa" e a pesquisa dele: no meio de um fluxo do painel, atrapalharia as
+    // conferências dos passos seguintes. Espera o fluxo acabar.
+    const panelBusyMethods: ReadonlySet<string> = new Set<string>([Method.open_contact, Method.check_new_chat, Method.lookup_number]);
+    if (panelBusyMethods.has(parsed.data.method) && panelFlowBusy) {
       const m = parsed.data.method;
       log('/rpc: ' + m + ' recusado durante um fluxo do painel');
       return {
         status: 409,
-        body: fail(ErrorCode.BUSY, 'Um aceite ou envio do painel está em andamento: o ' + m + ' pelo /rpc espera ele terminar. Nada foi aberto.'),
+        body: fail(ErrorCode.BUSY, 'Um aceite ou envio do painel está em andamento: o ' + m + ' pelo /rpc espera ele terminar. Nada foi aberto nem consultado.'),
       };
     }
     const call = readCallHeaders(req);
@@ -376,7 +389,8 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   /**
    * Aceite do painel (sessão 2.3): roda o fluxo do rascunho (runDraftFlow, o mesmo do draft_reply do MCP, sem allowUnread; com newChat,
-   * sessão 4.2, o primeiro passo é o open_contact no lugar do open_chat) com cada
+   * sessão 4.2, o primeiro passo é o open_contact no lugar do open_chat; com newNumber, sessão 4.3, o open_number com o número e o perfil
+   * conferido, depois do check_new_chat {number}) com cada
    * passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool accept_draft e um X-Zap-Call novo por aceite; uma linha do
    * log de auditoria por passo) e responde accept_draft_result com o mesmo id, se a conexão ainda for a atual. O texto do rascunho
    * nunca vai para log nem para mensagem de erro.
@@ -397,7 +411,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     };
     const draft = draftPayloadSchema.safeParse(raw);
     if (!draft.success) {
-      return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo, sem index nem quote). Nada foi aberto nem digitado.'));
+      return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo ou um número com o perfil conferido, sem index nem quote). Nada foi aberto nem digitado.'));
     }
     if (panelFlowBusy) return reply(acceptRefused(ErrorCode.BUSY, 'Outro aceite ou envio do painel está em andamento; espere ele terminar e aceite de novo. Nada foi aberto nem digitado.'));
     panelFlowBusy = true;
@@ -415,10 +429,13 @@ export function createBridge(options: BridgeOptions): Bridge {
     try {
       // Uma conversa só marcada como não lida (a bolinha, sem contagem) pode ser aberta pelo aceite (o clique do usuário no painel é
       // sobre ela, e não há mensagem não lida a perder); a marca volta no fim, abaixo. Com contagem, o open_chat dá CHAT_UNREAD.
-      outcome = await runDraftFlow(step, draft.data.newChat === true ? draft.data : { ...draft.data, allowMarked: true });
+      // Conversa nova (contato salvo, sessão 4.2, ou número não salvo, sessão 4.3; este leva o perfil conferido): o fluxo abre pelo painel
+      // "Nova conversa" e não aceita allowMarked.
+      const fresh = draft.data.newChat === true || draft.data.newNumber === true;
+      outcome = await runDraftFlow(step, fresh ? draft.data : { ...draft.data, allowMarked: true });
       // Depois de tudo (da digitação e do cancel_quote, se houve): remarcar antes poderia ser desfeito pela digitação.
       const opened = outcome.opened;
-      if (opened && (opened.wasUnread === true || opened.unreadRow === true)) {
+      if (opened && draft.data.newNumber !== true && (opened.wasUnread === true || opened.unreadRow === true)) {
         const target = { name: draft.data.chat, ...(draft.data.index === undefined ? {} : { index: draft.data.index }) };
         remark = acceptRemark(await runRemarkFlow(step, target, remarkTiming));
       }
@@ -442,7 +459,7 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   /**
    * Envio aprovado no painel (sessão 4.1): a extensão manda send_approved quando o agendador dela começa um envio que o usuário
-   * aprovou. Roda o fluxo de envio (runSendFlow: open_chat sem allowUnread, ou open_contact com newChat, quote_message, type_draft e, só se a caixa conferiu, o
+   * aprovou. Roda o fluxo de envio (runSendFlow: open_chat sem allowUnread, ou open_contact com newChat, ou open_number com newNumber (sessão 4.3), quote_message, type_draft e, só se a caixa conferiu, o
    * send_draft com o bilhete) com cada passo pelo mesmo caminho de um /rpc (limite de ritmo com X-Zap-Tool send_approved e um
    * X-Zap-Call novo por envio; uma linha do log de auditoria por passo) e responde send_approved_result com o mesmo id, se a conexão
    * ainda for a atual. Os passos só vão para a conexão que pediu o envio: se ela for trocada no meio, o resto do fluxo não sai. O
@@ -457,7 +474,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     };
     const draft = draftPayloadSchema.safeParse(raw);
     if (!draft.success) {
-      return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Envio inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo, sem index nem quote). Nada foi aberto nem enviado.'));
+      return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Envio inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo ou um número com o perfil conferido, sem index nem quote). Nada foi aberto nem enviado.'));
     }
     const ticket = sendTicketSchema.safeParse(rawTicket);
     if (!ticket.success) return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Bilhete do envio inválido. Nada foi aberto nem enviado.'));

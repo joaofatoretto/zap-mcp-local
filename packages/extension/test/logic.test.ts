@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CONTENT_CHECK_NEW_CHAT, CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
-import type { DraftMethods, SendMethods, TabsApi } from '../src/logic';
+import { CONTENT_CHECK_NEW_CHAT, CONTENT_LOOKUP_NUMBER, CONTENT_OPEN_NUMBER, CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import type { DraftMethods, NumberMethods, SendMethods, TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
 const tabs = (over: Partial<TabsApi>): TabsApi => ({
@@ -651,5 +651,132 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
       .toEqual({ type: 'response', id: 's1', ok: true, result: { sends: [], today: { day: '2026-03-12', count: 2, cap: 20 } } });
     expect(await handleRequest(r('list_sends', { x: 1 }), noTabs, { scheduleReload: () => {}, sends }, limiter)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await handleRequest(r('list_sends'), noTabs)).toMatchObject({ ok: false, error: { code: 'UNKNOWN_METHOD' } });
+  });
+});
+
+describe('handleRequest: lookup_number e open_number (sessão 4.3)', () => {
+  // Dados inventados: números só das faixas reservadas para ficção.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const rq = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'n1', method, ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+  function numbersFake(over: Partial<NumberMethods> = {}) {
+    const order: string[] = [];
+    const recorded: unknown[] = [];
+    const numbers: NumberMethods = {
+      takeLookup: async () => (order.push('teto'), { ok: true, value: { count: 1, cap: 10 } }),
+      record: async (n, p) => void recorded.push([n, p]),
+      ...over,
+    };
+    return { numbers, order, recorded, control: { scheduleReload: () => {}, numbers } };
+  }
+
+  it('lookup_number: aba, trava, teto do dia (antes da aba), content script, resultado validado e guardado', async () => {
+    const f = numbersFake();
+    let sent: unknown;
+    const limiter = { take: async (m?: string) => (f.order.push('trava:' + m), { ok: true as const }) };
+    const res = await handleRequest(rq('lookup_number', { number: UK }), tabs({
+      query: async () => (f.order.push('aba'), [{ id: 7 }]),
+      sendMessage: async (_id, m) => ((sent = m), f.order.push('content'), { number: UK, profile: PROFILE, extra: 1 }),
+    }), f.control, limiter);
+    expect(f.order).toEqual(['aba', 'trava:lookup_number', 'teto', 'content']);
+    expect(sent).toEqual({ type: CONTENT_LOOKUP_NUMBER, params: { number: UK } });
+    expect(res).toEqual({ type: 'response', id: 'n1', ok: true, result: { number: UK, profile: PROFILE } });
+    expect(f.recorded).toEqual([[UK, PROFILE]]);
+  });
+
+  it('lookup_number no teto: o erro do teto, sem mandar nada à aba nem guardar', async () => {
+    const f = numbersFake({ takeLookup: async () => ({ ok: false, error: { code: 'NUMBER_LOOKUP_CAP', message: 'teto' } }) });
+    let sent = 0;
+    const res = await handleRequest(rq('lookup_number', { number: UK }), tabs({ sendMessage: async () => (sent++, { number: UK, profile: PROFILE }) }), f.control);
+    expect(res).toMatchObject({ ok: false, error: { code: 'NUMBER_LOOKUP_CAP' } });
+    expect(sent).toBe(0);
+    expect(f.recorded).toEqual([]);
+    // O teto que lança também recusa.
+    const g = numbersFake({ takeLookup: async () => { throw new Error('disco'); } });
+    expect(await handleRequest(rq('lookup_number', { number: UK }), tabs({ sendMessage: async () => (sent++, { number: UK, profile: PROFILE }) }), g.control))
+      .toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+    expect(sent).toBe(0);
+  });
+
+  it('lookup_number sem aba ou com a trava cheia não gasta o teto', async () => {
+    const f = numbersFake();
+    expect(await handleRequest(rq('lookup_number', { number: UK }), tabs({ query: async () => [] }), f.control)).toMatchObject({ error: { code: 'NO_WHATSAPP_TAB' } });
+    expect(await handleRequest(rq('lookup_number', { number: UK }), tabs({}), f.control, { take: async () => ({ ok: false, message: 'devagar' }) }))
+      .toMatchObject({ error: { code: 'RATE_LIMITED' } });
+    expect(f.order).toEqual([]);
+  });
+
+  it('lookup_number sem o registro de consultas: recusa sem tocar nas abas', async () => {
+    expect(await handleRequest(rq('lookup_number', { number: UK }), noTabs)).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+    expect(await handleRequest(rq('lookup_number', { number: UK }), noTabs, { scheduleReload: () => {} })).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+  });
+
+  it('só guarda um resultado válido e do número pedido; erros do content script passam sem guardar', async () => {
+    const f = numbersFake();
+    for (const bad of [{ number: '+12025550123', profile: PROFILE }, { number: UK }, { number: UK, profile: { title: '' } }, { number: '+44 7700 900123', profile: PROFILE }]) {
+      expect(await handleRequest(rq('lookup_number', { number: UK }), tabs({ sendMessage: async () => bad }), f.control), JSON.stringify(bad))
+        .toMatchObject({ ok: false, error: { code: 'INVALID_RESPONSE' } });
+    }
+    for (const code of ['NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'CONTACT_SEARCH_FAILED', 'BUSY']) {
+      expect(await handleRequest(rq('lookup_number', { number: UK }), tabs({ sendMessage: async () => ({ ok: false, error: { code, message: 'x' } }) }), f.control))
+        .toMatchObject({ ok: false, error: { code } });
+    }
+    expect(f.recorded).toEqual([]);
+    // Não conseguiu guardar: erro (o rascunho seria recusado), sem o número.
+    const g = numbersFake({ record: async () => { throw new Error('disco'); } });
+    const res = await handleRequest(rq('lookup_number', { number: UK }), tabs({ sendMessage: async () => ({ number: UK, profile: PROFILE }) }), g.control);
+    expect(res).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+    expect(JSON.stringify(res)).not.toMatch(/7700|900123|Clínica/);
+  });
+
+  it('lookup_number: params inválidos são BAD_REQUEST sem tocar nas abas, na trava nem no teto, sem o número na mensagem', async () => {
+    const f = numbersFake();
+    const limiter = { take: async () => { throw new Error('não deveria contar'); } };
+    for (const p of [undefined, {}, { number: '' }, { number: '+44 7700 900123' }, { number: '447700900123' }, { number: '+55119000000000' }, { number: '+5511800000000' }, { number: UK, extra: 1 }, { name: 'Fulana' }]) {
+      const res = await handleRequest(rq('lookup_number', p), noTabs, f.control, limiter);
+      expect(res, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(res)).not.toMatch(/7700|900123|90000/);
+    }
+    expect(f.order).toEqual([]);
+  });
+
+  it('open_number: encaminha número e perfil, conta na trava e valida o resultado; nunca guarda consulta', async () => {
+    const f = numbersFake();
+    let sent: unknown;
+    const taken: (string | undefined)[] = [];
+    const limiter = { take: async (m?: string) => (taken.push(m), { ok: true as const }) };
+    const res = await handleRequest(rq('open_number', { number: UK, profile: PROFILE }), tabs({
+      sendMessage: async (_id, m) => ((sent = m), { name: '+44 7700 900123', opened: true, extra: 1 }),
+    }), f.control, limiter);
+    expect(sent).toEqual({ type: CONTENT_OPEN_NUMBER, params: { number: UK, profile: PROFILE } });
+    expect(taken).toEqual(['open_number']);
+    expect(res).toEqual({ type: 'response', id: 'n1', ok: true, result: { name: '+44 7700 900123', opened: true } });
+    expect(f.order).toEqual([]);
+    expect(f.recorded).toEqual([]);
+    expect(await handleRequest(rq('open_number', { number: UK, profile: PROFILE }), tabs({ sendMessage: async () => ({ name: 'x', opened: false }) })))
+      .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    for (const code of ['NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'NUMBER_PROFILE_CHANGED', 'CONTACT_SEARCH_FAILED']) {
+      expect(await handleRequest(rq('open_number', { number: UK, profile: PROFILE }), tabs({ sendMessage: async () => ({ ok: false, error: { code, message: 'x' } }) })))
+        .toMatchObject({ ok: false, error: { code } });
+    }
+    const limiterNo = { take: async () => { throw new Error('não deveria contar'); } };
+    for (const p of [{ number: UK }, { profile: PROFILE }, { number: '+44 7700 900123', profile: PROFILE }, { number: UK, profile: { title: '' } }, { number: UK, profile: PROFILE, extra: 1 }]) {
+      const r = await handleRequest(rq('open_number', p), noTabs, undefined, limiterNo);
+      expect(r, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(r)).not.toMatch(/7700|900123|Clínica/);
+    }
+  });
+
+  it('check_new_chat aceita {number} canônico e encaminha ao content script; inválido é BAD_REQUEST genérico, sem o número', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq('check_new_chat', { number: UK }), tabs({ sendMessage: async (_id, m) => ((sent = m), { existing: false }) }));
+    expect(sent).toEqual({ type: CONTENT_CHECK_NEW_CHAT, params: { number: UK } });
+    expect(res).toMatchObject({ ok: true, result: { existing: false } });
+    for (const p of [{ number: '+44 7700 900123' }, { number: UK, name: 'Fulana Teste' }]) {
+      const r = await handleRequest(rq('check_new_chat', p), noTabs);
+      expect(r).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(r)).not.toMatch(/7700|900123|Fulana/);
+    }
   });
 });

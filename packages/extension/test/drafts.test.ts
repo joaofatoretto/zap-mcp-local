@@ -516,3 +516,170 @@ describe('conversa nova com um contato salvo (newChat, sessão 4.2)', () => {
     expect(s.drafts.map((d) => [d.id, d.newChat])).toEqual([['a1', true], ['a6', undefined]]);
   });
 });
+
+describe('fila de rascunhos: número novo (newNumber, sessão 4.3)', () => {
+  // Dados inventados: números só das faixas reservadas para ficção.
+  const UK = '+447700900123';
+  const UK2 = '+447700900456';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  function setupN(opts: { checks?: Record<string, { title: string; subtitle?: string }>; sendNumbers?: () => Promise<string[]>; initial?: { drafts?: unknown } } = {}) {
+    let n = 0;
+    const checks = opts.checks ?? { [UK]: PROFILE };
+    const saves: DraftState[] = [];
+    const queue = createDraftQueue({
+      store: { load: async () => opts.initial ?? {}, save: (s) => void saves.push(JSON.parse(JSON.stringify(s))) },
+      now: () => 1_000_000,
+      newId: () => 'id-' + ++n,
+      numbers: { find: async (num) => (checks[num] ? { ...checks[num]! } : undefined) },
+      sendNumbers: opts.sendNumbers ?? (async () => []),
+    });
+    return { queue, saves };
+  }
+  const proposal = (over: object = {}) => ({ chat: UK, text: 'Oi, quero marcar uma consulta.', newNumber: true, ...over });
+
+  it('com uma consulta recente: o perfil vem da consulta guardada e vai para a entrada, o aceite e o payload', async () => {
+    const { queue, saves } = setupN();
+    const r = await queue.propose(proposal());
+    expect(r).toEqual({ ok: true, value: { id: 'id-1', chat: UK, queued: 1 } });
+    expect(saves.at(-1)!.drafts).toMatchObject([{ id: 'id-1', chat: UK, newNumber: true, profile: PROFILE, status: 'pending' }]);
+    expect((await queue.summaries()).drafts).toEqual([
+      { id: 'id-1', chat: UK, status: 'pending', length: 30, quoting: false, newNumber: true, createdAt: 1_000_000, updatedAt: 1_000_000 },
+    ]);
+    let sent: unknown;
+    const a = await queue.accept('id-1', async (d) => ((sent = d), { ok: true, outcome: OK_OUTCOME }));
+    if (a.ok) await a.value.done;
+    expect(sent).toEqual({ chat: UK, text: 'Oi, quero marcar uma consulta.', newNumber: true, profile: PROFILE });
+  });
+
+  it('sem consulta recente desse número: NUMBER_NOT_CHECKED, nada na fila (também sem o registro, ou se ele falhar)', async () => {
+    const { queue } = setupN({ checks: {} });
+    const r = await queue.propose(proposal());
+    expect(r).toMatchObject({ ok: false, error: { code: 'NUMBER_NOT_CHECKED' } });
+    expect(JSON.stringify(r)).not.toMatch(/7700|900123/);
+    expect((await queue.state()).drafts).toEqual([]);
+    const bare = createDraftQueue({ store: { load: async () => ({}), save: () => {} } });
+    expect(await bare.propose(proposal())).toMatchObject({ ok: false, error: { code: 'NUMBER_NOT_CHECKED' } });
+    const broken = createDraftQueue({ store: { load: async () => ({}), save: () => {} }, numbers: { find: async () => { throw new Error('disco'); } }, sendNumbers: async () => [] });
+    expect(await broken.propose(proposal())).toMatchObject({ ok: false, error: { code: 'NUMBER_NOT_CHECKED' } });
+    // A consulta de outro número não vale para este.
+    const other = setupN({ checks: { [UK2]: PROFILE } });
+    expect(await other.queue.propose(proposal())).toMatchObject({ ok: false, error: { code: 'NUMBER_NOT_CHECKED' } });
+  });
+
+  it('um perfil nos parâmetros é recusado (BAD_REQUEST): só a consulta dá o perfil', async () => {
+    const { queue } = setupN();
+    const r = await queue.propose(proposal({ profile: { title: 'Outra Pessoa' } }));
+    expect(r).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(JSON.stringify(r)).not.toMatch(/7700|900123|Outra Pessoa/);
+    expect((await queue.state()).drafts).toEqual([]);
+  });
+
+  it('número fora da forma canônica, com index, quote ou newChat: BAD_REQUEST sem o número na mensagem', async () => {
+    const { queue } = setupN();
+    for (const bad of [proposal({ chat: '+44 7700 900123' }), proposal({ chat: '447700900123' }), proposal({ index: 0 }), proposal({ quote: 'false_x@c.us_AAA' }), proposal({ newChat: true }), proposal({ newNumber: false })]) {
+      const r = await queue.propose(bad);
+      expect(r, JSON.stringify(bad)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(r)).not.toMatch(/7700|900123/);
+    }
+  });
+
+  it('uma conversa nova com número de cada vez: outro número na fila de rascunhos é NEW_NUMBER_BUSY; o mesmo número substitui', async () => {
+    const { queue } = setupN({ checks: { [UK]: PROFILE, [UK2]: { title: '+44 7700 900456' } } });
+    await queue.propose(proposal());
+    await queue.propose({ chat: 'Fulana Teste', text: 'conversa da lista' });
+    const busy = await queue.propose(proposal({ chat: UK2 }));
+    expect(busy).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_BUSY' } });
+    expect(JSON.stringify(busy)).not.toMatch(/7700|900123|900456/);
+    const again = await queue.propose(proposal({ text: 'versão nova' }));
+    expect(again).toEqual({ ok: true, value: { id: 'id-3', chat: UK, queued: 2, replaced: true } });
+    expect((await queue.state()).drafts.map((d) => [d.chat, d.text])).toEqual([['Fulana Teste', 'conversa da lista'], [UK, 'versão nova']]);
+    // Descartado o rascunho com número, outro número pode entrar.
+    await queue.discard('id-3');
+    expect(await queue.propose(proposal({ chat: UK2 }))).toMatchObject({ ok: true });
+  });
+
+  it('um item com número na fila de envios (mesmo número ou outro) é NEW_NUMBER_BUSY; sem a fila de envios ou se ela falhar, também', async () => {
+    for (const sendNumbers of [async () => [UK2], async () => [UK], async () => { throw new Error('x'); }]) {
+      const { queue } = setupN({ sendNumbers });
+      expect(await queue.propose(proposal())).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_BUSY' } });
+      expect((await queue.state()).drafts).toEqual([]);
+    }
+    const noSends = createDraftQueue({ store: { load: async () => ({}), save: () => {} }, numbers: { find: async () => PROFILE } });
+    expect(await noSends.propose(proposal())).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_BUSY' } });
+    // Uma proposta sem newNumber nem consulta a fila de envios.
+    const { queue } = setupN({ sendNumbers: async () => { throw new Error('não deveria'); } });
+    expect(await queue.propose({ chat: 'Fulana Teste', text: 'oi' })).toMatchObject({ ok: true });
+  });
+
+  it('o número não se confunde com uma conversa da lista cujo nome é o próprio número', async () => {
+    const { queue } = setupN();
+    await queue.propose({ chat: UK, text: 'conversa da lista' });
+    const r = await queue.propose(proposal());
+    expect(r).toEqual({ ok: true, value: { id: 'id-2', chat: UK, queued: 2 } });
+  });
+
+  it('relido do storage: entrada com newNumber sem perfil, perfil sem newNumber, perfil estragado ou número fora da forma canônica sai', () => {
+    const base = { id: 'id-1', chat: UK, text: 'oi', status: 'pending', createdAt: 1, updatedAt: 1 };
+    const ok = parseDraftState({ drafts: [{ ...base, newNumber: true, profile: PROFILE }] });
+    expect(ok.drafts).toEqual([{ ...base, newNumber: true, profile: PROFILE }]);
+    for (const bad of [
+      { ...base, newNumber: true },
+      { ...base, profile: PROFILE },
+      { ...base, newNumber: 'sim', profile: PROFILE },
+      { ...base, newNumber: true, profile: { title: '' } },
+      { ...base, newNumber: true, profile: { ...PROFILE, extra: 1 } },
+      { ...base, chat: '+44 7700 900123', newNumber: true, profile: PROFILE },
+      { ...base, newNumber: true, newChat: true, profile: PROFILE },
+    ]) {
+      expect(parseDraftState({ drafts: [bad] }).drafts, JSON.stringify(bad)).toEqual([]);
+    }
+  });
+
+  it('take com check: o erro recusa e a entrada fica; restore devolve newNumber e o perfil', async () => {
+    const { queue } = setupN();
+    await queue.propose(proposal());
+    const refused = await queue.take('id-1', 'Oi, quero marcar uma consulta.', () => ({ code: 'NEW_NUMBER_BUSY', message: 'x' }));
+    expect(refused).toEqual({ ok: false, error: { code: 'NEW_NUMBER_BUSY', message: 'x' } });
+    expect((await queue.state()).drafts).toHaveLength(1);
+    const taken = await queue.take('id-1', 'Oi, quero marcar uma consulta.', () => null);
+    expect(taken).toMatchObject({ ok: true, value: { newNumber: true, profile: PROFILE } });
+    if (!taken.ok) throw new Error('take');
+    expect(await queue.restore(taken.value)).toEqual({ ok: true, value: { restored: true } });
+    expect((await queue.state()).drafts).toMatchObject([{ id: 'id-1', chat: UK, newNumber: true, profile: PROFILE, status: 'pending' }]);
+  });
+
+  it('restore de um número com outro número já nos rascunhos: NEW_NUMBER_BUSY', async () => {
+    const { queue } = setupN({ checks: { [UK]: PROFILE, [UK2]: { title: 'Outro Perfil' } } });
+    await queue.propose(proposal());
+    const r = await queue.restore({ id: 'id-9', chat: UK2, text: 'oi', newNumber: true, profile: { title: 'Outro Perfil' }, status: 'pending', createdAt: 1, updatedAt: 1 });
+    expect(r).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_BUSY' } });
+  });
+
+  it('acceptFailure em modo número: mensagens claras para os erros do open_number e da conferência, sem o número', () => {
+    const fail = (code: string) => acceptFailure({ ok: true, outcome: { ok: false, stage: 'open', error: { code, message: 'detalhe' }, quote: 'none' } }, false, false, true);
+    expect(fail('NUMBER_NOT_FOUND').message).toMatch(/não mostrou esse número.*código do país.*pode não ter WhatsApp.*Nada foi digitado\.$/);
+    expect(fail('NUMBER_AMBIGUOUS').message).toContain('mais de um resultado com esse número');
+    expect(fail('NUMBER_IS_CONTACT').message).toContain('já está nos seus contatos');
+    expect(fail('NUMBER_PROFILE_CHANGED').message).toContain('perfil diferente do que você confirmou');
+    expect(fail('CONTACT_SEARCH_FAILED').message).toMatch(/^Número novo: a pesquisa de "Nova conversa"/);
+    expect(fail('CHAT_UNREAD').message).toBe('Já existe uma conversa com esse número, com mensagens não lidas; ela não foi aberta. Nada foi digitado. Abra e leia você mesmo no WhatsApp e aceite de novo.');
+    expect(fail('CHAT_AMBIGUOUS').message).toContain('mais de uma conversa com esse número');
+    for (const code of ['NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'NUMBER_PROFILE_CHANGED', 'CHAT_UNREAD', 'CHAT_AMBIGUOUS']) {
+      expect(fail(code).code).toBe(code);
+      expect(fail(code).message).not.toMatch(/\d{4}/);
+    }
+    // O CHAT_MISMATCH do fluxo passa com a mensagem dele.
+    expect(fail('CHAT_MISMATCH').message).toBe('detalhe');
+    // Sem newNumber, CHAT_UNREAD continua com a mensagem de antes.
+    expect(acceptFailure({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'CHAT_UNREAD', message: 'x' }, quote: 'none' } }, false).message)
+      .toBe('A conversa tem mensagens não lidas e não foi aberta. Abra e leia você mesmo no WhatsApp e aceite de novo.');
+  });
+
+  it('o aceite que falha guarda a mensagem do modo número', async () => {
+    const { queue } = setupN();
+    await queue.propose(proposal());
+    const a = await queue.accept('id-1', async () => ({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'NUMBER_PROFILE_CHANGED', message: 'x' }, quote: 'none' } }));
+    if (a.ok) await a.value.done;
+    expect((await queue.state()).drafts[0]).toMatchObject({ status: 'failed', error: { code: 'NUMBER_PROFILE_CHANGED', message: expect.stringContaining('perfil diferente') } });
+  });
+});

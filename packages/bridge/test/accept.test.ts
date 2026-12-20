@@ -424,6 +424,94 @@ describe('aceite de uma conversa nova com um contato salvo (newChat, sessões 4.
   });
 });
 
+describe('aceite de uma conversa nova com um número não salvo (newNumber, sessão 4.3)', () => {
+  const NUMBER = '+447700900123';
+  const TITLE = '+44 7700 900123';
+  const profile = { title: 'Fulana Teste', subtitle: 'Recado inventado do perfil' };
+  const numberTyped = { ...typed, chat: TITLE };
+  const flow = {
+    check_new_chat: { ok: true, result: { existing: false } },
+    open_number: { ok: true, result: { name: TITLE, opened: true } },
+    type_draft: { ok: true, result: numberTyped },
+  };
+  const draft = { chat: NUMBER, text: SECRET_TEXT, newNumber: true, profile };
+
+  it('o fluxo: check_new_chat {number}, open_number {number, profile} e type_draft (nunca open_chat, open_contact nem allowMarked); contado e auditado com tool accept_draft, sem o número', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod(flow));
+    const res = await ext.accept('nn1', draft);
+    expect(res.outcome).toEqual({ ok: true, opened: { name: TITLE, opened: true }, typed: numberTyped });
+    expect(res).not.toHaveProperty('remark');
+    expect(ext.seen).toEqual([
+      { method: 'check_new_chat', params: { number: NUMBER } },
+      { method: 'open_number', params: { number: NUMBER, profile } },
+      { method: 'type_draft', params: { chat: TITLE, text: SECRET_TEXT } },
+    ]);
+    const lines = s.lines();
+    expect(lines.map((l) => l.method)).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+    expect(lines.every((l) => l.tool === 'accept_draft' && l.result === 'ok')).toBe(true);
+    expect(lines.map((l) => l.flow)).toEqual(['start', 'continuation', 'continuation']);
+    expect(new Set(lines.map((l) => l.call)).size).toBe(1);
+    // Nenhum telefone nem o perfil no log de auditoria nem no log da bridge.
+    expect(lines.every((l) => l.chat === '[número]')).toBe(true);
+    // O call do log de auditoria é um UUID aleatório (pode ter 8 dígitos seguidos): fora da conferência.
+    for (const text of [s.raw().replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, ''), s.logs.join('\n')]) {
+      expect(text).not.toMatch(/\d{8}/);
+      for (const secret of [SECRET_TEXT, '7700', 'Fulana', 'Recado inventado']) expect(text).not.toContain(secret);
+    }
+    expect(s.logs).toContain('aceite do painel: ok');
+  });
+
+  it('a conferência pela lista e a abertura recusam: para no passo, nada digitado', async () => {
+    const s = await setup();
+    for (const code of ['CHAT_UNREAD', 'CHAT_AMBIGUOUS', 'TAB_HIDDEN', 'SEARCH_NOT_EMPTY']) {
+      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...flow, check_new_chat: { ok: false, error: { code, message: '2 conversas' } } }));
+      const res = await ext.accept('nc-' + code, draft);
+      expect(ext.methods(), code).toEqual(['check_new_chat']);
+      expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code, message: '2 conversas' }, quote: 'none' });
+      ext.ws.close();
+      await ext.closed;
+    }
+    for (const code of ['NUMBER_NOT_FOUND', 'NUMBER_AMBIGUOUS', 'NUMBER_IS_CONTACT', 'NUMBER_PROFILE_CHANGED', 'CONTACT_SEARCH_FAILED']) {
+      const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...flow, open_number: { ok: false, error: { code, message: 'sem repetir o número' } } }));
+      const res = await ext.accept('no-' + code, draft);
+      expect(ext.methods(), code).toEqual(['check_new_chat', 'open_number']);
+      expect(res.outcome).toEqual({ ok: false, stage: 'open', error: { code, message: 'sem repetir o número' }, quote: 'none' });
+      expect(s.logs).toContain('aceite do painel: ' + code);
+      ext.ws.close();
+      await ext.closed;
+    }
+  });
+
+  it('o cabeçalho aberto não tem o número nem o perfil confirmado: CHAT_MISMATCH antes de digitar', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ ...flow, open_number: { ok: true, result: { name: 'Outra Pessoa', opened: true } } }));
+    const res = await ext.accept('nm', draft);
+    expect(ext.methods()).toEqual(['check_new_chat', 'open_number']);
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_MISMATCH' } });
+  });
+
+  it('newNumber inválido (sem profile, com index, com quote, com newChat, número fora da forma canônica, profile sem newNumber): BAD_REQUEST sem nenhum passo e sem repetir o número', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod(flow));
+    const { profile: _p, ...noProfile } = draft;
+    const bad = [
+      noProfile, { ...draft, index: 0 }, { ...draft, quote: 'MSG1' }, { ...draft, newChat: true }, { ...draft, chat: '+44 7700 900123' },
+      { ...draft, chat: '7700900123' }, { ...draft, chat: 'Fulana Teste' }, { ...draft, profile: { title: '' } }, { ...draft, allowUnread: true },
+      { chat: 'Ana Exemplo', text: SECRET_TEXT, profile },
+    ];
+    for (const [i, d] of bad.entries()) {
+      const res = await ext.accept('nnb' + i, d);
+      expect(res.outcome, JSON.stringify(d)).toMatchObject({ ok: false, stage: 'open', error: { code: 'BAD_REQUEST' }, quote: 'none' });
+      expect(JSON.stringify(res)).not.toContain(SECRET_TEXT);
+      expect(JSON.stringify(res)).not.toContain('7700');
+    }
+    expect(ext.seen).toEqual([]);
+    expect(s.lines()).toEqual([]);
+    expect(s.logs.join('\n')).not.toContain('7700');
+  });
+});
+
 describe('aceite do painel solta a reserva no fim (sessão 2.5)', () => {
   it('depois do aceite, os passos que ele não usou ficam livres na hora: um começo que caberia só sem a reserva passa', async () => {
     const s = await setup({ perMinute: 8 });

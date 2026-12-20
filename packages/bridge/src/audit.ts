@@ -1,6 +1,6 @@
 import { appendFileSync, chmodSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHAT_NAME_MAX, KNOWN_METHODS, LIST_CHATS_STOPS, READ_MESSAGES_STOPS } from '@zap/shared';
+import { CHAT_NAME_MAX, KNOWN_METHODS, LIST_CHATS_STOPS, READ_MESSAGES_STOPS, maskPhoneLike } from '@zap/shared';
 import type { RpcResponse } from '@zap/shared';
 
 /**
@@ -8,6 +8,8 @@ import type { RpcResponse } from '@zap/shared';
  * <configDir>/audit.log (fora do repositório; modo 600). Só entram os campos de uma lista fechada (AuditEntry): nunca o texto
  * de rascunhos, mensagens, prévias, autores, citações, ids de mensagem (têm telefones), mensagens de erro, o token nem os
  * parâmetros em geral (como o bilhete de um envio aprovado). O nome da conversa entra: o arquivo é do próprio usuário, na máquina dele.
+ * Telefones não entram (sessão 4.3): um valor com forma de telefone (o número de um lookup_number, de um open_number ou de uma conversa
+ * com número não salvo, onde o título é o próprio número) sai como "[número]" (maskPhoneLike); nem o perfil que o WhatsApp mostra.
  */
 export const AUDIT_FILE = 'audit.log';
 /** Antes de uma escrita que passaria disto, audit.log vira audit.log.1 (substituindo o .1 antigo). */
@@ -31,7 +33,7 @@ export interface AuditEntry {
   method: string;
   /** Como o limite de ritmo tratou o pedido (só para métodos contados que chegaram a ele). */
   flow?: AuditFlow;
-  /** A conversa: params.name ou params.chat; sem eles, o name ou chat do resultado. Cortado em CHAT_NAME_MAX. */
+  /** A conversa: params.name, params.chat ou params.number; sem eles, o name ou chat do resultado. Cortado em CHAT_NAME_MAX; telefone vira "[número]". */
   chat?: string;
   /** params.index, se veio. */
   index?: number;
@@ -54,7 +56,10 @@ const KNOWN_STOPS: ReadonlySet<string> = new Set<string>([...LIST_CHATS_STOPS, .
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const nameOf = (o: Record<string, unknown>): string | undefined =>
-  typeof o.name === 'string' && o.name.length > 0 ? o.name : typeof o.chat === 'string' && o.chat.length > 0 ? o.chat : undefined;
+  typeof o.name === 'string' && o.name.length > 0 ? o.name
+    : typeof o.chat === 'string' && o.chat.length > 0 ? o.chat
+    : typeof o.number === 'string' && o.number.length > 0 ? o.number
+    : undefined;
 
 /** O que o resultado diz sobre o efeito do pedido, só pela lista fechada (nunca conteúdo). */
 export function auditOutcome(result: unknown): Record<string, boolean | number | string> | undefined {
@@ -98,7 +103,7 @@ export function buildAuditEntry(i: AuditInput): AuditEntry {
     ...(i.call === undefined ? {} : { call: i.call }),
     method: i.method !== undefined && KNOWN_METHODS.has(i.method) ? i.method : 'desconhecido',
     ...(i.flow === undefined ? {} : { flow: i.flow }),
-    ...(chat === undefined ? {} : { chat: chat.slice(0, CHAT_NAME_MAX) }),
+    ...(chat === undefined ? {} : { chat: maskPhoneLike(chat).slice(0, CHAT_NAME_MAX) }),
     ...(typeof index === 'number' && Number.isSafeInteger(index) ? { index } : {}),
     result: i.response.ok ? 'ok' : ERROR_CODE_PATTERN.test(i.response.error.code) ? i.response.error.code : 'desconhecido',
     ms: Math.max(0, Math.round(i.endedAt - i.startedAt)),

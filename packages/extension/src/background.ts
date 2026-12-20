@@ -5,7 +5,8 @@ import { DRAFTS_KEY, LAST_ACCEPT_KEY, createDraftQueue } from './drafts';
 import { GET_STATUS, RECONNECT_ALARM, ensureContentScripts, handleRequest, isTrustedHello } from './logic';
 import type { DraftMethods, TabsApi } from './logic';
 import { CONN_STATUS_KEY, handlePanelMessage, isPanelSender } from './panelapi';
-import { SEND_COUNT_KEY, SEND_QUEUE_KEY, createSendQueue } from './sends';
+import { NUMBER_CHECKS_KEY, NUMBER_LOOKUP_COUNT_KEY, createNumberChecks } from './numberchecks';
+import { NEW_NUMBER_COUNT_KEY, SEND_COUNT_KEY, SEND_QUEUE_KEY, createSendQueue } from './sends';
 import type { ConnStatusRecord, PanelDeps } from './panelapi';
 import { createExtensionLimiter } from './ratelimit';
 import { createSendScheduler } from './scheduler';
@@ -36,10 +37,29 @@ function publishStatus(s: ConnectionStatus): void {
   void kickSends();
 }
 
+/**
+ * Consultas de número (sessão 4.3): as que deram certo no storage.session (só memória, valem 30 min) e a contagem de consultas do dia
+ * no storage.local (só a data e um número), contada antes de a consulta ir à aba.
+ */
+const numbers = createNumberChecks({
+  store: {
+    load: async () => (await chrome.storage.session.get(NUMBER_CHECKS_KEY))[NUMBER_CHECKS_KEY],
+    save: (checks) => chrome.storage.session.set({ [NUMBER_CHECKS_KEY]: checks }),
+  },
+  countStore: {
+    load: async () => (await chrome.storage.local.get(NUMBER_LOOKUP_COUNT_KEY))[NUMBER_LOOKUP_COUNT_KEY],
+    save: (c) => chrome.storage.local.set({ [NUMBER_LOOKUP_COUNT_KEY]: c }),
+  },
+});
+
 /** Fila de rascunhos do painel (sessão 2.3), no storage.session: só memória, some quando o Chrome fecha. */
 const queue = createDraftQueue({
   // Aceite e envio nunca correm juntos (a bridge também recusa um segundo fluxo do painel).
   sendBusy: () => sends.busy(),
+  // Sessão 4.3: o propose_draft com newNumber só passa com uma consulta recente (e leva o perfil dela), e uma conversa nova com
+  // número de cada vez, somando a fila de envios.
+  numbers,
+  sendNumbers: () => sends.newNumbers(),
   store: {
     load: () => chrome.storage.session.get([DRAFTS_KEY, LAST_ACCEPT_KEY]),
     async save(s) {
@@ -65,6 +85,11 @@ const sends = createSendQueue({
     load: async () => (await chrome.storage.local.get(SEND_COUNT_KEY))[SEND_COUNT_KEY],
     save: (c) => chrome.storage.local.set({ [SEND_COUNT_KEY]: c }),
   },
+  // Sessão 4.3: o teto próprio dos envios a números novos, na mesma forma.
+  newNumberCountStore: {
+    load: async () => (await chrome.storage.local.get(NEW_NUMBER_COUNT_KEY))[NEW_NUMBER_COUNT_KEY],
+    save: (c) => chrome.storage.local.set({ [NEW_NUMBER_COUNT_KEY]: c }),
+  },
   drafts: queue,
 });
 
@@ -83,6 +108,7 @@ const conn = new Connection({
       scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
       drafts: draftMethods,
       sends: { authorize: (params) => sends.authorize(params), list: () => sends.summaries() },
+      numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
     }, limiter),
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -177,8 +203,8 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  // Só o token e a porta (as opções) reiniciam a conexão: a contagem de envios (sendCount) também mora no storage.local e muda no
-  // meio de um envio.
+  // Só o token e a porta (as opções) reiniciam a conexão: as contagens do dia (sendCount, newNumberSendCount, numberLookupCount)
+  // também moram no storage.local e mudam no meio de um envio ou de uma consulta.
   if (area === 'local' && ('token' in changes || 'port' in changes)) conn.restart();
 });
 
