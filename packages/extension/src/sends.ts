@@ -1,7 +1,7 @@
 import {
   ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS,
-  SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES, contactNameSchema,
-  draftIdSchema, draftPayloadSchema, foldChatName, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema, sendDraftParamsSchema,
+  SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES, chatNameKey,
+  contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema, sendDraftParamsSchema,
 } from '@zap/shared';
 import type {
   DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
@@ -14,7 +14,7 @@ import { foldName } from './openchat';
 
 /**
  * Fila de envios aprovados no painel (sessão 4.1). Mora no service worker, guardada no chrome.storage.session (só memória: some
- * quando o Chrome fecha); a contagem do dia fica no chrome.storage.local, só com resumos (SHA-256 de um sal local + o nome dobrado
+ * quando o Chrome fecha); a contagem do dia fica no chrome.storage.local, só com resumos (SHA-256 de um sal local + a chave do nome
  * da conversa) e horas, nunca nomes. Um rascunho só entra aqui pelo clique "Enviar" do painel (sessão 4.5: um clique), com o texto
  * exato que o cartão mostrou; o agendador manda um por vez à bridge, com espera e intervalo aleatórios, tetos rígidos por conversa
  * (SEND_DAILY_CAP por dia, SEND_HOURLY_CAP por hora, que o agendador espera abrir), e para no primeiro erro até o usuário retomar. O send_draft que a bridge manda no fim do
@@ -27,7 +27,7 @@ import { foldName } from './openchat';
 export const SEND_QUEUE_KEY = 'sendQueue';
 /**
  * Chave do chrome.storage.local com a contagem do dia (sessão 4.5, SendCountRecord): {day: 'AAAA-MM-DD' (data local), salt, chats:
- * [{h, at}], extra?}. h é o SHA-256 (hex) do sal + o nome dobrado (foldChatName) de cada conversa que recebeu envio hoje, at a hora em
+ * [{h, at}], extra?}. h é o SHA-256 (hex) do sal + a chave do nome (chatNameKey) de cada conversa que recebeu envio hoje, at a hora em
  * que ela contou na janela de uma hora; nunca o nome. Na virada do dia os resumos são apagados (o sal fica).
  */
 export const SEND_COUNT_KEY = 'sendCount';
@@ -117,11 +117,11 @@ export interface SendState {
 }
 
 /**
- * Quando o envio e pode começar pelo intervalo depois do último: o da mesma conversa (mensagens seguidas, nome dobrado igual ao do
+ * Quando o envio e pode começar pelo intervalo depois do último: o da mesma conversa (mensagens seguidas, mesma chatNameKey do
  * último envio) ou o de outra conversa. Sem o da mesma conversa guardado, vale o de outra (o mais longo).
  */
 export function gapUntil(s: Pick<SendState, 'nextSendAt' | 'nextSameChatAt' | 'lastSend'>, e: Pick<SendEntry, 'chat'>): number {
-  const same = s.lastSend !== undefined && foldChatName(s.lastSend.chat) === foldChatName(e.chat);
+  const same = s.lastSend !== undefined && chatNameKey(s.lastSend.chat) === chatNameKey(e.chat);
   return (same ? s.nextSameChatAt ?? s.nextSendAt : s.nextSendAt) ?? 0;
 }
 
@@ -148,12 +148,12 @@ export interface DayCountStore {
 }
 
 /**
- * A chave de uma conversa nos tetos por conversa (sessão 4.5): o nome dobrado (foldChatName) da conversa da fila; num item newNumber
- * (sessão 4.3), o número canônico da fila (E.164, a identidade da conversa nova com número, o mesmo chat que vai à bridge). Só o resumo
- * (SHA-256 do sal + a chave) é guardado, nunca a chave.
+ * A chave de uma conversa nos tetos por conversa (sessão 4.5): a chave do nome (chatNameKey, a mesma regra estrita do envio) da conversa
+ * da fila; num item newNumber (sessão 4.3), o número canônico da fila (E.164, a identidade da conversa nova com número, o mesmo chat
+ * que vai à bridge). Só o resumo (SHA-256 do sal + a chave) é guardado, nunca a chave.
  */
 export function capKey(e: Pick<SendEntry, 'chat' | 'newNumber'>): string {
-  return e.newNumber ? e.chat : foldChatName(e.chat);
+  return e.newNumber ? e.chat : chatNameKey(e.chat);
 }
 
 /** O que o agendador precisa do resto do service worker a cada passada. */
@@ -522,7 +522,7 @@ export function parseCountRecord(raw: unknown): SendCountRecord | null {
 
 const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
-/** SHA-256 (hex) do sal + o nome dobrado, pelo crypto.subtle do service worker. Sem ele, lança (o envio é recusado). */
+/** SHA-256 (hex) do sal + a chave do nome (chatNameKey), pelo crypto.subtle do service worker. Sem ele, lança (o envio é recusado). */
 export async function sha256Hex(salt: string, key: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error('sem crypto.subtle');
@@ -549,7 +549,7 @@ export function createSendQueue(opts: {
   /** Sorteio em [0, 1). */
   random?: () => number;
   newTicket?: () => string;
-  /** Resumo de uma conversa: SHA-256 (hex) do sal + o nome dobrado. Padrão: crypto.subtle; sem ele, o envio é recusado (falha fechada). */
+  /** Resumo de uma conversa: SHA-256 (hex) do sal + a chatNameKey. Padrão: crypto.subtle; sem ele, o envio é recusado (falha fechada). */
   digest?: (salt: string, key: string) => Promise<string>;
   /** Sal novo (hex), gerado uma vez. Padrão: 32 bytes de crypto.getRandomValues. */
   newSalt?: () => string;
@@ -775,12 +775,19 @@ export function createSendQueue(opts: {
         if (dayCount + newDay.indexOf(key) >= SEND_DAILY_CAP) h.dayCapped = true;
         if (dayCount >= SEND_DAILY_CAP) h.now = 'day';
       }
-      if (!h.dayCapped && !countedHour) {
-        if (!newHour.includes(key)) newHour.push(key);
-        const slot = stamps.length + newHour.indexOf(key) - SEND_HOURLY_CAP;
-        // A vaga desta conversa abre quando a (slot+1)-ésima mais antiga sai da janela; as que ainda vão sair contam a partir de agora.
-        if (slot >= 0) h.heldUntil = (slot < stamps.length ? stamps[slot]! : t) + SEND_HOUR_WINDOW_MS;
-        if (stamps.length >= SEND_HOURLY_CAP) h.now = 'hour';
+      if (!countedHour) {
+        if (!h.dayCapped) {
+          if (!newHour.includes(key)) newHour.push(key);
+          const slot = stamps.length + newHour.indexOf(key) - SEND_HOURLY_CAP;
+          // A vaga desta conversa abre quando a (slot+1)-ésima mais antiga sai da janela; as que ainda vão sair contam a partir de agora.
+          if (slot >= 0) h.heldUntil = (slot < stamps.length ? stamps[slot]! : t) + SEND_HOUR_WINDOW_MS;
+        }
+        // O teste de agora vale também para quem a previsão já dá como fora do dia (dayCapped): com a janela cheia, ele não começa
+        // (senão o authorize recusaria com SEND_HOURLY_CAP e a fila pararia).
+        if (stamps.length >= SEND_HOURLY_CAP && h.now === null) {
+          h.now = 'hour';
+          h.heldUntil ??= stamps[stamps.length - SEND_HOURLY_CAP]! + SEND_HOUR_WINDOW_MS;
+        }
       }
       holds.set(e.id, h);
     }
@@ -964,7 +971,7 @@ export function createSendQueue(opts: {
       const t = now();
       const c = await readRecord(t);
       if (!c.ok) return fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Não deu para ler a contagem de envios de hoje: nada foi enviado.');
-      // Os tetos contam conversas: o resumo da conversa da fila (o nome dobrado, com o sal local), nunca o nome.
+      // Os tetos contam conversas: o resumo da conversa da fila (a chatNameKey, a mesma regra estrita do envio, com o sal local), nunca o nome.
       const salt = c.salt ?? newSalt();
       let h: string;
       try {

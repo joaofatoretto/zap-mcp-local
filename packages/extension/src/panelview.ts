@@ -872,12 +872,37 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     updateSendStates();
   }
 
+  /**
+   * O que decide onde cada cartão de rascunho fica na tela: os cartões (ordem e assinatura: um refeito muda de altura) e tudo o que fica
+   * acima da lista (cabeçalho, avisos, faixas, a seção de envios aprovados com os seus cartões). Revisão de segurança da sessão 4.5:
+   * sem a confirmação, um clique não pode cair num cartão que acabou de chegar, sair, mudar ou andar, mesmo por algo que o usuário não
+   * fez (um envio que saiu, uma proposta nova do Claude, uma nota que apareceu).
+   */
+  function layoutSignature(): string {
+    const view = sendsView();
+    return JSON.stringify([
+      statusDetail.hidden, statusDetail.textContent,
+      notice.hidden, noticeText.textContent, sendNotice.hidden, sendNoticeText.textContent,
+      halt.hidden, haltText.textContent, haltError.hidden, haltError.textContent, capBanner.hidden, capBanner.textContent,
+      sendsBox.hidden, sendsWait.hidden, sendsWait.textContent, view.sends.map((e) => [e.id, sendRows.get(e.id)?.sig ?? null]),
+      lostLine.hidden, listHead.hidden, blockLine.hidden, blockLine.textContent, empty.hidden,
+      data.drafts.map((d) => [d.id, rows.get(d.id)?.sig ?? null]),
+    ]);
+  }
+  let lastLayout = '';
+
   function render(): void {
     renderStatus();
     renderNotice();
     renderSendNotice();
     renderSends();
     renderList();
+    // Qualquer mudança no lugar dos cartões renova a trava dos botões Enviar (SEND_CLICK_LOCK_MS, relógio do painel).
+    const layout = layoutSignature();
+    if (layout !== lastLayout) {
+      lastLayout = layout;
+      ui.sendLockUntil = Math.max(ui.sendLockUntil, now() + SEND_CLICK_LOCK_MS);
+    }
     const target = focusEl;
     focusNext = null;
     focusEl = null;

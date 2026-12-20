@@ -396,6 +396,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
   it('um clique em Enviar aprova: manda o id e o texto que o cartão mostra, sem confirmação', async () => {
     const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     const send = m.buttons('Enviar')[0]!;
     expect(send.title).toBe(SEND_HINT);
     expect(SEND_HINT).toMatch(/sem outra confirmação.*daqui a alguns segundos \(6 a 8 s\).*cancelar em "Envios aprovados"/);
@@ -412,6 +413,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     const d = deferred();
     const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => d.p);
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     m.buttons('Enviar')[0]!.click();
     m.buttons('Aprovando…')[0]?.click();
     await settle();
@@ -427,6 +429,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     const d = deferred();
     const m = mount({ conn: conn('connected'), drafts: [draft(), draft({ id: 'd2', chat: 'Bruno Teste', text: 'Outro texto.' })], sends: sendsView() }, () => d.p);
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     m.buttons('Enviar')[0]!.click();
     m.buttons('Enviar')[0]!.click();
     await settle();
@@ -439,6 +442,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     const second = draft({ id: 'd2', chat: 'Bruno Teste', text: 'Outro texto.' });
     const m = mount({ conn: conn('connected'), drafts: [draft(), second], sends: sendsView() });
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     // Aprovado, o primeiro sai da fila: o service worker devolve só o segundo, que sobe para debaixo do mouse.
     m.setSnap({ conn: conn('connected'), drafts: [second], sends: sendsView({ sends: [sendItem({ id: 'd1' })] }) });
     m.buttons('Enviar')[0]!.click();
@@ -471,6 +475,8 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     try {
       const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
       await m.panel.refresh();
+      m.advance(SEND_CLICK_LOCK_MS);
+    m.advance(SEND_CLICK_LOCK_MS);
       m.buttons('Enviar')[0]!.click();
       await settle();
       await settle();
@@ -494,6 +500,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     const text = 'Oi!\n\n\n\n' + 'linha '.repeat(200) + '\nveja https://exemplo.test/promo\n';
     const m = mount({ conn: conn('connected'), drafts: [draft({ text }), draft({ id: 'd2', chat: 'Bruno Teste', text: 'Tudo certo.' })], sends: sendsView() });
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     const [row, plain] = [...m.root.querySelectorAll('.draft')];
     expect(row!.querySelector('.text')!.textContent).toBe(text);
     const warns = [...row!.querySelectorAll('.send-warn')].map((w) => w.textContent);
@@ -521,6 +528,8 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     for (const [snap, re] of cases) {
       const m = mount(snap);
       await m.panel.refresh();
+      m.advance(SEND_CLICK_LOCK_MS);
+    m.advance(SEND_CLICK_LOCK_MS);
       const notes = [...m.root.querySelectorAll('.draft .send-note')].map((n) => n.textContent);
       expect(notes).toHaveLength(1);
       expect(notes[0]).toMatch(re);
@@ -536,6 +545,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
   it('Enviar é o botão principal e Aceitar o secundário, depois dele (ordem, classe e dica); rodapé com os tetos', async () => {
     const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     const buttons = [...m.root.querySelectorAll('.draft .actions button')] as HTMLButtonElement[];
     expect(buttons.map((b) => b.textContent)).toEqual(['Enviar', 'Aceitar', 'Editar', 'Descartar']);
     const [send, accept] = buttons;
@@ -558,6 +568,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     const full = Array.from({ length: 20 }, (_, i) => sendItem({ id: 's' + i }));
     const f = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView({ sends: full }) });
     await f.panel.refresh();
+    f.advance(SEND_CLICK_LOCK_MS);
     const [send, accept] = [...f.root.querySelectorAll('.draft:not(.send-item) .actions button')] as HTMLButtonElement[];
     expect(send!.textContent).toBe('Enviar');
     expect(send!.disabled).toBe(true);
@@ -571,8 +582,50 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
   it('rascunho sendo digitado não tem Enviar nem avisos de envio', async () => {
     const m = mount({ conn: conn('connected'), drafts: [draft({ status: 'accepting', text: 'veja www.exemplo.test' })], sends: sendsView() });
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     expect(m.buttons('Enviar')).toHaveLength(0);
     expect(m.root.querySelectorAll('.send-warn')).toHaveLength(0);
+  });
+
+  it('revisão de segurança: um cartão que chega, sai, anda ou é refeito por algo que o usuário não fez renova a trava de todos os Enviar', async () => {
+    const second = draft({ id: 'd2', chat: 'Bruno Teste', text: 'Outro texto.' });
+    const m = mount({ conn: conn('connected'), drafts: [draft(), second], sends: sendsView() });
+    await m.panel.refresh();
+    // Acabou de abrir (os cartões chegaram): ignorado.
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(approvals(m)).toHaveLength(0);
+    m.advance(SEND_CLICK_LOCK_MS);
+    // Um redesenho sem mudança (o relógio de 30 s) não trava.
+    await m.panel.tick();
+    const cases: [string, () => void][] = [
+      // Uma proposta nova do Claude: o d1 sai e volta no fim (o d2 sobe para debaixo do mouse).
+      ['proposta nova', () => m.panel.set({ drafts: [second, draft({ text: 'Texto novo do Claude.' })] })],
+      // Um envio saiu: a seção de envios aprovados, acima da lista, encolhe e aparece o aviso de enviada.
+      ['envio saiu', () => m.panel.set({ sends: sendsView({ sends: [sendItem()] }) })],
+      ['aviso de enviada', () => m.panel.set({ sends: sendsView({ lastSend: { chat: 'Fulana Teste', ok: true, at: NOW }, today: { day: 'd', count: 1, cap: 50 } }) })],
+      // Uma nota no cartão (a janela da hora encheu): os cartões são refeitos e mudam de altura.
+      ['nota da hora', () => m.panel.set({ sends: sendsView({ today: { day: 'd', count: 12, cap: 50, hour: { count: 10, cap: 10, freeAt: NOW + 60_000 } } }) })],
+      // A conexão caiu (a nota de sem conexão e o porquê do Aceitar).
+      ['conexão', () => m.panel.set({ conn: conn('disconnected') })],
+    ];
+    for (const [name, change] of cases) {
+      const before = approvals(m).length;
+      change();
+      m.buttons('Enviar')[0]!.click();
+      await settle();
+      m.advance(SEND_CLICK_LOCK_MS - 1);
+      m.buttons('Enviar')[0]!.click();
+      await settle();
+      expect(approvals(m).length, name).toBe(before);
+      m.advance(1);
+      await m.panel.tick();
+      expect(approvals(m).length, name).toBe(before);
+    }
+    // Passada a trava, sem mudança, o clique aprova o cartão que está lá.
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(approvals(m)).toHaveLength(1);
   });
 });
 
@@ -795,6 +848,7 @@ describe('painel: conversa nova com um contato salvo (newChat, sessão 4.2)', ()
   it('sem confirmação, o cartão de conversa nova diz como o contato é achado antes do Enviar, que manda o texto do cartão', async () => {
     const m = mount({ conn: conn('connected'), drafts: [ana()], sends: sendsView() });
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     const row = m.root.querySelector('.draft')!;
     const line = row.querySelector('.new-chat-line')!;
     expect(line.textContent).toContain('só segue se achar exatamente um contato salvo com ele');
@@ -875,6 +929,8 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     const go = m.buttons('Enviar')[0]!;
     const all = [...row.querySelectorAll('.new-number-box, .text, button')];
     expect(all.indexOf(box)).toBeLessThan(all.indexOf(go));
+    // A trava de cliques vale também na abertura do painel (10e16f2).
+    m.advance(SEND_CLICK_LOCK_MS);
     go.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.' });
@@ -1021,7 +1077,8 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
     const go = m.buttons('Enviar')[0]!;
     const all = [...row.querySelectorAll('.save-contact-box, button')];
     expect(all.indexOf(save)).toBeLessThan(all.indexOf(go));
-    // A aprovação continua só com o id e o texto (o nome vem da fila do service worker).
+    // A aprovação continua só com o id e o texto (o nome vem da fila do service worker). A trava de cliques vale na abertura.
+    m.advance(SEND_CLICK_LOCK_MS);
     go.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.' });

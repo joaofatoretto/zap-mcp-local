@@ -2,7 +2,7 @@ import { draftPayloadSchema, saveContactContentParamsSchema } from '@zap/shared'
 import type { SaveContactOutcome } from '@zap/shared';
 import {
   NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_HOURLY_CAP,
-  SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, foldChatName, listSendsResultSchema,
+  SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, chatNameKey, listSendsResultSchema,
   sendDraftContentParamsSchema,
 } from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
@@ -91,7 +91,7 @@ const SALT = 'ab'.repeat(32);
 /** Um registro de hoje com n conversas inventadas, cada uma contada em at(i). */
 async function record(n: number, at: (i: number) => number, day = localDay(T0)): Promise<SendCountRecord> {
   const chats = [];
-  for (let i = 0; i < n; i++) chats.push({ h: await sha256Hex(SALT, foldChatName('Conversa Inventada ' + i)), at: at(i) });
+  for (let i = 0; i < n; i++) chats.push({ h: await sha256Hex(SALT, chatNameKey('Conversa Inventada ' + i)), at: at(i) });
   return { day, salt: SALT, chats };
 }
 
@@ -327,8 +327,8 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(st.today).toMatchObject({ day: localDay(T0), count: SEND_DAILY_CAP, cap: SEND_DAILY_CAP });
     expect(st.sends[0]).toMatchObject({ dayCapped: true });
     expect((await s.sends.summaries()).sends[0]).toMatchObject({ dayCapped: true });
-    // A mesma conversa (nome com outra caixa e acento: a mesma regra de nome) já contou hoje: sai, e o dia continua em 50.
-    const p = await s.drafts.propose({ chat: 'conversa inventadá 3', text: 'oi' });
+    // A mesma conversa (o mesmo nome, a menos do FE0F: a chatNameKey, a regra estrita do envio) já contou hoje: sai, e o dia continua em 50.
+    const p = await s.drafts.propose({ chat: 'Conversa  Inventada 3\u{fe0f}', text: 'oi' });
     if (!p.ok) throw new Error('propose');
     await s.sends.approve(p.value.id, 'oi');
     s.advance(SEND_FIRST_DELAY_MAX_MS);
@@ -355,7 +355,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
 
   it('mesma conversa no mesmo dia não gasta outro envio do teto; outra conversa gasta', async () => {
     const s = setup();
-    for (const [chat, n] of [['Fulana Teste', 1], ['fulana teste', 1], ['Bruno Teste', 2], ['Fulana Teste', 2]] as const) {
+    for (const [chat, n] of [['Fulana Teste', 1], [' Fulana  Teste ', 1], ['Bruno Teste', 2], ['Fulana Teste', 2]] as const) {
       const { ticket, done } = await started(s, chat);
       expect((await s.sends.authorize({ chat, ticket })).ok).toBe(true);
       expect(dayCount(s)).toBe(n);
@@ -472,7 +472,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     }
     const saved = JSON.stringify(s.countSaves);
     for (const n of names) {
-      for (const v of [n, foldChatName(n), n.split(' ')[0]!, n.split(' ')[0]!.toLowerCase()]) expect(saved, v).not.toContain(v);
+      for (const v of [n, chatNameKey(n), n.split(' ')[0]!, n.split(' ')[0]!.toLowerCase()]) expect(saved, v).not.toContain(v);
     }
     expect(saved).not.toContain(SECRET);
     const rec = s.count() as SendCountRecord;
@@ -482,8 +482,8 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     for (const c of rec.chats) expect(Object.keys(c).sort()).toEqual(['at', 'h']);
     expect(rec.chats.every((c) => /^[0-9a-f]{64}$/.test(c.h))).toBe(true);
     // O resumo é do sal local + o nome dobrado: sem o sal não se refaz com o nome sozinho.
-    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, foldChatName('Fulana Teste')));
-    expect(rec.chats[0]!.h).not.toBe(await sha256Hex('', foldChatName('Fulana Teste')));
+    expect(rec.chats[0]!.h).toBe(await sha256Hex(rec.salt!, chatNameKey('Fulana Teste')));
+    expect(rec.chats[0]!.h).not.toBe(await sha256Hex('', chatNameKey('Fulana Teste')));
     // E a visão (painel e list_sends) não leva resumos nem o sal.
     const views = JSON.stringify([await s.sends.state(), await s.sends.summaries()]);
     expect(views).not.toContain(rec.salt!);
@@ -515,7 +515,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(r.started?.id).toBe(again.id);
     expect((await s.sends.authorize({ chat: 'Conversa Inventada 5', ticket: s.calls[0]!.ticket })).ok).toBe(true);
     const after = s.count() as SendCountRecord;
-    expect(after.chats).toEqual([{ h: await sha256Hex(SALT, foldChatName('Conversa Inventada 5')), at: eve + 5 * 60_000 }]);
+    expect(after.chats).toEqual([{ h: await sha256Hex(SALT, chatNameKey('Conversa Inventada 5')), at: eve + 5 * 60_000 }]);
     expect(after.carry).toHaveLength(SEND_HOURLY_CAP - 1);
     s.reply({ ok: true, outcome: okOutcome() });
     await r.started!.done;
@@ -571,6 +571,49 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(await s.sends.tick(s.ctx())).toEqual({});
     expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
     expect(s.calls).toHaveLength(0);
+  });
+
+  it('a chave por conversa é a chatNameKey (a do envio): nomes que diferem em maiúsculas ou acentos são conversas diferentes', async () => {
+    const s = setup();
+    for (const [chat, n] of [['Joao Teste', 1], ['João Teste', 2], ['joao teste', 3], ['Joao Teste\u{fe0f}', 3]] as const) {
+      const { ticket, done } = await started(s, chat);
+      expect((await s.sends.authorize({ chat, ticket })).ok).toBe(true);
+      expect(dayCount(s), chat).toBe(n);
+      s.reply({ ok: true, outcome: okOutcome() });
+      await done;
+      s.advance(SEND_GAP_MAX_MS);
+    }
+    expect((s.count() as SendCountRecord).chats[1]!.h).toBe(await sha256Hex((s.count() as SendCountRecord).salt!, chatNameKey('João Teste')));
+    // O intervalo curto (mesma conversa) também usa a chatNameKey: outra caixa é outra conversa (intervalo longo).
+    const g = setup();
+    g.setRandom(0);
+    await approved(g, 'Joao Teste', 'um');
+    await approved(g, 'joao teste', 'dois');
+    g.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await g.sends.tick(g.ctx());
+    g.reply({ ok: true, outcome: okOutcome() });
+    await r.started!.done;
+    expect(await g.sends.tick(g.ctx())).toEqual({ wakeAt: g.now() + SEND_GAP_MIN_MS });
+  });
+
+  it('45 conversas no dia e 10 na última hora, 6 novas aprovadas: nada começa nem falha; todas ficam seguradas', async () => {
+    const rec = await record(45, (i) => (i < 35 ? T0 - 5 * SEND_HOUR_WINDOW_MS : T0 - (45 - i) * 60_000));
+    const s = setup({ count: rec });
+    for (let i = 0; i < 6; i++) await approved(s, 'Conversa Nova ' + i, 'oi ' + i);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const firstFree = T0 - 10 * 60_000 + SEND_HOUR_WINDOW_MS;
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: firstFree });
+    expect(s.calls).toHaveLength(0);
+    const st = await s.sends.state();
+    expect(st.halted).toBeUndefined();
+    expect(st.sends.every((e) => e.status === 'approved' && e.hourHeld === true)).toBe(true);
+    // A previsão: as 5 primeiras seguradas pela hora; a 6ª já não cabe no dia (50).
+    expect(st.sends.map((e) => [e.heldUntil !== undefined, e.dayCapped === true])).toEqual([
+      [true, false], [true, false], [true, false], [true, false], [true, false], [true, true],
+    ]);
+    // A janela abre: sai a primeira (a mais antiga).
+    s.setNow(firstFree);
+    expect((await s.sends.tick(s.ctx())).started?.id).toBe(st.sends[0]!.id);
   });
 
   it('sem crypto.subtle (o resumo falha): recusa o envio, nada guardado', async () => {
@@ -1108,7 +1151,7 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
   it('os tetos por conversa (sessão 4.5) também valem para um número novo: janela da hora cheia, SEND_HOURLY_CAP, nada contado', async () => {
     const salt = 'ab'.repeat(32);
     const chats: { h: string; at: number }[] = [];
-    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await sha256Hex(salt, foldChatName('Conversa Inventada ' + i)), at: T0 - 60_000 });
+    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await sha256Hex(salt, chatNameKey('Conversa Inventada ' + i)), at: T0 - 60_000 });
     // O agendador segura o número novo com a janela cheia (não começa)...
     const held = setupN({ count: { day: '2026-03-12', salt, chats } });
     await approveNumber(held);

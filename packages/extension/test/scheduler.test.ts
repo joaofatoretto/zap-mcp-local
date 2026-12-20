@@ -1,4 +1,4 @@
-import { SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, foldChatName } from '@zap/shared';
+import { SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, chatNameKey } from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionState, SendReply } from '../src/connection';
@@ -371,7 +371,7 @@ describe('agendador de envios: com a fila de verdade', () => {
     const salt = 'cd'.repeat(32);
     const oldest = T0 - 50 * 60_000;
     const chats = [];
-    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await fakeDigest(salt, foldChatName('Conversa Inventada ' + i)), at: oldest + i * 60_000 });
+    for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await fakeDigest(salt, chatNameKey('Conversa Inventada ' + i)), at: oldest + i * 60_000 });
     const s = real({ day: localDay(T0), salt, chats });
     await s.approve('Bruno Teste', 'Oi, Bruno!');
     await s.scheduler.kick();
