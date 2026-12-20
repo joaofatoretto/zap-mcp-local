@@ -19,6 +19,7 @@ describe('sendconfig: as variáveis do envio', () => {
     expect([cfg.SEND_GAP_MIN_MS, cfg.SEND_GAP_MAX_MS]).toEqual([30_000, 90_000]);
     expect([cfg.SEND_SAME_CHAT_GAP_MIN_MS, cfg.SEND_SAME_CHAT_GAP_MAX_MS]).toEqual([3_000, 8_000]);
     expect(cfg.SEND_CLICK_LOCK_MS).toBe(800);
+    expect(cfg.SEND_DAY_START_HOUR).toBe(8);
     // Da sessão 4.3 e 4.4 (main), levados para cá: o teto de números novos e o prazo do envio com salvar contato.
     expect(cfg.NEW_NUMBER_DAILY_CAP).toBe(3);
     expect(cfg.SEND_TIMEOUT_MS).toBe(210_000);
@@ -28,7 +29,9 @@ describe('sendconfig: as variáveis do envio', () => {
     const all = Object.entries(cfg);
     for (const [name, v] of all) {
       expect(typeof v, name).toBe('number');
-      expect(Number.isFinite(v) && v > 0, name).toBe(true);
+      // A hora da virada do dia do envio pode ser 0 (meia-noite); o resto é positivo.
+      if (name === 'SEND_DAY_START_HOUR') expect(Number.isInteger(v) && v >= 0 && v <= 23, name).toBe(true);
+      else expect(Number.isFinite(v) && v > 0, name).toBe(true);
     }
     for (const n of [cfg.SEND_DAILY_CAP, cfg.SEND_HOURLY_CAP, cfg.SEND_QUEUE_MAX, cfg.NEW_NUMBER_DAILY_CAP]) expect(Number.isInteger(n)).toBe(true);
     expect(cfg.NEW_NUMBER_DAILY_CAP).toBeLessThan(cfg.SEND_DAILY_CAP);

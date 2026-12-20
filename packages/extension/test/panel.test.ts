@@ -520,7 +520,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     const cases: [PanelSnapshot, RegExp][] = [
       [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ halted: { code: 'X', message: 'Falhou.', at: NOW } }) }, /parados.*retomar/],
       [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ today: { day: 'd', count: 50, cap: 50, hour: { count: 3, cap: 10 } } }) },
-        /^Teto do dia atingido \(50 conversas\): se esta conversa ainda não recebeu mensagem do Zap hoje, ela não sai hoje/],
+        /^Teto do dia atingido \(50 conversas desde as 8h\): se esta conversa ainda não recebeu mensagem do Zap desde então, ela não sai e a aprovação vence às 8h\.$/],
       [{ conn: conn('connected'), drafts: [draft()], sends: sendsView({ today: { day: 'd', count: 12, cap: 50, hour: { count: 10, cap: 10, freeAt } } }) },
         new RegExp('^Limite da hora atingido \\(10 conversas\\): se esta conversa não recebeu mensagem do Zap na última hora, ela espera e sai depois de ' + formatWhen(freeAt, NOW) + '\\.$')],
       [{ conn: conn('disconnected'), drafts: [draft()], sends: sendsView() }, /Sem conexão.*espera a conexão/],
@@ -555,7 +555,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     expect(m.root.querySelectorAll('.draft .btn.primary')).toHaveLength(0);
     expect(accept!.title).toContain('sem enviar');
     expect(m.root.querySelector('.foot')!.textContent).toMatch(
-      /^Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos \(dá para cancelar até ela sair\), com intervalo entre envios e no máximo 50 conversas por dia e 10 por hora\. Aceitar só põe o texto na caixa/,
+      /^Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos \(dá para cancelar até ela sair\), com intervalo entre envios e no máximo 50 conversas por dia \(o dia vira às 8h\) e 10 por hora\. Aceitar só põe o texto na caixa/,
     );
   });
 
@@ -655,7 +655,7 @@ describe('painel: envios aprovados', () => {
     const rows = root.querySelectorAll('.send-item');
     expect(rows).toHaveLength(2);
     expect(root.querySelector('.sends .list-title')!.textContent).toBe('Envios aprovados 2');
-    expect(root.querySelector('.today-line')!.textContent).toBe('Hoje: 3 de 50 conversas · última hora: 2 de 10');
+    expect(root.querySelector('.today-line')!.textContent).toBe('Desde as 8h: 3 de 50 conversas · última hora: 2 de 10');
     expect(rows[0]!.querySelector('.text')!.textContent).toBe('Mensagem aprovada.');
     expect(rows[0]!.querySelector('.send-state')!.textContent).toBe('Sai em ~8 s');
     expect(rows[1]!.querySelector('.send-state')!.textContent).toBe('Aguardando a vez');
@@ -728,10 +728,10 @@ describe('painel: envios aprovados', () => {
     await m.panel.refresh();
     const cap = m.root.querySelector('.cap-banner') as HTMLElement;
     expect(cap.hidden).toBe(false);
-    expect(cap.textContent).toBe('Teto diário atingido: 50 de 50 conversas hoje. Mensagens para outras conversas não saem mais hoje (as aprovadas vencem na ' +
-      'virada do dia; aprove de novo amanhã, se ainda quiser); as conversas que já receberam hoje continuam.');
+    expect(cap.textContent).toBe('Teto diário atingido: 50 de 50 conversas desde as 8h. Mensagens para outras conversas não saem mais até as 8h, quando o ' +
+      'dia do envio vira (as aprovadas vencem então; aprove de novo depois, se ainda quiser); as conversas que já receberam desde as 8h continuam.');
     const states = [...m.root.querySelectorAll('.send-state')].map((x) => x.textContent);
-    expect(states).toEqual(['Teto de hoje atingido: não sai hoje (vence na virada do dia)', 'Sai em ~8 s']);
+    expect(states).toEqual(['Teto do dia atingido: não sai (vence às 8h, quando o dia do envio vira)', 'Sai em ~8 s']);
   });
 
   it('sessão 4.5: envio segurado pelo limite da hora diz "sai depois de HH:MM"; o seguinte que pode sair não espera por ele', async () => {
@@ -746,7 +746,7 @@ describe('painel: envios aprovados', () => {
     await m.panel.refresh();
     const states = [...m.root.querySelectorAll('.send-state')].map((x) => x.textContent);
     expect(states).toEqual(['Limite de 10 conversas por hora: sai depois de ' + formatWhen(until, NOW), 'Sai em ~8 s']);
-    expect(m.root.querySelector('.today-line')!.textContent).toBe('Hoje: 12 de 50 conversas · última hora: 10 de 10');
+    expect(m.root.querySelector('.today-line')!.textContent).toBe('Desde as 8h: 12 de 50 conversas · última hora: 10 de 10');
     expect((m.root.querySelector('.cap-banner') as HTMLElement).hidden).toBe(true);
   });
 
@@ -923,7 +923,7 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     expect(box.querySelector('.new-number-number')!.textContent).toBe('Número: +447700900123');
     expect(box.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: Clínica Exemplo · Atendimento de segunda a sexta');
     expect(box.querySelector('.new-number-warn')!.textContent).toBe(NEW_NUMBER_WARNING);
-    expect(box.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 2 de 3');
+    expect(box.querySelector('.new-number-today')!.textContent).toBe('Números novos desde as 8h: 2 de 3');
     // Fora do teto, nenhuma nota de "não sai hoje".
     expect(row.querySelector('.send-note')).toBeNull();
     const go = m.buttons('Enviar')[0]!;
@@ -944,13 +944,13 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     });
     await m.panel.refresh();
     const [row, plain] = [...m.root.querySelectorAll('.draft')];
-    expect(row!.querySelector('.new-number-today')!.textContent).toBe('Números novos hoje: 3 de 3');
+    expect(row!.querySelector('.new-number-today')!.textContent).toBe('Números novos desde as 8h: 3 de 3');
     expect(row!.querySelector('.send-note')!.textContent).toBe(
-      'Teto de hoje para números novos atingido (3 envios): se aprovar agora, ela não sai hoje e a aprovação vence na virada do dia.',
+      'Teto de números novos atingido (3 envios desde as 8h): se aprovar agora, ela não sai e a aprovação vence às 8h, quando o dia do envio vira.',
     );
     expect(plain!.querySelector('.send-note')).toBeNull();
     expect(sendNotes(sendsView({ newNumbers: { count: 3, cap: 3 } }), conn('connected'), NOW)).toEqual([]);
-    expect(m.root.querySelector('.today-line')!.textContent).toBe('Hoje: 4 de 50 conversas · última hora: 1 de 10 · números novos: 3 de 3');
+    expect(m.root.querySelector('.today-line')!.textContent).toBe('Desde as 8h: 4 de 50 conversas · última hora: 1 de 10 · números novos: 3 de 3');
   });
 
   it('o envio aprovado com número mostra selo, número, perfil e aviso; no teto de números, espera e a conversa da lista vai antes', async () => {
@@ -968,7 +968,7 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
     expect(numRow!.querySelector('.new-number-tag')!.textContent).toBe('Número novo');
     expect(numRow!.querySelector('.new-number-profile')!.textContent).toBe('O WhatsApp mostra: Clínica Exemplo · Atendimento de segunda a sexta');
     expect(numRow!.querySelector('.new-number-warn')!.textContent).toBe(NEW_NUMBER_WARNING);
-    expect(numRow!.querySelector('.send-state')!.textContent).toBe('Teto de números novos de hoje atingido: não sai hoje (vence na virada do dia)');
+    expect(numRow!.querySelector('.send-state')!.textContent).toBe('Teto de números novos atingido: não sai (vence às 8h, quando o dia do envio vira)');
     expect(plainRow!.querySelector('.send-state')!.textContent).toBe('Saindo…');
     expect(plainRow!.querySelector('.new-number-tag')).toBeNull();
   });

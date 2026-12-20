@@ -1,8 +1,8 @@
 import { draftPayloadSchema, saveContactContentParamsSchema } from '@zap/shared';
 import type { SaveContactOutcome } from '@zap/shared';
 import {
-  NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS, SEND_HOURLY_CAP,
-  SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, chatNameKey, listSendsResultSchema,
+  NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS,
+  SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, chatNameKey, listSendsResultSchema,
   sendDraftContentParamsSchema,
 } from '@zap/shared';
 import type { DraftPayload, SendFlowOutcome } from '@zap/shared';
@@ -11,8 +11,8 @@ import type { SendReply } from '../src/connection';
 import { createDraftQueue } from '../src/drafts';
 import type { DraftState } from '../src/drafts';
 import {
-  CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, localDay, nextLocalMidnight,
-  parseCountRecord, parseSendState, sendFailure, sentNotice, sha256Hex,
+  CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, nextSendDayStart,
+  parseCountRecord, parseSendState, sendDay, sendFailure, sentNotice, sha256Hex,
 } from '../src/sends';
 import type { SendCountRecord, SendState, TickContext } from '../src/sends';
 
@@ -89,7 +89,7 @@ const dayCount = (s: ReturnType<typeof setup>): number => {
 };
 const SALT = 'ab'.repeat(32);
 /** Um registro de hoje com n conversas inventadas, cada uma contada em at(i). */
-async function record(n: number, at: (i: number) => number, day = localDay(T0)): Promise<SendCountRecord> {
+async function record(n: number, at: (i: number) => number, day = sendDay(T0)): Promise<SendCountRecord> {
   const chats = [];
   for (let i = 0; i < n; i++) chats.push({ h: await sha256Hex(SALT, chatNameKey('Conversa Inventada ' + i)), at: at(i) });
   return { day, salt: SALT, chats };
@@ -133,7 +133,7 @@ describe('fila de envios: aprovação', () => {
     expect((await s.drafts.state()).drafts).toEqual([]);
     const st = await s.sends.state();
     expect(st.sends).toMatchObject([{ id: 'd1', chat: 'Fulana Teste', text: SECRET, status: 'approved', approvedAt: T0, notBefore: T0 + SEND_FIRST_DELAY_MIN_MS }]);
-    expect(st.today).toEqual({ day: localDay(T0), count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } });
+    expect(st.today).toEqual({ day: sendDay(T0), count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } });
     expect(await s.sends.approve('d1', SECRET)).toMatchObject({ ok: false });
     expect(await s.sends.approve('nao-existe', SECRET)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
     expect(await s.sends.approve('../x', SECRET)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
@@ -310,6 +310,55 @@ describe('fila de envios: authorize (o send_draft)', () => {
   });
 });
 
+describe('dia do envio: vira às 8h, pela hora local (sessão 4.5)', () => {
+  it('sendDay: antes das 8h ainda é o dia anterior; nextSendDayStart é a próxima virada', () => {
+    expect(SEND_DAY_START_HOUR).toBe(8);
+    expect(sendDay(new Date(2026, 2, 13, 7, 59, 59).getTime())).toBe('2026-03-12');
+    expect(sendDay(new Date(2026, 2, 13, 8, 0).getTime())).toBe('2026-03-13');
+    expect(sendDay(new Date(2026, 2, 13, 0, 0).getTime())).toBe('2026-03-12');
+    expect(sendDay(new Date(2026, 2, 13, 23, 59).getTime())).toBe('2026-03-13');
+    // Virada de mês e de ano.
+    expect(sendDay(new Date(2026, 3, 1, 3, 0).getTime())).toBe('2026-03-31');
+    expect(sendDay(new Date(2027, 0, 1, 7, 0).getTime())).toBe('2026-12-31');
+    expect(nextSendDayStart(new Date(2026, 2, 13, 7, 59).getTime())).toBe(new Date(2026, 2, 13, 8, 0).getTime());
+    expect(nextSendDayStart(new Date(2026, 2, 13, 8, 0).getTime())).toBe(new Date(2026, 2, 14, 8, 0).getTime());
+  });
+
+  it('um envio às 07:59 conta no dia anterior; às 08:00 a contagem do dia zera (a hora não)', async () => {
+    const s = setup();
+    s.setNow(new Date(2026, 2, 13, 7, 59).getTime() - SEND_FIRST_DELAY_MAX_MS);
+    const { ticket, done } = await started(s);
+    expect(s.now()).toBe(new Date(2026, 2, 13, 7, 59).getTime());
+    expect((await s.sends.authorize({ chat: 'Fulana Teste', ticket })).ok).toBe(true);
+    expect(s.count()).toMatchObject({ day: '2026-03-12' });
+    s.reply({ ok: true, outcome: okOutcome() });
+    await done;
+    expect((await s.sends.state()).today).toMatchObject({ day: '2026-03-12', count: 1, hour: { count: 1 } });
+    s.setNow(new Date(2026, 2, 13, 8, 0).getTime());
+    expect((await s.sends.state()).today).toMatchObject({ day: '2026-03-13', count: 0, hour: { count: 1 } });
+    expect(s.count()).toMatchObject({ day: '2026-03-13', chats: [] });
+    expect((s.count() as SendCountRecord).carry).toHaveLength(1);
+  });
+
+  it('uma aprovação feita às 07:50 vence às 08:00; uma feita às 08:00 vale os 60 min', async () => {
+    const s = setup();
+    s.setNow(new Date(2026, 2, 13, 7, 50).getTime());
+    await approved(s);
+    s.setNow(new Date(2026, 2, 13, 7, 59, 59).getTime());
+    await s.sends.tick(s.ctx({ connected: false }));
+    expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'approved' });
+    s.setNow(new Date(2026, 2, 13, 8, 0).getTime());
+    await s.sends.tick(s.ctx({ connected: false }));
+    expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
+    const b = setup();
+    b.setNow(new Date(2026, 2, 13, 8, 0).getTime());
+    await approved(b);
+    b.advance(SEND_APPROVAL_TTL_MS);
+    await b.sends.tick(b.ctx({ connected: false }));
+    expect((await b.sends.state()).sends[0]).toMatchObject({ status: 'approved' });
+  });
+});
+
 describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
   it('constantes: 50 conversas por dia, 10 por hora numa janela de 60 min', () => {
     expect(SEND_DAILY_CAP).toBe(50);
@@ -324,7 +373,7 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(await s.sends.tick(s.ctx())).toEqual({});
     expect(s.calls).toHaveLength(0);
     const st = await s.sends.state();
-    expect(st.today).toMatchObject({ day: localDay(T0), count: SEND_DAILY_CAP, cap: SEND_DAILY_CAP });
+    expect(st.today).toMatchObject({ day: sendDay(T0), count: SEND_DAILY_CAP, cap: SEND_DAILY_CAP });
     expect(st.sends[0]).toMatchObject({ dayCapped: true });
     expect((await s.sends.summaries()).sends[0]).toMatchObject({ dayCapped: true });
     // A mesma conversa (o mesmo nome, a menos do FE0F: a chatNameKey, a regra estrita do envio) já contou hoje: sai, e o dia continua em 50.
@@ -430,10 +479,10 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
   });
 
   it('virada do dia: os resumos de ontem são apagados do storage (o sal fica) e a contagem zera', async () => {
-    const yesterday = localDay(T0 - 24 * 3600_000);
+    const yesterday = sendDay(T0 - 24 * 3600_000);
     const s = setup({ count: await record(SEND_DAILY_CAP, () => T0 - 24 * 3600_000, yesterday) });
-    expect((await s.sends.state()).today).toMatchObject({ day: localDay(T0), count: 0, hour: { count: 0 } });
-    expect(s.count()).toEqual({ day: localDay(T0), salt: SALT, chats: [] });
+    expect((await s.sends.state()).today).toMatchObject({ day: sendDay(T0), count: 0, hour: { count: 0 } });
+    expect(s.count()).toEqual({ day: sendDay(T0), salt: SALT, chats: [] });
     const { ticket } = await started(s);
     expect((await s.sends.authorize({ chat: 'Fulana Teste', ticket })).ok).toBe(true);
     expect(dayCount(s)).toBe(1);
@@ -441,23 +490,23 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
   });
 
   it('formato antigo ({day, count}) de hoje conta no dia (extra), de outro dia zera; estragado conta como teto atingido', async () => {
-    const old = setup({ count: { day: localDay(T0), count: 3 } });
+    const old = setup({ count: { day: sendDay(T0), count: 3 } });
     expect((await old.sends.state()).today.count).toBe(3);
     const { ticket } = await started(old);
     expect((await old.sends.authorize({ chat: 'Fulana Teste', ticket })).ok).toBe(true);
-    expect(old.count()).toMatchObject({ day: localDay(T0), chats: [{ at: old.now() }], extra: 3 });
+    expect(old.count()).toMatchObject({ day: sendDay(T0), chats: [{ at: old.now() }], extra: 3 });
     expect(dayCount(old)).toBe(4);
-    const prev = setup({ count: { day: localDay(T0 - 24 * 3600_000), count: SEND_DAILY_CAP } });
+    const prev = setup({ count: { day: sendDay(T0 - 24 * 3600_000), count: SEND_DAILY_CAP } });
     expect((await prev.sends.state()).today.count).toBe(0);
     for (const bad of [
-      { day: 'ontem', count: 'muitos' }, { day: localDay(T0), salt: SALT, chats: [{ h: 'nome', at: 1 }] },
-      { day: localDay(T0), chats: [{ h: 'a'.repeat(64), at: 1 }] }, { day: localDay(T0), salt: 'curto', chats: [] }, 'lixo',
+      { day: 'ontem', count: 'muitos' }, { day: sendDay(T0), salt: SALT, chats: [{ h: 'nome', at: 1 }] },
+      { day: sendDay(T0), chats: [{ h: 'a'.repeat(64), at: 1 }] }, { day: sendDay(T0), salt: 'curto', chats: [] }, 'lixo',
     ]) {
       const s = setup({ count: bad });
       expect((await s.sends.state()).today.count, JSON.stringify(bad)).toBe(SEND_DAILY_CAP);
-      expect(s.count()).toEqual({ day: localDay(T0), chats: [], extra: SEND_DAILY_CAP });
+      expect(s.count()).toEqual({ day: sendDay(T0), chats: [], extra: SEND_DAILY_CAP });
     }
-    expect(parseCountRecord({ day: localDay(T0), salt: SALT, chats: [] })).toEqual({ day: localDay(T0), salt: SALT, chats: [] });
+    expect(parseCountRecord({ day: sendDay(T0), salt: SALT, chats: [] })).toEqual({ day: sendDay(T0), salt: SALT, chats: [] });
   });
 
   it('o storage.local não guarda nomes: só a data, o sal, resumos SHA-256 e horas', async () => {
@@ -490,20 +539,20 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     for (const c of rec.chats) expect(views).not.toContain(c.h);
   });
 
-  it('a janela da hora atravessa a meia-noite: com 10 na janela, a 11ª (conversa nova) é segurada; o dia zera; os resumos da véspera saem depois da janela', async () => {
-    const eve = new Date(2026, 2, 12, 23, 30).getTime();
-    const midnight = new Date(2026, 2, 13, 0, 0).getTime();
-    const s = setup({ count: await record(SEND_HOURLY_CAP, (i) => eve + i * 60_000, localDay(eve)) });
+  it('a janela da hora atravessa a virada das 8h: com 10 na janela, a 11ª (conversa nova) é segurada; o dia zera; os resumos da véspera saem depois da janela', async () => {
+    const eve = new Date(2026, 2, 13, 7, 30).getTime();
+    const midnight = new Date(2026, 2, 13, 8, 0).getTime();
+    const s = setup({ count: await record(SEND_HOURLY_CAP, (i) => eve + i * 60_000, sendDay(eve)) });
     s.setNow(midnight + 5 * 60_000);
     const { notBefore } = await approved(s, 'Bruno Teste');
     const freeAt = eve + SEND_HOUR_WINDOW_MS;
     expect(notBefore).toBeLessThan(freeAt);
     let st = await s.sends.state();
-    expect(st.today).toEqual({ day: localDay(s.now()), count: 0, cap: SEND_DAILY_CAP, hour: { count: SEND_HOURLY_CAP, cap: SEND_HOURLY_CAP, freeAt } });
+    expect(st.today).toEqual({ day: sendDay(s.now()), count: 0, cap: SEND_DAILY_CAP, hour: { count: SEND_HOURLY_CAP, cap: SEND_HOURLY_CAP, freeAt } });
     expect(st.sends[0]).toMatchObject({ heldUntil: freeAt });
     // No storage: o dia novo sem resumos do dia; os da véspera ainda na janela ficam só no carry (e o sal).
     const rec = s.count() as SendCountRecord;
-    expect(rec).toMatchObject({ day: localDay(s.now()), salt: SALT, chats: [] });
+    expect(rec).toMatchObject({ day: sendDay(s.now()), salt: SALT, chats: [] });
     expect(rec.carry).toHaveLength(SEND_HOURLY_CAP);
     s.advance(SEND_FIRST_DELAY_MAX_MS);
     expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: freeAt });
@@ -559,15 +608,15 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect((await plain.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
   });
 
-  it('a virada do dia vence um envio segurado pela hora', async () => {
-    const late = new Date(2026, 2, 12, 23, 40).getTime();
-    const s = setup({ count: await record(SEND_HOURLY_CAP, () => late - 60_000, localDay(late)) });
+  it('a virada do dia do envio (08:00) vence um envio segurado pela hora', async () => {
+    const late = new Date(2026, 2, 13, 7, 40).getTime();
+    const s = setup({ count: await record(SEND_HOURLY_CAP, () => late - 60_000, sendDay(late)) });
     s.setNow(late);
     await approved(s, 'Bruno Teste');
     s.advance(SEND_FIRST_DELAY_MAX_MS);
     expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
     expect((await s.sends.state()).sends[0]).toMatchObject({ hourHeld: true, status: 'approved' });
-    s.setNow(new Date(2026, 2, 13, 0, 5).getTime());
+    s.setNow(new Date(2026, 2, 13, 8, 0).getTime());
     expect(await s.sends.tick(s.ctx())).toEqual({});
     expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
     expect(s.calls).toHaveLength(0);
@@ -857,11 +906,11 @@ describe('fila de envios: aprovação vence e tick falha fechado (revisão de se
     expect(await s.sends.cancel('d1')).toEqual({ ok: true, value: { cancelled: true } });
   });
 
-  it('aprovado num dia local anterior vence (mesmo com menos de 1 h), inclusive com a fila parada', async () => {
-    const late = new Date(2026, 2, 12, 23, 50).getTime();
+  it('aprovado antes da virada das 8h (às 07:50) vence às 08:00 (mesmo com menos de 1 h), inclusive com a fila parada', async () => {
+    const late = new Date(2026, 2, 13, 7, 50).getTime();
     const base = { chat: 'Fulana Teste', text: SECRET, createdAt: late, approvedAt: late, notBefore: late + 5000, updatedAt: late, status: 'approved' };
     const s = setup({ sends: { sends: [{ ...base, id: 'a1' }], halted: { code: 'X', message: 'parou', at: late } } });
-    s.setNow(new Date(2026, 2, 13, 0, 5).getTime());
+    s.setNow(new Date(2026, 2, 13, 8, 0).getTime());
     expect(await s.sends.tick(s.ctx())).toEqual({});
     const st = await s.sends.state();
     expect(st.sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
@@ -1148,6 +1197,17 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
     expect(JSON.stringify(rec)).not.toContain('7700');
   });
 
+  it('a contagem de números novos vira junto com o dia do envio (às SEND_DAY_START_HOUR, não à meia-noite)', async () => {
+    const s = setupN({ numberCount: { day: '2026-03-12', count: NEW_NUMBER_DAILY_CAP } });
+    // T0 é 12/03 às 15:30; 13/03 às 07:59 ainda é o dia do envio de 12/03: o teto continua atingido.
+    s.advance(new Date(2026, 2, 13, SEND_DAY_START_HOUR - 1, 59).getTime() - T0);
+    expect(sendDay(new Date(2026, 2, 13, SEND_DAY_START_HOUR - 1, 59).getTime())).toBe('2026-03-12');
+    expect((await s.sends.state()).newNumbers).toEqual({ count: NEW_NUMBER_DAILY_CAP, cap: NEW_NUMBER_DAILY_CAP });
+    // Às 08:00 vira: zera, como a contagem das conversas.
+    s.advance(60_000);
+    expect((await s.sends.state()).newNumbers).toEqual({ count: 0, cap: NEW_NUMBER_DAILY_CAP });
+  });
+
   it('os tetos por conversa (sessão 4.5) também valem para um número novo: janela da hora cheia, SEND_HOURLY_CAP, nada contado', async () => {
     const salt = 'ab'.repeat(32);
     const chats: { h: string; at: number }[] = [];
@@ -1376,7 +1436,7 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
   it('send_draft recusado (teto de números novos): o save_contact também é recusado', async () => {
     const s = setupC();
     const { ticket } = await startC(s);
-    s.setNumberCount({ day: localDay(T0), count: NEW_NUMBER_DAILY_CAP });
+    s.setNumberCount({ day: sendDay(T0), count: NEW_NUMBER_DAILY_CAP });
     expect(await s.sends.authorize({ chat: TITLE, ticket })).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_DAILY_CAP' } });
     expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
   });

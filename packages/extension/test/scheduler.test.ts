@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionState, SendReply } from '../src/connection';
 import { createDraftQueue } from '../src/drafts';
 import { MAX_SEND_TIMER_MS, SEND_TIMER_SLACK_MS, createSendScheduler } from '../src/scheduler';
-import { createSendQueue, localDay } from '../src/sends';
+import { createSendQueue, sendDay } from '../src/sends';
 import type { TickContext, TickResult } from '../src/sends';
 
 // Dados inventados.
@@ -372,7 +372,7 @@ describe('agendador de envios: com a fila de verdade', () => {
     const oldest = T0 - 50 * 60_000;
     const chats = [];
     for (let i = 0; i < SEND_HOURLY_CAP; i++) chats.push({ h: await fakeDigest(salt, chatNameKey('Conversa Inventada ' + i)), at: oldest + i * 60_000 });
-    const s = real({ day: localDay(T0), salt, chats });
+    const s = real({ day: sendDay(T0), salt, chats });
     await s.approve('Bruno Teste', 'Oi, Bruno!');
     await s.scheduler.kick();
     const freeAt = oldest + SEND_HOUR_WINDOW_MS;

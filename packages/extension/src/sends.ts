@@ -1,7 +1,8 @@
 import {
-  ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS,
-  SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES, chatNameKey,
-  contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema, sendDraftParamsSchema,
+  ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
+  SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES,
+  chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
+  sendDraftParamsSchema,
 } from '@zap/shared';
 import type {
   DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
@@ -26,7 +27,7 @@ import { foldName } from './openchat';
 /** Chave do chrome.storage.session com a fila de envios (o painel reage a ela). */
 export const SEND_QUEUE_KEY = 'sendQueue';
 /**
- * Chave do chrome.storage.local com a contagem do dia (sessão 4.5, SendCountRecord): {day: 'AAAA-MM-DD' (data local), salt, chats:
+ * Chave do chrome.storage.local com a contagem do dia (sessão 4.5, SendCountRecord): {day: 'AAAA-MM-DD' (dia do envio, sendDay: vira às 8h), salt, chats:
  * [{h, at}], extra?}. h é o SHA-256 (hex) do sal + a chave do nome (chatNameKey) de cada conversa que recebeu envio hoje, at a hora em
  * que ela contou na janela de uma hora; nunca o nome. Na virada do dia os resumos são apagados (o sal fica).
  */
@@ -91,7 +92,7 @@ export interface SendCountRecord {
   /** Envios contados sem resumo: a contagem do formato antigo ({day, count}) ou, estragada, o teto (falha fechada). */
   extra?: number;
   /**
-   * Só para a janela da hora, que atravessa a meia-noite (sessão 4.5): os resumos do dia anterior que ainda estão nos últimos
+   * Só para a janela da hora, que atravessa a virada do dia do envio (8h, sessão 4.5): os resumos do dia anterior que ainda estão nos últimos
    * SEND_HOUR_WINDOW_MS na virada. Não contam no dia novo; saem do disco assim que deixam a janela.
    */
   carry?: { h: string; at: number }[];
@@ -213,16 +214,32 @@ const notAuthorized = () => fail(ErrorCode.SEND_NOT_AUTHORIZED, 'Envio sem autor
 const saveNotAuthorized = () =>
   fail(ErrorCode.CONTACT_SAVE_NOT_AUTHORIZED, 'Salvar contato sem um envio aprovado com esse pedido em andamento: nada foi salvo.');
 
-/** Data local AAAA-MM-DD. */
+/**
+ * A chave do "dia do envio" (AAAA-MM-DD), pela hora local do sistema: o dia do envio vira às SEND_DAY_START_HOUR (8h), não à
+ * meia-noite; antes disso ainda é o dia anterior. É a única regra de dia do envio aprovado: a contagem por conversa do teto do dia, o
+ * carry da janela da hora e a validade da aprovação (que vence na virada) usam só esta função.
+ */
+export function sendDay(t: number): string {
+  const d = new Date(t);
+  const back = d.getHours() < SEND_DAY_START_HOUR ? 1 : 0;
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate() - back);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return day.getFullYear() + '-' + p(day.getMonth() + 1) + '-' + p(day.getDate());
+}
+/**
+ * Data local AAAA-MM-DD do calendário (vira à meia-noite). Só para a contagem de consultas de número (lookup_number, sessão 4.3, em
+ * numberchecks.ts), que não é envio; tudo do envio aprovado usa sendDay.
+ */
 export function localDay(t: number): string {
   const d = new Date(t);
   const p = (n: number) => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }
-/** Meia-noite local seguinte (o teto do dia acaba). */
-export function nextLocalMidnight(t: number): number {
+/** O começo do próximo dia do envio (a próxima virada, às SEND_DAY_START_HOUR locais) depois de t. */
+export function nextSendDayStart(t: number): number {
   const d = new Date(t);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+  const today = new Date(d.getFullYear(), d.getMonth(), d.getDate(), SEND_DAY_START_HOUR).getTime();
+  return t < today ? today : new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, SEND_DAY_START_HOUR).getTime();
 }
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -644,12 +661,12 @@ export function createSendQueue(opts: {
 
   /**
    * O registro de hoje (SendCountRecord). ok false: não deu para ler (quem envia recusa). De outro dia: a contagem do dia zera, mas os
-   * resumos que ainda estão nos últimos SEND_HOUR_WINDOW_MS passam para carry (só a janela da hora, que atravessa a meia-noite); o
+   * resumos que ainda estão nos últimos SEND_HOUR_WINDOW_MS passam para carry (só a janela da hora, que atravessa a virada das 8h); o
    * resto sai do disco (o sal fica). Um carry que saiu da janela também é apagado. O formato antigo ({day, count}) vira extra. Um valor
    * estragado conta como teto do dia atingido (falha fechada) e é regravado assim, para a virada do dia zerar.
    */
   async function readRecord(t: number): Promise<DayRecord | { ok: false }> {
-    const today = localDay(t);
+    const today = sendDay(t);
     let raw: unknown;
     try {
       raw = await opts.countStore.load();
@@ -701,7 +718,8 @@ export function createSendQueue(opts: {
    * regravado assim, para a virada do dia zerar). Sem o store, ilegível (falha fechada).
    */
   async function readNumberCount(t: number): Promise<{ ok: true; day: string; count: number } | { ok: false }> {
-    const today = localDay(t);
+    // O dia do envio (sendDay, vira às SEND_DAY_START_HOUR): os envios a números novos viram junto com os tetos por conversa.
+    const today = sendDay(t);
     const store = opts.newNumberCountStore;
     if (!store) return { ok: false };
     let raw: unknown;
@@ -726,7 +744,7 @@ export function createSendQueue(opts: {
   async function today(): Promise<SendToday> {
     const t = now();
     const c = await readRecord(t);
-    if (!c.ok) return { day: localDay(t), count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } };
+    if (!c.ok) return { day: sendDay(t), count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } };
     const stamps = hourStamps(c, t);
     const full = stamps.length >= SEND_HOURLY_CAP;
     return {
@@ -985,7 +1003,7 @@ export function createSendQueue(opts: {
       if (!mine && chats.length + c.extra >= SEND_DAILY_CAP) {
         return fail(ErrorCode.SEND_DAILY_CAP, 'O teto de ' + SEND_DAILY_CAP + ' conversas por dia foi atingido: nada foi enviado.');
       }
-      // A janela da hora vale o dia corrente e o carry da véspera (ela atravessa a meia-noite).
+      // A janela da hora vale o dia corrente e o carry da véspera (ela atravessa a virada do dia do envio, às 8h).
       const hours = hourMap(c, t);
       const hourAt = hours.get(h);
       if (hourAt === undefined && hours.size >= SEND_HOURLY_CAP) {
@@ -1057,14 +1075,14 @@ export function createSendQueue(opts: {
       let expired = false;
       const held = await planCaps(s, t0);
       for (const e of s.sends) {
-        if (e.status === 'approved' && !e.hourHeld && held?.holds.get(e.id)?.now === 'hour' && localDay(e.approvedAt) === localDay(t0)) {
+        if (e.status === 'approved' && !e.hourHeld && held?.holds.get(e.id)?.now === 'hour' && sendDay(e.approvedAt) === sendDay(t0)) {
           e.hourHeld = true;
           expired = true;
         }
       }
       for (const e of s.sends) {
         const ttlOver = !e.hourHeld && t0 - e.approvedAt > SEND_APPROVAL_TTL_MS;
-        if (e.status === 'approved' && (ttlOver || localDay(e.approvedAt) !== localDay(t0))) {
+        if (e.status === 'approved' && (ttlOver || sendDay(e.approvedAt) !== sendDay(t0))) {
           e.status = 'failed';
           e.error = { code: SEND_EXPIRED, message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' };
           e.updatedAt = t0;

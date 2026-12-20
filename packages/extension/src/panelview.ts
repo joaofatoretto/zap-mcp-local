@@ -1,6 +1,6 @@
 import {
-  DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_CLICK_LOCK_MS, SEND_DAILY_CAP, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS,
-  SEND_HOURLY_CAP, SEND_QUEUE_MAX, foldChatName, formatPhoneForDisplay,
+  DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_CLICK_LOCK_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS,
+  SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, SEND_QUEUE_MAX, foldChatName, formatPhoneForDisplay,
 } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
@@ -108,8 +108,8 @@ export function sendNotes(view: SendsView, conn: ConnStatusRecord | null, now: n
   const out: string[] = [];
   if (view.halted) out.push('Os envios estão parados: se aprovar agora, ela só sai depois que você retomar.');
   if (view.today.count >= view.today.cap) {
-    out.push('Teto do dia atingido (' + view.today.cap + ' conversas): se esta conversa ainda não recebeu mensagem do Zap hoje, ela não sai ' +
-      'hoje e a aprovação vence na virada do dia.');
+    out.push('Teto do dia atingido (' + view.today.cap + ' conversas desde as ' + SEND_DAY_START_HOUR + 'h): se esta conversa ainda não ' +
+      'recebeu mensagem do Zap desde então, ela não sai e a aprovação vence às ' + SEND_DAY_START_HOUR + 'h.');
   } else if (view.today.hour && view.today.hour.count >= view.today.hour.cap) {
     const free = view.today.hour.freeAt;
     out.push('Limite da hora atingido (' + view.today.hour.cap + ' conversas): se esta conversa não recebeu mensagem do Zap na última hora, ' +
@@ -117,8 +117,8 @@ export function sendNotes(view: SendsView, conn: ConnStatusRecord | null, now: n
   }
   // Sessão 4.3: o teto próprio dos envios a números novos (além dos tetos por conversa, que também valem para eles).
   if (newNumber && numberCapped(view)) {
-    out.push('Teto de hoje para números novos atingido (' + newNumbersToday(view).cap + ' envios): se aprovar agora, ela não sai hoje e a ' +
-      'aprovação vence na virada do dia.');
+    out.push('Teto de números novos atingido (' + newNumbersToday(view).cap + ' envios desde as ' + SEND_DAY_START_HOUR + 'h): se aprovar agora, ' +
+      'ela não sai e a aprovação vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira.');
   }
   if (conn?.state !== 'connected') {
     out.push('Sem conexão com a bridge: se aprovar agora, ela espera a conexão para sair (a aprovação vence em ' + SEND_APPROVAL_TTL_MS / 60_000 + ' min).');
@@ -213,7 +213,7 @@ export function nameRepeatsProfile(name: string, profile: NumberProfile | undefi
   });
 }
 
-/** Envios a números novos hoje (sessão 4.3), como o painel os conta; sem a contagem, o teto (falha fechada, como no service worker). */
+/** Envios a números novos no dia do envio (sessão 4.3; vira às SEND_DAY_START_HOUR), como o painel os conta; sem a contagem, o teto (falha fechada, como no service worker). */
 export function newNumbersToday(view: SendsView): { count: number; cap: number } {
   return view.newNumbers ?? { count: NEW_NUMBER_DAILY_CAP, cap: NEW_NUMBER_DAILY_CAP };
 }
@@ -227,8 +227,8 @@ export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRe
   if (e.status === 'sending') return 'Enviando…';
   if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
-  if (e.dayCapped) return 'Teto de hoje atingido: não sai hoje (vence na virada do dia)';
-  if (e.newNumber && numberCapped(view)) return 'Teto de números novos de hoje atingido: não sai hoje (vence na virada do dia)';
+  if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
+  if (e.newNumber && numberCapped(view)) return 'Teto de números novos atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
   // Sessão 4.5: segurado pelo limite da hora (conversa nova com a janela cheia).
   if (e.heldUntil !== undefined && e.heldUntil > now) return 'Limite de ' + SEND_HOURLY_CAP + ' conversas por hora: sai depois de ' + formatWhen(e.heldUntil, now);
   if (conn?.state !== 'connected') return 'Esperando a conexão com a bridge';
@@ -386,7 +386,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   const list = el('div', 'list');
   const empty = el('p', 'empty', 'Nenhum rascunho na fila. Peça ao Claude para propor respostas.');
   const footer = el('footer', 'foot', 'Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos (dá para cancelar até ela sair), ' +
-    'com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' conversas por dia e ' + SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
+    'com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' conversas por dia (o dia vira às ' + SEND_DAY_START_HOUR + 'h) e ' +
+    SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
     'da conversa, para você revisar e enviar no WhatsApp.');
   const main = el('main', 'body');
   main.append(notice, sendNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
@@ -595,7 +596,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       // Sessão 4.5 (um clique): o que a confirmação mostrava de um número novo fica no cartão, com os números novos de hoje.
       const box = numberBox(d.chat, d.profile, 'new-chat-line');
       const n = newNumbersToday(sendsView());
-      box.append(el('p', 'new-number-today', 'Números novos hoje: ' + n.count + ' de ' + n.cap));
+      box.append(el('p', 'new-number-today', 'Números novos desde as ' + SEND_DAY_START_HOUR + 'h: ' + n.count + ' de ' + n.cap));
       row.append(box);
     }
     const saveName = d.newNumber ? d.saveContact : undefined;
@@ -828,14 +829,15 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const capped = view.today.count >= view.today.cap;
     capBanner.hidden = !capped;
     capBanner.textContent = capped
-      ? 'Teto diário atingido: ' + view.today.count + ' de ' + view.today.cap + ' conversas hoje. Mensagens para outras conversas não saem mais ' +
-        'hoje (as aprovadas vencem na virada do dia; aprove de novo amanhã, se ainda quiser); as conversas que já receberam hoje continuam.'
+      ? 'Teto diário atingido: ' + view.today.count + ' de ' + view.today.cap + ' conversas desde as ' + SEND_DAY_START_HOUR + 'h. Mensagens para ' +
+        'outras conversas não saem mais até as ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira (as aprovadas vencem então; aprove de ' +
+        'novo depois, se ainda quiser); as conversas que já receberam desde as ' + SEND_DAY_START_HOUR + 'h continuam.'
       : '';
     sendsBox.hidden = items.length === 0 && !view.halted && view.today.count === 0;
     sendsCount.textContent = items.length ? String(items.length) : '';
     const hour = view.today.hour;
-    // Sessão 4.3: a contagem dos envios a números novos, com o teto próprio deles.
-    todayLine.textContent = 'Hoje: ' + view.today.count + ' de ' + view.today.cap + ' conversas' +
+    // O dia do envio vira às SEND_DAY_START_HOUR (não à meia-noite); a contagem dos números novos (sessão 4.3) vira junto.
+    todayLine.textContent = 'Desde as ' + SEND_DAY_START_HOUR + 'h: ' + view.today.count + ' de ' + view.today.cap + ' conversas' +
       (hour ? ' · última hora: ' + hour.count + ' de ' + hour.cap : '') +
       (view.newNumbers ? ' · números novos: ' + view.newNumbers.count + ' de ' + view.newNumbers.cap : '');
     sendsWait.textContent = items.some((e) => e.status === 'approved') && data.conn?.state !== 'connected'
