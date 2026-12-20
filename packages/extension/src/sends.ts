@@ -689,14 +689,16 @@ export function createSendQueue(opts: {
     const oldCarry = parsed.carry ?? [];
     let rec: Omit<DayRecord, 'ok'>;
     let changed: boolean;
-    if (parsed.day !== today) {
+    if (parsed.day < today) {
       // Virada do dia: a contagem do dia (e a antiga) zera; só os resumos ainda na janela da hora ficam, para a hora.
       rec = { day: today, ...(salt !== undefined ? { salt } : {}), chats: [], extra: 0, carry: inWindow([...parsed.chats, ...oldCarry], t) };
       changed = true;
     } else {
+      // O mesmo dia, ou um registro "do futuro" (gravado pelo código antigo, que virava à meia-noite, e lido antes das 8h; ou o relógio
+      // voltou): nada zera (o lado seguro); ele é regravado com o dia de hoje (AAAA-MM-DD compara como texto).
       const carry = inWindow(oldCarry, t);
       rec = { day: today, ...(salt !== undefined ? { salt } : {}), chats: parsed.chats.map((c) => ({ ...c })), extra: parsed.extra ?? 0, carry };
-      changed = carry.length !== oldCarry.length;
+      changed = carry.length !== oldCarry.length || parsed.day !== today;
     }
     if (changed) {
       try {
@@ -1076,9 +1078,11 @@ export function createSendQueue(opts: {
       const t0 = now();
       let expired = false;
       const held = await planCaps(s, t0);
+      const ttlOver = (e: SendEntry): boolean => t0 - Math.max(e.approvedAt, e.hourHeldUntil ?? 0) > SEND_APPROVAL_TTL_MS;
       for (const e of s.sends) {
         const h = held?.holds.get(e.id);
-        if (e.status !== 'approved' || h?.now !== 'hour') continue;
+        // Uma aprovação que já venceu não ganha prazo novo por ter ficado segurada agora.
+        if (e.status !== 'approved' || h?.now !== 'hour' || ttlOver(e)) continue;
         const until = h.heldUntil ?? t0;
         if (e.hourHeldUntil === undefined || until > e.hourHeldUntil) {
           e.hourHeldUntil = until;
@@ -1086,8 +1090,7 @@ export function createSendQueue(opts: {
         }
       }
       for (const e of s.sends) {
-        const ttlOver = t0 - Math.max(e.approvedAt, e.hourHeldUntil ?? 0) > SEND_APPROVAL_TTL_MS;
-        if (e.status === 'approved' && (ttlOver || sendDay(e.approvedAt) !== sendDay(t0))) {
+        if (e.status === 'approved' && (ttlOver(e) || sendDay(e.approvedAt) !== sendDay(t0))) {
           e.status = 'failed';
           e.error = { code: SEND_EXPIRED, message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' };
           e.updatedAt = t0;

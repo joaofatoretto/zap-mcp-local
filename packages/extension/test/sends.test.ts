@@ -624,6 +624,32 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     expect(s.calls).toHaveLength(0);
   });
 
+  it('registro com o dia "do futuro" (gravado à meia-noite pelo código antigo, lido antes das 8h): não zera e é regravado com o dia de hoje', async () => {
+    const early = new Date(2026, 2, 13, 7, 30).getTime();
+    const rec = { ...(await record(3, () => early - 5 * SEND_HOUR_WINDOW_MS, '2026-03-13')), extra: 2 };
+    const s = setup({ count: rec });
+    s.setNow(early);
+    expect(sendDay(early)).toBe('2026-03-12');
+    expect((await s.sends.state()).today).toMatchObject({ day: '2026-03-12', count: 5 });
+    expect(s.count()).toEqual({ ...rec, day: '2026-03-12' });
+    // Na virada das 8h, zera como qualquer dia.
+    s.setNow(new Date(2026, 2, 13, 8, 0).getTime());
+    expect((await s.sends.state()).today).toMatchObject({ day: '2026-03-13', count: 0 });
+  });
+
+  it('uma aprovação que já venceu não ganha prazo novo por ficar segurada pela hora no mesmo tick', async () => {
+    const s = setup();
+    await approved(s, 'Bruno Teste');
+    // Fica mais de 60 min sem nenhum tick (o worker dormiu) e, quando acorda, a janela da hora está cheia.
+    s.setNow(T0 + SEND_APPROVAL_TTL_MS + 60_000);
+    s.setCount(await record(SEND_HOURLY_CAP, () => s.now() - 60_000));
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    const e = (await s.sends.state()).sends[0]!;
+    expect(e).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
+    expect(e.hourHeldUntil).toBeUndefined();
+    expect(s.calls).toHaveLength(0);
+  });
+
   it('a virada do dia do envio (08:00) vence um envio segurado pela hora', async () => {
     const late = new Date(2026, 2, 13, 7, 40).getTime();
     const s = setup({ count: await record(SEND_HOURLY_CAP, () => late - 60_000, sendDay(late)) });
