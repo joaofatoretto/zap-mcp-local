@@ -77,6 +77,8 @@ const SEND_QUEUE_FULL_REASON = 'A fila de envios está cheia (' + SEND_QUEUE_MAX
  * "Aceitar" achando que enviava. O rótulo "Aceitar" fica (é a palavra das mensagens de erro, das tools e da documentação); a dica diz
  * que ele não envia.
  */
+/** O "Confirmar envio" ignora cliques por este tempo depois de a confirmação abrir (sessão 4.5: contra duplo clique no Enviar…). */
+export const CONFIRM_SEND_GUARD_MS = 500;
 const SEND_HINT = 'Abre a confirmação com o texto inteiro: nada sai antes de "Confirmar envio".';
 const ACCEPT_HINT = 'Só põe o texto na caixa da conversa no WhatsApp, sem enviar: você revisa e envia lá.';
 
@@ -174,7 +176,7 @@ interface UiState {
   /** O rascunho em edição sumiu da fila (aceito pela bridge, descartado ou substituído por uma proposta nova do Claude). */
   lostEdit: boolean;
   /** "Enviar…" clicado: a confirmação aberta, com o texto exato que o painel mostrava (é ele que vai na aprovação). */
-  confirmSend: { id: string; text: string } | null;
+  confirmSend: { id: string; text: string; openedAt: number } | null;
   /** Clicou em "Confirmar envio" e o service worker ainda não respondeu. */
   approving: string | null;
   confirmDiscardSend: string | null;
@@ -364,6 +366,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   async function approveSend(id: string): Promise<void> {
     const confirm = ui.confirmSend;
     if (!confirm || confirm.id !== id || ui.approving !== null) return;
+    // Sessão 4.5: um clique logo depois de a confirmação abrir é o segundo de um duplo clique no Enviar…, não uma aprovação.
+    if (now() - confirm.openedAt < CONFIRM_SEND_GUARD_MS) return;
     ui.approving = id;
     ui.rowErrors.delete(id);
     render();
@@ -533,7 +537,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       // Sessão 4.5: "Enviar…" é o botão principal (o primeiro, na cor do envio) e "Aceitar" vem depois, secundário. O Enviar… fica
       // sempre (desligado só com a fila de envios cheia), então o Aceitar nunca vira o principal; cada um desliga pela regra de antes.
       const sendBtn = button('Enviar…', 'btn send', () => {
-        ui.confirmSend = { id: d.id, text: d.text };
+        ui.confirmSend = { id: d.id, text: d.text, openedAt: now() };
         ui.confirmDiscard = null;
         ui.rowErrors.delete(d.id);
         focusNext = { id: d.id, target: 'confirm' };
@@ -775,7 +779,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const target = focusEl;
     focusNext = null;
     focusEl = null;
-    if (target?.isConnected && !(target as HTMLButtonElement).disabled) target.focus();
+    // preventScroll: focar a caixa da confirmação não rola o painel (o Confirmar envio não vai parar debaixo do mouse).
+    if (target?.isConnected && !(target as HTMLButtonElement).disabled) target.focus({ preventScroll: true });
   }
 
   async function refresh(): Promise<void> {

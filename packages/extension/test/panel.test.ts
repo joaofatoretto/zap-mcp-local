@@ -4,7 +4,7 @@ import type { DraftEntry } from '../src/drafts';
 import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
-import { NEW_CHAT_TAG, createPanel, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
+import { CONFIRM_SEND_GUARD_MS, NEW_CHAT_TAG, createPanel, describeStatus, formatWait, newChatConfirm, newChatLine, sendTextStats, sendTextWarnings } from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
 import panelViewSource from '../src/panelview.ts?raw';
 
@@ -22,6 +22,7 @@ function mount(snapshot: PanelSnapshot, reply: (m: { type: string; [k: string]: 
   const sent: { type: string; [k: string]: unknown }[] = [];
   let options = 0;
   let snap = snapshot;
+  let clock = NOW;
   const panel = createPanel(document, root, {
     send: async (m) => {
       const msg = m as { type: string };
@@ -29,11 +30,13 @@ function mount(snapshot: PanelSnapshot, reply: (m: { type: string; [k: string]: 
       return msg.type === PANEL_GET ? { ok: true, snapshot: snap } : reply(msg);
     },
     openOptions: () => void options++,
-    now: () => NOW,
+    now: () => clock,
   });
   return {
     root, panel, sent, options: () => options,
     setSnap: (s: PanelSnapshot) => (snap = s),
+    /** Passa o relógio do painel (a trava do Confirmar envio, sessão 4.5). */
+    advance: (ms: number) => (clock += ms),
     buttons: (label: string) => [...root.querySelectorAll('button')].filter((b) => b.textContent === label) as HTMLButtonElement[],
   };
 }
@@ -390,6 +393,7 @@ describe('painel: Enviar… com confirmação (sessão 4.1)', () => {
     expect(box.querySelector('.confirm-send-text')!.textContent).toBe('Oi, tudo bem?\nAté quinta.');
     expect(box.querySelector('.confirm-send-stats')!.textContent).toBe('25 caracteres, 2 linhas');
     expect(box.querySelectorAll('.confirm-send-warn')).toHaveLength(0);
+    m.advance(CONFIRM_SEND_GUARD_MS);
     m.buttons('Confirmar envio')[0]!.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'Oi, tudo bem?\nAté quinta.' });
@@ -426,6 +430,7 @@ describe('painel: Enviar… com confirmação (sessão 4.1)', () => {
     const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
     await m.panel.refresh();
     m.buttons('Enviar…')[0]!.click();
+    m.advance(CONFIRM_SEND_GUARD_MS);
     m.buttons('Confirmar envio')[0]!.click();
     await settle();
     await settle();
@@ -499,10 +504,63 @@ describe('painel: Enviar… com confirmação (sessão 4.1)', () => {
     expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
   });
 
+  it('sessão 4.5: Confirmar envio ignora cliques nos primeiros ' + CONFIRM_SEND_GUARD_MS + ' ms (duplo clique no Enviar…); Voltar não tem trava', async () => {
+    expect(CONFIRM_SEND_GUARD_MS).toBe(500);
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await m.panel.refresh();
+    m.buttons('Enviar…')[0]!.click();
+    // O segundo clique do duplo clique cai no Confirmar envio: ignorado, a confirmação continua aberta e nada é aprovado.
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    m.advance(CONFIRM_SEND_GUARD_MS - 1);
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    expect(m.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+    expect(m.root.querySelector('.confirm-send')).not.toBeNull();
+    expect(m.buttons('Confirmar envio')[0]!.disabled).toBe(false);
+    m.advance(1);
+    m.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toEqual([{ type: PANEL_APPROVE_SEND, id: 'd1', text: 'Oi, tudo bem?\nAté quinta.' }]);
+    // A trava conta de cada abertura: Voltar fecha na hora, e reabrir começa a contagem de novo.
+    const v = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+    await v.panel.refresh();
+    v.buttons('Enviar…')[0]!.click();
+    v.buttons('Voltar')[0]!.click();
+    expect(v.root.querySelector('.confirm-send')).toBeNull();
+    v.advance(CONFIRM_SEND_GUARD_MS * 4);
+    v.buttons('Enviar…')[0]!.click();
+    v.buttons('Confirmar envio')[0]!.click();
+    await settle();
+    expect(v.sent.some((s) => s.type === PANEL_APPROVE_SEND)).toBe(false);
+  });
+
+  it('sessão 4.5: o foco da confirmação e da volta não rola o painel (preventScroll)', async () => {
+    const calls: { el: Element; opts: FocusOptions | undefined }[] = [];
+    const original = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, opts?: FocusOptions) {
+      calls.push({ el: this, opts });
+      original.call(this, opts);
+    };
+    try {
+      const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() });
+      await m.panel.refresh();
+      m.buttons('Enviar…')[0]!.click();
+      m.buttons('Voltar')[0]!.click();
+      expect(calls.map((c) => [(c.el as HTMLElement).className, c.opts])).toEqual([
+        ['confirm-send', { preventScroll: true }],
+        ['btn send', { preventScroll: true }],
+      ]);
+    } finally {
+      HTMLElement.prototype.focus = original;
+    }
+  });
+
   it('sessão 4.5: aprovação recusada devolve o foco ao Enviar… da linha (outro Enter só reabre a confirmação)', async () => {
     const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } }));
     await m.panel.refresh();
     m.buttons('Enviar…')[0]!.click();
+    m.advance(CONFIRM_SEND_GUARD_MS);
     m.buttons('Confirmar envio')[0]!.click();
     await settle();
     await settle();
@@ -694,6 +752,7 @@ describe('painel: confirmação do envio mostra tudo (revisão de segurança)', 
     const warns = [...box.querySelectorAll('.confirm-send-warn')].map((w) => w.textContent);
     expect(warns).toHaveLength(3);
     expect(warns.every((w) => w!.startsWith('Atenção: '))).toBe(true);
+    m.advance(CONFIRM_SEND_GUARD_MS);
     m.buttons('Confirmar envio')[0]!.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'd1', text });
@@ -748,6 +807,7 @@ describe('painel: conversa nova com um contato salvo (newChat, sessão 4.2)', ()
     const go = m.buttons('Confirmar envio')[0]!;
     expect(all.indexOf(note)).toBeLessThan(all.indexOf(box.querySelector('.confirm-send-text')!));
     expect(all.indexOf(note)).toBeLessThan(all.indexOf(go));
+    m.advance(CONFIRM_SEND_GUARD_MS);
     go.click();
     await settle();
     expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'n1', text: 'Oi, Ana! Quero marcar uma consulta.' });
