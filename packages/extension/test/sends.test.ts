@@ -490,6 +490,89 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
     for (const c of rec.chats) expect(views).not.toContain(c.h);
   });
 
+  it('a janela da hora atravessa a meia-noite: com 10 na janela, a 11ª (conversa nova) é segurada; o dia zera; os resumos da véspera saem depois da janela', async () => {
+    const eve = new Date(2026, 2, 12, 23, 30).getTime();
+    const midnight = new Date(2026, 2, 13, 0, 0).getTime();
+    const s = setup({ count: await record(SEND_HOURLY_CAP, (i) => eve + i * 60_000, localDay(eve)) });
+    s.setNow(midnight + 5 * 60_000);
+    const { notBefore } = await approved(s, 'Bruno Teste');
+    const freeAt = eve + SEND_HOUR_WINDOW_MS;
+    expect(notBefore).toBeLessThan(freeAt);
+    let st = await s.sends.state();
+    expect(st.today).toEqual({ day: localDay(s.now()), count: 0, cap: SEND_DAILY_CAP, hour: { count: SEND_HOURLY_CAP, cap: SEND_HOURLY_CAP, freeAt } });
+    expect(st.sends[0]).toMatchObject({ heldUntil: freeAt });
+    // No storage: o dia novo sem resumos do dia; os da véspera ainda na janela ficam só no carry (e o sal).
+    const rec = s.count() as SendCountRecord;
+    expect(rec).toMatchObject({ day: localDay(s.now()), salt: SALT, chats: [] });
+    expect(rec.carry).toHaveLength(SEND_HOURLY_CAP);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: freeAt });
+    expect(s.calls).toHaveLength(0);
+    // Uma conversa que contou na véspera, ainda na janela, passa na frente e não conta de novo na hora (mas conta no dia novo).
+    const again = await approved(s, 'Conversa Inventada 5');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe(again.id);
+    expect((await s.sends.authorize({ chat: 'Conversa Inventada 5', ticket: s.calls[0]!.ticket })).ok).toBe(true);
+    const after = s.count() as SendCountRecord;
+    expect(after.chats).toEqual([{ h: await sha256Hex(SALT, foldChatName('Conversa Inventada 5')), at: eve + 5 * 60_000 }]);
+    expect(after.carry).toHaveLength(SEND_HOURLY_CAP - 1);
+    s.reply({ ok: true, outcome: okOutcome() });
+    await r.started!.done;
+    st = await s.sends.state();
+    expect(st.today).toMatchObject({ count: 1, hour: { count: SEND_HOURLY_CAP } });
+    // A mais antiga sai da janela: a 11ª sai.
+    s.setNow(Math.max(freeAt, st.nextSendAt!));
+    expect((await s.sends.tick(s.ctx())).started?.id).toBe('d1');
+    expect((await s.sends.authorize({ chat: 'Bruno Teste', ticket: s.calls[1]!.ticket })).ok).toBe(true);
+    // Uma hora depois, os resumos da véspera saíram do disco.
+    s.setNow(eve + 2 * SEND_HOUR_WINDOW_MS);
+    await s.sends.state();
+    expect((s.count() as SendCountRecord).carry).toBeUndefined();
+    expect(JSON.stringify(s.countSaves)).not.toContain('Bruno');
+  });
+
+  it('segurado pela hora além dos 60 min de validade não vence e sai quando a janela abre', async () => {
+    const s = setup({ count: await record(SEND_HOURLY_CAP, () => T0 - 60_000) });
+    await approved(s, 'Bruno Teste');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect(await s.sends.tick(s.ctx())).toEqual({ wakeAt: T0 - 60_000 + SEND_HOUR_WINDOW_MS });
+    expect((await s.sends.state()).sends[0]).toMatchObject({ hourHeld: true });
+    // A janela abre e enche de novo (outras conversas, que já tinham contado, saíram antes): ele continua segurado.
+    s.setNow(T0 + 50 * 60_000);
+    s.setCount(await record(SEND_HOURLY_CAP, () => s.now() - 1000));
+    expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
+    // Passou da validade (60 min) segurado: não vence.
+    s.setNow(T0 + SEND_APPROVAL_TTL_MS + 30 * 60_000);
+    expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
+    expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'approved' });
+    // A janela abre: sai.
+    s.setNow(T0 + 50 * 60_000 - 1000 + SEND_HOUR_WINDOW_MS);
+    const r = await s.sends.tick(s.ctx());
+    expect(r.started?.id).toBe('d1');
+    expect(s.calls).toHaveLength(1);
+    // Sem ter sido segurado, a mesma espera vence (como antes).
+    const plain = setup();
+    await approved(plain);
+    plain.setNow(T0 + SEND_APPROVAL_TTL_MS + 1);
+    await plain.sends.tick(plain.ctx({ connected: false }));
+    expect((await plain.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
+  });
+
+  it('a virada do dia vence um envio segurado pela hora', async () => {
+    const late = new Date(2026, 2, 12, 23, 40).getTime();
+    const s = setup({ count: await record(SEND_HOURLY_CAP, () => late - 60_000, localDay(late)) });
+    s.setNow(late);
+    await approved(s, 'Bruno Teste');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
+    expect((await s.sends.state()).sends[0]).toMatchObject({ hourHeld: true, status: 'approved' });
+    s.setNow(new Date(2026, 2, 13, 0, 5).getTime());
+    expect(await s.sends.tick(s.ctx())).toEqual({});
+    expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: { code: SEND_EXPIRED } });
+    expect(s.calls).toHaveLength(0);
+  });
+
   it('sem crypto.subtle (o resumo falha): recusa o envio, nada guardado', async () => {
     const s = setup({ digest: async () => { throw new Error('sem crypto.subtle'); } });
     const { ticket } = await started(s);

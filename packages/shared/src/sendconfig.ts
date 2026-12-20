@@ -19,7 +19,12 @@ export const SEND_DAILY_CAP = 50;
  * confere de novo (SEND_HOURLY_CAP). Baixar deixa o ritmo mais lento entre conversas diferentes.
  */
 export const SEND_HOURLY_CAP = 10;
-/** A janela móvel do teto por hora, em ms (60 min). Aumentar estica a janela (menos conversas por período). */
+/**
+ * A janela móvel do teto por hora, em ms (60 min). Aumentar estica a janela (menos conversas por período). Decisões do usuário (sessão
+ * 4.5): (1) a janela ATRAVESSA a meia-noite: na virada só a contagem do dia zera, e os resumos dos últimos 60 min continuam valendo
+ * para a hora (guardados à parte, só até saírem da janela); (3) uma mensagem para uma conversa que já contou na janela pode passar na
+ * frente de um envio segurado pela hora.
+ */
 export const SEND_HOUR_WINDOW_MS = 60 * 60_000;
 /**
  * Teto por dia de envios a NÚMEROS NOVOS (sessão 4.3: conversa nova com um número que não está nos contatos, newNumber), em mensagens
@@ -50,7 +55,9 @@ export const SEND_SAME_CHAT_GAP_MIN_MS = 3_000;
 export const SEND_SAME_CHAT_GAP_MAX_MS = 8_000;
 /**
  * Validade de uma aprovação, em ms: passou disto (ou virou o dia local) sem a mensagem sair, o envio vence (SEND_EXPIRED) e não sai
- * mais; o usuário aprova de novo. Aumentar deixa aprovações antigas saírem mais tarde.
+ * mais; o usuário aprova de novo. Aumentar deixa aprovações antigas saírem mais tarde. Decisão do usuário (sessão 4.5, (2)): um envio
+ * que o teto por hora segurou não vence por este prazo; a validade dele vai até o fim do dia em que foi aprovado (a virada do dia
+ * continua vencendo).
  */
 export const SEND_APPROVAL_TTL_MS = 60 * 60_000;
 
