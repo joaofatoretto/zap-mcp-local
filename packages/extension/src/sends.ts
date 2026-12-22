@@ -9,7 +9,9 @@ import type {
   SendStatus, SendSummary,
 } from '@zap/shared';
 import type { SendReply } from './connection';
-import { CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES } from './drafts';
+import {
+  CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined,
+} from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
 
@@ -62,6 +64,11 @@ export interface SendEntry {
    * nome vêm daqui.
    */
   saveContact?: string;
+  /**
+   * Sessão 4.7, só com newNumber e nunca junto de saveContact: o nome proposto que o usuário desmarcou no cartão do rascunho. O envio
+   * não salva o contato (sem saveContact, o payload não leva nome e o authorizeSave recusa); cancelar devolve o rascunho desmarcado.
+   */
+  declinedContact?: string;
   status: SendStatus;
   /** Por que falhou (pt-BR, sem o texto). */
   error?: ProtocolError;
@@ -184,8 +191,10 @@ export interface SendQueue {
   /**
    * Aprovação do painel: tira o rascunho da fila de rascunhos (texto idêntico) e põe aqui como approved. Um número novo (sessão 4.3)
    * só se não houver outro item com número nesta fila (NEW_NUMBER_BUSY).
+   * save (sessão 4.7): a escolha do salvar contato que o cartão mostrou (só num rascunho com nome proposto); outra na fila de rascunhos
+   * recusa (o take confere) e nada é aprovado.
    */
-  approve(id: unknown, text: unknown): Promise<QueueResult<{ approved: true; notBefore: number }>>;
+  approve(id: unknown, text: unknown, save?: unknown): Promise<QueueResult<{ approved: true; notBefore: number }>>;
   /** Volta o envio (approved ou failed) à fila de rascunhos como pending. */
   cancel(id: unknown): Promise<QueueResult<{ cancelled: true }>>;
   /** Tira o envio (approved ou failed) da fila. */
@@ -271,9 +280,12 @@ function parseEntry(raw: unknown): SendEntry | null {
   if (!id.success || !payload.success) return null;
   if (!(SEND_STATUSES as readonly unknown[]).includes(r.status)) return null;
   for (const k of ['createdAt', 'approvedAt', 'notBefore', 'updatedAt'] as const) if (typeof r[k] !== 'number') return null;
+  // Sessão 4.7: declinedContact sem newNumber, junto de saveContact ou inválido: a entrada sai (falha fechada).
+  const choice = parseDeclined(r, payload.data);
+  if (choice === null) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, status: r.status as SendStatus,
+    id: id.data, ...payload.data, ...choice, status: r.status as SendStatus,
     createdAt: r.createdAt as number, approvedAt: r.approvedAt as number, notBefore: r.notBefore as number, updatedAt: r.updatedAt as number,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
     ...(typeof r.hourHeldUntil === 'number' && Number.isFinite(r.hourHeldUntil) ? { hourHeldUntil: r.hourHeldUntil } : {}),
@@ -324,6 +336,8 @@ export function summarizeSend(e: SendEntry): SendSummary {
     id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
     quoting: e.quote !== undefined, ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
+    // Sessão 4.7: o usuário desmarcou o salvar (o envio não salva).
+    ...(e.newNumber && e.declinedContact !== undefined ? { declinedContact: e.declinedContact } : {}),
     notBefore: e.notBefore, ...(e.heldUntil !== undefined ? { heldUntil: e.heldUntil } : {}), ...(e.dayCapped ? { dayCapped: true as const } : {}),
     ...(e.error ? { error: e.error.code } : {}),
     approvedAt: e.approvedAt, updatedAt: e.updatedAt,
@@ -338,23 +352,27 @@ function payloadOf(e: SendEntry): DraftPayload {
     ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
     // Sessão 4.4: o envio (não o aceite) leva o nome; a bridge o passa ao runSendFlow, que chama o save_contact depois do send_draft
-    // verificado. O número e o nome que vão à aba vêm daqui de novo (authorizeSave), nunca do RPC.
-    ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
+    // verificado. O número e o nome que vão à aba vêm daqui de novo (authorizeSave), nunca do RPC. Sessão 4.7: desmarcado
+    // (declinedContact), nunca leva nome, nem se um saveContact sobrasse junto.
+    ...(e.newNumber && e.saveContact !== undefined && e.declinedContact === undefined ? { saveContact: e.saveContact } : {}),
   };
 }
 
 /**
  * Os campos de destino de uma entrada (conversa nova com contato ou com número, e o nome do contato a salvar), para passar entre as
- * filas (aprovação e cancelamento).
+ * filas (aprovação e cancelamento). Sessão 4.7: o nome desmarcado (declinedContact) passa como desmarcado; com ele, nunca um
+ * saveContact (o lado seguro: o envio não salva).
  */
 function targetOf(e: {
   newChat?: true | undefined; newNumber?: true | undefined; profile?: NumberProfile | undefined; saveContact?: string | undefined;
+  declinedContact?: string | undefined;
 }) {
   return {
     ...(e.newChat ? { newChat: true as const } : {}),
     ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
-    ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
+    ...(e.newNumber && e.saveContact !== undefined && e.declinedContact === undefined ? { saveContact: e.saveContact } : {}),
+    ...(e.newNumber && e.declinedContact !== undefined ? { declinedContact: e.declinedContact } : {}),
   };
 }
 
@@ -912,8 +930,8 @@ export function createSendQueue(opts: {
   }
 
   return {
-    approve: (id, text) => serial(async (s) => {
-      if (!draftIdSchema.safeParse(id).success || typeof text !== 'string') {
+    approve: (id, text, choice) => serial(async (s) => {
+      if (!draftIdSchema.safeParse(id).success || typeof text !== 'string' || (choice !== undefined && typeof choice !== 'boolean')) {
         return fail(ErrorCode.BAD_REQUEST, 'Aprovação inválida (id do rascunho e o texto mostrado no painel).');
       }
       if (find(s, id)) return fail(ErrorCode.BAD_REQUEST, 'Esse rascunho já está na fila de envios.');
@@ -928,7 +946,7 @@ export function createSendQueue(opts: {
             code: ErrorCode.NEW_NUMBER_BUSY,
             message: 'Já há um envio a um número novo na fila (um de cada vez): espere ele sair, ou cancele ou descarte aquele. Nada foi aprovado.',
           }
-          : null);
+          : null, choice);
       if (!taken.ok) return taken;
       const d: DraftEntry = taken.value;
       const t = now();
@@ -1083,7 +1101,8 @@ export function createSendQueue(opts: {
       // O send_draft deste envio já foi autorizado (a mensagem foi à aba), e o salvar é na mesma conversa em que ela saiu.
       if (!a.used || a.sentChat === undefined || parsed.data.chat !== a.sentChat) return saveNotAuthorized();
       const e = find(s, a.id);
-      if (!e || e.status !== 'sending' || !e.newNumber || e.saveContact === undefined) return saveNotAuthorized();
+      // Sessão 4.7: um item desmarcado (declinedContact) nunca salva, nem se um saveContact sobrasse junto.
+      if (!e || e.status !== 'sending' || !e.newNumber || e.saveContact === undefined || e.declinedContact !== undefined) return saveNotAuthorized();
       // Como no authorize: o título tem os dígitos do número da fila, ou é o título do perfil que o usuário confirmou.
       const titleOk = samePhone(parsed.data.chat, e.chat) || (e.profile !== undefined && sameChatName(parsed.data.chat, e.profile.title));
       if (!titleOk) return saveNotAuthorized();

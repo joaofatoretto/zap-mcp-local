@@ -1,5 +1,5 @@
 import {
-  DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, NUMBER_CHECK_TTL_MS, chatNameKey, draftIdSchema, draftPayloadSchema, draftTextSchema, proposeDraftParamsSchema,
+  DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, NUMBER_CHECK_TTL_MS, chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, draftTextSchema, proposeDraftParamsSchema,
   typedCleared,
 } from '@zap/shared';
 import type {
@@ -54,6 +54,17 @@ export interface DraftEntry {
    * (montado do que o usuário disse; contactNameSchema), nunca da tela. O aceite (só digitar) nunca salva: o payloadOf daqui não o leva.
    */
   saveContact?: string;
+  /**
+   * Sessão 4.7, só com newNumber e nunca junto de saveContact: o nome que o Claude propôs e o usuário desmarcou no cartão ("Salvar
+   * contato como …"). saveContact continua querendo dizer "vai salvar" em todo lugar: desmarcar move o nome para cá (e o tira de
+   * saveContact), marcar de novo o devolve (o mesmo nome, nunca outro). Nunca vai à bridge nem vem do propose_draft.
+   */
+  declinedContact?: string;
+  /**
+   * Sessão 4.7, só com declinedContact: uma proposta nova do Claude com saveContact substituiu um rascunho que o usuário tinha
+   * desmarcado, e ficou desmarcada também (o cartão diz isso). Sai quando o usuário mexe na caixa.
+   */
+  contactKeptOff?: true;
   status: DraftStatus;
   /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
   error?: ProtocolError;
@@ -116,6 +127,20 @@ export function draftTextProblem(text: string): string | null {
   return 'O texto tem um caractere de controle (como tab); use só texto e quebras de linha.';
 }
 
+/**
+ * Sessão 4.7: o declinedContact de uma entrada lida do storage (rascunho ou envio; sends.ts usa o mesmo). Só com newNumber, nunca junto
+ * de saveContact, e com um nome válido (contactNameSchema); senão null: a entrada inteira sai (falha fechada, como as outras regras:
+ * nunca fica uma entrada em que não dá para saber se o usuário desmarcou o salvar).
+ */
+export function parseDeclined(
+  r: Record<string, unknown>, payload: { newNumber?: true | undefined; saveContact?: string | undefined },
+): { declinedContact?: string } | null {
+  if (r.declinedContact === undefined) return {};
+  if (payload.newNumber !== true || payload.saveContact !== undefined) return null;
+  const name = contactNameSchema.safeParse(r.declinedContact);
+  return name.success ? { declinedContact: name.data } : null;
+}
+
 /** Confere uma entrada lida do storage (pode ser de uma versão antiga ou estar estragada: descarta o que não serve). */
 function parseEntry(raw: unknown): DraftEntry | null {
   if (typeof raw !== 'object' || raw === null) return null;
@@ -137,9 +162,14 @@ function parseEntry(raw: unknown): DraftEntry | null {
   if (!id.success || !payload.success) return null;
   if (!(DRAFT_STATUSES as readonly unknown[]).includes(r.status)) return null;
   if (typeof r.createdAt !== 'number' || typeof r.updatedAt !== 'number') return null;
+  const choice = parseDeclined(r, payload.data);
+  if (choice === null) return null;
+  // Sessão 4.7: a marca da proposta nova mantida desmarcada só vale como true e com declinedContact (senão a entrada sai).
+  if (r.contactKeptOff !== undefined && (r.contactKeptOff !== true || choice.declinedContact === undefined)) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, status: r.status as DraftStatus, createdAt: r.createdAt, updatedAt: r.updatedAt,
+    id: id.data, ...payload.data, ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}),
+    status: r.status as DraftStatus, createdAt: r.createdAt, updatedAt: r.updatedAt,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
   };
 }
@@ -169,6 +199,8 @@ export function summarize(d: DraftEntry): DraftSummary {
     quoting: d.quote !== undefined, ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
     // Sessão 4.4: o nome veio de quem propôs (do usuário), não da tela.
     ...(d.newNumber && d.saveContact !== undefined ? { saveContact: d.saveContact } : {}),
+    // Sessão 4.7: o usuário desmarcou o salvar no painel (o envio não salva).
+    ...(d.newNumber && d.declinedContact !== undefined ? { declinedContact: d.declinedContact } : {}),
     ...(d.error ? { error: d.error.code } : {}),
     createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
@@ -372,6 +404,13 @@ export interface DraftQueue {
    */
   dismiss(id: unknown): Promise<QueueResult<{ dismissed: true }>>;
   /**
+   * Sessão 4.7: o usuário marca (save true) ou desmarca (false) o "Salvar contato como …" no cartão de um número novo com nome proposto.
+   * Desmarcar move o nome de saveContact para declinedContact; marcar faz o inverso (o mesmo nome). Não mexe no texto, no status nem no
+   * aviso; tira o contactKeptOff. Já no estado pedido: nada muda. 'accepting' é BUSY; sem nome proposto (nem saveContact nem
+   * declinedContact) ou sem newNumber, BAD_REQUEST. Só o painel chama (PANEL_SET_SAVE_CONTACT): nem a bridge nem o MCP.
+   */
+  setSaveContact(id: unknown, save: unknown): Promise<QueueResult<{ save: boolean }>>;
+  /**
    * Começa o aceite (um por vez na fila inteira) e responde logo; done termina quando a bridge responder e a fila for atualizada.
    * send manda o rascunho à bridge (Connection.sendAcceptDraft).
    */
@@ -382,8 +421,12 @@ export interface DraftQueue {
    * Tira um rascunho da fila para a fila de envios (sessão 4.1): só pending ou failed, e só se o texto for idêntico ao que o painel
    * mostrou (expectedText). check (sessão 4.3), se vier, olha a entrada antes de tirá-la: um erro recusa e a entrada fica. Devolve a
    * entrada tirada.
+   * expectedSave (sessão 4.7): a escolha do salvar contato que o cartão mostrou (true marcado, false desmarcado), só num rascunho com
+   * nome proposto; num sem nome, undefined. Outra escolha na fila (outra aba do painel mudou) recusa como o texto diferente.
    */
-  take(id: unknown, expectedText: unknown, check?: (d: DraftEntry) => ProtocolError | null): Promise<QueueResult<DraftEntry>>;
+  take(
+    id: unknown, expectedText: unknown, check?: (d: DraftEntry) => ProtocolError | null, expectedSave?: unknown,
+  ): Promise<QueueResult<DraftEntry>>;
   /** Devolve à fila, como pending e com o mesmo id, um envio cancelado. Já há rascunho dessa conversa ou a fila está cheia: erro. */
   restore(entry: DraftEntry): Promise<QueueResult<{ restored: true }>>;
 }
@@ -581,6 +624,30 @@ export function createDraftQueue(opts: {
       return { ok: true, value: { dismissed: true as const } };
     }),
 
+    setSaveContact: (id, on) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (typeof on !== 'boolean') return fail(ErrorCode.BAD_REQUEST, 'Pedido inválido para o salvar contato (marcar ou desmarcar).');
+      if (d.status === 'accepting') return busyEntry();
+      // A mensagem nunca repete o nome nem o número.
+      if (!d.newNumber || (d.saveContact === undefined && d.declinedContact === undefined)) {
+        return fail(ErrorCode.BAD_REQUEST, 'Esse rascunho não propõe salvar contato.');
+      }
+      if (on === (d.saveContact !== undefined)) return { ok: true, value: { save: on } };
+      // Troca o nome de campo: nunca os dois juntos, e marcar de novo volta o mesmo nome que o Claude propôs.
+      if (on) {
+        d.saveContact = d.declinedContact!;
+        delete d.declinedContact;
+      } else {
+        d.declinedContact = d.saveContact!;
+        delete d.saveContact;
+      }
+      delete d.contactKeptOff;
+      d.updatedAt = now();
+      await save(s);
+      return { ok: true, value: { save: on } };
+    }),
+
     discard: (id) => serial(async (s) => {
       const d = find(s, id);
       if (!d) return notFound();
@@ -623,7 +690,7 @@ export function createDraftQueue(opts: {
 
     busy: () => activeId !== undefined,
 
-    take: (id, expectedText, check) => serial(async (s) => {
+    take: (id, expectedText, check, expectedSave) => serial(async (s) => {
       const d = find(s, id);
       if (!d) return notFound();
       if (d.status === 'accepting') return busyEntry();
@@ -631,6 +698,9 @@ export function createDraftQueue(opts: {
       if (typeof expectedText !== 'string' || expectedText !== d.text) {
         return fail(ErrorCode.BAD_REQUEST, 'O rascunho mudou; confira e aprove de novo.');
       }
+      // Sessão 4.7: e só com a escolha do salvar contato que o cartão mostrou (marcado ou desmarcado; nada, num rascunho sem nome).
+      const choice = d.newNumber && (d.saveContact !== undefined || d.declinedContact !== undefined) ? d.saveContact !== undefined : undefined;
+      if (expectedSave !== choice) return fail(ErrorCode.BAD_REQUEST, 'O rascunho mudou; confira e aprove de novo.');
       const refused = check?.(d);
       if (refused) return { ok: false as const, error: refused };
       s.drafts = s.drafts.filter((x) => x !== d);
@@ -655,7 +725,9 @@ export function createDraftQueue(opts: {
         id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
         ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...(entry.newChat ? { newChat: true as const } : {}),
         ...(entry.newNumber ? { newNumber: true as const } : {}), ...(entry.newNumber && entry.profile ? { profile: { ...entry.profile } } : {}),
-        ...(entry.newNumber && entry.saveContact !== undefined ? { saveContact: entry.saveContact } : {}),
+        ...(entry.newNumber && entry.saveContact !== undefined && entry.declinedContact === undefined ? { saveContact: entry.saveContact } : {}),
+        // Sessão 4.7: volta com a mesma escolha (desmarcado continua desmarcado).
+        ...(entry.newNumber && entry.declinedContact !== undefined ? { declinedContact: entry.declinedContact } : {}),
         status: 'pending', createdAt: entry.createdAt, updatedAt: t,
       }];
       await save(s);

@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { createDraftQueue } from '../src/drafts';
 import {
   PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET,
-  PANEL_RESUME_SENDS, handlePanelMessage, isPanelSender,
+  PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT, handlePanelMessage, isPanelSender,
 } from '../src/panelapi';
 import { createSendQueue } from '../src/sends';
 import backgroundSource from '../src/background.ts?raw';
+import logicSource from '../src/logic.ts?raw';
 import type { PanelDeps } from '../src/panelapi';
 
 describe('isPanelSender', () => {
@@ -85,6 +86,39 @@ describe('handlePanelMessage', () => {
     expect(d.kicks()).toBe(5);
   });
 
+  it('sessão 4.7: marcar e desmarcar o salvar contato; a aprovação leva a escolha que o cartão mostrou', async () => {
+    // Dados inventados: número da faixa reservada para ficção, nome inventado.
+    const UK = '+447700900123';
+    const NAME = 'Fulano de Tal Dentista';
+    let n = 0;
+    const queue = createDraftQueue({
+      store: { load: async () => ({}), save: () => {} }, now: () => 5, newId: () => 'd' + ++n,
+      numbers: { find: async (num) => (num === UK ? { title: 'Clínica Exemplo' } : undefined) }, sendNumbers: async () => [],
+    });
+    const sends = createSendQueue({
+      store: { load: async () => ({}), save: () => {} }, countStore: { load: async () => undefined, save: () => {} }, drafts: queue, now: () => 5, random: () => 0,
+    });
+    const d: PanelDeps = { queue, sends, getConn: () => null, accept: async () => ({ ok: true }) };
+    await queue.propose({ chat: UK, text: 'oi', newNumber: true, saveContact: NAME });
+    await queue.propose({ chat: 'Fulana Teste', text: 'oi' });
+    expect(PANEL_SET_SAVE_CONTACT).toBe('zap:panel:set_save_contact');
+    expect(await handlePanelMessage({ type: PANEL_SET_SAVE_CONTACT, id: 'd1', save: false }, d)).toEqual({ ok: true });
+    expect((await queue.state()).drafts[0]).toMatchObject({ declinedContact: NAME });
+    expect(await handlePanelMessage({ type: PANEL_SET_SAVE_CONTACT, id: 'd1', save: true }, d)).toEqual({ ok: true });
+    expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: NAME });
+    expect(await handlePanelMessage({ type: PANEL_SET_SAVE_CONTACT, id: 'd1' }, d)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await handlePanelMessage({ type: PANEL_SET_SAVE_CONTACT, id: 'd2', save: false }, d)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await handlePanelMessage({ type: PANEL_SET_SAVE_CONTACT, id: 'nao-existe', save: false }, d)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    await handlePanelMessage({ type: PANEL_SET_SAVE_CONTACT, id: 'd1', save: false }, d);
+    // O cartão mostrava marcado (outra aba desmarcou): recusa e nada é aprovado.
+    expect(await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'oi', save: true }, d)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect((await sends.state()).sends).toEqual([]);
+    expect(await handlePanelMessage({ type: PANEL_APPROVE_SEND, id: 'd1', text: 'oi', save: false }, d)).toEqual({ ok: true });
+    const [item] = (await sends.state()).sends;
+    expect(item).toMatchObject({ id: 'd1', declinedContact: NAME });
+    expect(item).not.toHaveProperty('saveContact');
+  });
+
   it('mensagem desconhecida: undefined', async () => {
     expect(await handlePanelMessage({ type: 'zap:ping' }, deps())).toBeUndefined();
     expect(await handlePanelMessage(null, deps())).toBeUndefined();
@@ -105,6 +139,11 @@ describe('service worker: só o painel aprova, cancela, descarta ou retoma envio
     expect(backgroundSource).not.toMatch(/dismiss/i);
     const gate = backgroundSource.indexOf('if (isPanelSender(sender, chrome.runtime.id)) {');
     expect(backgroundSource.slice(0, gate)).not.toContain('PANEL_DISMISS');
+  });
+  it('sessão 4.7: marcar ou desmarcar o salvar contato é só do painel: nem a bridge (handleRequest) nem o service worker fora do if', () => {
+    for (const src of [backgroundSource, logicSource]) {
+      expect(src).not.toMatch(/setSaveContact|PANEL_SET_SAVE_CONTACT|set_save_contact|declinedContact/);
+    }
   });
   it('nenhum método da bridge aprova envios: handleRequest não conhece approve/resume/cancel', () => {
     expect(backgroundSource).not.toMatch(/approve:\s*\(/);

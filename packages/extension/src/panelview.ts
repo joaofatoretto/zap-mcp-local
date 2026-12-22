@@ -7,7 +7,7 @@ import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
 import {
   PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET,
-  PANEL_RESUME_SENDS,
+  PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
 } from './panelapi';
 import { SEND_EXPIRED, gapUntil, sentNotice } from './sends';
 import type { SendEntry, SendsView } from './sends';
@@ -201,8 +201,22 @@ export function newNumberProfileLine(profile: NumberProfile | undefined): string
 export function saveContactLine(name: string): string {
   return 'Ao enviar, salva o contato como: ' + name;
 }
-/** Sessão 4.4: salvar escreve na conta do usuário e vai para a agenda do celular; como não salvar. */
-export const SAVE_CONTACT_SYNC_NOTE = 'O contato sincroniza com a agenda do celular. Para não salvar, descarte este rascunho e peça de novo sem salvar.';
+/**
+ * Sessão 4.7: o rótulo da caixa do cartão de um rascunho para um número novo com nome proposto (o nome veio de quem propôs; entra só
+ * por textContent).
+ */
+export function saveContactChoiceLabel(name: string): string {
+  return 'Salvar contato como ' + name;
+}
+/**
+ * Sessão 4.4: salvar escreve na conta do usuário e vai para a agenda do celular; como não salvar (sessão 4.7: desmarcando a caixa, sem
+ * descartar a mensagem).
+ */
+export const SAVE_CONTACT_SYNC_NOTE = 'Ao enviar, salva o contato, que sincroniza com a agenda do celular. Para não salvar, desmarque a caixa.';
+/** Sessão 4.7: a caixa desmarcada. */
+export const SAVE_CONTACT_OFF_NOTE = 'Ao enviar, não salva o contato.';
+/** Sessão 4.7: o item em "Envios aprovados" de um rascunho com o salvar desmarcado. */
+export const SEND_CONTACT_DECLINED_LINE = 'Não salva o contato (você desmarcou).';
 /** Sessão 4.4: o nome proposto repete o perfil que o WhatsApp mostrou para o número (texto de terceiros). */
 export const SAVE_CONTACT_PROFILE_WARNING =
   'O nome repete o que o perfil do WhatsApp mostra (texto de terceiros): confira se é o nome que você quer.';
@@ -266,6 +280,8 @@ interface UiState {
   lostEdit: boolean;
   /** Clicou em "Enviar" e o service worker ainda não respondeu (outro clique em qualquer Enviar é ignorado). */
   approving: string | null;
+  /** Sessão 4.7: marcou ou desmarcou o salvar contato e o service worker ainda não respondeu (a caixa e o Enviar ficam desligados). */
+  savingContact: string | null;
   /** Até quando os botões Enviar ignoram cliques depois de uma aprovação (SEND_CLICK_LOCK_MS, relógio do painel). */
   sendLockUntil: number;
   confirmDiscardSend: string | null;
@@ -294,7 +310,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   let data: PanelSnapshot = { conn: null, drafts: [] };
   const ui: UiState = {
     editing: null, confirmDiscard: null, starting: null, rowErrors: new Map(), dismissedAt: 0, lostEdit: false,
-    approving: null, sendLockUntil: 0, confirmDiscardSend: null, sendErrors: new Map(), resumeError: null, sendDismissedAt: 0,
+    approving: null, savingContact: null, sendLockUntil: 0, confirmDiscardSend: null, sendErrors: new Map(), resumeError: null, sendDismissedAt: 0,
   };
   const sendsView = (): SendsView => data.sends ?? EMPTY_SENDS;
 
@@ -316,16 +332,39 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     return box;
   };
   /**
-   * Sessão 4.4: o bloco do salvar contato de um número novo: o nome (de quem propôs, só por textContent), a nota da sincronização com
-   * o celular e, se o nome repete o perfil da consulta (texto de terceiros), o aviso.
+   * Sessão 4.4: o bloco do salvar contato de um número novo. Sessão 4.7: uma caixa de seleção de verdade, "Salvar contato como …" (o
+   * nome, de quem propôs, só por textContent), marcada com saveContact e desmarcada com declinedContact; marcar ou desmarcar manda
+   * PANEL_SET_SAVE_CONTACT ao service worker (setSaveContact), sem mexer no texto. Marcada: a nota da sincronização com o celular e, se
+   * o nome repete o perfil da consulta (texto de terceiros), o aviso; desmarcada: que o envio não salva.
    */
-  const saveContactBox = (name: string, profile: NumberProfile | undefined, cls: string): HTMLElement => {
-    const box = el('div', cls + ' save-contact-box');
-    box.append(el('p', 'save-contact-name', saveContactLine(name)), el('p', 'save-contact-sync', SAVE_CONTACT_SYNC_NOTE));
-    if (nameRepeatsProfile(name, profile)) {
-      const warn = el('p', 'save-contact-warn', SAVE_CONTACT_PROFILE_WARNING);
-      warn.setAttribute('role', 'note');
-      box.append(warn);
+  const saveContactBox = (d: DraftEntry, name: string, accepting: boolean, cls: string): HTMLElement => {
+    const on = d.saveContact !== undefined;
+    const box = el('div', cls + ' save-contact-box' + (on ? '' : ' is-off'));
+    const label = el('label', 'save-contact-choice');
+    const check = el('input', 'save-contact-check');
+    check.type = 'checkbox';
+    check.checked = on;
+    check.disabled = accepting || ui.savingContact === d.id || ui.approving === d.id;
+    check.addEventListener('change', () => {
+      // Outra escolha ainda sem resposta: desfaz o clique (a caixa volta a mostrar o que está na fila).
+      if (ui.savingContact !== null) {
+        check.checked = !check.checked;
+        return;
+      }
+      void setSaveContact(d.id, check.checked);
+    });
+    label.append(check, el('span', 'save-contact-name', saveContactChoiceLabel(name)));
+    box.append(label);
+    if (focusNext?.id === d.id && focusNext.what === 'saveContact') focusEl = check;
+    if (on) {
+      box.append(el('p', 'save-contact-sync', SAVE_CONTACT_SYNC_NOTE));
+      if (nameRepeatsProfile(name, d.profile)) {
+        const warn = el('p', 'save-contact-warn', SAVE_CONTACT_PROFILE_WARNING);
+        warn.setAttribute('role', 'note');
+        box.append(warn);
+      }
+    } else {
+      box.append(el('p', 'save-contact-off', SAVE_CONTACT_OFF_NOTE));
     }
     return box;
   };
@@ -412,8 +451,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   const rows = new Map<string, { node: HTMLElement; sig: string; refresh?: () => void }>();
   /** O editor aberto registra aqui como se atualizar. */
   let editorRefresh: (() => void) | undefined;
-  /** Foco depois do próximo render (sessão 4.5): uma aprovação recusada refaz a linha (com o erro) e o foco volta ao Enviar dela. */
-  let focusNext: { id: string } | null = null;
+  /**
+   * Foco depois do próximo render (sessão 4.5): uma aprovação recusada refaz a linha (com o erro) e o foco volta ao Enviar dela. Sessão
+   * 4.7: marcar ou desmarcar o salvar contato refaz a linha e o foco volta à caixa.
+   */
+  let focusNext: { id: string; what: 'send' | 'saveContact' } | null = null;
   let focusEl: HTMLElement | null = null;
   /** Uma aprovação em andamento (do clique até o redesenho com o resultado): outro clique em qualquer Enviar é ignorado. */
   let approveBusy = false;
@@ -492,10 +534,12 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     ui.rowErrors.delete(d.id);
     render();
     try {
-      const ok = await act(d.id, { type: PANEL_APPROVE_SEND, id: d.id, text: d.text });
+      // Sessão 4.7: num rascunho com nome proposto, também a escolha do salvar contato que o cartão mostra (outra na fila recusa).
+      const named = d.newNumber === true && (d.saveContact !== undefined || d.declinedContact !== undefined);
+      const ok = await act(d.id, { type: PANEL_APPROVE_SEND, id: d.id, text: d.text, ...(named ? { save: d.saveContact !== undefined } : {}) });
       ui.approving = null;
       // Recusada, a linha continua: o foco volta ao "Enviar" dela (aprovada, ela sai da lista).
-      if (!ok) focusNext = { id: d.id };
+      if (!ok) focusNext = { id: d.id, what: 'send' };
       await refresh();
     } finally {
       ui.approving = null;
@@ -503,6 +547,24 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       ui.sendLockUntil = now() + SEND_CLICK_LOCK_MS;
       approveBusy = false;
     }
+  }
+
+  /**
+   * Sessão 4.7: marcar (save true) ou desmarcar o salvar contato do rascunho. Enquanto o service worker não responde, a caixa e o Enviar
+   * da linha ficam desligados; recusado, a linha mostra o erro e volta ao estado da fila. O foco volta à caixa.
+   */
+  async function setSaveContact(id: string, save: boolean): Promise<void> {
+    if (ui.savingContact !== null) return;
+    ui.savingContact = id;
+    ui.rowErrors.delete(id);
+    render();
+    try {
+      await act(id, { type: PANEL_SET_SAVE_CONTACT, id, save });
+    } finally {
+      ui.savingContact = null;
+    }
+    focusNext = { id, what: 'saveContact' };
+    await refresh();
   }
 
   async function sendAction(id: string, type: string): Promise<void> {
@@ -611,8 +673,10 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       box.append(el('p', 'new-number-today', 'Números novos desde as ' + SEND_DAY_START_HOUR + 'h: ' + n.count + ' de ' + n.cap));
       row.append(box);
     }
+    // Sessão 4.7: saveName só com a caixa marcada (vai salvar); proposedName também com ela desmarcada (declinedContact).
     const saveName = d.newNumber ? d.saveContact : undefined;
-    if (saveName !== undefined) row.append(saveContactBox(saveName, d.profile, 'new-chat-line'));
+    const proposedName = d.newNumber ? d.saveContact ?? d.declinedContact : undefined;
+    if (proposedName !== undefined) row.append(saveContactBox(d, proposedName, accepting, 'new-chat-line'));
     if (d.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
 
     const editing = ui.editing?.id === d.id;
@@ -653,12 +717,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const approving = ui.approving === d.id;
       const sendBtn = button(approving ? 'Aprovando…' : 'Enviar', 'btn send', () => void approveSend(d));
       sendBtn.title = SEND_HINT;
-      if (approving) sendBtn.disabled = true;
+      // Sessão 4.7: nem enquanto a escolha do salvar contato desta linha não foi gravada.
+      if (approving || ui.savingContact === d.id) sendBtn.disabled = true;
       else if (sendsView().sends.length >= SEND_QUEUE_MAX) {
         sendBtn.disabled = true;
         sendBtn.title = SEND_QUEUE_FULL_REASON;
       }
-      if (focusNext?.id === d.id) focusEl = sendBtn;
+      if (focusNext?.id === d.id && focusNext.what === 'send') focusEl = sendBtn;
       const acceptBtn = button('Aceitar', 'btn', () => void accept(d));
       acceptBtn.title = ACCEPT_HINT + (saveName !== undefined ? ' ' + SAVE_CONTACT_ACCEPT_NOTE : '');
       if (block !== null) {
@@ -735,7 +800,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const editing = ui.editing?.id === d.id;
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
-        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.text, d.error, d.createdAt, editing,
+        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null,
+        d.declinedContact ?? null, d.contactKeptOff === true, ui.savingContact === d.id, d.text, d.error, d.createdAt, editing,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         editing ? null : d.newNumber ? [notesNumber, numbersToday] : notes, ui.approving === d.id, sendsFull,
       ]);
@@ -782,6 +848,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     if (e.newNumber) row.append(numberBox(e.chat, e.profile, 'new-chat-line'));
     // Sessão 4.4: o nome com que o contato vai ser salvo depois do envio (do rascunho aprovado).
     if (e.newNumber && e.saveContact !== undefined) row.append(el('p', 'new-chat-line save-contact-name', saveContactLine(e.saveContact)));
+    // Sessão 4.7: o usuário desmarcou o salvar no rascunho: o envio não salva.
+    else if (e.newNumber && e.declinedContact !== undefined) row.append(el('p', 'new-chat-line save-contact-off', SEND_CONTACT_DECLINED_LINE));
     if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
     row.append(el('div', 'text', e.text));
     const state = el('p', 'send-state' + (e.status === 'sending' ? ' typing' : ''));
@@ -869,7 +937,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.text, e.error, e.approvedAt,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.text, e.error, e.approvedAt,
         ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);

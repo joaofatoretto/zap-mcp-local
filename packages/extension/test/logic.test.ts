@@ -903,7 +903,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
       });
       const p = await drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME });
       if (!p.ok) throw new Error('propose');
-      if (!(await queue.approve(p.value.id, TEXT)).ok) throw new Error('approve');
+      if (!(await queue.approve(p.value.id, TEXT, true)).ok) throw new Error('approve');
       t += 60_000;
       if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: () => new Promise(() => {}) })).started) throw new Error('tick');
       const control = { scheduleReload: () => {}, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
@@ -930,5 +930,40 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     expect(b.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME } });
     expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), b.tab, b.control)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
     expect(b.seen).toHaveLength(2);
+  });
+
+  it('com a fila de verdade (sessão 4.7): desmarcado no painel, o save_contact da bridge nunca chega à aba, nem depois do send_draft', async () => {
+    const PROFILE = { title: 'Clínica Exemplo' };
+    const TEXT = 'Oi, quero marcar uma consulta.';
+    let t = 1_000_000;
+    const drafts = createDraftQueue({
+      store: { load: async () => ({}), save: () => {} }, now: () => t,
+      numbers: { find: async (n) => (n === UK ? PROFILE : undefined) }, sendNumbers: async () => [],
+    });
+    const queue = createSendQueue({
+      store: { load: async () => ({}), save: () => {} },
+      countStore: { load: async () => undefined, save: () => {} },
+      newNumberCountStore: { load: async () => undefined, save: () => {} },
+      drafts, now: () => t, random: () => 0, newTicket: () => ticket,
+    });
+    const p = await drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME });
+    if (!p.ok) throw new Error('propose');
+    expect(await drafts.setSaveContact(p.value.id, false)).toMatchObject({ ok: true });
+    expect(await queue.approve(p.value.id, TEXT, false)).toMatchObject({ ok: true });
+    t += 60_000;
+    const drafted: unknown[] = [];
+    if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: (_tk, d) => (drafted.push(d), new Promise(() => {})) })).started) throw new Error('tick');
+    expect(drafted).toEqual([{ chat: UK, text: TEXT, newNumber: true, profile: PROFILE }]);
+    const control = { scheduleReload: () => {}, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
+    const seen: { type: string }[] = [];
+    const tab = tabs({
+      sendMessage: async (_id, m) => {
+        seen.push(m as { type: string });
+        return (m as { type: string }).type === CONTENT_SAVE_CONTACT ? saved : { chat: '+44 7700 900123', sent: true, verified: true, durationMs: 1 };
+      },
+    });
+    expect(await handleRequest(rq('send_draft', { chat: '+44 7700 900123', ticket }), tab, control)).toMatchObject({ ok: true });
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tab, control)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
+    expect(seen.map((m) => m.type)).toEqual([CONTENT_SEND_DRAFT]);
   });
 });

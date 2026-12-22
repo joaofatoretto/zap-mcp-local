@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { DraftEntry } from '../src/drafts';
-import { PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS } from '../src/panelapi';
+import {
+  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
+} from '../src/panelapi';
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
-import { SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE, nameRepeatsProfile, saveContactLine } from '../src/panelview';
+import {
+  SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_OFF_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE, SEND_CONTACT_DECLINED_LINE,
+  nameRepeatsProfile, saveContactChoiceLabel, saveContactLine,
+} from '../src/panelview';
 import {
   NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, SEND_CLICK_LOCK_MS, SEND_HINT, createPanel, describeStatus, formatWait, formatWhen, newChatLine, newNumberLine,
   newNumberProfileLine, sendNotes, sendTextStats, sendTextWarnings,
@@ -1065,10 +1070,13 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
     const m = mount({ conn: conn('connected'), drafts: [num(), num({ id: 'p2', saveContact: undefined }), draft()], sends: sendsView() });
     await m.panel.refresh();
     const [row, noSave, plain] = [...m.root.querySelectorAll('.draft')];
-    expect(row!.querySelector('.save-contact-name')!.textContent).toBe('Ao enviar, salva o contato como: ' + NAME);
+    // Sessão 4.7: uma caixa marcada com o nome ("Salvar contato como …").
+    expect(row!.querySelector('.save-contact-name')!.textContent).toBe('Salvar contato como ' + NAME);
+    expect((row!.querySelector('.save-contact-check') as HTMLInputElement).checked).toBe(true);
     expect(saveContactLine(NAME)).toBe('Ao enviar, salva o contato como: ' + NAME);
     expect(row!.querySelector('.save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
-    expect(SAVE_CONTACT_SYNC_NOTE).toBe('O contato sincroniza com a agenda do celular. Para não salvar, descarte este rascunho e peça de novo sem salvar.');
+    // Sessão 4.7: para não salvar, desmarca a caixa (não descarta mais o rascunho).
+    expect(SAVE_CONTACT_SYNC_NOTE).toBe('Ao enviar, salva o contato, que sincroniza com a agenda do celular. Para não salvar, desmarque a caixa.');
     expect(row!.querySelector('.save-contact-warn')).toBeNull();
     const note = row!.querySelector('.save-contact-accept-note')!;
     expect(note.textContent).toBe('Aceitar só digita: o contato só é salvo no envio aprovado.');
@@ -1139,17 +1147,18 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
     await m.panel.refresh();
     const row = m.root.querySelector('.draft')!;
     const save = row.querySelector('.save-contact-box')!;
-    expect(save.querySelector('.save-contact-name')!.textContent).toBe('Ao enviar, salva o contato como: Clínica Exemplo Dentista');
+    expect(save.querySelector('.save-contact-name')!.textContent).toBe('Salvar contato como Clínica Exemplo Dentista');
     expect(save.querySelector('.save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
     expect(save.querySelector('.save-contact-warn')!.textContent).toBe(SAVE_CONTACT_PROFILE_WARNING);
     const go = m.buttons('Enviar')[0]!;
     const all = [...row.querySelectorAll('.save-contact-box, button')];
     expect(all.indexOf(save)).toBeLessThan(all.indexOf(go));
-    // A aprovação continua só com o id e o texto (o nome vem da fila do service worker). A trava de cliques vale na abertura.
+    // A aprovação leva o id, o texto e (sessão 4.7) a escolha que a caixa mostra; o nome vem da fila do service worker. A trava de
+    // cliques vale na abertura.
     m.advance(SEND_CLICK_LOCK_MS);
     go.click();
     await settle();
-    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.' });
+    expect(m.sent.find((s) => s.type === PANEL_APPROVE_SEND)).toEqual({ type: PANEL_APPROVE_SEND, id: 'p1', text: 'Oi, quero marcar uma consulta.', save: true });
   });
 
   it('fila de envios: o item mostra o nome; o último envio diz "contato salvo como …" ou que não salvou', async () => {
@@ -1207,6 +1216,132 @@ describe('painel: salvar contato novo (saveContact, sessão 4.4)', () => {
     expect(m.root.querySelector('img, script')).toBeNull();
     const lines = [...m.root.querySelectorAll('.save-contact-name')].map((l) => l.textContent);
     // O cartão e o item da fila de envios (sem confirmação desde a sessão 4.5).
-    expect(lines).toEqual(Array(2).fill('Ao enviar, salva o contato como: ' + evil));
+    // A fila de envios vem antes dos rascunhos no painel.
+    expect(lines).toEqual(['Ao enviar, salva o contato como: ' + evil, 'Salvar contato como ' + evil]);
+  });
+});
+
+describe('painel: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
+  // Dados inventados: número só da faixa reservada para ficção; nomes e perfil inventados.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const NAME = 'Fulano de Tal Dentista';
+  const TEXT = 'Oi, quero marcar uma consulta.';
+  const num = (over: Partial<DraftEntry> = {}) =>
+    draft({ id: 'p1', chat: UK, text: TEXT, newNumber: true, profile: PROFILE, saveContact: NAME, ...over });
+  const off = (over: Partial<DraftEntry> = {}) => num({ saveContact: undefined, declinedContact: NAME, ...over });
+  function deferred() {
+    let resolve!: (v: unknown) => void;
+    const p = new Promise((r) => (resolve = r));
+    return { p, resolve };
+  }
+  const check = (root: HTMLElement) => root.querySelector('.save-contact-check') as HTMLInputElement;
+  const toggles = (m: ReturnType<typeof mount>) => m.sent.filter((s) => s.type === PANEL_SET_SAVE_CONTACT);
+
+  it('uma caixa de seleção de verdade, com rótulo: marcada com saveContact, desmarcada com declinedContact', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView() });
+    await m.panel.refresh();
+    const box = check(m.root);
+    expect(box.tagName).toBe('INPUT');
+    expect(box.type).toBe('checkbox');
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(false);
+    // O rótulo envolve a caixa: o nome acessível é o texto dele.
+    expect(box.closest('label')!.textContent).toBe('Salvar contato como ' + NAME);
+    expect(saveContactChoiceLabel(NAME)).toBe('Salvar contato como ' + NAME);
+    const u = mount({ conn: conn('connected'), drafts: [off()], sends: sendsView() });
+    await u.panel.refresh();
+    expect(check(u.root).checked).toBe(false);
+    expect(check(u.root).closest('label')!.textContent).toBe('Salvar contato como ' + NAME);
+  });
+
+  it('desmarcada: diz que o envio não salva; a nota da agenda, o aviso do perfil e a nota do Aceitar só aparecem marcada', async () => {
+    const repeats = 'Clínica Exemplo Dentista';
+    const m = mount({ conn: conn('connected'), drafts: [off({ declinedContact: repeats })], sends: sendsView() });
+    await m.panel.refresh();
+    const row = m.root.querySelector('.draft')!;
+    expect(row.querySelector('.save-contact-off')!.textContent).toBe(SAVE_CONTACT_OFF_NOTE);
+    expect(SAVE_CONTACT_OFF_NOTE).toBe('Ao enviar, não salva o contato.');
+    expect(row.querySelector('.save-contact-box')!.classList.contains('is-off')).toBe(true);
+    expect(row.querySelector('.save-contact-sync, .save-contact-warn, .save-contact-accept-note, .save-contact-kept-off')).toBeNull();
+    expect(m.buttons('Aceitar')[0]!.title).not.toContain('contato');
+    const on = mount({ conn: conn('connected'), drafts: [num({ saveContact: repeats })], sends: sendsView() });
+    await on.panel.refresh();
+    const onRow = on.root.querySelector('.draft')!;
+    expect(onRow.querySelector('.save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
+    expect(onRow.querySelector('.save-contact-warn')!.textContent).toBe(SAVE_CONTACT_PROFILE_WARNING);
+    expect(onRow.querySelector('.save-contact-accept-note')!.textContent).toBe(SAVE_CONTACT_ACCEPT_NOTE);
+    expect(onRow.querySelector('.save-contact-off')).toBeNull();
+  });
+
+  it('desmarcar manda PANEL_SET_SAVE_CONTACT {id, save}; enquanto não responde, a caixa e o Enviar ficam desligados; depois o foco volta à caixa', async () => {
+    const gate = deferred();
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView() }, (msg) => (msg.type === PANEL_SET_SAVE_CONTACT ? gate.p : { ok: true }));
+    await m.panel.refresh();
+    const before = check(m.root);
+    before.focus();
+    before.click();
+    await settle();
+    expect(toggles(m)).toEqual([{ type: PANEL_SET_SAVE_CONTACT, id: 'p1', save: false }]);
+    expect(PANEL_SET_SAVE_CONTACT).toBe('zap:panel:set_save_contact');
+    expect(check(m.root).disabled).toBe(true);
+    expect(m.buttons('Enviar')[0]!.disabled).toBe(true);
+    // O service worker trocou os campos: o painel lê a fila de novo.
+    m.setSnap({ conn: conn('connected'), drafts: [off({ updatedAt: NOW })], sends: sendsView() });
+    gate.resolve({ ok: true });
+    await settle();
+    await settle();
+    const after = check(m.root);
+    expect(after.checked).toBe(false);
+    expect(after.disabled).toBe(false);
+    expect(document.activeElement).toBe(after);
+    expect(m.root.querySelector('.draft .save-contact-off')!.textContent).toBe(SAVE_CONTACT_OFF_NOTE);
+    expect(m.root.querySelector('.draft .text')!.textContent).toBe(TEXT);
+    // A linha mudou de altura: a trava do Enviar renova; passada, o Enviar leva a escolha desmarcada.
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toEqual([]);
+    m.advance(SEND_CLICK_LOCK_MS);
+    m.buttons('Enviar')[0]!.click();
+    await settle();
+    expect(m.sent.filter((s) => s.type === PANEL_APPROVE_SEND)).toEqual([{ type: PANEL_APPROVE_SEND, id: 'p1', text: TEXT, save: false }]);
+  });
+
+  it('marcar de novo manda save true; recusado, a linha mostra o erro e a caixa volta ao estado da fila', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [off()], sends: sendsView() }, (msg) =>
+      msg.type === PANEL_SET_SAVE_CONTACT ? { ok: false, error: { code: 'BUSY', message: 'Esse rascunho está sendo digitado agora; espere o aceite terminar.' } } : { ok: true });
+    await m.panel.refresh();
+    check(m.root).click();
+    await settle();
+    await settle();
+    expect(toggles(m)).toEqual([{ type: PANEL_SET_SAVE_CONTACT, id: 'p1', save: true }]);
+    const row = m.root.querySelector('.draft')!;
+    expect(row.querySelector('.error')!.textContent).toBe('Esse rascunho está sendo digitado agora; espere o aceite terminar.');
+    expect(check(m.root).checked).toBe(false);
+    expect(document.activeElement).toBe(check(m.root));
+  });
+
+  it('com o aceite em andamento, a caixa fica desligada', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num({ status: 'accepting' })], sends: sendsView() });
+    await m.panel.refresh();
+    expect(check(m.root).disabled).toBe(true);
+  });
+
+  it('o item em "Envios aprovados" de um desmarcado diz que não salva o contato (sem o nome)', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ id: 's1', chat: UK, newNumber: true, profile: PROFILE, declinedContact: NAME })] }) });
+    await m.panel.refresh();
+    const item = m.root.querySelector('.send-item')!;
+    expect(item.querySelector('.save-contact-off')!.textContent).toBe(SEND_CONTACT_DECLINED_LINE);
+    expect(SEND_CONTACT_DECLINED_LINE).toBe('Não salva o contato (você desmarcou).');
+    expect(item.querySelector('.save-contact-name')).toBeNull();
+    expect(item.textContent).not.toContain(NAME);
+  });
+
+  it('o nome desmarcado entra só como texto', async () => {
+    const evil = 'Fulano <img src=x onerror="alert(1)"> Dentista';
+    const m = mount({ conn: conn('connected'), drafts: [off({ declinedContact: evil })], sends: sendsView() });
+    await m.panel.refresh();
+    expect(m.root.querySelector('img, script')).toBeNull();
+    expect(m.root.querySelector('.save-contact-name')!.textContent).toBe('Salvar contato como ' + evil);
   });
 });

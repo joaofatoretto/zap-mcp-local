@@ -25,6 +25,11 @@ export const PANEL_CANCEL_SEND = 'zap:panel:cancel_send';
 export const PANEL_DISCARD_SEND = 'zap:panel:discard_send';
 /** Retoma os envios depois de uma parada. */
 export const PANEL_RESUME_SENDS = 'zap:panel:resume_sends';
+/**
+ * Sessão 4.7: o usuário marca ou desmarca o "Salvar contato como …" no cartão de um rascunho para um número novo ({id, save}). Só o
+ * painel manda isto: nenhum método da bridge nem tool do MCP muda essa escolha.
+ */
+export const PANEL_SET_SAVE_CONTACT = 'zap:panel:set_save_contact';
 
 /** Chave do chrome.storage.session com o status da conexão (o painel reage por storage.onChanged). */
 export const CONN_STATUS_KEY = 'connStatus';
@@ -81,7 +86,7 @@ function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: Pro
 /** Atende uma mensagem do painel (o remetente já foi conferido). undefined: não é mensagem do painel. */
 export async function handlePanelMessage(message: unknown, deps: PanelDeps): Promise<PanelReply | undefined> {
   if (typeof message !== 'object' || message === null) return undefined;
-  const m = message as { type?: unknown; id?: unknown; text?: unknown };
+  const m = message as { type?: unknown; id?: unknown; text?: unknown; save?: unknown };
   switch (m.type) {
     case PANEL_GET: {
       const s = await deps.queue.state();
@@ -92,7 +97,8 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
       };
     }
     case PANEL_APPROVE_SEND:
-      return sendsChanged(deps, await deps.sends.approve(m.id, m.text));
+      // Sessão 4.7: com a escolha do salvar contato que o cartão mostrou (só num rascunho com nome proposto).
+      return sendsChanged(deps, await deps.sends.approve(m.id, m.text, m.save));
     case PANEL_CANCEL_SEND:
       return sendsChanged(deps, await deps.sends.cancel(m.id));
     case PANEL_DISCARD_SEND:
@@ -111,6 +117,10 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
     }
     case PANEL_DISMISS: {
       const r = await deps.queue.dismiss(m.id);
+      return r.ok ? { ok: true } : r;
+    }
+    case PANEL_SET_SAVE_CONTACT: {
+      const r = await deps.queue.setSaveContact(m.id, m.save);
       return r.ok ? { ok: true } : r;
     }
     default:

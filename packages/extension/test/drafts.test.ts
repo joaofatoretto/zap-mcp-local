@@ -768,7 +768,8 @@ describe('fila de rascunhos: salvar contato novo (saveContact, sessão 4.4)', ()
   it('take e restore levam o nome; relido do storage, saveContact sem newNumber ou inválido faz a entrada sair', async () => {
     const { queue } = setupS();
     await queue.propose(proposal());
-    const taken = await queue.take('id-1', 'Oi, quero marcar uma consulta.');
+    // Sessão 4.7: a escolha que o cartão mostrou (marcado) vai junto.
+    const taken = await queue.take('id-1', 'Oi, quero marcar uma consulta.', undefined, true);
     expect(taken).toMatchObject({ ok: true, value: { saveContact: NAME } });
     if (!taken.ok) throw new Error('take');
     expect(await queue.restore(taken.value)).toEqual({ ok: true, value: { restored: true } });
@@ -783,5 +784,178 @@ describe('fila de rascunhos: salvar contato novo (saveContact, sessão 4.4)', ()
     ]) {
       expect(parseDraftState({ drafts: [bad] }).drafts, JSON.stringify(bad)).toEqual([]);
     }
+  });
+});
+
+describe('fila de rascunhos: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
+  // Dados inventados: número só da faixa reservada para ficção; nomes claramente inventados.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const NAME = 'Fulano de Tal Dentista';
+  const OTHER = 'Consultório Exemplo Oftalmologista';
+  const TEXT = 'Oi, quero marcar uma consulta.';
+  function setupS(initial: { drafts?: unknown } = {}) {
+    let n = 0;
+    let t = 1_000_000;
+    const saves: DraftState[] = [];
+    const queue = createDraftQueue({
+      store: { load: async () => initial, save: (s) => void saves.push(JSON.parse(JSON.stringify(s))) },
+      now: () => t,
+      newId: () => 'id-' + ++n,
+      numbers: { find: async (num) => (num === UK ? { ...PROFILE } : undefined) },
+      sendNumbers: async () => [],
+    });
+    return { queue, saves, tick: (ms: number) => (t += ms) };
+  }
+  const proposal = (over: object = {}) => ({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME, ...over });
+  const noName = /Fulano|Consultório|Dentista|7700/;
+
+  it('desmarcar move o nome para declinedContact sem mexer no texto nem no status; marcar de novo volta o mesmo nome; repetir não muda nada', async () => {
+    const { queue, saves, tick } = setupS();
+    await queue.propose(proposal());
+    tick(5_000);
+    expect(await queue.setSaveContact('id-1', false)).toEqual({ ok: true, value: { save: false } });
+    const [d] = (await queue.state()).drafts;
+    expect(d).toMatchObject({ id: 'id-1', text: TEXT, status: 'pending', declinedContact: NAME, updatedAt: 1_005_000 });
+    expect(d!.saveContact).toBeUndefined();
+    expect(saves.at(-1)!.drafts[0]).toMatchObject({ declinedContact: NAME });
+    expect(saves.at(-1)!.drafts[0]).not.toHaveProperty('saveContact');
+    // list_drafts: declinedContact, e nada de saveContact.
+    const [sum] = (await queue.summaries()).drafts;
+    expect(sum).toMatchObject({ id: 'id-1', newNumber: true, declinedContact: NAME });
+    expect(sum).not.toHaveProperty('saveContact');
+    expect(draftSummarySchema.parse(sum)).toEqual(sum);
+    // Já desmarcado: nada muda nem é guardado de novo.
+    const before = saves.length;
+    expect(await queue.setSaveContact('id-1', false)).toEqual({ ok: true, value: { save: false } });
+    expect(saves).toHaveLength(before);
+    // Marcar de novo: o mesmo nome que o Claude propôs.
+    expect(await queue.setSaveContact('id-1', true)).toEqual({ ok: true, value: { save: true } });
+    const [back] = (await queue.state()).drafts;
+    expect(back).toMatchObject({ saveContact: NAME, text: TEXT, status: 'pending' });
+    expect(back).not.toHaveProperty('declinedContact');
+    expect(await queue.setSaveContact('id-1', true)).toEqual({ ok: true, value: { save: true } });
+    expect(saves).toHaveLength(before + 1);
+  });
+
+  it('recusas: id que não existe, pedido que não é booleano, sem nome proposto, sem newNumber, aceite em andamento (sem repetir nome nem número)', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal());
+    await queue.propose({ chat: 'Fulana Teste', text: 'oi' });
+    expect(await queue.setSaveContact('nao-existe', false)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    expect(await queue.setSaveContact(undefined, false)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
+    for (const bad of [undefined, 'false', 0, null]) {
+      expect(await queue.setSaveContact('id-1', bad), String(bad)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    }
+    const list = await queue.setSaveContact('id-2', false);
+    expect(list).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(list.ok ? '' : list.error.message).toBe('Esse rascunho não propõe salvar contato.');
+    // A recusa não muda o rascunho: continua marcado.
+    expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: NAME });
+    // Número novo sem nome proposto.
+    const { saveContact: _omit, ...withoutSave } = proposal();
+    const b = setupS();
+    await b.queue.propose(withoutSave);
+    expect(await b.queue.setSaveContact('id-1', true)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect((await b.queue.state()).drafts[0]).not.toHaveProperty('saveContact');
+    // Aceite em andamento: BUSY.
+    let finish!: (r: AcceptReply) => void;
+    const a = await queue.accept('id-1', () => new Promise((res) => (finish = res)));
+    const busy = await queue.setSaveContact('id-1', false);
+    expect(busy).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    for (const r of [list, busy]) expect(JSON.stringify(r)).not.toMatch(noName);
+    finish({ ok: false, code: 'TIMEOUT' });
+    if (a.ok) await a.value.done;
+    expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: NAME, status: 'failed' });
+  });
+
+  it('um aceite que falhou mantém a escolha; desmarcar um que falhou não mexe no status nem no aviso; o aceite nunca leva nome', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal());
+    expect(await queue.setSaveContact('id-1', false)).toMatchObject({ ok: true });
+    let sent: unknown;
+    const a = await queue.accept('id-1', async (d) => ((sent = d), { ok: false, code: 'TIMEOUT' }));
+    if (a.ok) await a.value.done;
+    expect(sent).toEqual({ chat: UK, text: TEXT, newNumber: true, profile: PROFILE });
+    const [d] = (await queue.state()).drafts;
+    expect(d).toMatchObject({ status: 'failed', error: { code: 'TIMEOUT' }, declinedContact: NAME });
+    expect(d).not.toHaveProperty('saveContact');
+    expect(await queue.setSaveContact('id-1', true)).toMatchObject({ ok: true });
+    expect((await queue.state()).drafts[0]).toMatchObject({ status: 'failed', error: { code: 'TIMEOUT' }, saveContact: NAME });
+  });
+
+  it('take só com a escolha que o cartão mostrou: outra (ou nenhuma, num rascunho com nome) recusa e o rascunho fica; restore volta desmarcado', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal());
+    await queue.setSaveContact('id-1', false);
+    for (const stale of [true, undefined, 'false', 0]) {
+      const r = await queue.take('id-1', TEXT, undefined, stale);
+      expect(r, String(stale)).toEqual({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } });
+    }
+    expect((await queue.state()).drafts).toHaveLength(1);
+    const taken = await queue.take('id-1', TEXT, undefined, false);
+    expect(taken).toMatchObject({ ok: true, value: { id: 'id-1', declinedContact: NAME } });
+    if (!taken.ok) throw new Error('take');
+    expect(taken.value).not.toHaveProperty('saveContact');
+    expect(await queue.restore(taken.value)).toEqual({ ok: true, value: { restored: true } });
+    const [d] = (await queue.state()).drafts;
+    expect(d).toMatchObject({ id: 'id-1', declinedContact: NAME, status: 'pending' });
+    expect(d).not.toHaveProperty('saveContact');
+    // Um restore que trouxesse os dois (não acontece) fica do lado seguro: desmarcado.
+    const b = setupS();
+    await b.queue.restore({ ...d!, id: 'id-9', saveContact: OTHER });
+    expect((await b.queue.state()).drafts[0]).toMatchObject({ declinedContact: NAME });
+    expect((await b.queue.state()).drafts[0]).not.toHaveProperty('saveContact');
+    // Num rascunho sem nome, a escolha não vem.
+    const c = setupS();
+    await c.queue.propose({ chat: 'Fulana Teste', text: 'oi' });
+    expect(await c.queue.take('id-1', 'oi', undefined, true)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await c.queue.take('id-1', 'oi')).toMatchObject({ ok: true });
+  });
+
+  it('sobrevive ao reinício do service worker (storage); combinações estragadas fazem a entrada sair (falha fechada)', async () => {
+    const a = setupS();
+    await a.queue.propose(proposal());
+    await a.queue.setSaveContact('id-1', false);
+    // Outro service worker lê o que foi guardado.
+    const b = setupS({ drafts: a.saves.at(-1)!.drafts });
+    const [d] = (await b.queue.state()).drafts;
+    expect(d).toMatchObject({ id: 'id-1', declinedContact: NAME });
+    expect(d).not.toHaveProperty('saveContact');
+    expect(await b.queue.take('id-1', TEXT, undefined, true)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    const base = { id: 'id-1', chat: UK, text: 'oi', status: 'pending', createdAt: 1, updatedAt: 1, newNumber: true, profile: PROFILE };
+    expect(parseDraftState({ drafts: [{ ...base, declinedContact: NAME }] }).drafts).toEqual([{ ...base, declinedContact: NAME }]);
+    expect(parseDraftState({ drafts: [{ ...base, declinedContact: NAME, contactKeptOff: true }] }).drafts)
+      .toEqual([{ ...base, declinedContact: NAME, contactKeptOff: true }]);
+    for (const bad of [
+      { ...base, saveContact: NAME, declinedContact: NAME },
+      { ...base, saveContact: OTHER, declinedContact: NAME },
+      { ...base, declinedContact: '' },
+      { ...base, declinedContact: 'Fulano @x' },
+      { ...base, declinedContact: '+44 7700 900999' },
+      { ...base, declinedContact: 7 },
+      { ...base, declinedContact: null },
+      { id: 'id-1', chat: 'Fulana Teste', text: 'oi', status: 'pending', createdAt: 1, updatedAt: 1, declinedContact: NAME },
+      { ...base, contactKeptOff: true },
+      { ...base, saveContact: NAME, contactKeptOff: true },
+      { ...base, declinedContact: NAME, contactKeptOff: false },
+      { ...base, declinedContact: NAME, contactKeptOff: 'sim' },
+    ]) {
+      expect(parseDraftState({ drafts: [bad] }).drafts, JSON.stringify(bad)).toEqual([]);
+    }
+  });
+
+  it('o propose_draft nunca aceita declinedContact nem contactKeptOff (só o painel desmarca)', async () => {
+    const { queue } = setupS();
+    for (const bad of [
+      proposal({ declinedContact: NAME }),
+      { ...proposal(), saveContact: undefined, declinedContact: NAME },
+      proposal({ contactKeptOff: true }),
+    ]) {
+      const r = await queue.propose(bad);
+      expect(r, JSON.stringify(bad)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(r)).not.toMatch(noName);
+    }
+    expect((await queue.state()).drafts).toEqual([]);
   });
 });

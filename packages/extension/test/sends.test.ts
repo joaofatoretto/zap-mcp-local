@@ -1439,7 +1439,9 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
   async function approveC(s: C, over: object = {}) {
     const p = await s.drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME, ...over });
     if (!p.ok) throw new Error('propose: ' + p.error.code);
-    const a = await s.sends.approve(p.value.id, TEXT);
+    // Sessão 4.7: com nome proposto, a aprovação leva a escolha que o cartão mostrou (marcado).
+    const named = (await s.drafts.state()).drafts.find((d) => d.id === p.value.id)!.saveContact !== undefined;
+    const a = await s.sends.approve(p.value.id, TEXT, named ? true : undefined);
     if (!a.ok) throw new Error('approve: ' + a.error.code);
     return p.value.id;
   }
@@ -1680,5 +1682,105 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
     expect(parseSendState({ lastSend: { ...last, contactUnknown: false } }).lastSend).toEqual(last);
     expect(parseSendState({ lastSend: { ...last, contactUnknown: true, contactSaved: false } }).lastSend).toEqual({ ...last, contactSaved: false });
     expect(sentNotice({ ...last, contactSaved: true })).toBe('Mensagem enviada para "' + UK + '". Contato salvo.');
+  });
+
+  describe('sessão 4.7: salvar desmarcado no cartão', () => {
+    /** Proposta com nome, desmarcada no painel, e aprovada com a escolha que o cartão mostrou (desmarcado). */
+    async function approveOff(s: C) {
+      const p = await s.drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME });
+      if (!p.ok) throw new Error('propose: ' + p.error.code);
+      if (!(await s.drafts.setSaveContact(p.value.id, false)).ok) throw new Error('setSaveContact');
+      const a = await s.sends.approve(p.value.id, TEXT, false);
+      if (!a.ok) throw new Error('approve: ' + a.error.code);
+      return p.value.id;
+    }
+
+    it('aprovado desmarcado: o envio não leva nome, o save_contact é recusado e o fim não diz nada de contato', async () => {
+      const s = setupC();
+      const id = await approveOff(s);
+      const [item] = (await s.sends.state()).sends;
+      expect(item).toMatchObject({ id, newNumber: true, declinedContact: NAME });
+      expect(item).not.toHaveProperty('saveContact');
+      expect(s.sendSaves.at(-1)!.sends[0]).not.toHaveProperty('saveContact');
+      const sum = await s.sends.summaries();
+      expect(listSendsResultSchema.parse(sum)).toEqual(sum);
+      expect(sum.sends[0]).toMatchObject({ id, declinedContact: NAME });
+      expect(sum.sends[0]).not.toHaveProperty('saveContact');
+      s.advance(SEND_FIRST_DELAY_MAX_MS);
+      const r = await s.sends.tick(s.ctx);
+      if (!r.started) throw new Error('não começou');
+      // toEqual: nenhuma chave a mais (nem saveContact nem declinedContact vão à bridge).
+      expect(s.calls[0]!.draft).toEqual({ chat: UK, text: TEXT, newNumber: true, profile: PROFILE });
+      expect(draftPayloadSchema.safeParse(s.calls[0]!.draft).success).toBe(true);
+      const ticket = s.calls[0]!.ticket;
+      expect(await s.sends.authorize({ chat: TITLE, ticket })).toMatchObject({ ok: true });
+      expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
+      // Mesmo que a resposta trouxesse um contact, um envio desmarcado não tem resultado do salvar nem parada.
+      s.reply({ ok: true, outcome: outcome({ ok: true, result: { saved: true, name: NAME } }) });
+      await r.started.done;
+      const st = await s.sends.state();
+      expect(st.halted).toBeUndefined();
+      expect(st.lastSend).toEqual({ chat: UK, ok: true, verified: true, at: T0 + SEND_FIRST_DELAY_MAX_MS });
+    });
+
+    it('a escolha que o cartão mostrou difere da fila (outra aba mudou): recusa, nada aprovado, o rascunho fica', async () => {
+      const s = setupC();
+      const p = await s.drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME });
+      if (!p.ok) throw new Error('propose');
+      await s.drafts.setSaveContact(p.value.id, false);
+      for (const stale of [true, undefined]) {
+        const r = await s.sends.approve(p.value.id, TEXT, stale);
+        expect(r, String(stale)).toEqual({ ok: false, error: { code: 'BAD_REQUEST', message: 'O rascunho mudou; confira e aprove de novo.' } });
+      }
+      expect(await s.sends.approve(p.value.id, TEXT, 'false')).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect((await s.sends.state()).sends).toEqual([]);
+      expect((await s.drafts.state()).drafts).toMatchObject([{ id: p.value.id, declinedContact: NAME, status: 'pending' }]);
+      // E ao contrário: marcado de novo, aprovar como desmarcado recusa.
+      await s.drafts.setSaveContact(p.value.id, true);
+      expect(await s.sends.approve(p.value.id, TEXT, false)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(await s.sends.approve(p.value.id, TEXT, true)).toMatchObject({ ok: true });
+      expect((await s.sends.state()).sends[0]).toMatchObject({ saveContact: NAME });
+    });
+
+    it('cancelar (aprovado ou que falhou) devolve o rascunho desmarcado; aprovar de novo continua sem nome', async () => {
+      const s = setupC();
+      const id = await approveOff(s);
+      expect(await s.sends.cancel(id)).toEqual({ ok: true, value: { cancelled: true } });
+      const [d] = (await s.drafts.state()).drafts;
+      expect(d).toMatchObject({ id, newNumber: true, profile: PROFILE, declinedContact: NAME, status: 'pending' });
+      expect(d).not.toHaveProperty('saveContact');
+      expect(await s.sends.approve(id, TEXT, false)).toMatchObject({ ok: true });
+      s.advance(SEND_FIRST_DELAY_MAX_MS);
+      const r = await s.sends.tick(s.ctx);
+      if (!r.started) throw new Error('não começou');
+      expect(s.calls[0]!.draft).not.toHaveProperty('saveContact');
+      // Falhou: cancelar devolve desmarcado também.
+      s.reply({ ok: false, code: 'TIMEOUT' });
+      await r.started.done;
+      expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', declinedContact: NAME });
+      expect(await s.sends.cancel(id)).toMatchObject({ ok: true });
+      expect((await s.drafts.state()).drafts[0]).toMatchObject({ id, declinedContact: NAME });
+      expect((await s.drafts.state()).drafts[0]).not.toHaveProperty('saveContact');
+    });
+
+    it('relido do storage (reinício do service worker): declinedContact vale; com saveContact junto, sem newNumber ou inválido, a entrada sai', async () => {
+      const s = setupC();
+      await approveOff(s);
+      const saved = s.sendSaves.at(-1)!;
+      const [back] = parseSendState(saved).sends;
+      expect(back).toMatchObject({ declinedContact: NAME });
+      expect(back).not.toHaveProperty('saveContact');
+      const base = { id: 'd1', chat: UK, text: TEXT, status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0, newNumber: true, profile: PROFILE };
+      expect(parseSendState({ sends: [{ ...base, declinedContact: NAME }] }).sends).toEqual([{ ...base, declinedContact: NAME }]);
+      for (const bad of [
+        { ...base, saveContact: NAME, declinedContact: NAME },
+        { ...base, declinedContact: 'a@b' },
+        { ...base, declinedContact: '' },
+        { ...base, declinedContact: 3 },
+        { ...base, newNumber: undefined, profile: undefined, chat: 'Fulana Teste', declinedContact: NAME },
+      ]) {
+        expect(parseSendState({ sends: [bad] }).sends, JSON.stringify(bad)).toEqual([]);
+      }
+    });
   });
 });

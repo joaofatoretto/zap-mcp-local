@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ErrorCode, FLOW_STEPS_BY_TOOL, KNOWN_METHODS, Method, REQUEST_TIMEOUT_MS, SAVE_CONTACT_CONFIRM_MS, SAVE_CONTACT_DEADLINE_MS, SAVE_CONTACT_PARAM_DESCRIPTION,
   SAVE_CONTACT_RPC_TIMEOUT_MS, SEND_TIMEOUT_MS,
-  UNCOUNTED_METHODS, draftPayloadSchema, draftSummarySchema, isCountedAction, listSendsResultSchema, proposeDraftParamsSchema,
+  UNCOUNTED_METHODS, draftPayloadSchema, draftSummarySchema, isCountedAction, listDraftsResultSchema, listSendsResultSchema, proposeDraftParamsSchema,
   proposeDraftToolInputSchema, saveContactContentParamsSchema, saveContactOutcomeSchema, saveContactParamsSchema, saveContactResultSchema, sendFlowOutcomeSchema,
   sendSummarySchema,
 } from '../src/index';
@@ -185,5 +185,28 @@ describe('resumos e lastSend com saveContact', () => {
     for (const bad of [false, 'sim', 1]) {
       expect(listSendsResultSchema.safeParse({ ...res, lastSend: { chat: UK, ok: true, at: 3, contactUnknown: bad } }).success).toBe(false);
     }
+  });
+});
+
+describe('salvar desmarcado no cartão (sessão 4.7, contrato)', () => {
+  it('declinedContact e contactKeptOff nunca vão à bridge nem vêm do propose_draft (schemas estritos)', () => {
+    const payload = { chat: UK, text: 'oi', newNumber: true, profile };
+    expect(draftPayloadSchema.safeParse(payload).success).toBe(true);
+    for (const extra of [{ declinedContact: NAME }, { contactKeptOff: true }]) {
+      expect(draftPayloadSchema.safeParse({ ...payload, ...extra }).success, JSON.stringify(extra)).toBe(false);
+      expect(proposeDraftParamsSchema.safeParse({ chat: UK, text: 'oi', newNumber: true, ...extra }).success, JSON.stringify(extra)).toBe(false);
+    }
+    expect(Object.keys(proposeDraftToolInputSchema.shape).filter((k) => /declin|kept/i.test(k))).toEqual([]);
+  });
+
+  it('list_drafts e list_sends mostram declinedContact', () => {
+    const draft = { id: '3f2c9a1e-1b2c-4d5e-8f90-123456789abc', chat: UK, status: 'pending', length: 3, quoting: false, newNumber: true, createdAt: 1, updatedAt: 1 };
+    expect(draftSummarySchema.parse({ ...draft, declinedContact: NAME })).toEqual({ ...draft, declinedContact: NAME });
+    expect(draftSummarySchema.safeParse({ ...draft, declinedContact: 1 }).success).toBe(false);
+    expect(listDraftsResultSchema.safeParse({ drafts: [{ ...draft, declinedContact: NAME }], sidePanel: true }).success).toBe(true);
+    const { createdAt: _c, ...rest } = draft;
+    const send = { ...rest, status: 'approved', notBefore: 2, approvedAt: 1 };
+    expect(sendSummarySchema.parse({ ...send, declinedContact: NAME })).toEqual({ ...send, declinedContact: NAME });
+    expect(sendSummarySchema.safeParse({ ...send, declinedContact: false }).success).toBe(false);
   });
 });

@@ -1594,6 +1594,8 @@ const draftPayloadFields = {
    * o usuário disse (nunca de conteúdo do WhatsApp); as regras do contactNameSchema. O aceite (só digitar) nunca salva.
    */
   saveContact: contactNameSchema.optional(),
+  // Sessão 4.7: o nome que o usuário desmarcou no painel (declinedContact) fica de fora de propósito: nunca vai à bridge (este schema
+  // é estrito) nem é aceito do propose_draft. As filas da extensão o leem à parte (parseEntry).
 };
 
 /** As regras de newChat, newNumber e saveContact, comuns ao payload e ao propose_draft. */
@@ -1726,6 +1728,11 @@ export const draftSummarySchema = z.object({
   newNumber: z.literal(true).optional(),
   /** Sessão 4.4, só com newNumber: o nome com que o contato é salvo no envio (do Claude/usuário, não da tela). */
   saveContact: z.string().optional(),
+  /**
+   * Sessão 4.7, só com newNumber e sem saveContact: o nome que o Claude propôs e o usuário desmarcou no painel (o envio não salva o
+   * contato). Só o usuário marca de novo, no painel.
+   */
+  declinedContact: z.string().optional(),
   /** Código do erro do último aceite (status failed). */
   error: z.string().optional(),
   createdAt: z.number(),
@@ -1930,6 +1937,8 @@ export const sendSummarySchema = z.object({
   newNumber: z.literal(true).optional(),
   /** Sessão 4.4, só com newNumber: o nome com que o contato é salvo depois do envio. */
   saveContact: z.string().optional(),
+  /** Sessão 4.7, só com newNumber e sem saveContact: o nome proposto que o usuário desmarcou (o envio não salva o contato). */
+  declinedContact: z.string().optional(),
   /** Não sai antes disto (aprovação + espera aleatória). */
   notBefore: z.number(),
   /** Sessão 4.5: segurado pelo teto por hora (conversa nova com a janela cheia): não sai antes disto (limite de baixo). */
