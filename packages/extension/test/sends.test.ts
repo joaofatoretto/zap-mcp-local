@@ -1568,6 +1568,70 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
     expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject(NOT);
   });
 
+
+  it('sessão 4.9: o nome que o open_number conferiu nos dados do contato vale no authorize e no authorizeSave só deste envio', async () => {
+    const BUSINESS = 'Padaria Inventada Ltda';
+    const s = setupC();
+    const { ticket } = await startC(s);
+    // Antes do registro: o nome da empresa não é o número nem o título do perfil.
+    const plain = setupC();
+    const tp = (await startC(plain)).ticket;
+    expect(await plain.sends.authorize({ chat: BUSINESS, ticket: tp })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    // O registro: só o número do envio em andamento, com um nome válido.
+    expect(await s.sends.noteNumberOpened('+447700900456', BUSINESS)).toBe(false);
+    expect(await s.sends.noteNumberOpened(UK, '')).toBe(false);
+    expect(await s.sends.noteNumberOpened(UK, 'x'.repeat(201))).toBe(false);
+    expect(await s.sends.noteNumberOpened(UK, 42)).toBe(false);
+    expect(await s.sends.noteNumberOpened(UK, BUSINESS)).toBe(true);
+    // O mesmo nome de novo (só o FE0F de diferença) continua valendo.
+    expect(await s.sends.noteNumberOpened(UK, BUSINESS + '\u{fe0f}')).toBe(true);
+    // Outro nome não passa; o nome registrado passa, com o número da fila ao content script.
+    const other = setupC();
+    const to = (await startC(other)).ticket;
+    expect(await other.sends.noteNumberOpened(UK, BUSINESS)).toBe(true);
+    expect(await other.sends.authorize({ chat: 'Outra Empresa Inventada', ticket: to })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(await s.sends.authorize({ chat: BUSINESS, ticket })).toEqual({ ok: true, value: { chat: BUSINESS, text: TEXT, quoting: false, number: UK } });
+    // Depois do send_draft autorizado, nada mais é registrado; o salvar vale na mesma conversa.
+    expect(await s.sends.noteNumberOpened(UK, 'Outro Nome Inventado')).toBe(false);
+    expect(await s.sends.authorizeSave({ chat: BUSINESS, ticket })).toEqual({ ok: true, value: { chat: BUSINESS, number: UK, name: NAME, sync: true } });
+  });
+
+  it('sessão 4.9: dois nomes diferentes no mesmo envio derrubam o registro; sem envio (um aceite) nada é registrado', async () => {
+    const BUSINESS = 'Padaria Inventada Ltda';
+    const s = setupC();
+    const { ticket } = await startC(s);
+    expect(await s.sends.noteNumberOpened(UK, BUSINESS)).toBe(true);
+    expect(await s.sends.noteNumberOpened(UK, 'Outra Empresa Inventada')).toBe(false);
+    expect(await s.sends.noteNumberOpened(UK, BUSINESS)).toBe(false);
+    expect(await s.sends.authorize({ chat: BUSINESS, ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    // Sem envio em andamento (o aceite do painel nunca corre junto de um envio): nada é registrado, e o envio que começa depois recusa.
+    const a = setupC();
+    await approveC(a);
+    expect(await a.sends.noteNumberOpened(UK, BUSINESS)).toBe(false);
+    a.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await a.sends.tick(a.ctx);
+    if (!r.started) throw new Error('não começou');
+    const ta = a.calls.at(-1)!.ticket;
+    expect(await a.sends.authorize({ chat: BUSINESS, ticket: ta })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+  });
+
+  it('sessão 4.9: o registro some quando o envio termina (o próximo envio do mesmo número não o herda)', async () => {
+    const BUSINESS = 'Padaria Inventada Ltda';
+    const s = setupC();
+    const first = await startC(s);
+    expect(await s.sends.noteNumberOpened(UK, BUSINESS)).toBe(true);
+    // O envio termina sem sair (falha antes do Enter): a fila para; o usuário retoma e aprova de novo o mesmo número.
+    s.reply({ ok: true, outcome: { ok: false, stage: 'open', quote: 'none', error: { code: 'CHAT_OPEN_FAILED', message: 'x' } } });
+    await first.done;
+    expect(await s.sends.noteNumberOpened(UK, BUSINESS)).toBe(false);
+    await s.sends.discard(first.id);
+    expect(await s.sends.resume()).toMatchObject({ ok: true });
+    const second = await startC(s);
+    expect(second.ticket).not.toBe(first.ticket);
+    expect(await s.sends.authorize({ chat: BUSINESS, ticket: second.ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    expect(await s.sends.authorizeSave({ chat: BUSINESS, ticket: second.ticket })).toMatchObject(NOT);
+  });
+
   it('finish com o contato salvo: lastSend.contactSaved true, o nome só no painel (não no list_sends), sem parada', async () => {
     const s = setupC();
     const { done } = await sentC(s);

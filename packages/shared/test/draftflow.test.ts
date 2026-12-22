@@ -390,6 +390,32 @@ describe('runDraftFlow com newNumber (sessão 4.3: conversa nova com um número 
     }
   });
 
+  it('sessão 4.9: o open_number conferiu o número nos dados do contato (verifiedBy): o nome que ele devolveu é a conversa do type_draft', async () => {
+    // Uma conta comercial (nome inventado): o cabeçalho mostra o nome da empresa, nem o número nem o título do perfil.
+    const BUSINESS = 'Padaria Inventada Ltda';
+    const f = fakeRpc({ check_new_chat: checked(), open_number: ok({ name: BUSINESS, opened: true, verifiedBy: 'contact_info' }) });
+    const o = await runDraftFlow(f.rpc, newNumber);
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft']);
+    expect(f.seen[2]).toEqual({ method: 'type_draft', params: { chat: BUSINESS, text: 'Olá! Gostaria de marcar um horário.' } });
+    expect(o).toMatchObject({ ok: true, opened: { name: BUSINESS, opened: true }, typed });
+    expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    // Sem verifiedBy, o mesmo nome para antes de digitar (CHAT_MISMATCH); um nome vazio com verifiedBy também.
+    for (const reply of [{ name: BUSINESS, opened: true }, { name: '', opened: true, verifiedBy: 'contact_info' }, { name: ' \u{200b} ', opened: true, verifiedBy: 'contact_info' }]) {
+      const g = fakeRpc({ check_new_chat: checked(), open_number: ok(reply) });
+      expect(await runDraftFlow(g.rpc, newNumber), JSON.stringify(reply)).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_MISMATCH', message: NUMBER_OPENED_MISMATCH_MESSAGE } });
+      expect(g.methods()).toEqual(['check_new_chat', 'open_number']);
+    }
+    // Outro valor em verifiedBy: fora do formato (nada digitado).
+    for (const verifiedBy of ['outro', true, 'CONTACT_INFO']) {
+      const h = fakeRpc({ check_new_chat: checked(), open_number: ok({ name: BUSINESS, opened: true, verifiedBy }) });
+      expect(await runDraftFlow(h.rpc, newNumber)).toMatchObject({ ok: false, stage: 'open', error: { code: 'INVALID_RESPONSE' } });
+      expect(h.methods()).toEqual(['check_new_chat', 'open_number']);
+    }
+    // verifiedBy só vale no fluxo com número: o open_chat de sempre não olha para ele.
+    const k = fakeRpc({ open_chat: ok({ name: 'Ana Exemplo', opened: true, verifiedBy: 'contact_info' }) });
+    expect(await runDraftFlow(k.rpc, { chat: 'Ana Exemplo', text: 'Oi' })).toMatchObject({ ok: true });
+  });
+
   it('type_draft falha depois do open_number: stage type com opened, sem cancel_quote', async () => {
     const f = fakeRpc({ check_new_chat: checked(), open_number: openedNumber, type_draft: err('DRAFT_EXISTS') });
     expect(await runDraftFlow(f.rpc, newNumber)).toEqual({

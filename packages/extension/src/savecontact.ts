@@ -10,7 +10,9 @@
 // confirmar), deixa o interruptor "Sincronizar contato com celular" como o envio pede (params.sync: ligado por padrão, decisão do
 // usuário de 2026-12-22; desligado só com o opt-out do rascunho), espera o formulário assentar, relê tudo e clica no botão de salvar
 // (o "Salvar contato" flutuante, que só aparece depois de um nome digitado). Confirma pelo formulário fechado e pelo cabeçalho da
-// conversa com o nome.
+// conversa com o nome; ou (sessão 4.9, uma conta comercial pode continuar com o nome da empresa no cabeçalho) pelo formulário fechado
+// e pelo painel "Nova conversa", que ficou aberto na esquerda com o número na pesquisa, mostrando agora o número como um contato com
+// esse nome (confirmSavedInPanel; SUPOSIÇÃO a confirmar ao vivo).
 // Falha fechada em tudo: antes do clique em salvar, só devolve CONTACT_FORM_UNEXPECTED, CONTACT_EXISTS, CONTACT_SAVE_NOT_AUTHORIZED,
 // CHAT_MISMATCH, CHAT_NOT_OPEN, BAD_REQUEST (e BUSY, do exclusive), e fecha o formulário (pelo "Fechar" do cabeçalho dele e, com um
 // nome digitado, pelo "Descartar" do diálogo que o "Fechar" abre) e o painel (pelo Voltar) sem salvar; depois do clique, só o resultado ou CONTACT_SAVE_UNCONFIRMED (pode ter salvo: nunca tenta de novo). As
@@ -24,8 +26,8 @@ import { takeNumberOpening } from './baseline';
 import type { NumberOpening } from './baseline';
 import { cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
-import { searchInPanel, startPanelRun, typeLikePerson } from './contact';
-import type { Failure } from './contact';
+import { isContactSection, searchInPanel, startPanelRun, typeLikePerson } from './contact';
+import type { ContactResults, Failure } from './contact';
 import { TYPING_PACE } from './draft';
 import { exclusive } from './lock';
 import { NUMBER_PANEL_MSG, domNumberPage, judgeNumber, numberResultsKey } from './number';
@@ -58,6 +60,12 @@ export const NEW_CONTACT_CLOSE_WAIT_MS = 2_000;
 export const NEW_CONTACT_CLOSE_OVERRUN_MS = 2_500;
 /** Quanto esperar o botão de salvar aparecer (e o formulário ficar como o esperado) depois de digitar o nome (cortado ao prazo). */
 export const NEW_CONTACT_AFTER_TYPING_WAIT_MS = 3_000;
+/**
+ * Sessão 4.9: a segunda confirmação do salvar (só quando o cabeçalho não passou a mostrar o nome em SAVE_CONTACT_CONFIRM_MS): quanto
+ * reler o painel "Nova conversa" (sem digitar nada), no máximo até NEW_CONTACT_CLOSE_OVERRUN_MS depois do prazo (a bridge espera 5 s
+ * além dele).
+ */
+export const NEW_CONTACT_PANEL_CONFIRM_MS = 2_000;
 /** Quanto esperar o interruptor mudar depois de um clique nele (cortado ao prazo). São no máximo duas tentativas. */
 export const NEW_CONTACT_SWITCH_WAIT_MS = 2_000;
 /**
@@ -233,8 +241,9 @@ export const SAVE_MSG = {
     'Cliquei em salvar, mas o formulário "Novo contato" não fechou em ' + s + ' s: pode ter salvo. Confira os contatos no WhatsApp ' +
     'antes de tentar de novo (o Zap não tenta de novo).',
   unconfirmedHeader: (s: string): string =>
-    'Cliquei em salvar e o formulário fechou, mas o cabeçalho da conversa não passou a mostrar o nome em ' + s + ' s: pode ter salvo. ' +
-    'Confira os contatos no WhatsApp antes de tentar de novo (o Zap não tenta de novo).',
+    'Cliquei em salvar e o formulário fechou, mas o cabeçalho da conversa não passou a mostrar o nome em ' + s + ' s (nem o painel ' +
+    '"Nova conversa" mostrou o número como esse contato): pode ter salvo. Confira os contatos no WhatsApp antes de tentar de novo (o ' +
+    'Zap não tenta de novo).',
   unconfirmedSame: 'Cliquei em salvar, mas o cabeçalho da conversa já mostrava esse nome antes: não dá para confirmar que salvou. ' +
     'Confira os contatos no WhatsApp antes de tentar de novo (o Zap não tenta de novo).',
   unconfirmed: 'Cliquei em salvar, mas algo falhou na confirmação: pode ter salvo. Confira os contatos no WhatsApp antes de tentar de ' +
@@ -242,6 +251,34 @@ export const SAVE_MSG = {
 } as const;
 
 type Judged<E> = { ok: true; form: CheckedForm<E> } | { ok: false; code: string; message: string };
+
+/**
+ * Sessão 4.9, a segunda confirmação do salvar (SUPOSIÇÃO a confirmar ao vivo: o que o painel "Nova conversa" mostra depois de salvar
+ * não foi visto). Numa conta comercial, o cabeçalho da conversa pode continuar com o nome da empresa depois de salvar. O painel "Nova
+ * conversa" fica aberto na esquerda com o número na pesquisa; relido sem digitar nada, ele confirma o salvar só se: a pesquisa ainda é
+ * exatamente o número; a lista está inteira e assentada (nem pendente, nem incompleta, nem com linha ilegível); não há mais nada solto
+ * (nem a linha nem o cabeçalho de quem não está nos contatos); e há exatamente uma linha na lista (fora a "(você)"), na seção de
+ * contatos (numa lista sem cabeçalho, todas são; com cabeçalhos, sob um de contatos), cujo título é o nome salvo (chatNameKey). Devolve
+ * o título dessa linha, ou null.
+ */
+export function confirmSavedInPanel<E>(results: ContactResults<E> | null, search: string | null, number: string, name: string): string | null {
+  if (results === null || search !== number || !results.complete || results.pending === true) return null;
+  const items = results.items;
+  if (items.some((i) => i.loose === true)) return null;
+  let inContacts = !items.some((i) => i.kind === 'header');
+  const rows: { title: string | null; inContacts: boolean }[] = [];
+  for (const item of items) {
+    if (item.kind === 'header') {
+      inContacts = isContactSection(item.text);
+      continue;
+    }
+    if (item.self) continue;
+    rows.push({ title: item.title, inContacts });
+  }
+  const [row] = rows;
+  if (rows.length !== 1 || row === undefined || row.title === null || !row.inContacts) return null;
+  return chatNameKey(row.title) === chatNameKey(name) ? row.title : null;
+}
 
 /**
  * Os códigos de país que o seletor mostra ("+55", "BR +55", "País: Brasil +55"): só os dígitos, sem repetição. Exatamente um vale.
@@ -609,7 +646,19 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
     const opened = await page.waitOpen((t) => chatNameKey(t) === key, () => page.forms() === 0, waitMs, pace);
     const seconds = (waitMs / 1000).toFixed(1);
     if (opened === null) {
-      return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, page.forms() > 0 ? SAVE_MSG.unconfirmedForm(seconds) : SAVE_MSG.unconfirmedHeader(seconds));
+      if (page.forms() > 0) return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, SAVE_MSG.unconfirmedForm(seconds));
+      // Sessão 4.9 (SUPOSIÇÃO a confirmar ao vivo): uma conta comercial pode continuar com o nome da empresa no cabeçalho. A segunda
+      // confirmação relê o painel "Nova conversa" que ficou aberto na esquerda, sem digitar nada (confirmSavedInPanel), por pouco tempo.
+      const until = Math.min(pace.now() + NEW_CONTACT_PANEL_CONFIRM_MS, deadline + NEW_CONTACT_CLOSE_OVERRUN_MS);
+      let saved = confirmSavedInPanel(page.results(), page.searchValue(), o.number, o.name);
+      while (saved === null && page.panelOpen() && page.forms() === 0 && pace.now() < until) {
+        await pace.sleep(POLL_MS);
+        saved = confirmSavedInPanel(page.results(), page.searchValue(), o.number, o.name);
+      }
+      if (saved === null || page.forms() > 0) return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, SAVE_MSG.unconfirmedHeader(seconds));
+      // Salvo: o painel é fechado pelo Voltar (não salva nada).
+      await run.closePanel();
+      return { saved: true, name: cleanText(saved), synced };
     }
     if (sameBefore) return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, SAVE_MSG.unconfirmedSame);
     // Salvo: o painel "Nova conversa" que ficou aberto na esquerda é fechado pelo Voltar (não salva nada).

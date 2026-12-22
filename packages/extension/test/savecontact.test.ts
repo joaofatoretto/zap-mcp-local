@@ -8,9 +8,10 @@ import { clearOpenMark, noteOpenMark, takeNumberOpening, takeOpenMark } from '..
 import { cleanText } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import {
-  NEW_CONTACT_CLOSE_OVERRUN_MS, NUMBER_OPENING_MAX_AGE_MS, SAVE_MSG, answerSaveContact, countryCodes, domSaveContactPage, fieldDigits, judgeForm, nationalPart, noteKind,
-  readFormAt, saveContact,
+  NEW_CONTACT_CLOSE_OVERRUN_MS, NEW_CONTACT_PANEL_CONFIRM_MS, NUMBER_OPENING_MAX_AGE_MS, SAVE_MSG, answerSaveContact, confirmSavedInPanel, countryCodes,
+  domSaveContactPage, fieldDigits, judgeForm, nationalPart, noteKind, readFormAt, saveContact,
 } from '../src/savecontact';
+import type { ContactItem } from '../src/contact';
 import type { FormSnapshot, SaveContactOptions, SaveContactPage } from '../src/savecontact';
 import {
   NEW_CONTACT_DISCARD_LABELS, NEW_CONTACT_DISCARD_TEXTS, NEW_CONTACT_NEVER_CLICK_LABELS, NEW_CONTACT_SAVE_LABELS, NEW_CONTACT_SELECTORS, queryFirst,
@@ -19,7 +20,7 @@ import {
 import type { SelectorEntry } from '../src/selectors';
 import saveSource from '../src/savecontact.ts?raw';
 import { conversationHtml, newChatPageHtml } from './fixtures/newchat-2026-12';
-import { LIVE_SCENARIOS, liveDrawerHtml } from './fixtures/newchat-number-live-2026-12';
+import { LIVE_NOT_IN_CONTACTS, LIVE_SCENARIOS, LIVE_SHOWN, liveDrawerHtml, liveResultsAreaHtml } from './fixtures/newchat-number-live-2026-12';
 import type { LiveSpec } from './fixtures/newchat-number-live-2026-12';
 import {
   CONTACT_NAME, CONTACT_NAME_ACCENTS, DISCARD_TEXT, EXISTS_TEXT, INFO_TEXT, INVALID_TEXT, NATIONAL, NATIONAL_SHOWN, NOT_ON_WA_TEXT, NUMBER,
@@ -117,6 +118,12 @@ interface MountOptions {
   onType?: (field: string, value: string) => void;
   /** O campo recusa o texto (execCommand false). */
   reject?: string;
+  /**
+   * Sessão 4.9: com onSave 'closesOnly' (o cabeçalho não muda, como numa conta comercial), o que o painel "Nova conversa", que fica
+   * aberto, passa a mostrar depois do salvar (os resultados), e o texto da pesquisa dele (padrão: o mesmo).
+   */
+  afterSave?: readonly LiveSpec[];
+  afterSaveQuery?: string;
 }
 
 const slot = (name: string): Element => document.querySelector('[data-zap-slot="' + name + '"]')!;
@@ -191,6 +198,8 @@ function mount(o: MountOptions = {}): void {
       slot('right').innerHTML = '';
       if (mode === 'savesAll') slot('drawer').innerHTML = '';
       if (mode !== 'closesOnly') slot('main').innerHTML = conversationHtml(name);
+      if (o.afterSave) renderPanel(o.afterSave);
+      if (o.afterSaveQuery !== undefined) (document.querySelector('[data-testid="new-chat-drawer"] input') as HTMLInputElement).value = o.afterSaveQuery;
     }
   };
   // O React do interruptor: o change do checkbox redesenha o aria-checked (ou não, ou o clique não pega).
@@ -218,6 +227,10 @@ function mount(o: MountOptions = {}): void {
 }
 
 const clicked = (): string[] => recorded.filter((r) => r.type === 'click').map((r) => r.target);
+/** Sessão 4.9: os resultados do painel "Nova conversa" aberto passam a ser specs (a pesquisa fica como está). */
+const renderPanel = (specs: readonly LiveSpec[]): void => {
+  document.querySelector('[data-testid="new_chat_contact_picker_contents"]')!.lastElementChild!.innerHTML = liveResultsAreaHtml(specs);
+};
 const typedInto = (field: string): string => typed.filter((t) => t.field === field).map((t) => t.s).join('');
 const drawerOpen = (): boolean => document.querySelector('[data-testid="new-chat-drawer"]') !== null;
 const dialogOpen = (): boolean => document.querySelector('[role="alertdialog"]') !== null;
@@ -328,6 +341,40 @@ describe('countryCodes, nationalPart, fieldDigits e noteKind', () => {
     expect(NEW_CONTACT_DISCARD_TEXTS).toContain(DISCARD_TEXT);
     expect(NEW_CONTACT_DISCARD_LABELS.has('Descartar')).toBe(true);
     expect(NEW_CONTACT_DISCARD_LABELS.has('Cancelar')).toBe(false);
+  });
+});
+
+
+describe('confirmSavedInPanel (sessão 4.9, a segunda confirmação do salvar)', () => {
+  const row = (title: string | null, o: { self?: boolean; loose?: boolean } = {}): ContactItem<string> =>
+    ({ kind: 'row', el: 'r', title, self: o.self ?? false, subtitle: null, ...(o.loose ? { loose: true } : {}) });
+  const res = (items: ContactItem<string>[], o: { complete?: boolean; pending?: boolean } = {}) =>
+    ({ items, complete: o.complete ?? true, ...(o.pending ? { pending: true } : {}) });
+  const ok = (items: ContactItem<string>[], search: string | null = NUMBER, o: { complete?: boolean; pending?: boolean } = {}) =>
+    confirmSavedInPanel(res(items, o), search, NUMBER, CONTACT_NAME);
+
+  it('exatamente uma linha na seção de contatos com o nome salvo, a pesquisa igual ao número, nada solto: devolve o título', () => {
+    expect(ok([row(CONTACT_NAME)])).toBe(CONTACT_NAME);
+    expect(ok([row(CONTACT_NAME + '\u{fe0f}')])).toBe(CONTACT_NAME + '\u{fe0f}');
+    expect(ok([{ kind: 'header', text: 'Contatos' }, row(CONTACT_NAME)])).toBe(CONTACT_NAME);
+    expect(ok([row('Fulana Teste', { self: true }), row(CONTACT_NAME)])).toBe(CONTACT_NAME);
+  });
+
+  it('qualquer outra coisa: null', () => {
+    expect(confirmSavedInPanel(null, NUMBER, NUMBER, CONTACT_NAME)).toBeNull();
+    expect(ok([row(CONTACT_NAME)], '+44')).toBeNull();
+    expect(ok([row(CONTACT_NAME)], null)).toBeNull();
+    expect(ok([row(CONTACT_NAME)], NUMBER, { complete: false })).toBeNull();
+    expect(ok([row(CONTACT_NAME)], NUMBER, { pending: true })).toBeNull();
+    expect(ok([])).toBeNull();
+    expect(ok([row(CONTACT_NAME), row(CONTACT_NAME)])).toBeNull();
+    expect(ok([row(CONTACT_NAME), row('Outra Pessoa Inventada')])).toBeNull();
+    expect(ok([row(CONTACT_NAME.toUpperCase())])).toBeNull();
+    expect(ok([row(null)])).toBeNull();
+    expect(ok([{ kind: 'header', text: 'Grupos' }, row(CONTACT_NAME)])).toBeNull();
+    expect(ok([row(CONTACT_NAME), { kind: 'header', text: 'Não está na sua lista de contatos', loose: true }])).toBeNull();
+    expect(ok([row(CONTACT_NAME), row(LIVE_SHOWN, { loose: true })])).toBeNull();
+    expect(ok([row(CONTACT_NAME, { loose: true })])).toBeNull();
   });
 });
 
@@ -877,6 +924,63 @@ describe('answerSaveContact (fixture de ponta a ponta)', () => {
     expectCleanMessage(r);
   });
 
+
+  it('sessão 4.9 (conta comercial): o cabeçalho não muda, mas o painel "Nova conversa" mostra o número como o contato salvo: confirmado', async () => {
+    const BUSINESS = 'Padaria Inventada Ltda';
+    for (const afterSave of [[{ row: CONTACT_NAME, secondary: 'Recado inventado' }], [{ header: 'Contatos' }, { row: CONTACT_NAME }], [{ self: 'Fulana Teste' }, { row: CONTACT_NAME }]] as LiveSpec[][]) {
+      mount({ header: BUSINESS, onSave: 'closesOnly', afterSave });
+      opened({ chat: BUSINESS });
+      const r = await answerSaveContact(document, { ...PARAMS, chat: BUSINESS }, fakePace());
+      expect(r, JSON.stringify(afterSave)).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
+      // O salvar uma vez só; depois, só o Voltar do painel (nada digitado de novo).
+      expect(clicked().filter((c) => c === 'save')).toHaveLength(1);
+      expect(clicked().at(-1)).toBe('voltar');
+      expect(drawerOpen()).toBe(false);
+      expect(headerShown()).toBe(BUSINESS);
+      noKeys();
+    }
+  });
+
+  it('sessão 4.9: a segunda confirmação falha fechada (ainda a linha solta, duas linhas, outro nome, a pesquisa mudou, sob outro cabeçalho)', async () => {
+    const BUSINESS = 'Padaria Inventada Ltda';
+    const HEAD: LiveSpec = { looseHeading: LIVE_NOT_IN_CONTACTS };
+    const cases: MountOptions[] = [
+      {},
+      { afterSave: LIVE_SCENARIOS.profile },
+      { afterSave: [{ row: CONTACT_NAME }, { row: CONTACT_NAME }] },
+      { afterSave: [{ row: CONTACT_NAME }, { row: 'Outra Pessoa Inventada' }] },
+      { afterSave: [{ row: 'Outro Nome Inventado' }] },
+      { afterSave: [{ row: CONTACT_NAME }, HEAD, { loose: LIVE_SHOWN }] },
+      { afterSave: [{ row: CONTACT_NAME }, HEAD] },
+      { afterSave: [{ header: 'Grupos' }, { row: CONTACT_NAME }] },
+      { afterSave: [{ unreadable: true }] },
+      { afterSave: [{ row: CONTACT_NAME }], afterSaveQuery: '+44' },
+      { afterSave: [{ row: CONTACT_NAME }], afterSaveQuery: '' },
+      { afterSave: [] },
+    ];
+    const seconds = (SAVE_CONTACT_CONFIRM_MS / 1000).toFixed(1);
+    for (const c of cases) {
+      mount({ header: BUSINESS, onSave: 'closesOnly', ...c });
+      opened({ chat: BUSINESS });
+      const r = await answerSaveContact(document, { ...PARAMS, chat: BUSINESS }, fakePace());
+      expect(r, JSON.stringify(c)).toEqual({ ok: false, error: { code: 'CONTACT_SAVE_UNCONFIRMED', message: SAVE_MSG.unconfirmedHeader(seconds) } });
+      // Nunca tenta de novo nem clica em mais nada depois do salvar.
+      expect(clicked().filter((x) => x === 'save')).toHaveLength(1);
+      expect(clicked().at(-1)).toBe('save');
+      noKeys();
+      expectCleanMessage(r);
+    }
+    // O painel fechou junto (salvou e fechou tudo, sem mudar o cabeçalho): não dá para confirmar.
+    mount({ header: BUSINESS, onSave: 'closesOnly', afterSave: [{ row: CONTACT_NAME }] });
+    opened({ chat: BUSINESS });
+    const closeAll = (e: Event): void => {
+      if (describeTarget(e.target) === 'save') slot('drawer').innerHTML = '';
+    };
+    document.addEventListener('click', closeAll);
+    cleanup.push(() => document.removeEventListener('click', closeAll));
+    expect(await answerSaveContact(document, { ...PARAMS, chat: BUSINESS }, fakePace())).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_UNCONFIRMED' } });
+  });
+
   it('o cabeçalho já mostrava o nome antes de salvar: não dá para confirmar (CONTACT_SAVE_UNCONFIRMED)', async () => {
     mount({ header: CONTACT_NAME });
     opened({ chat: CONTACT_NAME });
@@ -980,6 +1084,29 @@ describe('saveContact: releitura antes do clique, prazo e exceções', () => {
     });
     const r = await saveContact(h.page, fakePace(), opts());
     expectSafeFailure(r, 'CHAT_MISMATCH');
+  });
+
+
+  it('sessão 4.9: a segunda confirmação espera a linha do contato aparecer no painel, só dentro do tempo dela', async () => {
+    const withRowAt = (k: number): SaveContactPage<Element> => {
+      const page = domSaveContactPage(document);
+      let after = 0;
+      return {
+        ...page,
+        results: () => {
+          if (clicked().includes('save') && ++after === k) renderPanel([{ row: CONTACT_NAME }]);
+          return page.results();
+        },
+      };
+    };
+    mount({ onSave: 'closesOnly' });
+    const first = await saveContact(withRowAt(4), fakePace(), opts());
+    expect(first, JSON.stringify(first)).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
+    expect(clicked().at(-1)).toBe('voltar');
+    mount({ onSave: 'closesOnly' });
+    const r = await saveContact(withRowAt(Math.ceil(NEW_CONTACT_PANEL_CONFIRM_MS / 150) + 3), fakePace(), opts());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_UNCONFIRMED' } });
+    expect(clicked().at(-1)).toBe('save');
   });
 
   it('o formulário não para de mudar: CONTACT_FORM_UNEXPECTED', async () => {

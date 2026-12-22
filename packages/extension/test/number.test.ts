@@ -15,7 +15,11 @@ import {
   matchNumber, numberResultsKey, openNumber, sameProfile,
 } from '../src/number';
 import type { NumberPage } from '../src/number';
+import { startPanelRun } from '../src/contact';
+import { CONTACT_INFO_MSG, CONTACT_INFO_WAIT, judgeContactInfo, verifyByContactInfo } from '../src/contactinfo';
+import type { ContactInfoRead } from '../src/contactinfo';
 import numberSource from '../src/number.ts?raw';
+import contactInfoSource from '../src/contactinfo.ts?raw';
 import { NOT_IN_CONTACTS_LABELS } from '../src/selectors';
 import { conversationHtml, newChatPageHtml } from './fixtures/newchat-2026-12';
 import { NOT_IN_CONTACTS, NUMBER_SCENARIOS, NUMBER_SHOWN, OTHER_NUMBER, US_NUMBER, US_SHOWN } from './fixtures/newchat-number-2026-12';
@@ -24,14 +28,22 @@ import {
 } from './fixtures/newchat-number-live-2026-12';
 import type { LiveSpec } from './fixtures/newchat-number-live-2026-12';
 import type { ChatRowSpec } from './fixtures/whatsapp-2026-12';
+import { BUSINESS_NAME, businessConversationHtml, contactInfoDrawerHtml } from './fixtures/contactinfo-2026-12';
+import type { ContactInfoSpec } from './fixtures/contactinfo-2026-12';
 
 const NUMBER = LIVE_NUMBER;
 /** O número como a página o lê. */
 const SHOWN = LIVE_SHOWN;
 /** O perfil da forma vista ao vivo: o número no título e na linha de baixo. */
 const PROFILE: NumberProfile = { title: SHOWN, subtitle: SHOWN };
+/** Sessão 4.9: o nome (inventado) que o cabeçalho de uma conta comercial mostra no lugar do número. */
+const BUSINESS = 'Padaria Inventada Ltda';
+/** Os dígitos do número, como o painel "Dados do contato" os dá (a linha de telefone e o topo do cartão). */
+const DIGITS_INFO: ContactInfoRead = { sections: 1, phoneLines: [LIVE_NUMBER.slice(1)], topCard: [LIVE_NUMBER.slice(1)] };
 /** Textos da tela que nunca podem aparecer numa mensagem de erro. */
-const SCREEN_TEXTS = ['Clínica', 'Recado inventado', 'Fulana', 'Pessoa Inventada', 'Seção inventada', '7700', '900123', '202', '555'];
+const SCREEN_TEXTS = [
+  'Clínica', 'Recado inventado', 'Fulana', 'Pessoa Inventada', 'Seção inventada', '7700', '900123', '202', '555', 'Padaria', 'Inventada Ltda',
+];
 
 function fakePace(seed = 7) {
   let now = 0;
@@ -94,6 +106,22 @@ interface FakeOptions {
   hidden?: boolean;
   /** O alvo do clique toca o botão "Adicionar aos contatos" (isSafeTarget false). */
   unsafe?: boolean;
+  /** O clique na linha troca o título do cabeçalho sem trocar o nó dele. */
+  sameNode?: boolean;
+  /**
+   * Sessão 4.9, o painel "Dados do contato": quantos botões no cabeçalho (padrão 1); se o clique o abre (padrão true; um número:
+   * quantos painéis abrem); o que ele mostra (padrão: a linha de telefone e o topo com o número; uma função da leitura N); se o
+   * "Fechar" o fecha (padrão true); quantos botões "Fechar" (padrão 1); um painel já aberto antes; o que muda ao fechar.
+   */
+  info?: {
+    buttons?: number;
+    opens?: boolean | number;
+    read?: ContactInfoRead | ((n: number) => ContactInfoRead);
+    closes?: boolean;
+    closeButtons?: number;
+    already?: boolean;
+    onClose?: 'title' | 'node';
+  };
 }
 
 function fakePage(o: FakeOptions = {}) {
@@ -110,6 +138,10 @@ function fakePage(o: FakeOptions = {}) {
   let headerNode = 'h0';
   let nodes = 0;
   let items: ContactItem<string>[] = [];
+  const info = o.info ?? {};
+  let drawers = info.already ? 1 : 0;
+  let infoReads = 0;
+  const infoHeaders: string[] = [];
   const page: NumberPage<string> = {
     isHidden: () => o.hidden ?? false,
     newChatButton: () => (o.button === false ? null : { el: 'button', disabled: o.button === 'disabled' }),
@@ -154,13 +186,31 @@ function fakePage(o: FakeOptions = {}) {
       events.push({ kind: 'click', el });
       if (el === 'button') panel = true;
       else if (el === 'back') panel = false;
-      else if (o.rowClick !== 'noop') {
+      else if (el.startsWith('info:')) {
+        if (info.opens !== false) drawers = typeof info.opens === 'number' ? info.opens : 1;
+      } else if (el === 'info-close') {
+        if (info.closes !== false) drawers = 0;
+        if (info.onClose === 'title') header = 'Outro Nome Inventado';
+        if (info.onClose === 'node') headerNode = 'h' + ++nodes;
+      } else if (o.rowClick !== 'noop') {
         panel = false;
         const row = items.find((i) => i.kind === 'row' && i.el === el);
         header = o.header ?? (row && row.kind === 'row' ? row.title : null);
-        headerNode = 'h' + ++nodes;
+        if (!o.sameNode) headerNode = 'h' + ++nodes;
       }
     },
+    infoButtons(h) {
+      infoHeaders.push(h);
+      return Array.from({ length: info.buttons ?? 1 }, (_, i) => 'info:' + i);
+    },
+    infoDrawers: () => drawers,
+    readInfo() {
+      if (drawers !== 1) return null;
+      infoReads++;
+      const r = info.read ?? DIGITS_INFO;
+      return typeof r === 'function' ? r(infoReads) : r;
+    },
+    infoCloseButtons: () => (drawers === 1 ? Array.from({ length: info.closeButtons ?? 1 }, () => 'info-close') : []),
     async waitOpen(matches, extra, timeoutMs, p) {
       if (header !== null && matches(header) && extra()) return header;
       await p.sleep(timeoutMs);
@@ -168,7 +218,7 @@ function fakePage(o: FakeOptions = {}) {
     },
   };
   const clicks = (): string[] => events.filter((e): e is Ev & { kind: 'click' } => e.kind === 'click').map((e) => e.el);
-  return { page, events, clicks, query: () => query, nameCalls, safeCalls, reads: () => reads };
+  return { page, events, clicks, query: () => query, nameCalls, safeCalls, reads: () => reads, drawers: () => drawers, infoHeaders };
 }
 
 /** Só inserções de texto (um caractere imprimível por vez) e cliques; nenhuma tecla. */
@@ -472,10 +522,14 @@ describe('openNumber (página falsa)', () => {
       const f = fakePage({ results: LIVE_SCENARIOS.profileAsTitle, header });
       expect(await openNumber(f.page, fakePace(), { number: NUMBER, profile }), header).toEqual({ name: cleanText(header), opened: true });
     }
+    // Outro número no cabeçalho: falha sem abrir os dados do contato. Outro nome: só com o número conferido nos dados do contato
+    // (sessão 4.9); com outros dígitos lá, falha.
+    const other: ContactInfoRead = { sections: 1, phoneLines: ['447700900456'], topCard: [] };
     for (const header of ['+44 7700 900456', 'Clínica Exemplo', 'Outra Pessoa']) {
-      const f = fakePage({ results: LIVE_SCENARIOS.profileAsTitle, header });
+      const f = fakePage({ results: LIVE_SCENARIOS.profileAsTitle, header, info: { read: other } });
       const r = await openNumber(f.page, fakePace(), { number: NUMBER, profile });
       expect(r, header).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+      expect(f.clicks().some((c) => c.startsWith('info:')), header).toBe(!header.startsWith('+'));
       expectCleanMessage(r);
     }
   });
@@ -563,7 +617,7 @@ describe('openNumber (página falsa)', () => {
   });
 
   it('a linha não abre a conversa (o painel fecha, o cabeçalho não muda): CHAT_OPEN_FAILED, mensagem limpa', async () => {
-    const f = fakePage({ before: 'Outra Pessoa', header: 'Outra Pessoa' });
+    const f = fakePage({ before: 'Outra Pessoa', header: 'Outra Pessoa', sameNode: true });
     const r = await openNumber(f.page, fakePace(), { number: NUMBER, profile: PROFILE });
     expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('não carregou') } });
     expectCleanMessage(r);
@@ -572,6 +626,181 @@ describe('openNumber (página falsa)', () => {
   it('aba escondida: sem pausas, e o resultado diz tabHidden', async () => {
     const f = fakePage({ hidden: true });
     expect(await openNumber(f.page, fakePace(), { number: NUMBER, profile: PROFILE })).toEqual({ name: SHOWN, opened: true, tabHidden: true });
+  });
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// Sessão 4.9: conta comercial, o número conferido nos dados do contato
+// ---------------------------------------------------------------------------------------------
+
+describe('judgeContactInfo (sessão 4.9)', () => {
+  const D = NUMBER.slice(1);
+  const OTHER = '447700900456';
+  const j = (r: Partial<ContactInfoRead>) => judgeContactInfo({ sections: 1, phoneLines: [], topCard: [], ...r }, NUMBER);
+
+  it('a linha de telefone com exatamente os dígitos: ok; o topo do cartão, se mostra um número, tem que concordar', () => {
+    expect(j({ phoneLines: [D], topCard: [D] })).toEqual({ ok: true });
+    expect(j({ phoneLines: [D] })).toEqual({ ok: true });
+    // Um span do topo sem forma de telefone (uma categoria, por exemplo) não é número: não conta.
+    expect(j({ phoneLines: [D], topCard: [D, null] })).toEqual({ ok: true });
+    expect(j({ phoneLines: [D], topCard: [OTHER] })).toEqual({ ok: false, message: CONTACT_INFO_MSG.topCard });
+    expect(j({ phoneLines: [D], topCard: [D, D] })).toEqual({ ok: false, message: CONTACT_INFO_MSG.topCard });
+  });
+
+  it('a linha de telefone com outros dígitos, sem forma de telefone, duas linhas ou duas seções: falha', () => {
+    expect(j({ phoneLines: [OTHER], topCard: [D] })).toEqual({ ok: false, message: CONTACT_INFO_MSG.digits });
+    expect(j({ phoneLines: [null], topCard: [D] })).toEqual({ ok: false, message: CONTACT_INFO_MSG.digits });
+    expect(j({ phoneLines: [D + '0'] })).toEqual({ ok: false, message: CONTACT_INFO_MSG.digits });
+    expect(j({ phoneLines: [D, D] })).toEqual({ ok: false, message: CONTACT_INFO_MSG.phoneLines(2) });
+    expect(j({ sections: 2, phoneLines: [D] })).toEqual({ ok: false, message: CONTACT_INFO_MSG.sections(2) });
+  });
+
+  it('sem a linha de telefone: só o topo com exatamente um span, com forma de telefone e exatamente os dígitos (topOnly)', () => {
+    expect(j({ sections: 0, topCard: [D] })).toEqual({ ok: true, topOnly: true });
+    expect(j({ topCard: [D] })).toEqual({ ok: true, topOnly: true });
+    expect(j({ sections: 0 })).toEqual({ ok: false, message: CONTACT_INFO_MSG.noPhone });
+    for (const topCard of [[OTHER], [null], [D, null], [D, D]]) {
+      expect(j({ sections: 0, topCard }), JSON.stringify(topCard)).toEqual({ ok: false, message: CONTACT_INFO_MSG.topCard });
+    }
+  });
+
+  it('as mensagens não trazem número nem texto da tela', () => {
+    const all = Object.values(CONTACT_INFO_MSG).map((m) => (typeof m === 'function' ? (m as (x: never) => string)(3 as never) : m));
+    for (const m of all) {
+      expect(m.replace(/[\s\-().+]/g, ''), m).not.toMatch(/\d{4,}/);
+      for (const t of SCREEN_TEXTS) expect(m, m).not.toContain(t);
+    }
+  });
+});
+
+describe('openNumber de uma conta comercial (sessão 4.9, página falsa)', () => {
+  const PROFILE_OK = { number: NUMBER, profile: PROFILE };
+  const failsWith = async (o: FakeOptions, message: string | RegExp) => {
+    const f = fakePage({ header: BUSINESS, ...o });
+    const r = await openNumber(f.page, fakePace(), PROFILE_OK);
+    expect(r, JSON.stringify(o)).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    const got = (r as { error: { message: string } }).error.message;
+    if (typeof message === 'string') expect(got).toBe(message);
+    else expect(got).toMatch(message);
+    expectNoEnter(f.events);
+    expectCleanMessage(r);
+    return { f, message: got };
+  };
+
+  it('o cabeçalho mostra o nome da empresa: confere o número nos dados do contato, fecha o painel e abre com verifiedBy', async () => {
+    const pace = fakePace();
+    const f = fakePage({ header: BUSINESS });
+    expect(await openNumber(f.page, pace, PROFILE_OK)).toEqual({ name: BUSINESS, opened: true, verifiedBy: 'contact_info' });
+    // O botão de dados do contato do cabeçalho aberto (o nó novo), uma vez; depois o "Fechar" do painel; nada mais.
+    expect(f.clicks()).toEqual(['button', 'loose:1', 'info:0', 'info-close']);
+    expect(f.infoHeaders).toEqual(['h1']);
+    expect(f.drawers()).toBe(0);
+    expectNoEnter(f.events);
+    expect(pace.now()).toBeLessThan(OPEN_NUMBER_DEADLINE_MS);
+    // O cabeçalho com o número (ou o título da linha) continua sem abrir os dados do contato.
+    const g = fakePage();
+    expect(await openNumber(g.page, fakePace(), PROFILE_OK)).toEqual({ name: SHOWN, opened: true });
+    expect(g.clicks()).toEqual(['button', 'loose:1']);
+  });
+
+  it('sem conversa antes, qualquer nó vale como novo; com uma conversa antes, o nó ou o título tem que mudar', async () => {
+    const f = fakePage({ header: BUSINESS, before: 'Outra Pessoa' });
+    expect(await openNumber(f.page, fakePace(), PROFILE_OK)).toMatchObject({ verifiedBy: 'contact_info' });
+    // O mesmo nó com outro título (o React pode reaproveitar o nó ao trocar de conversa): vale a troca, e o número é conferido nos
+    // dados do contato.
+    const g = fakePage({ header: BUSINESS, before: 'Outra Pessoa', sameNode: true });
+    expect(await openNumber(g.page, fakePace(), PROFILE_OK)).toMatchObject({ verifiedBy: 'contact_info' });
+    expect(g.clicks().filter((c) => c.startsWith('info'))).not.toEqual([]);
+    // A conversa de antes já era a da empresa (mesmo nó): idem.
+    const { f: h } = await failsWith({ before: BUSINESS, sameNode: true }, /não carregou/);
+    expect(h.clicks().filter((c) => c.startsWith('info'))).toEqual([]);
+  });
+
+  it('o telefone dos dados do contato não confere: CHAT_OPEN_FAILED depois de fechar o painel', async () => {
+    const cases: [ContactInfoRead, string][] = [
+      [{ sections: 1, phoneLines: ['447700900456'], topCard: [] }, CONTACT_INFO_MSG.digits],
+      [{ sections: 1, phoneLines: [NUMBER.slice(1), NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.phoneLines(2)],
+      [{ sections: 1, phoneLines: [NUMBER.slice(1)], topCard: ['447700900456'] }, CONTACT_INFO_MSG.topCard],
+      [{ sections: 0, phoneLines: [], topCard: [] }, CONTACT_INFO_MSG.noPhone],
+      [{ sections: 2, phoneLines: [NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.sections(2)],
+    ];
+    for (const [read, message] of cases) {
+      const { f } = await failsWith({ info: { read } }, message);
+      expect(f.clicks()).toEqual(['button', 'loose:1', 'info:0', 'info-close']);
+      expect(f.drawers()).toBe(0);
+    }
+  });
+
+  it('sem a linha de telefone, o topo do cartão sozinho vale depois de continuar assim; se a linha aparece, vale a linha', async () => {
+    const pace = fakePace();
+    const f = fakePage({ header: BUSINESS, info: { read: { sections: 0, phoneLines: [], topCard: [NUMBER.slice(1)] } } });
+    expect(await openNumber(f.page, pace, PROFILE_OK)).toMatchObject({ verifiedBy: 'contact_info' });
+    // A linha de telefone chega depois do topo e discorda: falha (a linha é a preferida).
+    await failsWith({
+      info: {
+        read: (n) => (n <= 2 ? { sections: 0, phoneLines: [], topCard: [NUMBER.slice(1)] } : { sections: 1, phoneLines: ['447700900456'], topCard: [NUMBER.slice(1)] }),
+      },
+    }, CONTACT_INFO_MSG.digits);
+    // O painel abre vazio e o número chega depois: vale.
+    const g = fakePage({ header: BUSINESS, info: { read: (n) => (n < 4 ? { sections: 0, phoneLines: [], topCard: [] } : DIGITS_INFO) } });
+    expect(await openNumber(g.page, fakePace(), PROFILE_OK)).toMatchObject({ verifiedBy: 'contact_info' });
+  });
+
+  it('o painel não abre, abre dois, ou já estava aberto; zero ou dois botões no cabeçalho: falha sem clicar no que não deve', async () => {
+    const seconds = (CONTACT_INFO_WAIT.openMs / 1000).toFixed(1);
+    let { f } = await failsWith({ info: { opens: false } }, CONTACT_INFO_MSG.notOpened(seconds));
+    expect(f.clicks()).toEqual(['button', 'loose:1', 'info:0']);
+    ({ f } = await failsWith({ info: { opens: 2 } }, CONTACT_INFO_MSG.drawers(2) + ' ' + CONTACT_INFO_MSG.notClosedSuffix));
+    expect(f.clicks()).toEqual(['button', 'loose:1', 'info:0']);
+    ({ f } = await failsWith({ info: { already: true } }, CONTACT_INFO_MSG.alreadyOpen));
+    expect(f.clicks()).toEqual(['button', 'loose:1']);
+    for (const buttons of [0, 2]) {
+      ({ f } = await failsWith({ info: { buttons } }, CONTACT_INFO_MSG.noButton(buttons)));
+      expect(f.clicks()).toEqual(['button', 'loose:1']);
+    }
+  });
+
+  it('o "Fechar" não fecha (ou não há exatamente um): falha com o aviso de ATENÇÃO, mesmo com o número certo', async () => {
+    let { f, message } = await failsWith({ info: { closes: false } }, CONTACT_INFO_MSG.notClosed + ' ' + CONTACT_INFO_MSG.notClosedSuffix);
+    expect(message).toMatch(/^.*ATENÇÃO: /);
+    expect(f.clicks()).toEqual(['button', 'loose:1', 'info:0', 'info-close']);
+    ({ f } = await failsWith({ info: { closeButtons: 2 } }, CONTACT_INFO_MSG.notClosed + ' ' + CONTACT_INFO_MSG.notClosedSuffix));
+    expect(f.clicks()).toEqual(['button', 'loose:1', 'info:0']);
+    // Outros dígitos e o painel que não fecha: as duas coisas na mensagem.
+    await failsWith({ info: { closes: false, read: { sections: 1, phoneLines: ['447700900456'], topCard: [] } } },
+      CONTACT_INFO_MSG.digits + ' ' + CONTACT_INFO_MSG.notClosedSuffix);
+  });
+
+  it('o cabeçalho muda (título ou nó) enquanto o painel está aberto: falha', async () => {
+    await failsWith({ info: { onClose: 'title' } }, CONTACT_INFO_MSG.changedAfter);
+    await failsWith({ info: { onClose: 'node' } }, CONTACT_INFO_MSG.changedAfter);
+  });
+
+  it('outro número no cabeçalho nunca é conferido nos dados do contato', async () => {
+    const { f } = await failsWith({ header: '+44 7700 900456' }, NUMBER_MSG.otherNumber);
+    expect(f.clicks()).toEqual(['button', 'loose:1']);
+  });
+
+  it('pouco prazo antes do clique no botão de dados do contato: falha sem clicar (verifyByContactInfo direto)', async () => {
+    const pace = fakePace();
+    const f = fakePage({ header: BUSINESS });
+    // Uma conversa aberta (nó h1) sem o painel "Nova conversa".
+    await f.page.click('loose:9', pace);
+    const run = startPanelRun(f.page, pace, CONTACT_INFO_WAIT.minLeftMs - 1);
+    const r = await verifyByContactInfo(run, f.page, NUMBER, { node: 'h1', title: BUSINESS });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: CONTACT_INFO_MSG.late } });
+    expect(f.clicks()).toEqual(['loose:9']);
+    // A conversa já não é a recebida: falha sem clicar.
+    const g = await verifyByContactInfo(startPanelRun(f.page, pace, 20_000), f.page, NUMBER, { node: 'h0', title: BUSINESS });
+    expect(g).toMatchObject({ ok: false, error: { message: CONTACT_INFO_MSG.changed } });
+    expect(f.clicks()).toEqual(['loose:9']);
+    expect(await verifyByContactInfo(startPanelRun(f.page, pace, 20_000), f.page, NUMBER, { node: 'h1', title: BUSINESS })).toBeNull();
+  });
+
+  it('aba escondida: o resultado diz tabHidden e verifiedBy', async () => {
+    const f = fakePage({ header: BUSINESS, hidden: true });
+    expect(await openNumber(f.page, fakePace(), PROFILE_OK)).toEqual({ name: BUSINESS, opened: true, verifiedBy: 'contact_info', tabHidden: true });
   });
 });
 
@@ -703,6 +932,9 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
     if (t.closest('[data-testid="chatlist-header"]')) return 'botão';
     if (t.closest('#side')) return 'lista';
     if (t.closest('[data-testid="new-chat-add-contact-btn"]')) return 'adicionar';
+    if (t.closest('[data-testid="conversation-info-header-button"]')) return 'dados';
+    if (t.closest('[data-testid="chat-info-drawer"] button[aria-label="Fechar"]')) return 'fechar-dados';
+    if (t.closest('[data-testid="chat-info-drawer"]')) return 'painel-dados';
     const item = t.closest('[data-testid^="list-item-"]');
     if (item) return item.getAttribute('data-testid')!;
     if (t.closest('[data-testid="cell-frame-container"]')) return 'linha-solta';
@@ -717,10 +949,16 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
     openTitle?: (rowTitle: string) => string | null;
     rows?: readonly ChatRowSpec[];
     before?: string;
+    /**
+     * Sessão 4.9: a conversa que abre é de uma conta comercial (o cabeçalho com o nome dela e o botão de dados do contato); o botão
+     * abre o painel "Dados do contato" (info) e o "Fechar" dele o fecha (closes false: não fecha).
+     */
+    business?: { name?: string; buttons?: number; info?: ContactInfoSpec; closes?: boolean; opens?: boolean };
   } = {}) {
     for (const c of cleanup) c();
     cleanup = [];
     document.body.innerHTML = newChatPageHtml({ ...(o.rows ? { rows: o.rows } : {}), ...(o.before ? { conversation: conversationHtml(o.before) } : {}) });
+    document.querySelector('[data-testid="wa-web-main-screen"] > div')!.insertAdjacentHTML('beforeend', '<div data-zap-slot="right"></div>');
     const slot = (name: string): Element => document.querySelector('[data-zap-slot="' + name + '"]')!;
     const results = o.results ?? ((q: string) => (q === NUMBER ? LIVE_SCENARIOS.profile : []));
     const render = (q: string): void => {
@@ -747,7 +985,13 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
         const title = cleanText(row.querySelector('[data-testid="cell-frame-title"] span')!.textContent ?? '');
         slot('drawer').innerHTML = '';
         const opened = o.openTitle ? o.openTitle(title) : title;
-        if (opened !== null) slot('main').innerHTML = conversationHtml(opened);
+        if (o.business) {
+          slot('main').innerHTML = businessConversationHtml(o.business.name ?? BUSINESS_NAME, { buttons: o.business.buttons ?? 1 });
+        } else if (opened !== null) slot('main').innerHTML = conversationHtml(opened);
+      } else if (where === 'dados') {
+        if (o.business?.opens !== false) slot('right').innerHTML = contactInfoDrawerHtml(SHOWN, o.business?.info ?? {});
+      } else if (where === 'fechar-dados') {
+        if (o.business?.closes !== false) slot('right').innerHTML = '';
       }
     };
     recorded = [];
@@ -887,6 +1131,101 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
     expect(await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, fakePace())).toMatchObject({ opened: true });
   });
 
+
+  it('sessão 4.9, conta comercial: abre os dados do contato pelo botão do cabeçalho, confere o número, fecha e anota a marca', async () => {
+    mount({ business: {} });
+    const pace = fakePace();
+    const r = await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, pace);
+    expect(r).toEqual({ name: BUSINESS_NAME, opened: true, verifiedBy: 'contact_info' });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'linha-solta', 'dados', 'fechar-dados']);
+    expect(document.querySelector('[data-testid="chat-info-drawer"]')).toBeNull();
+    noKeys();
+    // A marca de abertura é a de sempre: o título do cabeçalho e a origem número.
+    expect(takeOpenMark()).toEqual({ chat: BUSINESS_NAME, lastId: readLastMessageId(document), at: pace.now(), origin: { kind: 'number', number: NUMBER } });
+    // O número no topo do cartão depois do business-top-card-name-title (a alternativa do seletor) também concorda.
+    mount({ business: { info: { topCardAfterTitle: true } } });
+    expect(await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, fakePace())).toMatchObject({ verifiedBy: 'contact_info' });
+    // A linha de telefone ao lado da seção (a outra leitura possível da estrutura ao vivo): vale.
+    mount({ business: { info: { linesAfterSection: true } } });
+    expect(await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, fakePace())).toMatchObject({ verifiedBy: 'contact_info' });
+    // Sem a linha de telefone, só o topo do cartão com o número: vale.
+    mount({ business: { info: { sections: 0 } } });
+    expect(await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, fakePace())).toMatchObject({ verifiedBy: 'contact_info' });
+  });
+
+  it('sessão 4.9, conta comercial: cada diferença falha (CHAT_OPEN_FAILED) sem marca, com o painel fechado quando deu', async () => {
+    const cases: [Parameters<typeof mount>[0], string, string[]][] = [
+      [{ business: { info: { phoneLines: [LIVE_OTHER_SHOWN] } } }, CONTACT_INFO_MSG.digits, ['dados', 'fechar-dados']],
+      [{ business: { info: { phoneLines: [SHOWN, SHOWN] } } }, CONTACT_INFO_MSG.phoneLines(2), ['dados', 'fechar-dados']],
+      [{ business: { info: { topCard: [LIVE_OTHER_SHOWN] } } }, CONTACT_INFO_MSG.topCard, ['dados', 'fechar-dados']],
+      [{ business: { info: { sections: 0, name: null } } }, CONTACT_INFO_MSG.noPhone, ['dados', 'fechar-dados']],
+      [{ business: { info: { sections: 0, topCard: [SHOWN, SHOWN] } } }, CONTACT_INFO_MSG.topCard, ['dados', 'fechar-dados']],
+      [{ business: { opens: false } }, CONTACT_INFO_MSG.notOpened((CONTACT_INFO_WAIT.openMs / 1000).toFixed(1)), ['dados']],
+      [{ business: { buttons: 2 } }, CONTACT_INFO_MSG.noButton(2), []],
+      [{ business: { buttons: 0 } }, CONTACT_INFO_MSG.noButton(0), []],
+      [{ business: { closes: false } }, CONTACT_INFO_MSG.notClosed + ' ' + CONTACT_INFO_MSG.notClosedSuffix, ['dados', 'fechar-dados']],
+      [{ business: { info: { closeButtons: 2 } } }, CONTACT_INFO_MSG.notClosed + ' ' + CONTACT_INFO_MSG.notClosedSuffix, ['dados']],
+    ];
+    for (const [o, message, extra] of cases) {
+      mount(o);
+      const r = await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, fakePace());
+      expect(r, JSON.stringify(o)).toEqual({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message } });
+      expect(clicked(), JSON.stringify(o)).toEqual(['botão', 'pesquisa', 'linha-solta', ...extra]);
+      expect(takeOpenMark()).toBeNull();
+      noKeys();
+      expectCleanMessage(r);
+    }
+  });
+
+  it('sessão 4.9: um painel "Dados do contato" já aberto não é clicado nem lido; o botão fora do cabeçalho não conta', async () => {
+    mount({ business: {} });
+    document.querySelector('[data-zap-slot="right"]')!.innerHTML = contactInfoDrawerHtml(SHOWN);
+    let r = await answerOpenNumber(document, { number: NUMBER, profile: PROFILE }, fakePace());
+    expect(r).toEqual({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: CONTACT_INFO_MSG.alreadyOpen } });
+    expect(clicked()).toEqual(['botão', 'pesquisa', 'linha-solta']);
+    // O painel da página e um botão "Informações de contato" fora do cabeçalho: infoButtons só olha o cabeçalho da conversa aberta.
+    document.body.innerHTML = newChatPageHtml({ conversation: businessConversationHtml(BUSINESS_NAME) });
+    document.body.insertAdjacentHTML('beforeend', '<button aria-label="Informações de contato" type="button"></button>');
+    const page = domNumberPage(document);
+    const head = page.conversation()!.node!;
+    expect(page.infoButtons(head)).toHaveLength(1);
+    expect(page.infoButtons(document.body)).toEqual([]);
+    head.remove();
+    expect(page.infoButtons(head)).toEqual([]);
+    r = await answerOpenNumber(document, { number: NUMBER, profile: { title: 'x' } }, fakePace());
+    expect(r).toMatchObject({ ok: false });
+  });
+
+  it('sessão 4.9: domNumberPage lê o painel só como dígitos e contagens (o nome e o recado nunca saem)', () => {
+    const D = NUMBER.slice(1);
+    const read = (spec: ContactInfoSpec = {}) => {
+      document.body.innerHTML = newChatPageHtml({ conversation: businessConversationHtml(BUSINESS_NAME) }) + contactInfoDrawerHtml(SHOWN, spec);
+      return domNumberPage(document).readInfo();
+    };
+    expect(read()).toEqual({ sections: 1, phoneLines: [D], topCard: [D] });
+    expect(read({ topCardAfterTitle: true })).toEqual({ sections: 1, phoneLines: [D], topCard: [D] });
+    // A linha de telefone ao lado da seção (e não dentro): valem as linhas do painel com forma de telefone.
+    expect(read({ linesAfterSection: true })).toEqual({ sections: 1, phoneLines: [D], topCard: [D] });
+    expect(read({ linesAfterSection: true, phoneLines: ['Texto inventado'] })).toEqual({ sections: 1, phoneLines: [], topCard: [D] });
+    expect(read({ linesAfterSection: true, phoneLines: [SHOWN, LIVE_OTHER_SHOWN] })).toEqual({ sections: 1, phoneLines: [D, '447700900456'], topCard: [D] });
+    expect(read({ phoneLines: [SHOWN, LIVE_OTHER_SHOWN] })).toEqual({ sections: 1, phoneLines: [D, '447700900456'], topCard: [D] });
+    expect(read({ sections: 0, name: null })).toEqual({ sections: 0, phoneLines: [], topCard: [] });
+    expect(read({ phoneLines: ['Texto inventado'] })).toEqual({ sections: 1, phoneLines: [null], topCard: [D] });
+    expect(read({ sections: 2 })).toEqual({ sections: 2, phoneLines: [D, D], topCard: [D] });
+    expect(JSON.stringify(read())).not.toMatch(/Padaria|Recado/);
+    // Dois painéis: nada é lido nem fechado; nenhum: idem.
+    document.body.innerHTML = contactInfoDrawerHtml(SHOWN) + contactInfoDrawerHtml(SHOWN);
+    const page = domNumberPage(document);
+    expect(page.infoDrawers()).toBe(2);
+    expect(page.readInfo()).toBeNull();
+    expect(page.infoCloseButtons()).toEqual([]);
+    document.body.innerHTML = contactInfoDrawerHtml(SHOWN, { closeButtons: 2 });
+    expect(domNumberPage(document).infoCloseButtons()).toHaveLength(2);
+    document.body.innerHTML = '';
+    expect(domNumberPage(document).infoDrawers()).toBe(0);
+    expect(domNumberPage(document).readInfo()).toBeNull();
+  });
+
   it('domNumberPage.listedUnreadPhone: só linhas montadas com os mesmos dígitos; null sem nenhuma', () => {
     document.body.innerHTML = newChatPageHtml({
       rows: [
@@ -959,5 +1298,16 @@ describe('código-fonte do number.ts', () => {
 
   it('os seletores vêm só do selectors.ts (nenhum data-testid escrito aqui)', () => {
     expect(code).not.toMatch(/data-testid|querySelector\(/);
+  });
+
+  it('sessão 4.9: o contactinfo.ts também (nada de tecla, envio, log, internos do WhatsApp nem seletor escrito nele)', () => {
+    const c = contactInfoSource;
+    expect(c).not.toMatch(/['"`](?:Numpad)?Enter['"`]/);
+    expect(c).not.toMatch(/insertText|insertParagraph|keypress|keydown|keyup|execCommand|submit/i);
+    expect(c).not.toMatch(/\.click\(\)|dispatchEvent\(|new \w*Event\(/);
+    expect(c).not.toMatch(/\bsend/i);
+    expect(c).not.toMatch(/__lexical|window\.Store|webpack|wa-js/i);
+    expect(c).not.toMatch(/console\./);
+    expect(c).not.toMatch(/data-testid|aria-label|querySelector\(/);
   });
 });

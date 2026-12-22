@@ -147,7 +147,14 @@ describe('service worker: só o painel aprova, cancela, descarta ou retoma envio
   });
   it('nenhum método da bridge aprova envios: handleRequest não conhece approve/resume/cancel', () => {
     expect(backgroundSource).not.toMatch(/approve:\s*\(/);
-    // Sessão 4.4: só authorize, authorizeSave (o save_contact, com o bilhete do envio) e list.
-    expect(backgroundSource).toContain("sends: { authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries() }");
+    // Sessão 4.4: só authorize, authorizeSave (o save_contact, com o bilhete do envio) e list; sessão 4.9: e o registro do nome que o
+    // open_number conferiu nos dados do contato (noteNumberOpened), que não aprova nada.
+    expect(backgroundSource).toContain([
+      '      sends: {',
+      '        authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries(),',
+      '        // Sessão 4.9: o nome que o open_number conferiu nos dados do contato (conta comercial), só para o envio em andamento.',
+      '        noteNumberOpened: (number, name) => sends.noteNumberOpened(number, name),',
+      '      },',
+    ].join('\n'));
   });
 });

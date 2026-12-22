@@ -906,7 +906,9 @@ export type LookupNumberResult = z.infer<typeof lookupNumberResultSchema>;
  * open_number (só um passo dos fluxos do painel; nunca tool do MCP; a bridge o recusa pelo /rpc): o mesmo painel e a mesma leitura do
  * lookup_number; relê a linha logo antes do clique e só clica com exatamente uma linha com o número e o perfil (título e linha de
  * baixo, pela chatNameKey) igual ao da consulta que o usuário confirmou (senão NUMBER_PROFILE_CHANGED, nada clicado). Depois do
- * clique: painel fechado e cabeçalho com o número (os mesmos dígitos) ou com o título da linha; anota a marca de abertura.
+ * clique: painel fechado e cabeçalho com o número (os mesmos dígitos) ou com o título da linha; anota a marca de abertura. Sessão 4.9
+ * (uma conta comercial mostra o nome da empresa no cabeçalho): com o painel fechado e um cabeçalho novo com outro nome, só abre se o
+ * telefone dos dados do contato for exatamente o número, e o resultado diz verifiedBy 'contact_info'.
  */
 export const openNumberParamsSchema = z.object({
   number: e164Schema,
@@ -915,10 +917,16 @@ export const openNumberParamsSchema = z.object({
 export type OpenNumberParams = z.infer<typeof openNumberParamsSchema>;
 /** Resultado do open_number: a forma do open_contact (o fluxo do rascunho usa os três), sempre com opened true. */
 export const openNumberResultSchema = z.object({
-  /** Título do cabeçalho depois de abrir (o número ou o nome do perfil). */
+  /** Título do cabeçalho depois de abrir (o número, o nome do perfil ou, com verifiedBy, o nome que o cabeçalho mostra). */
   name: z.string(),
   opened: z.literal(true),
   tabHidden: z.literal(true).optional(),
+  /**
+   * Sessão 4.9: o cabeçalho não mostrava o número nem o título do perfil (uma conta comercial mostra o nome da empresa), e o número foi
+   * conferido nos dados do contato (o telefone de lá tem exatamente os dígitos do número). Só com ele o fluxo de envio aceita esse
+   * nome (texto de terceiros) como a conversa do número, e só para o item com esse número.
+   */
+  verifiedBy: z.literal('contact_info').optional(),
 });
 export type OpenNumberResult = z.infer<typeof openNumberResultSchema>;
 

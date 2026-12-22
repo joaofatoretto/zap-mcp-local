@@ -423,6 +423,25 @@ describe('runSendFlow com saveContact (sessão 4.4: salvar o número novo como c
   const args: SendFlowArgs = { chat: NUMBER, text: 'Olá! Gostaria de marcar uma consulta.', ticket: TICKET, newNumber: true, profile, saveContact: NAME };
   const opened = { name: 'Clínica Exemplo', opened: true };
 
+  it('sessão 4.9: conta comercial (nome inventado) conferida nos dados do contato: digita, envia e salva na conversa com esse nome', async () => {
+    const BUSINESS = 'Padaria Inventada Ltda';
+    const f = fakeRpc({
+      ...base, open_number: ok({ name: BUSINESS, opened: true, verifiedBy: 'contact_info' }), type_draft: ok({ ...typed, chat: BUSINESS }),
+      save_contact: ok(saved),
+    });
+    const o = await runSendFlow(f.rpc, { ...args, profile: { title: '+44 7700 900123' } });
+    expect(f.methods()).toEqual(['check_new_chat', 'open_number', 'type_draft', 'send_draft', 'save_contact']);
+    expect(f.seen[2]!.params).toMatchObject({ chat: BUSINESS });
+    expect(f.seen[3]).toEqual({ method: 'send_draft', params: { chat: BUSINESS, ticket: TICKET } });
+    expect(f.seen[4]).toEqual({ method: 'save_contact', params: { chat: BUSINESS, ticket: TICKET } });
+    expect(o).toMatchObject({ ok: true, contact: { ok: true, result: saved } });
+    expect(sendFlowOutcomeSchema.safeParse(o).success).toBe(true);
+    // Sem verifiedBy: para antes de digitar.
+    const g = fakeRpc({ ...base, open_number: ok({ name: BUSINESS, opened: true }), save_contact: ok(saved) });
+    expect(await runSendFlow(g.rpc, { ...args, profile: { title: '+44 7700 900123' } })).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_MISMATCH' } });
+    expect(g.methods()).toEqual(['check_new_chat', 'open_number']);
+  });
+
   it('depois do send_draft ok e verificado: save_contact com a conversa do type_draft e o mesmo bilhete (sem número nem nome); contact ok', async () => {
     const f = fakeRpc({ ...base, save_contact: ok(saved) });
     const o = await runSendFlow(f.rpc, args);

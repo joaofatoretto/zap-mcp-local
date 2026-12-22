@@ -3,8 +3,8 @@
 // bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Uma falha depois de abrir a conversa
 // traz opened (sessão 2.5), para quem chama devolver a marca de não lida (remarkflow.ts). Sem dependências de Node.
 import {
-  checkNewChatResultSchema, contactNameSchema, draftTextSchema, e164Schema, messageIdSchema, numberProfileSchema, openNumberResultSchema,
-  sameChatName, samePhone,
+  chatNameKey, checkNewChatResultSchema, contactNameSchema, draftTextSchema, e164Schema, messageIdSchema, numberProfileSchema,
+  openNumberResultSchema, sameChatName, samePhone,
 } from './index';
 import type {
   DraftFlowOutcome, ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse,
@@ -56,7 +56,10 @@ export interface DraftFlowArgs {
 export const CHECK_UNKNOWN_SENTENCE =
   'Nenhuma conversa foi aberta nem digitada; confira se a caixa de pesquisa da lista do WhatsApp ficou vazia.';
 
-/** Número novo: o cabeçalho aberto pelo open_number não tem o número nem o título do perfil confirmado. */
+/**
+ * Número novo: o cabeçalho aberto pelo open_number não tem o número nem o título do perfil confirmado, e o open_number não diz que
+ * conferiu o número nos dados do contato (verifiedBy).
+ */
 export const NUMBER_OPENED_MISMATCH_MESSAGE =
   'A conversa aberta não mostra o número nem o perfil confirmados: o fluxo parou antes de digitar; nada foi digitado nem enviado.';
 
@@ -196,15 +199,19 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   if (!o.ok) return fail('open', o.error, thrown(o));
   if (args.newNumber === true) {
     // Falha fechada: um resultado fora do formato não diz o que foi aberto (nada é digitado).
-    if (!openNumberResultSchema.safeParse(o.result).success) {
+    const on = openNumberResultSchema.safeParse(o.result);
+    if (!on.success) {
       return fail('open', {
         code: 'INVALID_RESPONSE',
         message: 'A abertura da conversa com o número veio fora do formato: não dá para saber qual conversa ficou aberta. Nada foi digitado.',
       });
     }
-    // Defesa em profundidade (o open_number já confere): o cabeçalho tem o número (os mesmos dígitos) ou o título do perfil confirmado.
-    const name = (o.result as OpenChatResult).name;
-    if (!samePhone(name, args.chat) && !sameChatName(name, (args.profile as NumberProfile).title)) {
+    // Defesa em profundidade (o open_number já confere): o cabeçalho tem o número (os mesmos dígitos) ou o título do perfil confirmado;
+    // ou (sessão 4.9, uma conta comercial com o nome da empresa no cabeçalho) o open_number diz que conferiu o número nos dados do
+    // contato, e então o nome que ele devolveu é a conversa (o type_draft digita nela, como hoje).
+    const name = on.data.name;
+    const verified = on.data.verifiedBy === 'contact_info' && chatNameKey(name) !== '';
+    if (!samePhone(name, args.chat) && !sameChatName(name, (args.profile as NumberProfile).title) && !verified) {
       return fail('open', { code: 'CHAT_MISMATCH', message: NUMBER_OPENED_MISMATCH_MESSAGE }, { opened: o.result as OpenChatResult });
     }
   }

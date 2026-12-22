@@ -197,6 +197,9 @@ describe('lookup_number e open_number (contrato)', () => {
     expect(openNumberResultSchema.safeParse({ name: '+44 7700 900123', opened: true }).success).toBe(true);
     expect(openNumberResultSchema.safeParse({ name: 'Fulana Teste', opened: true, tabHidden: true }).success).toBe(true);
     expect(openNumberResultSchema.safeParse({ name: 'Fulana Teste', opened: false }).success).toBe(false);
+    // Sessão 4.9: verifiedBy só 'contact_info'.
+    expect(openNumberResultSchema.safeParse({ name: 'Padaria Inventada Ltda', opened: true, verifiedBy: 'contact_info' }).success).toBe(true);
+    expect(openNumberResultSchema.safeParse({ name: 'Padaria Inventada Ltda', opened: true, verifiedBy: 'outro' }).success).toBe(false);
   });
 
   it('entrada da tool lookup_number: o número como o usuário digitou; a descrição diz que vem só do usuário', () => {

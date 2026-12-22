@@ -11,6 +11,9 @@
 // - open_number: relê a linha logo antes do clique e só clica com exatamente uma candidata cujo perfil é o que o usuário confirmou
 //   (pela chatNameKey), na coluna do título, nunca no botão "Adicionar aos contatos"; depois do clique, exige o painel fechado e o
 //   cabeçalho com o número ou com o título da linha, e anota a marca de abertura do envio aprovado (baseline.ts), como o open_contact.
+//   Sessão 4.9 (ao vivo, uma conta comercial): o cabeçalho pode mostrar o nome da empresa. Com o painel fechado e um cabeçalho NOVO
+//   (outro nó) cujo título não é o número nem o título da linha (nem outro número), confere o número nos dados do contato
+//   (contactinfo.ts) e só então abre, com verifiedBy 'contact_info' no resultado.
 // O número vem só do usuário (validado em @zap/shared); o perfil é texto de terceiros. As mensagens de erro trazem só contagens:
 // nunca o número, títulos, cabeçalhos ou linhas lidos da tela. Não loga nada.
 import {
@@ -22,18 +25,23 @@ import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import { cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import {
-  MSG as CONTACT_MSG, clickResultAndWait, domContactPage, isContactSection, scrollsUpToHost, searchInPanel, startPanelRun,
+  CONTACT_OPEN_WAIT_MS, MSG as CONTACT_MSG, domContactPage, isContactSection, scrollsUpToHost, searchInPanel, startPanelRun,
 } from './contact';
-import type { ContactItem, ContactPage, ContactResults, Failure, PanelOpenMessages, PanelSearchMessages } from './contact';
+import type { ContactItem, ContactPage, ContactResults, Failure, PanelRun, PanelSearchMessages } from './contact';
+import { CONTACT_INFO_MSG, domContactInfoPage, verifyByContactInfo } from './contactinfo';
+import type { ContactInfoPage } from './contactinfo';
 import { domListPrepPage, prepareChatList } from './listprep';
 import { exclusive } from './lock';
-import { CLICK_PACE, foldName } from './openchat';
+import { CLICK_PACE, MIN_WAIT_AFTER_CLICK_MS, foldName } from './openchat';
 import { CHAT_LIST_SELECTORS, NEW_CHAT_SELECTORS, NOT_IN_CONTACTS_LABELS, plainText, queryAllFirst, queryFirst, selectorList } from './selectors';
 
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
 
-/** O que o lookup_number e o open_number precisam da página: a do open_contact e as não lidas pelos dígitos. */
-export interface NumberPage<E = unknown> extends ContactPage<E> {
+/**
+ * O que o lookup_number e o open_number precisam da página: a do open_contact, as não lidas pelos dígitos e (sessão 4.9) o painel
+ * "Dados do contato", para conferir o número de uma conta comercial (contactinfo.ts).
+ */
+export interface NumberPage<E = unknown> extends ContactPage<E>, ContactInfoPage<E> {
   /**
    * A lista de conversas mostra uma conversa (linha montada) cujo título tem forma de telefone com os dígitos do número, com não
    * lidas? null se nenhuma está montada.
@@ -209,6 +217,8 @@ export const NUMBER_MSG = {
     'clique abriu a conversa do número (nada foi digitado; confira a tela antes de repetir).',
   notLoaded: (s: string): string =>
     'Cliquei no resultado do número, mas a conversa não carregou em ' + s + ' s (ela pode ter aberto: confira a tela antes de repetir).',
+  otherNumber: 'Cliquei no resultado do número, mas a conversa que abriu mostra outro número no cabeçalho: nada foi digitado (confira a ' +
+    'tela antes de repetir).',
 } as const;
 
 /**
@@ -219,9 +229,6 @@ export const NUMBER_PANEL_MSG: PanelSearchMessages = {
   noButton: CONTACT_MSG.noButton, disabled: CONTACT_MSG.disabled, noSearch: CONTACT_MSG.noSearch, noFocus: CONTACT_MSG.noFocus,
   notCleared: CONTACT_MSG.notCleared, rejected: CONTACT_MSG.rejected, notTyped: NUMBER_MSG.notTyped, lateTyping: NUMBER_MSG.lateTyping, panelGone: CONTACT_MSG.panelGone,
   unstable: CONTACT_MSG.unstable,
-};
-const OPEN_MSG: PanelOpenMessages = {
-  late: NUMBER_MSG.late, notClosed: NUMBER_MSG.notClosed, sameBefore: NUMBER_MSG.sameBefore, notLoaded: NUMBER_MSG.notLoaded,
 };
 
 type Verdict<E> = { ok: true; candidate: NumberCandidate<E> } | { ok: false; code: string; message: string };
@@ -344,12 +351,72 @@ export async function openNumber<E>(page: NumberPage<E>, pace: Pace, opts: OpenN
   if (!page.isSafeTarget(target.el)) return closeAndFail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.unsafeTarget);
 
   // (8) Clica e espera a conversa abrir com o número (os mesmos dígitos) ou com o título da linha; se a conversa de antes já casava,
-  // o cabeçalho tem que ser outro nó.
+  // o cabeçalho tem que ser outro nó. Sessão 4.9: um cabeçalho num nó novo com outro título também encerra a espera (passo 9).
   const rowKey = chatNameKey(target.title);
   const matches = (t: string): boolean => samePhone(t, number) || chatNameKey(t) === rowKey;
-  const opened = await clickResultAndWait(run, target.el, matches, { openWaitMs: opts.openWaitMs, msg: OPEN_MSG });
-  if (typeof opened !== 'string') return opened;
-  return { name: cleanText(opened), opened: true, ...(run.hidden || page.isHidden() ? { tabHidden: true as const } : {}) };
+  const opened = await clickNumberAndWait(run, target.el, matches, opts.openWaitMs);
+  if ('ok' in opened) return opened;
+  const hidden = run.hidden || page.isHidden() ? { tabHidden: true as const } : {};
+  if (opened.matched) return { name: cleanText(opened.title), opened: true, ...hidden };
+
+  // (9) Sessão 4.9 (ao vivo, uma conta comercial): o cabeçalho num nó novo mostra outro nome. Outro número no cabeçalho é outra
+  // conversa (falha, sem conferir nada); um nome é conferido nos dados do contato: o telefone tem que ser exatamente o número.
+  if (phoneDigits(opened.title) !== null) return fail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.otherNumber);
+  if (opened.node === null) return fail(ErrorCode.CHAT_OPEN_FAILED, CONTACT_INFO_MSG.changed);
+  const verified = await verifyByContactInfo(run, page, number, { node: opened.node, title: opened.title });
+  if (verified !== null) return verified;
+  return {
+    name: cleanText(opened.title), opened: true, verifiedBy: 'contact_info',
+    ...(run.hidden || page.isHidden() ? { tabHidden: true as const } : {}),
+  };
+}
+
+/** A conversa que abriu depois do clique: o título, se ele casa com o número ou com a linha, e o nó do cabeçalho (null sem ele). */
+interface NumberOpened<E> {
+  title: string;
+  matched: boolean;
+  node: E | null;
+}
+
+/**
+ * Os passos finais do open_number (sessão 4.9; a mesma regra do clickResultAndWait do contact.ts, que o open_contact segue usando, e
+ * mais um caso): com tempo para a conversa carregar, clica na linha el e espera o painel fechado, a área de mensagens e um cabeçalho
+ * que (a) casa (matches) e, se a conversa de antes já casava, é outro nó; ou (b) não casa, mas é um nó NOVO (outro nó que o de antes;
+ * sem conversa antes, qualquer nó, mas um nó) ou tem um título diferente do de antes do clique. No caso (b), quem chama confere o
+ * número nos dados do contato. Devolve a conversa ou a
+ * falha (com o painel fechado).
+ */
+async function clickNumberAndWait<E>(
+  run: PanelRun<E>, el: E, matches: (title: string) => boolean, openWaitMs: number | undefined,
+): Promise<NumberOpened<E> | Failure> {
+  const { page, pace, deadline, closePanel, closeAndFail } = run;
+  // Aba escondida, timers lentos: sem tempo para a conversa carregar antes do timeout da bridge, não clica.
+  if (deadline - pace.now() < MIN_WAIT_AFTER_CLICK_MS) return closeAndFail(ErrorCode.CONTACT_SEARCH_FAILED, NUMBER_MSG.late);
+  const before = page.conversation();
+  const sameTitleBefore = before !== null && before.title !== null && matches(before.title);
+  /** O cabeçalho agora é um nó novo: outro nó que o de antes (sem o nó de antes, não dá para provar); sem conversa antes, um nó. */
+  const newNode = (): boolean => {
+    const now = page.conversation();
+    if (now === null || now.node === null) return false;
+    if (before === null) return true;
+    return before.node !== null && now.node !== before.node;
+  };
+  // Revisão do subcoordenador: o React pode reaproveitar o nó do cabeçalho ao trocar de conversa; então um título que não casa vale
+  // também se mudou em relação ao de antes do clique (sem maiúsculas nem acentos). O número é conferido nos dados do contato de
+  // qualquer jeito; um cabeçalho igual ao de antes (mesmo nó, mesmo título) continua esperando.
+  const changedFrom = (t: string): boolean => before !== null && before.title !== null && chatNameKey(t) !== chatNameKey(before.title);
+  const accepts = (t: string): boolean => (matches(t) ? !sameTitleBefore || newNode() : newNode() || changedFrom(t));
+  await page.click(el, pace);
+
+  const waitMs = Math.max(0, Math.min(openWaitMs ?? CONTACT_OPEN_WAIT_MS, deadline - pace.now()));
+  const title = await page.waitOpen(accepts, () => !page.panelOpen(), waitMs, pace);
+  if (title !== null) return { title, matched: matches(title), node: page.conversation()?.node ?? null };
+  const seconds = (waitMs / 1000).toFixed(1);
+  const stillOpen = page.panelOpen();
+  await closePanel();
+  if (stillOpen) return fail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.notClosed(seconds));
+  if (sameTitleBefore && !newNode()) return fail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.sameBefore);
+  return fail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.notLoaded(seconds));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -428,6 +495,8 @@ export function domNumberPage(doc: Document): NumberPage<Element> {
   const base = domContactPage(doc);
   return {
     ...base,
+    // Sessão 4.9: o painel "Dados do contato" (contactinfo.ts), para conferir o número de uma conta comercial.
+    ...domContactInfoPage(doc),
     results() {
       const r = base.results();
       if (r === null) return null;

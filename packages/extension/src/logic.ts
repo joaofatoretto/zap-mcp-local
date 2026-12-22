@@ -153,6 +153,12 @@ export interface SendMethods {
   authorizeSave?(params: unknown): Promise<Outcome<SaveContactContentParams>>;
   /** list_sends: só leitura, sem texto nem bilhete. */
   list(): Promise<ListSendsResult>;
+  /**
+   * Sessão 4.9: o open_number respondeu, para esse número (o canônico pedido), que abriu a conversa com esse nome conferindo o número
+   * nos dados do contato (verifiedBy 'contact_info'). A fila só o registra para o envio em andamento com esse número
+   * (SendQueue.noteNumberOpened). Sem ele, o authorize de uma conta comercial recusa (falha fechada).
+   */
+  noteNumberOpened?(number: string, name: string): Promise<unknown>;
 }
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ProtocolError };
@@ -214,6 +220,8 @@ export async function handleRequest(
   let saveAuthorize: (() => Promise<Outcome<SaveContactContentParams>>) | undefined;
   /** Só o lookup_number (sessão 4.3): o número pedido (canônico), para contar no teto antes da aba e guardar a consulta depois. */
   let lookup: { number: string; numbers: NumberMethods } | undefined;
+  /** Só o open_number (sessão 4.9): o número pedido (canônico), para a fila de envios registrar um nome conferido nos dados do contato. */
+  let openedNumber: string | undefined;
   if (req.method === Method.reload_extension && control) {
     // Usado pelo deploy (deploy:win): a extensão relê os arquivos do disco sem ninguém abrir chrome://extensions.
     control.scheduleReload();
@@ -305,6 +313,7 @@ export async function handleRequest(
     }
     message = { type: CONTENT_OPEN_NUMBER, params: params.data };
     resultSchema = openNumberResultSchema;
+    openedNumber = params.data.number;
   } else if (req.method === Method.menu_probe) {
     const params = menuProbeParamsSchema.safeParse(req.params ?? {});
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para menu_probe.');
@@ -444,6 +453,19 @@ export async function handleRequest(
       await lookup.numbers.record(r.number, r.profile);
     } catch {
       return err(req.id, ErrorCode.INTERNAL, 'A consulta deu certo, mas não deu para guardá-la (o rascunho com esse número seria recusado): consulte de novo.');
+    }
+  }
+  if (openedNumber !== undefined) {
+    // Sessão 4.9: uma conta comercial mostra o nome da empresa no cabeçalho. Só com verifiedBy (o número conferido nos dados do
+    // contato) o nome vai à fila de envios, com o número pedido; ela só o aceita para o envio em andamento com esse número. Falhar aqui
+    // não muda a resposta: sem o registro, o authorize recusa esse nome (falha fechada).
+    const r = parsed.data as { name: string; verifiedBy?: 'contact_info' };
+    if (r.verifiedBy === 'contact_info' && control?.sends?.noteNumberOpened) {
+      try {
+        await control.sends.noteNumberOpened(openedNumber, r.name);
+      } catch {
+        // Sem registro: o envio é recusado no authorize.
+      }
     }
   }
   return { type: 'response', id: req.id, ok: true, result: parsed.data };

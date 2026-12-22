@@ -942,6 +942,90 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     expect(c.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME, sync: false } });
   });
 
+
+  it('sessão 4.9: o open_number com verifiedBy registra o nome para o envio em andamento (a fila de verdade), só com o número pedido', async () => {
+    const PROFILE = { title: '+44 7700 900123' };
+    const TEXT = 'Oi, quero encomendar pães.';
+    const BUSINESS = 'Padaria Inventada Ltda';
+    const opened = { name: BUSINESS, opened: true as const, verifiedBy: 'contact_info' as const };
+    async function setupQueue(start: boolean) {
+      let t = 1_000_000;
+      const drafts = createDraftQueue({
+        store: { load: async () => ({}), save: () => {} }, now: () => t,
+        numbers: { find: async (n) => (n === UK ? PROFILE : undefined) }, sendNumbers: async () => [],
+      });
+      const queue = createSendQueue({
+        store: { load: async () => ({}), save: () => {} },
+        countStore: { load: async () => undefined, save: () => {} },
+        newNumberCountStore: { load: async () => undefined, save: () => {} },
+        drafts, now: () => t, random: () => 0, newTicket: () => ticket,
+      });
+      const p = await drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME });
+      if (!p.ok) throw new Error('propose');
+      if (!(await queue.approve(p.value.id, TEXT, true)).ok) throw new Error('approve');
+      t += 60_000;
+      const tick = async () => {
+        if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: () => new Promise(() => {}) })).started) throw new Error('tick');
+      };
+      if (start) await tick();
+      const notes: unknown[] = [];
+      const control = {
+        scheduleReload: () => {},
+        sends: {
+          authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries(),
+          noteNumberOpened: (n: string, name: string) => (notes.push([n, name]), queue.noteNumberOpened(n, name)),
+        },
+      };
+      const seen: { type: string; params?: unknown }[] = [];
+      const reply = (r: unknown) => tabs({
+        sendMessage: async (_id, m) => {
+          seen.push(m as { type: string });
+          const type = (m as { type: string }).type;
+          return type === CONTENT_OPEN_NUMBER ? r : type === CONTENT_SAVE_CONTACT ? saved : { chat: BUSINESS, sent: true, verified: true, durationMs: 1 };
+        },
+      });
+      return { control, seen, reply, notes, tick };
+    }
+    const openReq = (number = UK) => rq('open_number', { number, profile: PROFILE });
+
+    // O envio em andamento, o número dele e verifiedBy: o send_draft e o save_contact na conversa com o nome da empresa passam.
+    const a = await setupQueue(true);
+    expect(await handleRequest(openReq(), a.reply(opened), a.control)).toEqual({ type: 'response', id: 'c1', ok: true, result: opened });
+    expect(a.notes).toEqual([[UK, BUSINESS]]);
+    expect(await handleRequest(rq('send_draft', { chat: BUSINESS, ticket }), a.reply(opened), a.control)).toMatchObject({ ok: true });
+    expect(a.seen.at(-1)).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: BUSINESS, text: TEXT, quoting: false, number: UK } });
+    expect(await handleRequest(rq('save_contact', { chat: BUSINESS, ticket }), a.reply(opened), a.control)).toMatchObject({ ok: true, result: saved });
+    expect(a.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: BUSINESS, number: UK, name: NAME, sync: true } });
+
+    // Sem verifiedBy, nada é registrado e o nome da empresa é recusado.
+    const b = await setupQueue(true);
+    const { verifiedBy: _v, ...plain } = opened;
+    expect(await handleRequest(openReq(), b.reply(plain), b.control)).toMatchObject({ ok: true, result: plain });
+    expect(b.notes).toEqual([]);
+    expect(await handleRequest(rq('send_draft', { chat: BUSINESS, ticket }), b.reply(plain), b.control)).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+
+    // A resposta de um open_number de outro número não vale para este envio.
+    const c = await setupQueue(true);
+    expect(await handleRequest(openReq('+447700900456'), c.reply(opened), c.control)).toMatchObject({ ok: true });
+    expect(c.notes).toEqual([['+447700900456', BUSINESS]]);
+    expect(await handleRequest(rq('send_draft', { chat: BUSINESS, ticket }), c.reply(opened), c.control)).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+
+    // Um aceite (nenhum envio em andamento): o open_number não registra nada, e o envio que começa depois recusa o nome.
+    const d = await setupQueue(false);
+    expect(await handleRequest(openReq(), d.reply(opened), d.control)).toMatchObject({ ok: true });
+    await d.tick();
+    expect(await handleRequest(rq('send_draft', { chat: BUSINESS, ticket }), d.reply(opened), d.control)).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+
+    // A fila que falha ao registrar não muda a resposta do open_number.
+    const e = await setupQueue(true);
+    const boom = { ...e.control, sends: { ...e.control.sends, noteNumberOpened: async () => { throw new Error('x'); } } };
+    expect(await handleRequest(openReq(), e.reply(opened), boom)).toMatchObject({ ok: true, result: opened });
+    // Um open_number que falhou nunca registra.
+    const f = await setupQueue(true);
+    expect(await handleRequest(openReq(), f.reply({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: 'x' } }), f.control)).toMatchObject({ ok: false });
+    expect(f.notes).toEqual([]);
+  });
+
   it('com a fila de verdade (sessão 4.7): desmarcado no painel, o save_contact da bridge nunca chega à aba, nem depois do send_draft', async () => {
     const PROFILE = { title: 'Clínica Exemplo' };
     const TEXT = 'Oi, quero marcar uma consulta.';

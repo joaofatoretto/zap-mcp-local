@@ -818,6 +818,51 @@ export const NEW_CONTACT_INVALID_TEXTS: readonly string[] = [
 ];
 
 /**
+ * Dados do contato (sessão 4.9, open_number de uma conta comercial; contactinfo.ts). Lidos ao vivo pelo coordenador em 2026-12-22
+ * (leitura só da estrutura, sem tocar em nada; docs/dom-map.md, "Dados do contato"): numa conta comercial, o cabeçalho da conversa
+ * aberta mostra o nome da empresa, não o número. O botão do cabeçalho
+ * button[data-testid=conversation-info-header-button][aria-label="Informações de contato"] abre, na coluna da direita,
+ * drawer-right > div[data-testid=chat-info-drawer], com: button[aria-label="Fechar"]; div[data-testid=contact-info-header] ("Dados do
+ * contato"); numa conta comercial, div[data-testid=business-top-card-name-title] > span[data-testid=selectable-text] (o nome) seguido de
+ * um span com o número formatado; mais abaixo, div[data-testid=section-about-and-phone-number] (o título "Recado e número de
+ * telefone"), com div[data-testid=container] (o recado) e div[data-testid=container_with_separator] > span[data-testid=selectable-text]
+ * > span (o número formatado). Os dois números traziam exatamente os dígitos do número. Fora do SELECTOR_GROUPS (a fixture da página não
+ * tem o painel); os escopos estão no teste do open_number, com a fixture contactinfo-2026-12. O que é SUPOSIÇÃO está dito em cada
+ * entrada.
+ */
+export const CONTACT_INFO_SELECTORS = {
+  /**
+   * Relativo ao cabeçalho da conversa aberta (CONVERSATION_SELECTORS.header): o botão que abre os dados do contato (lido ao vivo;
+   * confiança alta). Procurado pela UNIÃO de todos os seletores (o rótulo em inglês é suposição); tem que haver exatamente um.
+   */
+  headerButton: entry('button[data-testid="conversation-info-header-button"]', [
+    'button[aria-label="Informações de contato"]', 'button[aria-label="Contact info"]',
+  ]),
+  /** O painel aberto, na página (drawer-right > chat-info-drawer; lido ao vivo, confiança alta). Tem que haver exatamente um. */
+  drawer: entry('[data-testid="chat-info-drawer"]'),
+  /**
+   * Relativo ao painel: o botão "Fechar" (lido ao vivo; "Close" é suposição). Pela união; tem que haver exatamente um no painel.
+   */
+  close: entry('button[aria-label="Fechar"]', ['button[aria-label="Close"]']),
+  /** Relativo ao painel: a seção "Recado e número de telefone" (lida ao vivo; confiança alta). */
+  aboutAndPhone: entry('[data-testid="section-about-and-phone-number"]'),
+  /**
+   * Relativo à seção "Recado e número de telefone": a linha do telefone (container_with_separator > span[selectable-text] > span com o
+   * número formatado; lida ao vivo, confiança alta). Lida pelo texto (plainText) e reduzida aos dígitos (phoneDigits).
+   */
+  phoneLine: entry('[data-testid="container_with_separator"] > span[data-testid="selectable-text"]'),
+  /**
+   * Relativo ao painel: o número no topo do cartão de uma conta comercial, o span depois do nome (lido ao vivo: "seguido de um span
+   * com o número"). Se esse span é irmão do nome, dentro do business-top-card-name-title (o primário), ou irmão do próprio
+   * business-top-card-name-title (a alternativa), não ficou claro na leitura: os dois são procurados juntos (união), e todos os spans
+   * irmãos que vêm depois contam (dois números no topo derrubam a conferência). Só conta como número o que tem forma de telefone.
+   */
+  topCardNumber: entry('[data-testid="business-top-card-name-title"] > span[data-testid="selectable-text"] ~ span', [
+    '[data-testid="business-top-card-name-title"] ~ span',
+  ]),
+} as const;
+
+/**
  * Menu da conversa (sessão 1.4): o menu da linha da lista (aberto pela seta, context-btn, que aparece quando o ponteiro passa por
  * cima da linha; o clique com o botão direito na linha é a alternativa) e o menu "Mais opções" do cabeçalho da conversa aberta. Os itens do menu são achados pelo texto fixo da interface (MENU_ITEM_LABELS).
  */

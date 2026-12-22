@@ -1,7 +1,7 @@
 import {
   ErrorCode, NEW_NUMBER_DAILY_CAP, SYNC_CONTACT_WITH_PHONE_DEFAULT, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
   SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES,
-  chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
+  CHAT_NAME_MAX, chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
   sendDraftParamsSchema, typedCleared,
 } from '@zap/shared';
 import type {
@@ -228,6 +228,15 @@ export interface SendQueue {
   busy(): boolean;
   /** Sessão 4.3: os números (canônicos) dos itens newNumber desta fila, em qualquer estado (uma conversa nova com número de cada vez). */
   newNumbers(): Promise<string[]>;
+  /**
+   * Sessão 4.9: o open_number respondeu, para o número number, que abriu a conversa name conferindo o número nos dados do contato
+   * (verifiedBy 'contact_info': uma conta comercial mostra o nome da empresa no cabeçalho, não o número). Só vale para o envio em
+   * andamento deste service worker, num item newNumber com exatamente esse número, antes de o send_draft dele ser autorizado; aí o
+   * authorize e o authorizeSave desse envio aceitam também esse nome (sameChatName). Fica só na memória, no envio em andamento: some
+   * quando ele termina ou outro começa, nunca é guardado. Um segundo nome diferente para o mesmo envio derruba o registro (nenhum dos
+   * dois vale). true se registrou.
+   */
+  noteNumberOpened(number: unknown, name: unknown): Promise<boolean>;
 }
 
 const fail = (code: string, message: string): { ok: false; error: ProtocolError } => ({ ok: false, error: { code, message } });
@@ -627,9 +636,10 @@ export function createSendQueue(opts: {
   /**
    * O envio que este service worker está rodando e o seu bilhete (só em memória: nunca persistido nem logado). used: o send_draft já
    * gastou o bilhete (dando certo ou não); sentChat: a conversa do send_draft que foi autorizado (só se deu certo); saveUsed (sessão
-   * 4.4): o save_contact já gastou a vez dele (dando certo ou não).
+   * 4.4): o save_contact já gastou a vez dele (dando certo ou não); numberName (sessão 4.9): o nome que o open_number deste envio
+   * devolveu com verifiedBy 'contact_info' (null: dois nomes diferentes, nenhum vale). Some com o envio (finish, ou outro envio).
    */
-  let active: { id: string; ticket: string; used: boolean; sentChat?: string; saveUsed?: boolean } | undefined;
+  let active: { id: string; ticket: string; used: boolean; sentChat?: string; saveUsed?: boolean; numberName?: string | null } | undefined;
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: (s: SendState) => Promise<T> | T): Promise<T> => {
     const run = chain.then(async () => fn(await load()));
@@ -1038,9 +1048,9 @@ export function createSendQueue(opts: {
       if (!e || e.status !== 'sending') return notAuthorized();
       if (e.newNumber) {
         // Sessão 4.3: o título em que o type_draft digitou tem os dígitos do número da fila (ou é o título do perfil que o usuário
-        // confirmou, como o fluxo da bridge também aceita: uma conta comercial mostra o nome no cabeçalho).
-        const titleOk = samePhone(parsed.data.chat, e.chat) || (e.profile !== undefined && sameChatName(parsed.data.chat, e.profile.title));
-        if (!titleOk) return notAuthorized();
+        // confirmou, como o fluxo da bridge também aceita: uma conta comercial mostra o nome no cabeçalho). Sessão 4.9: ou é o nome que
+        // o open_number deste envio devolveu depois de conferir o número nos dados do contato.
+        if (!numberTitleOk(a, e, parsed.data.chat)) return notAuthorized();
       } else if (foldName(parsed.data.chat) !== foldName(e.chat)) {
         return notAuthorized();
       }
@@ -1119,9 +1129,9 @@ export function createSendQueue(opts: {
       const e = find(s, a.id);
       // Sessão 4.7: um item desmarcado (declinedContact) nunca salva, nem se um saveContact sobrasse junto.
       if (!e || e.status !== 'sending' || !e.newNumber || e.saveContact === undefined || e.declinedContact !== undefined) return saveNotAuthorized();
-      // Como no authorize: o título tem os dígitos do número da fila, ou é o título do perfil que o usuário confirmou.
-      const titleOk = samePhone(parsed.data.chat, e.chat) || (e.profile !== undefined && sameChatName(parsed.data.chat, e.profile.title));
-      if (!titleOk) return saveNotAuthorized();
+      // Como no authorize: o título tem os dígitos do número da fila, é o título do perfil que o usuário confirmou ou (sessão 4.9) o
+      // nome que o open_number deste envio conferiu nos dados do contato.
+      if (!numberTitleOk(a, e, parsed.data.chat)) return saveNotAuthorized();
       // Sessão 4.9: sync sempre explícito, tirado só desta fila: o opt-out do usuário para este contato ou, sem ele, o padrão
       // (SYNC_CONTACT_WITH_PHONE_DEFAULT: todo contato salvo sincroniza com o celular, decisão do usuário de 2026-12-22).
       const sync = e.syncContact === false ? false : SYNC_CONTACT_WITH_PHONE_DEFAULT;
@@ -1219,5 +1229,32 @@ export function createSendQueue(opts: {
     busy: () => active !== undefined,
 
     newNumbers: () => serial((s) => s.sends.filter((e) => e.newNumber).map((e) => e.chat)),
+
+    noteNumberOpened: (number, name) => serial((s) => {
+      const a = active;
+      // Só o envio em andamento, antes do send_draft dele (o open_number vem antes; um aceite nunca corre junto de um envio).
+      if (!a || a.used || typeof number !== 'string' || typeof name !== 'string') return false;
+      const e = find(s, a.id);
+      if (!e || e.status !== 'sending' || !e.newNumber || e.chat !== number) return false;
+      if (chatNameKey(name) === '' || name.length > CHAT_NAME_MAX) return false;
+      // Um segundo nome diferente no mesmo envio: nenhum dos dois vale (falha fechada).
+      if (a.numberName === null || (a.numberName !== undefined && !sameChatName(a.numberName, name))) {
+        a.numberName = null;
+        return false;
+      }
+      a.numberName = name;
+      return true;
+    }),
   };
+}
+
+/**
+ * Sessões 4.3 e 4.9: o título em que o fluxo digitou (ou vai salvar) é a conversa do item newNumber e: tem os dígitos do número da fila,
+ * é o título do perfil que o usuário confirmou, ou é o nome que o open_number deste envio devolveu conferindo o número nos dados do
+ * contato (numberName, só na memória do envio em andamento).
+ */
+function numberTitleOk(a: { numberName?: string | null }, e: SendEntry, chat: string): boolean {
+  if (samePhone(chat, e.chat)) return true;
+  if (e.profile !== undefined && sameChatName(chat, e.profile.title)) return true;
+  return typeof a.numberName === 'string' && sameChatName(chat, a.numberName);
 }

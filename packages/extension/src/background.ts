@@ -109,7 +109,11 @@ const conn = new Connection({
       scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
       drafts: draftMethods,
       // Sessão 4.4: o save_contact passa pela mesma fila (authorizeSave), com o bilhete do envio em andamento.
-      sends: { authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries() },
+      sends: {
+        authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries(),
+        // Sessão 4.9: o nome que o open_number conferiu nos dados do contato (conta comercial), só para o envio em andamento.
+        noteNumberOpened: (number, name) => sends.noteNumberOpened(number, name),
+      },
       numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
     }, limiter),
   now: () => Date.now(),
