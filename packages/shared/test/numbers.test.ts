@@ -163,7 +163,7 @@ describe('lookup_number e open_number (contrato)', () => {
       expect(ErrorCode[code]).toBe(code);
     }
     expect(NUMBER_LOOKUP_DAILY_CAP).toBe(10);
-    expect(NEW_NUMBER_DAILY_CAP).toBe(3);
+    expect(NEW_NUMBER_DAILY_CAP).toBe(10);
     expect(NEW_NUMBER_DAILY_CAP).toBeLessThan(SEND_DAILY_CAP);
     expect(NUMBER_CHECK_TTL_MS).toBe(30 * 60_000);
     expect(NUMBER_CHECKS_MAX).toBe(5);

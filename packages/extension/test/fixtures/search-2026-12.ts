@@ -104,3 +104,16 @@ export const SEARCH_SCENARIOS = {
     { label: null, rows: [{ spec: { title: 'Wilma Fictícia', time: '01/11/2026', preview: 'Até' } }] },
   ],
 } satisfies Record<string, SearchSectionSpec[]>;
+
+/**
+ * Sessão 4.9: o estado vazio da pesquisa da lista, na forma lida ao vivo em 2026-12-22 (só estrutura e o texto fixo da interface): no
+ * #pane-side, um span solto com o texto e o contêiner search-no-chats-or-contacts-container com a ilustração e um h2 > span com o
+ * mesmo texto. testid false: o contêiner sem o data-testid; text: outro texto no título.
+ */
+export const SEARCH_EMPTY_TEXT = 'Nenhuma conversa, contato ou mensagem encontrada';
+export function searchEmptyStateHtml(o: { testid?: boolean; text?: string } = {}): string {
+  const text = o.text ?? SEARCH_EMPTY_TEXT;
+  const testid = o.testid === false ? '' : ' data-testid="search-no-chats-or-contacts-container"';
+  return '<div data-fake-empty=""><span>' + SEARCH_EMPTY_TEXT + '</span><div' + testid + '><span aria-hidden="true"><svg><title>' +
+    'wds-ill-search-chat</title></svg></span><h2><span>' + text + '</span></h2></div></div>';
+}

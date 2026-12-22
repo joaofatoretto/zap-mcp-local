@@ -15,8 +15,8 @@ import {
 } from './search';
 import type { ClearSearchResult, SearchEditor, SearchPage } from './search';
 import {
-  CHAT_LIST_SELECTORS, CONVERSATION_SELECTORS, SEARCH_CHATS_SECTION_LABELS, SEARCH_MESSAGES_SECTION_LABELS, SEARCH_RESULT_SELECTORS, listItemPosition,
-  listRowIndex, plainText, queryAllFirst, queryFirst,
+  CHAT_LIST_SELECTORS, CONVERSATION_SELECTORS, SEARCH_CHATS_SECTION_LABELS, SEARCH_EMPTY_SELECTORS, SEARCH_EMPTY_TEXTS, SEARCH_MESSAGES_SECTION_LABELS,
+  SEARCH_RESULT_SELECTORS, SEARCH_SELECTORS, listItemPosition, listRowIndex, plainText, queryAllFirst, queryFirst,
 } from './selectors';
 
 // O clique de pessoa mora no pointer.ts (a pesquisa também clica); continua exportado daqui para quem já o importa.
@@ -158,6 +158,25 @@ export interface SearchInspection {
   total: number | null;
   /** Um cabeçalho da seção "Conversas" está montado. */
   chatsHeader: boolean;
+  /**
+   * Sessão 4.9: o painel lateral mostra o estado vazio da pesquisa (readSearchEmptyState: o contêiner e o texto conhecido, os dois).
+   * Ausente nas páginas de teste que não o leem (vale como false).
+   */
+  emptyState?: boolean;
+}
+
+/**
+ * Sessão 4.9: o estado vazio da pesquisa da lista, visto ao vivo em 2026-12-22 (veja SEARCH_EMPTY_SELECTORS): exatamente um contêiner
+ * search-no-chats-or-contacts-container no painel lateral, com exatamente um título cujo texto, inteiro, é de SEARCH_EMPTY_TEXTS. Só
+ * o contêiner, ou só o texto, não basta.
+ */
+export function readSearchEmptyState(doc: Document): boolean {
+  const panel = queryFirst(doc, SEARCH_SELECTORS.sidePanel);
+  if (!panel) return false;
+  const boxes = queryAllFirst(panel, SEARCH_EMPTY_SELECTORS.container);
+  if (boxes.length !== 1) return false;
+  const titles = queryAllFirst(boxes[0]!, SEARCH_EMPTY_SELECTORS.title);
+  return titles.length === 1 && SEARCH_EMPTY_TEXTS.has(cleanText(titles[0]!.textContent ?? ''));
 }
 
 /** Orçamento da busca pela pesquisa (ms), dentro dos 25 s do open_chat e do mark_unread. */
@@ -853,6 +872,7 @@ function domChatSearch(doc: Document, editor?: SearchEditor): ChatSearchAccess<E
         rows: rows.filter((r) => !r.header).length,
         total: readChatTotal(doc),
         chatsHeader: rows.some((r) => r.header && r.section === 'chats'),
+        emptyState: readSearchEmptyState(doc),
       };
     },
   };

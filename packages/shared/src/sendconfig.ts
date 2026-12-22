@@ -37,9 +37,10 @@ export const SEND_HOUR_WINDOW_MS = 60 * 60_000;
  * Teto por dia de envios a NÚMEROS NOVOS (sessão 4.3: conversa nova com um número que não está nos contatos, newNumber), em mensagens
  * por dia do envio (vira às SEND_DAY_START_HOUR, como o teto por conversa), contado à parte no service worker (chrome.storage.local, newNumberSendCount) e conferido no authorize junto com os
  * tetos por conversa (que também valem para eles: a conversa é o número canônico). Atingido, os aprovados a número novo esperam (e
- * vencem na virada do dia do envio) e o send_draft é recusado (NEW_NUMBER_DAILY_CAP). Tem que ficar abaixo de SEND_DAILY_CAP.
+ * vencem na virada do dia do envio) e o send_draft é recusado (NEW_NUMBER_DAILY_CAP). Tem que ficar abaixo de SEND_DAILY_CAP. Sessão
+ * 4.9: 10 (era 3; o usuário achou 3 apertado demais, 2026-12-22).
  */
-export const NEW_NUMBER_DAILY_CAP = 3;
+export const NEW_NUMBER_DAILY_CAP = 10;
 
 // Esperas e intervalos ------------------------------------------------------------
 /**

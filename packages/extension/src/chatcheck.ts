@@ -12,13 +12,19 @@ import type { ChatRow, Pace } from './chatlist';
 import { preparedPage } from './listprep';
 import { exclusive } from './lock';
 import { FIND_SEARCH, domOpenChatPage, foldName, readyChatList, searchStateTail, typeSearchQuery } from './openchat';
-import type { FindChatRowPage } from './openchat';
+import type { FindChatRowPage, SearchInspection } from './openchat';
 import { ALL_FILTER_LABELS, UNREAD_FILTER_LABELS } from './selectors';
 import { clearSearch, searchQuery, waitSearchResults } from './search';
 import type { ClearSearchResult, SearchEditor } from './search';
 
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
+
+/**
+ * Sessão 4.9: quanto esperar para ler de novo o estado vazio da pesquisa antes de aceitá-lo como "nenhuma conversa" (tem que continuar
+ * igual: a mesma assinatura do painel, a mesma caixa).
+ */
+export const CHECK_EMPTY_STATE_RECHECK_MS = 600;
 
 /** Fim comum das mensagens: nada foi aberto. */
 const NOTHING_OPENED = ' Nada foi clicado nem aberto.';
@@ -100,8 +106,10 @@ function unreadItem(item: ChatRow['item']): boolean {
  * 4. digita o nome na pesquisa e espera os resultados (não vieram: SEARCH_INTERRUPTED). Qualquer linha dos resultados fora da seção
  *    "Mensagens" com o nome e não lida: CHAT_UNREAD; uma linha fora de "Mensagens" sem nome legível: CHAT_AMBIGUOUS; mais de uma
  *    conversa com o nome na seção "Conversas" (sem o cabeçalho dela, em qualquer seção fora de "Mensagens"): CHAT_AMBIGUOUS; grid
- *    vazio sem a contagem 0: SEARCH_INTERRUPTED; a seção sem prova de estar inteira: CHAT_AMBIGUOUS; senão, existing (uma conversa
- *    lida com o nome) ou não;
+ *    vazio sem a contagem 0: SEARCH_INTERRUPTED (sessão 4.9: a não ser o estado vazio da pesquisa, visto ao vivo, sem grid nem
+ *    aria-rowcount: o contêiner search-no-chats-or-contacts-container com o texto conhecido, com a caixa ainda exatamente com o
+ *    texto digitado e igual numa segunda leitura, vale como nenhuma conversa); a seção sem prova de estar inteira: CHAT_AMBIGUOUS;
+ *    senão, existing (uma conversa lida com o nome) ou não;
  * 5. limpa a pesquisa sempre (também numa falha ou exceção) e espera a lista voltar; se a caixa não ficou vazia, falha (o sucesso
  *    vira CHAT_OPEN_FAILED), e a mensagem diz como ela ficou.
  * Com number (sessão 4.3, o número canônico de um rascunho com newNumber), o mesmo, digitando o número na pesquisa e casando as
@@ -151,6 +159,20 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
     if (cleaned.empty) await waitSearchResults(box, pace, { before: sigDuring, timeoutMs: FIND_SEARCH.clearWaitMs, stableMs: 300 });
     return cleaned;
   };
+  /**
+   * Sessão 4.9: o estado vazio da pesquisa vale como "nenhuma conversa" só sem linha nenhuma e sem aria-rowcount, com o contêiner e o
+   * texto conhecido (emptyState), a caixa exatamente com o texto digitado e tudo igual numa segunda leitura um pouco depois (a mesma
+   * assinatura do painel). Qualquer outra coisa segue como antes (SEARCH_INTERRUPTED). Sem tempo para a segunda leitura, também.
+   */
+  const emptyStateConfirmed = async (first: SearchInspection): Promise<boolean> => {
+    if (first.rows !== 0 || first.total !== null || first.emptyState !== true || box.value() !== query) return false;
+    if (pace.now() + CHECK_EMPTY_STATE_RECHECK_MS > deadline - FIND_SEARCH.clearReserveMs) return false;
+    const sig = box.resultsSignature();
+    await pace.sleep(CHECK_EMPTY_STATE_RECHECK_MS);
+    const again = search.inspect?.();
+    return again !== undefined && again.rows === 0 && again.total === null && again.emptyState === true && box.value() === query &&
+      box.resultsSignature() === sig;
+  };
   let verdict: CheckNewChatResult | Failure;
   try {
     // A digitação termina a tempo de sobrarem a espera dos resultados e a reserva da limpeza.
@@ -178,7 +200,9 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
       else if (named > 1) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, msg.homonyms(named));
       // Nenhuma linha de resultado (só cabeçalhos, ou nada): só vale como "nenhum resultado" com a contagem do grid em 0 (senão pode
       // ser um estado de carregamento).
-      else if (seen !== undefined && seen.rows === 0) verdict = seen.total === 0 ? { existing: false } : fail(ErrorCode.SEARCH_INTERRUPTED, CHECK_MSG.noResults);
+      else if (seen !== undefined && seen.rows === 0) {
+        verdict = seen.total === 0 || (await emptyStateConfirmed(seen)) ? { existing: false } : fail(ErrorCode.SEARCH_INTERRUPTED, CHECK_MSG.noResults);
+      }
       else if (!search.complete()) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, msg.incomplete);
       else verdict = { existing: named === 1 };
     }

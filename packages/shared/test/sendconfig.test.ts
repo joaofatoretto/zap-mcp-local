@@ -21,7 +21,7 @@ describe('sendconfig: as variáveis do envio', () => {
     expect(cfg.SEND_CLICK_LOCK_MS).toBe(800);
     expect(cfg.SEND_DAY_START_HOUR).toBe(8);
     // Da sessão 4.3 e 4.4 (main), levados para cá: o teto de números novos e o prazo do envio com salvar contato.
-    expect(cfg.NEW_NUMBER_DAILY_CAP).toBe(3);
+    expect(cfg.NEW_NUMBER_DAILY_CAP).toBe(10);
     expect(cfg.SEND_TIMEOUT_MS).toBe(210_000);
   });
 

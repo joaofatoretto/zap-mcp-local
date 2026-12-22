@@ -6,12 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { answerListChats, readChatRow } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import { MENU_AFTER_FIND_MS, answerMarkUnread, answerMenuProbe } from '../src/chatmenu';
-import { CHECK_MSG, answerCheckNewChat, checkNewChat } from '../src/chatcheck';
+import { CHECK_EMPTY_STATE_RECHECK_MS, CHECK_MSG, answerCheckNewChat, checkNewChat } from '../src/chatcheck';
 import { answerMarkRead } from '../src/markread';
 import { FIND_SEARCH, answerOpenChat, domOpenChatPage, openChat, readSearchResults, searchTypingWorstMs } from '../src/openchat';
 import { answerSearchProbe } from '../src/searchprobe';
 import { CONTEXT_BUTTON_HTML, MARKED_UNREAD_BADGE_HTML, ROW_MENU_LABELS, ROW_MENU_LABELS_UNREAD, menuHtml } from './fixtures/chatmenu-2026-12';
-import { SEARCH_SCENARIOS, searchResultRow, searchResultsHtml } from './fixtures/search-2026-12';
+import { SEARCH_EMPTY_TEXT, SEARCH_SCENARIOS, searchEmptyStateHtml, searchResultRow, searchResultsHtml } from './fixtures/search-2026-12';
 import type { SearchSectionSpec } from './fixtures/search-2026-12';
 import { fakeEditor } from './fixtures/search-editor';
 import { drawerHtml } from './fixtures/newchat-2026-12';
@@ -53,6 +53,11 @@ afterEach(() => {
 });
 
 interface FakeOptions {
+  /**
+   * Sessão 4.9: sem nenhuma linha de resultado, a página mostra o estado vazio da pesquisa como ao vivo (o grid sem linhas e sem
+   * aria-rowcount, ou fora da página com gridGone, e o contêiner no #pane-side); testid e text mudam o contêiner (searchEmptyStateHtml).
+   */
+  emptyState?: { testid?: boolean; text?: string; gridGone?: boolean };
   /** O clique numa linha abre a conversa (padrão true). */
   opens?: boolean;
   /** Linhas a mais na lista (homônimas montadas). */
@@ -105,6 +110,7 @@ function installFakeWhatsApp(o: FakeOptions = {}): string[] {
   if (o.extraRows) grid.insertAdjacentHTML('beforeend', o.extraRows.map(chatRow).join(''));
   let all = grid.innerHTML;
   const listRowCount = grid.getAttribute('aria-rowcount')!;
+  const gridHome = grid.parentElement!;
   const readNow = new Set<string>();
   if (o.clearButton) {
     document.querySelector('[data-testid="chat-list-search-container"] input')!.parentElement!
@@ -115,6 +121,8 @@ function installFakeWhatsApp(o: FakeOptions = {}): string[] {
     const q = input().value.toLowerCase();
     log.push('search:' + q.length);
     if (q === '') {
+      document.querySelectorAll('[data-fake-empty]').forEach((e) => e.remove());
+      if (!grid.isConnected) gridHome.appendChild(grid);
       if (o.afterClear) {
         all += o.afterClear.map(chatRow).join('');
         o.afterClear = undefined;
@@ -127,6 +135,11 @@ function installFakeWhatsApp(o: FakeOptions = {}): string[] {
     const res = searchResultsHtml(o.results?.(q) ?? defaultResults(q, readNow), { ...(o.mountedUpTo !== undefined ? { mountedUpTo: o.mountedUpTo } : {}) });
     grid.innerHTML = res.html;
     if (o.rowCountFromResults) grid.setAttribute('aria-rowcount', String(res.rowCount));
+    if (o.emptyState && res.rowCount === 0 && !document.querySelector('[data-fake-empty]')) {
+      grid.removeAttribute('aria-rowcount');
+      if (o.emptyState.gridGone) grid.remove();
+      document.querySelector('#pane-side')!.insertAdjacentHTML('beforeend', searchEmptyStateHtml(o.emptyState));
+    }
   }, opt);
   let menuRow: Element | null = null;
   const closeMenu = (): void => document.querySelectorAll('[data-fake-layer]').forEach((l) => l.remove());
@@ -1320,6 +1333,43 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
     expect(await check('Ninguém Inventado')).toEqual({ ok: false, error: { code: 'SEARCH_INTERRUPTED', message: CHECK_MSG.noResults } });
     onlySearch(log);
     cleared();
+  });
+
+  it('sessão 4.9: o estado vazio da pesquisa visto ao vivo (sem grid nem aria-rowcount, contêiner e texto conhecidos, estável) é nenhuma conversa', async () => {
+    // O nome e o número (inventado), com o grid ainda na página e com ele fora dela.
+    for (const gridGone of [false, true]) {
+      let log = installFakeWhatsApp({ results: () => [], emptyState: { gridGone } });
+      expect(await check('Ninguém Inventado'), String(gridGone)).toEqual({ existing: false });
+      onlySearch(log);
+      cleared();
+      log = installFakeWhatsApp({ results: () => [], emptyState: { gridGone } });
+      expect(await answerCheckNewChat(document, { number: '+447700900123' }, fakePace(), fakeEditor(document)), String(gridGone)).toEqual({ existing: false });
+      onlySearch(log);
+      cleared();
+    }
+    expect(searchEmptyStateHtml()).toContain(SEARCH_EMPTY_TEXT);
+  });
+
+  it('sessão 4.9: o estado vazio sem o data-testid, com outro texto, ou que muda na segunda leitura continua SEARCH_INTERRUPTED', async () => {
+    const interrupted = { ok: false, error: { code: 'SEARCH_INTERRUPTED', message: CHECK_MSG.noResults } };
+    for (const emptyState of [{ testid: false }, { text: 'Texto inventado de outro aviso' }, { text: SEARCH_EMPTY_TEXT + '.' }]) {
+      const log = installFakeWhatsApp({ results: () => [], emptyState });
+      expect(await check('Ninguém Inventado'), JSON.stringify(emptyState)).toEqual(interrupted);
+      onlySearch(log);
+      cleared();
+    }
+    // Na segunda leitura (a pausa de CHECK_EMPTY_STATE_RECHECK_MS), o estado vazio some, ou a caixa muda: falha fechada.
+    const changes: (() => void)[] = [
+      () => document.querySelectorAll('[data-fake-empty]').forEach((e) => e.remove()),
+      () => { input().value = input().value + '1'; },
+    ];
+    for (const change of changes) {
+      const log = installFakeWhatsApp({ results: () => [], emptyState: {} });
+      const base = fakePace();
+      const pace: Pace = { ...base, sleep: async (ms) => { if (ms === CHECK_EMPTY_STATE_RECHECK_MS) change(); await base.sleep(ms); } };
+      expect(await check('Ninguém Inventado', pace)).toMatchObject({ ok: false, error: { code: 'SEARCH_INTERRUPTED' } });
+      expect(clicks(log)[0]).toBe('click:search');
+    }
   });
 
   it('prazo com timers lentos (o dobro), com o nome mais longo da pesquisa e a nova tentativa: cabe no prazo, com a limpeza', async () => {

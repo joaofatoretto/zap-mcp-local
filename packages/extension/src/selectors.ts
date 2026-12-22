@@ -418,6 +418,27 @@ export const SEARCH_SELECTORS = {
 } as const;
 
 /**
+ * Sessão 4.9: o estado vazio da pesquisa da lista (lido ao vivo pelo coordenador em 2026-12-22, um número sem conversa nem contato
+ * digitado na pesquisa): o #pane-side fica sem nenhum elemento com aria-rowcount e sem linhas, e mostra um
+ * div[data-testid=search-no-chats-or-contacts-container] com um h2 > span de texto fixo (SEARCH_EMPTY_TEXTS) e uma ilustração (svg),
+ * além de um span solto com o mesmo texto. Relativo ao painel lateral (SEARCH_SELECTORS.sidePanel). O check_new_chat só o aceita como
+ * "nenhuma conversa" com o contêiner E o texto conhecido no título dele, os dois.
+ */
+export const SEARCH_EMPTY_SELECTORS = {
+  container: entry('[data-testid="search-no-chats-or-contacts-container"]'),
+  /** Relativo ao contêiner: o título com o texto fixo. */
+  title: entry('h2'),
+} as const;
+
+/**
+ * Texto do título do estado vazio da pesquisa (texto fixo da interface; comparado inteiro, depois do cleanText). O pt-BR foi lido ao
+ * vivo; o en é SUPOSIÇÃO.
+ */
+export const SEARCH_EMPTY_TEXTS: ReadonlySet<string> = new Set([
+  'Nenhuma conversa, contato ou mensagem encontrada', 'No chats, contacts or messages found',
+]);
+
+/**
  * Resultados da pesquisa (sonda ao vivo de 2026-12-19): aparecem no MESMO grid da lista ([data-testid=chat-list] [role=grid] >
  * [role=row][data-testid=list-item-N]), sem data-chatlist-index (o N é a posição nos resultados, nunca a da lista). Entre eles há
  * linhas de cabeçalho de seção (h2 > span com um texto fixo: "Conversas", "Mensagens", talvez "Contatos"). As mensagens achadas
