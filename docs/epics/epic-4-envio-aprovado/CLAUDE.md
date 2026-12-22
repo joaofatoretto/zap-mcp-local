@@ -21,6 +21,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 7. [Sessão 4.7 — Desmarcar salvar contato no cartão](./session-4.7-desmarcar-salvar-contato-no-cartao.md)
 8. [Sessão 4.8 — Escolher o país no formulário Novo contato](./session-4.8-escolher-o-pais-no-formulario-novo.md)
 9. [Sessão 4.9 — Número e Novo contato conforme a sonda ao vivo](./session-4.9-numero-e-novo-contato-conforme-a.md)
+10. [Sessão 4.10 — Pendências do envio e do painel](./session-4.10-pendencias-do-envio-e-do-painel.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
