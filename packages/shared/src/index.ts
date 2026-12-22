@@ -47,6 +47,8 @@ export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
   // open_number, type_draft e, no envio, send_draft: 3 e 4 passos) cabem nos 8 e 5 de cima. Sessão 4.4: o envio com saveContact
   // faz mais o save_contact depois do send_draft (5 passos, ainda nos 5 do send_approved; o aceite nunca salva).
   lookup_number: 1,
+  // Sessão 5.2: download_audio: open_chat + download_audio + remarcação (4), ou mark_read no lugar com keep_read.
+  download_audio: 6,
 };
 /** Passos que uma chamada da tool pode precisar (FLOW_RESERVE se a tool não vier ou não for conhecida). */
 export function flowSteps(tool?: string): number {
@@ -274,6 +276,27 @@ export const ErrorCode = {
    * save_contact nem foi chamado. Nada foi salvo.
    */
   CONTACT_SAVE_SKIPPED: 'CONTACT_SAVE_SKIPPED',
+  // Mensagens de voz (sessão 5.2). Nenhuma mensagem de erro traz nome de arquivo, autor ou texto da tela: só códigos e contagens.
+  /** download_audio: a mensagem pedida está montada, mas não é uma mensagem de voz (ptt). Nada foi clicado. */
+  NOT_A_VOICE_MESSAGE: 'NOT_A_VOICE_MESSAGE',
+  /**
+   * download_audio: não deu para pedir o download pelo menu da mensagem (o menu não abriu, a tela mudou ou o tempo acabou antes do
+   * clique em "Baixar"). Sempre antes do clique: nenhum item foi clicado.
+   */
+  DOWNLOAD_FAILED: 'DOWNLOAD_FAILED',
+  /** download_audio (MCP): não deu para saber qual é a pasta de downloads do Chrome do Zap (ou ele pergunta onde salvar). Nada foi clicado. */
+  DOWNLOADS_DIR_UNAVAILABLE: 'DOWNLOADS_DIR_UNAVAILABLE',
+  /** download_audio (MCP): "Baixar" foi clicado, mas nenhum arquivo novo apareceu na pasta de downloads a tempo. Nada foi movido. */
+  DOWNLOAD_NOT_FOUND: 'DOWNLOAD_NOT_FOUND',
+  /** download_audio (MCP): um download ainda estava em andamento (.crdownload) no fim do prazo. Nada foi movido. */
+  DOWNLOAD_INCOMPLETE: 'DOWNLOAD_INCOMPLETE',
+  /**
+   * download_audio (MCP): apareceu mais de um arquivo novo na pasta de downloads, ou um que não é de áudio: não dá para saber qual é o
+   * nosso. Nada foi movido nem apagado da pasta do usuário.
+   */
+  DOWNLOAD_AMBIGUOUS: 'DOWNLOAD_AMBIGUOUS',
+  /** download_audio (MCP): o arquivo novo não é um áudio Ogg válido (vazio, grande demais ou sem o cabeçalho). Nada foi movido. */
+  DOWNLOAD_INVALID: 'DOWNLOAD_INVALID',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -304,6 +327,8 @@ export const Method = {
   // envio aprovado de um rascunho com newNumber e saveContact, depois do send_draft verificado e com o mesmo bilhete; nunca é tool
   // do MCP, nunca faz parte do aceite, e a bridge o recusa pelo /rpc. Conta no limite de ritmo.
   save_contact: 'save_contact',
+  // Sessão 5.2: baixa uma mensagem de voz da conversa aberta pelo menu da mensagem ("Baixar"), como uma pessoa. Conta no limite.
+  download_audio: 'download_audio',
 } as const;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
@@ -1054,6 +1079,12 @@ export const messageSchema = z.object({
   fromMe: z.boolean().optional(),
   /** Quem mandou (recebidas): nome do contato, nome de perfil ou telefone. */
   author: z.string().optional(),
+  /**
+   * Sessão 5.2: o author não estava no balão nem no data-pre-plain-text (mídia, como uma mensagem de voz, numa conversa individual):
+   * veio do único autor das mensagens de texto recebidas nesta leitura, numa leitura sem nenhum nome de autor nos balões (sem sinal
+   * de grupo).
+   */
+  authorInferred: z.literal(true).optional(),
   /** "HH:MM". */
   time: z.string().optional(),
   /**
@@ -1568,6 +1599,65 @@ export const cancelQuoteParamsSchema = z.object({
 export type CancelQuoteParams = z.infer<typeof cancelQuoteParamsSchema>;
 export const cancelQuoteResultSchema = z.object({ cancelled: z.boolean() });
 export type CancelQuoteResult = z.infer<typeof cancelQuoteResultSchema>;
+
+// Mensagens de voz (sessão 5.2) -------------------------------------------------------------
+/** Prazo do download_audio da extensão (conferências, menu e clique em "Baixar"), abaixo do timeout de 30 s da bridge. */
+export const DOWNLOAD_AUDIO_DEADLINE_MS = 25_000;
+/** Quanto o MCP espera o arquivo aparecer (e terminar) na pasta de downloads depois do clique em "Baixar". */
+export const AUDIO_DOWNLOAD_WAIT_MS = 20_000;
+/** Os áudios baixados ficam em <configDir>/audio por este tempo; depois a limpeza (a cada download_audio) os apaga. */
+export const AUDIO_TTL_MS = 24 * 60 * 60 * 1000;
+/** Maior arquivo de áudio aceito (uma mensagem de voz longa tem poucos MB). */
+export const AUDIO_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * download_audio: pede o download de uma mensagem de voz da conversa aberta pelo menu da mensagem (ponteiro por cima do balão, seta
+ * do menu ou botão direito, item "Baixar"), como uma pessoa. Nunca clica em reproduzir, na barra do áudio, na velocidade nem em outro
+ * item; nunca digita. O arquivo é salvo pelo Chrome na pasta de downloads; quem o acha é o MCP.
+ */
+export const downloadAudioParamsSchema = z.object({
+  /** Título exato do cabeçalho da conversa (o nome que o open_chat devolveu). */
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  /** id (data-id) da mensagem de voz; ela precisa estar montada na conversa aberta. */
+  id: messageIdSchema,
+  /** Só true com autorização explícita do usuário para esta conversa não lida. */
+  allowUnread: z.boolean().default(false),
+}).strict();
+export type DownloadAudioParams = z.infer<typeof downloadAudioParamsSchema>;
+
+export const downloadAudioResultSchema = z.object({
+  /** Título do cabeçalho da conversa. */
+  chat: z.string(),
+  id: z.string(),
+  /** De quem é a mensagem de voz (ausente quando a direção não deu para ler). */
+  fromMe: z.boolean().optional(),
+  /** Duração mostrada no balão ("0:12"). */
+  duration: z.string().optional(),
+  /** Como o menu foi aberto: pela seta que aparece no balão ou pelo botão direito. */
+  via: z.enum(['button', 'contextmenu']).optional(),
+  /** Um menu que nós abrimos continuou na página depois do clique em "Baixar" (nunca mandamos Escape depois do clique). */
+  menuLeftOpen: z.literal(true).optional(),
+  /** O botão de reproduzir do balão mudou de estado depois do clique (não devia): o MCP avisa o usuário. */
+  playStateChanged: z.literal(true).optional(),
+  tabHidden: z.literal(true).optional(),
+});
+export type DownloadAudioResult = z.infer<typeof downloadAudioResultSchema>;
+
+/** Entrada da tool download_audio no MCP (sessão 5.2). */
+export const downloadAudioToolInputSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX).describe('Conversa da mensagem de voz (como no open_chat); ela é aberta antes, se não estiver.'),
+  index: z.number().int().nonnegative().optional().describe('Posição da conversa na lista (index do list_chats), para homônimas.'),
+  message_id: messageIdSchema.describe('id da mensagem de voz, como o read_messages devolveu (media.kind audio). Ela precisa estar na tela da conversa.'),
+  allow_unread: z.boolean().optional().describe(
+    'Permite abrir a conversa com não lidas (isso as marca como lidas). Só passe true quando o usuário autorizou explicitamente ' +
+    'abrir ESTA conversa não lida; nunca por conta própria. Padrão: false (a tool devolve CHAT_UNREAD).',
+  ),
+  keep_read: z.boolean().optional().describe(
+    'Só passe true quando o usuário pediu para deixar a conversa como lida. Padrão: false: se a conversa estava não lida, ' +
+    'ela é marcada como não lida de novo logo depois (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.',
+  ),
+});
+export type DownloadAudioToolInput = z.infer<typeof downloadAudioToolInputSchema>;
 
 /** Erro devolvido pelo content script (ex.: raiz da sonda não encontrada). */
 export const contentErrorSchema = z.object({ ok: z.literal(false), error: errorSchema });
