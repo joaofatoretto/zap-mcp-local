@@ -165,7 +165,7 @@ pnpm chrome                               # opens WhatsApp Web in Zap's Chrome (
 pnpm chrome -Shortcut                     # optional: "Zap (WhatsApp)" shortcut on the desktop
 ```
 
-`pnpm chrome` runs `scripts/zap-chrome.ps1` on Windows (you can also run that script there directly). It doesn't open a second tab when WhatsApp already answers the bridge: a second tab takes the session over; `--force` opens it anyway.
+`pnpm chrome` runs `scripts/zap-chrome.ps1` on Windows (you can also run that script there directly). It doesn't open a second tab when WhatsApp already answers the bridge, or when Zap's Chrome was opened less than 3 min ago (by `open_whatsapp` or another `pnpm chrome`): a second tab takes the session over; `--force` opens it anyway.
 
 Once everything is set up, you rarely need it: when WhatsApp Web isn't open, Claude opens it by itself with the MCP tool `open_whatsapp`, without asking you. The tool runs the same script, never opens a window when WhatsApp may already be open (it checks the bridge first and, when the extension isn't connected, whether Zap's Chrome is running), and waits up to ~1.5 min for WhatsApp Web to load. `pnpm chrome` stays for opening it by hand.
 

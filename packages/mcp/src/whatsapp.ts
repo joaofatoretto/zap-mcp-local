@@ -4,8 +4,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pingResultSchema } from '@zap/shared';
 import type { RpcResponse } from '@zap/shared';
+import { resolveConfigDir } from '@zap/shared/node';
 import { BridgeError } from './client';
 import type { BridgeClient } from './client';
+import { claimLaunch } from './launchclaim';
+import type { LaunchClaim } from './launchclaim';
 
 /**
  * Abrir o WhatsApp do Zap (sessão 0.6): a tool open_whatsapp abre o Chrome do Zap (perfil próprio, scripts/zap-chrome.ps1) no
@@ -16,6 +19,8 @@ import type { BridgeClient } from './client';
 
 /** Prazos e intervalos (ms). Os testes passam valores pequenos. */
 export interface OpenWhatsappTiming {
+  /** Prazo da chamada inteira: toda fase (a conferência do processo e o launcher inclusive) cabe nele. */
+  totalDeadlineMs: number;
   /** Depois de abrir (ou com a aba aberta e o WhatsApp carregando): até quando esperar o WhatsApp responder pronto. */
   readyDeadlineMs: number;
   /** Com o Chrome do Zap aberto e a extensão desconectada: até quando esperar ela reconectar (ela tenta de novo a cada 30 s no máximo). */
@@ -24,11 +29,12 @@ export interface OpenWhatsappTiming {
   healthPollMs: number;
   /** Intervalo entre pings (o ping não conta no limite de ritmo). */
   pingPollMs: number;
-  /** Depois de uma abertura, não abre de novo por este tempo se o WhatsApp ainda não responde. */
+  /** Depois de uma abertura (deste ou de outro processo, pela reserva em arquivo), ninguém abre de novo por este tempo. */
   cooldownMs: number;
 }
 
 export const OPEN_WHATSAPP_TIMING: Readonly<OpenWhatsappTiming> = Object.freeze({
+  totalDeadlineMs: 110_000,
   readyDeadlineMs: 90_000,
   reconnectDeadlineMs: 40_000,
   healthPollMs: 1_000,
@@ -42,6 +48,11 @@ export interface OpenWhatsappDeps {
   launch(): Promise<void>;
   /** true se há um chrome.exe com o perfil do Zap; rejeita quando não dá para saber. */
   zapChromeRunning(): Promise<boolean>;
+  /**
+   * Reserva a abertura, entre processos (veja launchclaim.ts), logo antes do launcher. Nunca lança: ok, uma reserva recente de outro
+   * (ou nossa), ou um erro do sistema de arquivos (aí não abre).
+   */
+  claimLaunch(nowMs: number, cooldownMs: number): LaunchClaim;
   sleep(ms: number): Promise<void>;
   now(): number;
 }
@@ -61,7 +72,7 @@ export type OpenWhatsappOutcome =
   | { outcome: 'extensionNotConnected'; opened: false }
   /** Não deu para saber se o Chrome do Zap está aberto; nada foi aberto. */
   | { outcome: 'cannotCheck'; opened: false; message: string }
-  /** Uma abertura recente ainda não respondeu; nada foi aberto de novo. */
+  /** Uma abertura recente (deste ou de outro processo) ainda não respondeu no prazo; nada foi aberto de novo. */
   | { outcome: 'recentlyOpened'; opened: false; sinceSeconds: number }
   /** O launcher falhou (talvez o Chrome tenha aberto mesmo assim). */
   | { outcome: 'launchFailed'; opened: false; message: string }
@@ -76,16 +87,47 @@ type PingState =
   | { kind: 'loading' }
   | { kind: 'noTab' }
   | { kind: 'notConnected' }
+  /** O prazo da chamada acabou antes da resposta: conta como sem resposta. */
+  | { kind: 'timeout' }
   | { kind: 'error'; code: string; message: string };
 
-async function pingState(client: BridgeClient): Promise<PingState> {
-  let r: RpcResponse;
+const TIMED_OUT = Symbol('timeout');
+
+/** A promessa ou TIMED_OUT, o que vier antes de ms (a promessa segue sozinha; o resultado dela é ignorado). */
+function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  if (ms <= 0) {
+    p.catch(() => undefined);
+    return Promise.resolve(TIMED_OUT);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof TIMED_OUT>((r) => {
+    timer = setTimeout(() => r(TIMED_OUT), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** Uma chamada: o prazo total e os deps. Cada consulta corre contra o tempo que sobra. */
+interface Ctx {
+  client: BridgeClient;
+  deps: OpenWhatsappDeps;
+  t: OpenWhatsappTiming;
+  /** Fim da chamada inteira (relógio de deps.now). */
+  end: number;
+}
+
+const left = (c: Ctx): number => c.end - c.deps.now();
+/** O prazo de uma fase: o dela ou o da chamada, o que vier antes. */
+const phaseDeadline = (c: Ctx, ms: number): number => Math.min(c.deps.now() + ms, c.end);
+
+async function pingState(c: Ctx): Promise<PingState> {
+  let r: RpcResponse | typeof TIMED_OUT;
   try {
-    r = await client.rpc('ping');
+    r = await within(c.client.rpc('ping'), left(c));
   } catch (err) {
     if (err instanceof BridgeError) return { kind: 'error', code: err.code, message: err.message };
     return { kind: 'error', code: 'UNEXPECTED', message: 'Erro inesperado: ' + (err as Error).message };
   }
+  if (r === TIMED_OUT) return { kind: 'timeout' };
   if (!r.ok) {
     if (r.error.code === 'NO_WHATSAPP_TAB') return { kind: 'noTab' };
     if (NOT_CONNECTED_CODES.has(r.error.code)) return { kind: 'notConnected' };
@@ -96,31 +138,35 @@ async function pingState(client: BridgeClient): Promise<PingState> {
   return { kind: parsed.data.whatsappReady ? 'ready' : 'loading' };
 }
 
-async function extensionConnected(client: BridgeClient): Promise<boolean> {
+async function extensionConnected(c: Ctx): Promise<boolean> {
   try {
-    return (await client.health()).extensionConnected === true;
+    const h = await within(c.client.health(), left(c));
+    return h !== TIMED_OUT && h.extensionConnected === true;
   } catch {
     return false;
   }
 }
 
-/** Estado do módulo: uma abertura de cada vez, e a hora da última. */
-let inFlight: Promise<OpenWhatsappOutcome> | undefined;
-let lastLaunchAt: number | undefined;
+/** Dorme ms, sem passar do fim da chamada. */
+const nap = (c: Ctx, ms: number): Promise<void> => c.deps.sleep(Math.max(0, Math.min(ms, left(c))));
 
-/** Só para os testes: esquece a chamada em andamento e a última abertura. */
+/** Estado do módulo: uma abertura de cada vez neste processo (entre processos, a reserva em arquivo). */
+let inFlight: Promise<OpenWhatsappOutcome> | undefined;
+
+/** Só para os testes: esquece a chamada em andamento. */
 export function resetOpenWhatsappState(): void {
   inFlight = undefined;
-  lastLaunchAt = undefined;
 }
 
 /**
- * Abre o WhatsApp Web no Chrome do Zap se ele não estiver aberto (veja OpenWhatsappOutcome). Uma chamada por vez: uma segunda, enquanto
- * a primeira roda, espera o mesmo resultado (nunca uma segunda abertura).
+ * Abre o WhatsApp Web no Chrome do Zap se ele não estiver aberto (veja OpenWhatsappOutcome). Uma chamada por vez neste processo: uma
+ * segunda, enquanto a primeira roda, espera o mesmo resultado; entre processos, só quem ganha a reserva em arquivo abre. Tudo cabe no
+ * prazo totalDeadlineMs.
  */
 export function openWhatsapp(client: BridgeClient, deps: OpenWhatsappDeps, timing: Partial<OpenWhatsappTiming> = {}): Promise<OpenWhatsappOutcome> {
   if (inFlight) return inFlight;
-  const pending = runOpen(client, deps, { ...OPEN_WHATSAPP_TIMING, ...timing });
+  const t = { ...OPEN_WHATSAPP_TIMING, ...timing };
+  const pending = runOpen({ client, deps, t, end: deps.now() + t.totalDeadlineMs });
   inFlight = pending;
   const clear = () => {
     if (inFlight === pending) inFlight = undefined;
@@ -129,83 +175,100 @@ export function openWhatsapp(client: BridgeClient, deps: OpenWhatsappDeps, timin
   return pending;
 }
 
-async function runOpen(client: BridgeClient, deps: OpenWhatsappDeps, t: OpenWhatsappTiming): Promise<OpenWhatsappOutcome> {
-  const first = await pingState(client);
+const timeoutError = (): OpenWhatsappOutcome => ({
+  outcome: 'error', opened: false, code: 'TIMEOUT', message: 'A bridge ou a extensão não respondeu ao ping dentro do prazo do open_whatsapp.',
+});
+
+async function runOpen(c: Ctx): Promise<OpenWhatsappOutcome> {
+  const first = await pingState(c);
   switch (first.kind) {
     case 'ready':
       return { outcome: 'alreadyOpen', opened: false };
     case 'loading':
       // A aba existe e o WhatsApp está carregando: abrir outra tomaria a sessão. Só espera.
-      return waitLoading(client, deps, t, false);
+      return waitWithoutLaunch(c, false, { outcome: 'notReady', opened: false });
     case 'noTab':
       // A extensão está conectada (o Chrome do Zap está aberto) e não há aba do WhatsApp: abrir é seguro.
-      return launchAndWait(client, deps, t);
+      return launchAndWait(c);
+    case 'timeout':
+      return timeoutError();
     case 'error':
       return { outcome: 'error', opened: false, code: first.code, message: first.message };
     case 'notConnected':
       break;
   }
-  // Extensão desconectada: o Chrome do Zap pode estar aberto (com o WhatsApp) e a extensão só reconectando.
-  let running: boolean;
+  // Extensão desconectada: o Chrome do Zap pode estar aberto (com o WhatsApp) e a extensão só reconectando. A conferência tem o
+  // próprio prazo (30 s), mas conta no da chamada.
+  let running: boolean | typeof TIMED_OUT;
   try {
-    running = await deps.zapChromeRunning();
+    running = await within(c.deps.zapChromeRunning(), left(c));
   } catch (err) {
     return { outcome: 'cannotCheck', opened: false, message: shortMessage(err) };
   }
-  if (!running) return launchAndWait(client, deps, t);
-  const deadline = deps.now() + t.reconnectDeadlineMs;
+  if (running === TIMED_OUT) return { outcome: 'cannotCheck', opened: false, message: 'a conferência do processo passou do prazo' };
+  if (!running) return launchAndWait(c);
+  const deadline = phaseDeadline(c, c.t.reconnectDeadlineMs);
   for (;;) {
-    if (await extensionConnected(client)) {
-      const s = await pingState(client);
+    if (await extensionConnected(c)) {
+      const s = await pingState(c);
       if (s.kind === 'ready') return { outcome: 'alreadyOpen', opened: false, reconnected: true };
-      if (s.kind === 'loading') return waitLoading(client, deps, t, true);
-      if (s.kind === 'noTab') return launchAndWait(client, deps, t);
+      if (s.kind === 'loading') return waitWithoutLaunch(c, true, { outcome: 'notReady', opened: false });
+      if (s.kind === 'noTab') return launchAndWait(c);
       if (s.kind === 'error') return { outcome: 'error', opened: false, code: s.code, message: s.message };
-      // notConnected: caiu de novo entre o /health e o ping; segue esperando.
+      // notConnected (caiu de novo entre o /health e o ping) ou timeout: segue esperando.
     }
-    if (deps.now() >= deadline) return { outcome: 'extensionNotConnected', opened: false };
-    await deps.sleep(t.healthPollMs);
+    if (c.deps.now() >= deadline) return { outcome: 'extensionNotConnected', opened: false };
+    await nap(c, c.t.healthPollMs);
   }
 }
 
-/** A aba do WhatsApp existe mas não está pronta: espera sem abrir nada. */
-async function waitLoading(client: BridgeClient, deps: OpenWhatsappDeps, t: OpenWhatsappTiming, reconnected: boolean): Promise<OpenWhatsappOutcome> {
-  const deadline = deps.now() + t.readyDeadlineMs;
+/**
+ * Espera o WhatsApp ficar pronto sem abrir nada (a aba existe e carrega, ou outro abriu há pouco), até o prazo de pronto (ou o da
+ * chamada): pronto → alreadyOpen; no prazo → atDeadline. Nunca abre daqui, nem se o ping passar a dizer que não há aba.
+ */
+async function waitWithoutLaunch(c: Ctx, reconnected: boolean, atDeadline: OpenWhatsappOutcome): Promise<OpenWhatsappOutcome> {
+  const deadline = phaseDeadline(c, c.t.readyDeadlineMs);
   for (;;) {
-    if (deps.now() >= deadline) return { outcome: 'notReady', opened: false };
-    await deps.sleep(t.pingPollMs);
-    const s = await pingState(client);
+    if (c.deps.now() >= deadline) return atDeadline;
+    await nap(c, c.t.pingPollMs);
+    if (!(await extensionConnected(c))) continue;
+    const s = await pingState(c);
     if (s.kind === 'ready') return reconnected ? { outcome: 'alreadyOpen', opened: false, reconnected: true } : { outcome: 'alreadyOpen', opened: false };
     if (s.kind === 'error') return { outcome: 'error', opened: false, code: s.code, message: s.message };
-    // loading, noTab (a aba fechou?) ou notConnected: nunca abre daqui; espera até o prazo.
+    // loading, noTab (a aba fechou ou ainda não registrou), notConnected ou timeout: espera até o prazo.
   }
 }
 
-/** Abre (se não abriu há pouco) e espera a extensão conectar e o WhatsApp responder pronto. */
-async function launchAndWait(client: BridgeClient, deps: OpenWhatsappDeps, t: OpenWhatsappTiming): Promise<OpenWhatsappOutcome> {
-  const start = deps.now();
-  if (lastLaunchAt !== undefined && start - lastLaunchAt < t.cooldownMs) {
-    return { outcome: 'recentlyOpened', opened: false, sinceSeconds: Math.max(0, Math.round((start - lastLaunchAt) / 1000)) };
+/** Reserva a abertura (entre processos), abre e espera a extensão conectar e o WhatsApp responder pronto. */
+async function launchAndWait(c: Ctx): Promise<OpenWhatsappOutcome> {
+  const start = c.deps.now();
+  const claim = c.deps.claimLaunch(start, c.t.cooldownMs);
+  if (!claim.ok) {
+    if (!claim.fresh) return { outcome: 'cannotCheck', opened: false, message: claim.message };
+    // Alguém (outra sessão, o pnpm chrome ou esta mesma) abriu há pouco: não abre de novo; espera aquela abertura responder.
+    const since = claim.sinceMs;
+    return waitWithoutLaunch(c, false, { outcome: 'recentlyOpened', opened: false, sinceSeconds: Math.round((since + (c.deps.now() - start)) / 1000) });
   }
-  // Marcada antes do launcher: uma falha por tempo pode ter aberto a janela mesmo assim.
-  lastLaunchAt = start;
+  // A reserva fica mesmo se o launcher falhar: uma falha por tempo pode ter aberto a janela.
+  let launched: void | typeof TIMED_OUT;
   try {
-    await deps.launch();
+    launched = await within(c.deps.launch(), left(c));
   } catch (err) {
     return { outcome: 'launchFailed', opened: false, message: shortMessage(err) };
   }
-  const deadline = start + t.readyDeadlineMs;
+  if (launched === TIMED_OUT) return { outcome: 'openedNoAnswer', opened: true };
+  const deadline = Math.min(start + c.t.readyDeadlineMs, c.end);
   let sawLoading = false;
   for (;;) {
-    const connected = await extensionConnected(client);
+    const connected = await extensionConnected(c);
     if (connected) {
-      const s = await pingState(client);
+      const s = await pingState(c);
       if (s.kind === 'ready') return { outcome: 'opened', opened: true };
       if (s.kind === 'loading') sawLoading = true;
-      // noTab (a aba ainda não registrou), notConnected, erro passageiro (CONTENT_SCRIPT_UNAVAILABLE, TIMEOUT): espera até o prazo.
+      // noTab (a aba ainda não registrou), notConnected, timeout, erro passageiro (CONTENT_SCRIPT_UNAVAILABLE, TIMEOUT): espera até o prazo.
     }
-    if (deps.now() >= deadline) return sawLoading ? { outcome: 'openedNotReady', opened: true } : { outcome: 'openedNoAnswer', opened: true };
-    await deps.sleep(connected ? t.pingPollMs : t.healthPollMs);
+    if (c.deps.now() >= deadline) return sawLoading ? { outcome: 'openedNotReady', opened: true } : { outcome: 'openedNoAnswer', opened: true };
+    await nap(c, connected ? c.t.pingPollMs : c.t.healthPollMs);
   }
 }
 
@@ -242,42 +305,64 @@ export function parseRunning(stdout: string): boolean {
   const last = stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0).pop();
   if (last === 'running') return true;
   if (last === 'not-running') return false;
+  if (last === 'unknown') throw new Error('o Windows não mostrou a linha de comando de algum chrome.exe desta sessão');
   throw new Error('o -Running do launcher respondeu fora do esperado');
 }
 
-function run(file: string, args: string[], cwd?: string): Promise<string> {
+function run(file: string, args: string[], cwd?: string, timeoutMs: number = LAUNCH_TIMEOUT_MS): Promise<string> {
+  // Sem a pasta, o execFile também dá ENOENT, que pareceria o programa faltando.
+  if (cwd && !existsSync(cwd)) return Promise.reject(new Error(cwd + ' não existe: o MCP do Zap precisa rodar no WSL com o disco C montado'));
   return new Promise((resolvePromise, reject) => {
     execFile(
       file,
       args,
-      { encoding: 'utf8', timeout: LAUNCH_TIMEOUT_MS, windowsHide: true, maxBuffer: 64 * 1024, ...(cwd ? { cwd } : {}) },
+      { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 64 * 1024, ...(cwd ? { cwd } : {}) },
       (err, stdout) => {
         if (!err) return resolvePromise(stdout);
         // Nunca a saída do PowerShell (pode ter caminhos com o usuário do Windows): só o motivo.
         const e = err as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
         if (e.code === 'ENOENT') return reject(new Error(file + ' não encontrado (o MCP do Zap precisa rodar no WSL)'));
-        if (e.killed) return reject(new Error(file + ' passou do tempo (' + LAUNCH_TIMEOUT_MS / 1000 + ' s)'));
+        if (e.killed) return reject(new Error(file + ' passou do tempo (' + timeoutMs / 1000 + ' s)'));
         reject(new Error(file + ' falhou' + (typeof e.code === 'number' ? ' (código ' + e.code + ')' : '')));
       },
     );
   });
 }
 
-async function windowsScriptPath(root: string): Promise<string> {
+async function windowsScriptPath(root: string, timeoutMs: number): Promise<string> {
   const script = join(root, ZAP_CHROME_SCRIPT);
   if (!existsSync(script)) throw new Error(ZAP_CHROME_SCRIPT + ' não encontrado no repositório do Zap');
-  const win = (await run('wslpath', ['-w', script])).trim();
+  const win = (await run('wslpath', ['-w', script], undefined, timeoutMs)).trim();
   if (!win) throw new Error('wslpath não converteu o caminho do launcher');
   return win;
 }
 
-/** As dependências reais: o launcher pelo powershell.exe do Windows (execFile, nunca um shell), com cwd /mnt/c. */
-export function defaultOpenWhatsappDeps(root: string = zapRepoRoot()): OpenWhatsappDeps {
+/** Onde as dependências reais procuram as coisas; os testes trocam. */
+export interface DefaultDepsOptions {
+  /** Raiz do repositório do Zap (padrão: a deste módulo). */
+  root?: string;
+  /** Pasta de configuração do Zap, onde fica a reserva de abertura (padrão: resolveConfigDir(), a do token). */
+  configDir?: string;
+  /** Pasta onde o powershell.exe roda (padrão /mnt/c: fora do WSL ele reclama de caminhos UNC). */
+  cwd?: string;
+  /** Prazo de cada programa (padrão 30 s). */
+  timeoutMs?: number;
+}
+
+/** As dependências reais: o launcher pelo powershell.exe do Windows (execFile, nunca um shell) e a reserva em arquivo. */
+export function defaultOpenWhatsappDeps(opts: DefaultDepsOptions = {}): OpenWhatsappDeps {
+  const root = opts.root ?? zapRepoRoot();
+  const configDir = opts.configDir ?? resolveConfigDir();
+  const cwd = opts.cwd ?? '/mnt/c';
+  const timeoutMs = opts.timeoutMs ?? LAUNCH_TIMEOUT_MS;
+  const ps = async (mode: 'open' | 'running') =>
+    run('powershell.exe', powershellArgs(await windowsScriptPath(root, timeoutMs), mode), cwd, timeoutMs);
   return {
     launch: async () => {
-      await run('powershell.exe', powershellArgs(await windowsScriptPath(root), 'open'), '/mnt/c');
+      await ps('open');
     },
-    zapChromeRunning: async () => parseRunning(await run('powershell.exe', powershellArgs(await windowsScriptPath(root), 'running'), '/mnt/c')),
+    zapChromeRunning: async () => parseRunning(await ps('running')),
+    claimLaunch: (nowMs, cooldownMs) => claimLaunch(configDir, nowMs, cooldownMs),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now(),
   };

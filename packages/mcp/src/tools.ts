@@ -158,7 +158,8 @@ export const SERVER_INSTRUCTIONS = [
     'contornar, e avise o usuário se ele precisa de mais ações agora.',
   '6. WhatsApp Web fechado: quando o ping ou qualquer tool disser que o WhatsApp Web não está aberto (NO_WHATSAPP_TAB, ' +
     'EXTENSION_NOT_CONNECTED, EXTENSION_DISCONNECTED), chame open_whatsapp você mesmo, sempre, sem perguntar ao usuário nem pedir ' +
-    'permissão, e depois repita o que falhou. Nunca abra o WhatsApp de outro jeito (nem numa aba do Chrome normal do usuário, nem pelo ' +
+    'permissão, e depois repita o que falhou (se ela caiu no meio de um rascunho, EXTENSION_DISCONNECTED no draft_reply, confira antes a caixa ' +
+    'de texto, como o erro diz). Nunca abra o WhatsApp de outro jeito (nem numa aba do Chrome normal do usuário, nem pelo ' +
     'Playwright, pelo Claude in Chrome ou pelo DevTools no Chrome do Zap). Se o open_whatsapp não conseguir abrir, diga ao usuário o porquê.',
 ].join('\n');
 /** Escapes unicode do JSON para '<' e '>' (barra invertida, u, 003c / 003e). */
@@ -1109,10 +1110,11 @@ export function openWhatsappNote(o: OpenWhatsappOutcome): string {
         'resolveria e poderia criar uma segunda aba do WhatsApp). Avise o usuário para conferir no Chrome do Zap a extensão ' +
         '(chrome://extensions) e o token nas opções dela; o painel do Zap mostra a conexão.';
     case 'cannotCheck':
-      return 'ATENÇÃO: não deu para saber se o Chrome do Zap já está aberto (' + o.message + '); nada foi aberto, para não criar uma ' +
-        'segunda aba do WhatsApp. Avise o usuário.';
+      return 'ATENÇÃO: não deu para saber com segurança se o Chrome do Zap já está aberto ou sendo aberto (' + o.message + '); nada foi ' +
+        'aberto, para não criar uma segunda aba do WhatsApp. Avise o usuário.';
     case 'recentlyOpened':
-      return 'ATENÇÃO: o Chrome do Zap foi aberto há ' + o.sinceSeconds + ' s e o WhatsApp ainda não responde; não abri de novo. Avise o ' +
+      return 'ATENÇÃO: o Chrome do Zap foi aberto há ' + o.sinceSeconds + ' s (por esta ou outra sessão, ou pelo pnpm chrome) e o WhatsApp ' +
+        'ainda não responde; não abri de novo. Avise o ' +
         'usuário para olhar a janela do Chrome do Zap (o QR code, a extensão, o token nas opções dela).';
     case 'launchFailed':
       return 'ATENÇÃO: não consegui abrir o Chrome do Zap (' + o.message + '). Avise o usuário; ' + NO_REOPEN;

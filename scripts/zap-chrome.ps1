@@ -6,7 +6,7 @@
 # Uso (no Windows, ou do WSL por "pnpm chrome", que antes confere se o WhatsApp já responde à bridge):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1                 # WhatsApp Web numa janela nova
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Shortcut       # cria o atalho "Zap (WhatsApp)" na área de trabalho
-#   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Running        # escreve running ou not-running: há um chrome.exe com o perfil do Zap? Não abre nada.
+#   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Running        # escreve running, not-running ou unknown: há um chrome.exe com o perfil do Zap? Não abre nada.
 #   ... -DryRun mostra o comando sem abrir nada.
 param(
   [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'Zap\Chrome'),
@@ -20,18 +20,25 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 # -Running: só confere se algum chrome.exe usa o perfil do Zap (--user-data-dir com $ProfileDir na linha de comando) e sai, sem abrir
-# nem criar nada. Comparação sem diferenciar maiúsculas e sem curingas (IndexOf), para colchetes no caminho não quebrarem. Processos
-# sem linha de comando legível são pulados (o processo principal do Chrome, do mesmo usuário, sempre tem). Se a consulta falhar, o
-# script termina com erro (código diferente de 0) e quem chamou trata como "não deu para saber".
+# nem criar nada. Escreve running, not-running ou unknown, sempre com código 0. Comparação sem diferenciar maiúsculas e sem curingas
+# (IndexOf), para colchetes no caminho não quebrarem. Falha fechada: se algum chrome.exe da sessão do Windows atual não mostra a linha
+# de comando (rodando como administrador, resposta parcial do WMI) e nenhum outro bateu, a resposta é unknown (quem chamou não abre);
+# os de outras sessões do Windows não contam. Se a consulta falhar, o script termina com erro e quem chamou trata como "não deu para saber".
 if ($Running) {
+  $mySession = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
   $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe'")
   $found = $false
+  $unreadable = $false
   foreach ($p in $procs) {
     $cmd = [string]$p.CommandLine
+    if ($cmd.Length -eq 0) {
+      if ($p.SessionId -eq $mySession) { $unreadable = $true }
+      continue
+    }
     if ($cmd.IndexOf('--user-data-dir', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
         $cmd.IndexOf($ProfileDir, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found = $true; break }
   }
-  if ($found) { Write-Output 'running' } else { Write-Output 'not-running' }
+  if ($found) { Write-Output 'running' } elseif ($unreadable) { Write-Output 'unknown' } else { Write-Output 'not-running' }
   exit 0
 }
 
