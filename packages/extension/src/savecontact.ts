@@ -53,6 +53,8 @@ export const NEW_CONTACT_TYPING_BUDGET_MS = 8_000;
 export const NEW_CONTACT_SETTLE = { minWaitMs: 1_000, gapMs: 400, maxWaitMs: 4_000 } as const;
 /** Quanto esperar o formulário ou o painel reagir a um clique no "Fechar" ou no Voltar, ao fechar sem salvar. */
 export const NEW_CONTACT_CLOSE_WAIT_MS = 2_000;
+/** Sessão 4.9: quanto esperar o formulário mostrar o nome e o sobrenome vazios (e sem botão de salvar) depois de apagá-los. */
+export const NEW_CONTACT_CLEAR_WAIT_MS = 2_000;
 /**
  * Quanto o fechamento sem salvar pode passar do prazo do save_contact (SAVE_CONTACT_DEADLINE_MS, 40 s): a bridge espera 45 s
  * (SAVE_CONTACT_RPC_TIMEOUT_MS); sobra folga para a resposta chegar antes dela desistir.
@@ -136,6 +138,11 @@ export interface SaveContactPage<E = unknown> extends NumberPage<E> {
   focusField(el: E, pace: Pace): Promise<boolean>;
   /** Insere texto no campo, só se ele está com o foco (execCommand insertText). false se não está ou recusou. */
   insertInto(el: E, s: string): boolean;
+  /**
+   * Sessão 4.9: apaga um editor (nome ou sobrenome) que o WhatsApp preencheu, como uma pessoa: clique de pessoa, foco, selecionar tudo
+   * dentro dele, execCommand delete. true só se ele ficou vazio.
+   */
+  clearField(el: E, pace: Pace): Promise<boolean>;
   /** O botão que fecha o formulário sem salvar ("Fechar", no cabeçalho dele), ou null. */
   formBack(): E | null;
   /**
@@ -220,6 +227,8 @@ export const SAVE_MSG = {
     'O formulário "Novo contato" já mostrava ' + n + ' botão(ões) de salvar antes de eu digitar o nome (o esperado é nenhum); ' + CLOSED,
   saveLabel: 'O botão de salvar do formulário "Novo contato" não tem o rótulo esperado; ' + CLOSED,
   notEmpty: 'O nome ou o sobrenome do formulário "Novo contato" não estava vazio antes de eu digitar; ' + CLOSED,
+  notCleared: 'O nome ou o sobrenome do formulário "Novo contato" veio preenchido pelo WhatsApp e não ficou vazio depois de eu apagá-lo; ' +
+    CLOSED,
   noFocus: 'Não consegui pôr o foco no campo do nome do formulário "Novo contato"; ' + CLOSED,
   rejected: 'O campo do nome do formulário "Novo contato" não aceitou o texto; ' + CLOSED,
   lateTyping: 'O tempo acabou enquanto eu digitava no formulário "Novo contato" (página lenta?); ' + CLOSED,
@@ -330,7 +339,7 @@ export function noteKind(text: string): NoteKind {
  * (typed false: ele só aparece com um nome), exatamente um, com o rótulo esperado, depois. Não confere os valores nem se o botão está
  * habilitado (quem chama, na hora certa).
  */
-export function judgeForm<E>(f: FormSnapshot<E>, o: { typed: boolean }): Judged<E> {
+export function judgeForm<E>(f: FormSnapshot<E>, o: { typed: boolean; allowSave?: boolean }): Judged<E> {
   const no = (code: string, message: string): Judged<E> => ({ ok: false, code, message });
   if (f.note === 'exists') return no(ErrorCode.CONTACT_EXISTS, SAVE_MSG.exists);
   if (f.note === 'notOnWhatsApp') return no(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.notOnWhatsApp);
@@ -358,8 +367,17 @@ export function judgeForm<E>(f: FormSnapshot<E>, o: { typed: boolean }): Judged<
   if (f.switches.length !== 1 || !sync) return no(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.switches(f.switches.length));
   if (sync.checked === null) return no(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.switchUnreadable);
   let save: { el: E; disabled: boolean } | null = null;
-  if (!o.typed) {
+  // Sessão 4.9 (ao vivo, depois do envio a uma conta comercial): o WhatsApp pode abrir o formulário com o nome e o sobrenome já
+  // preenchidos (do nome da empresa), e aí o botão de salvar já existe antes de digitar. Só nesse caso ele vale antes da digitação:
+  // no máximo um, com o rótulo esperado (o Zap apaga os campos antes de digitar o nome; nunca clica nele antes disso).
+  // allowSave: logo depois de apagar o nome preenchido, o botão pode demorar a sumir (ou não sumir): no máximo um, com o rótulo.
+  const prefilled = first.value !== '' || last.value !== '' || o.allowSave === true;
+  if (!o.typed && !prefilled) {
     if (f.save.length > 0) return no(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.saveEarly(f.save.length));
+  } else if (!o.typed) {
+    const [one] = f.save;
+    if (f.save.length > 1) return no(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.saveButtons(f.save.length));
+    if (one !== undefined && !one.labelled) return no(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.saveLabel);
   } else {
     const [one] = f.save;
     if (f.save.length !== 1 || !one) return no(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.saveButtons(f.save.length));
@@ -537,12 +555,40 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
   if (snap0 === null) return unexpected(SAVE_MSG.noForm);
   const j0 = judgeForm(snap0, { typed: false });
   if (!j0.ok) return failClosed(j0.code, j0.message);
-  const f0 = j0.form;
+  let f0 = j0.form;
   const national = nationalPart(o.number, f0.cc);
   if (national === null) return unexpected(SAVE_MSG.countryOther);
   // O WhatsApp preenche o telefone com o número da linha; o Zap nunca digita nele. Vazio ou outros dígitos: não é o formulário certo.
   if (fieldDigits(f0.phone.value) !== national) return unexpected(SAVE_MSG.phone);
-  if (f0.first.value !== '' || f0.last.value !== '') return unexpected(SAVE_MSG.notEmpty);
+  // Sessão 4.9 (ao vivo): o nome e o sobrenome podem vir preenchidos pelo WhatsApp (o nome de uma conta comercial). Como uma pessoa,
+  // cada campo com texto é apagado (clique, selecionar tudo, apagar) e conferido vazio; depois o formulário tem que ficar com os dois
+  // vazios, os mesmos elementos e o mesmo telefone (o botão de salvar pode continuar lá: nunca é clicado antes da digitação e das
+  // conferências do fim). Só então o nome é digitado.
+  if (f0.first.value !== '' || f0.last.value !== '') {
+    for (const field of [f0.first, f0.last]) {
+      if (field.value === '') continue;
+      await pause(CLICK_PACE.hoverMs);
+      if (!(await page.clearField(field.el, pace))) return unexpected(SAVE_MSG.notCleared);
+    }
+    const prev = f0;
+    const clearUntil = Math.min(pace.now() + NEW_CONTACT_CLEAR_WAIT_MS, deadline - clickReserve);
+    const cleared = (): CheckedForm<E> | null => {
+      const snap = page.readForm();
+      const j = snap === null ? null : judgeForm(snap, { typed: false, allowSave: true });
+      if (j === null || !j.ok) return null;
+      const f = j.form;
+      const same = f.first.el === prev.first.el && f.last.el === prev.last.el && f.phone.el === prev.phone.el && f.country === prev.country;
+      return same && f.first.value === '' && f.last.value === '' && f.phone.value === prev.phone.value && f.cc === prev.cc
+        ? { ...f, save: null } : null;
+    };
+    let after = cleared();
+    while (after === null && pace.now() < clearUntil) {
+      await pace.sleep(POLL_MS);
+      after = cleared();
+    }
+    if (after === null) return unexpected(SAVE_MSG.notCleared);
+    f0 = after;
+  }
 
   /**
    * Uma leitura do formulário depois da digitação: conferida (com exatamente um botão de salvar), com os mesmos elementos de antes, o
@@ -845,6 +891,19 @@ export function domSaveContactPage(doc: Document): SaveContactPage<Element> {
     insertInto(el, s) {
       if (!ready(el)) return false;
       return doc.execCommand('insertText', false, s);
+    },
+    async clearField(el, pace) {
+      // Só os editores (o nome e o sobrenome são Lexical); um input nunca é apagado por aqui.
+      if (isInput(el)) return false;
+      await humanClick(el, pace);
+      if (!el.isConnected) return false;
+      (el as HTMLElement).focus();
+      const selection = doc.getSelection();
+      if (!selection || !focused(el)) return false;
+      selection.selectAllChildren(el);
+      if (!caretInside(el)) return false;
+      doc.execCommand('delete');
+      return el.isConnected && readComposerText(el) === '';
     },
     async clickAddContact(el, rowTarget, pace) {
       if (!el.isConnected || !selectorList(NEW_CHAT_SELECTORS.addContactButton).some((s) => el.matches(s))) return false;

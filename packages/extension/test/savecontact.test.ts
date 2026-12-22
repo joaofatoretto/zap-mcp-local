@@ -124,6 +124,10 @@ interface MountOptions {
    */
   afterSave?: readonly LiveSpec[];
   afterSaveQuery?: string;
+  /** Sessão 4.9: o delete não apaga esse campo (o WhatsApp recusando). */
+  clearFails?: string;
+  /** Sessão 4.9: o botão de salvar continua lá depois de apagar o nome e o sobrenome preenchidos. */
+  saveStaysAfterClear?: boolean;
 }
 
 const slot = (name: string): Element => document.querySelector('[data-zap-slot="' + name + '"]')!;
@@ -151,6 +155,16 @@ function mount(o: MountOptions = {}): void {
     const el = document.activeElement as HTMLElement | null;
     const field = el ? describeTarget(el) : 'outro';
     typed.push({ field, s: v ?? '' });
+    // Sessão 4.9: o delete (selecionar tudo + apagar) esvazia o editor com o foco, a não ser que clearFails seja esse campo; sem nome
+    // nem sobrenome, o WhatsApp tira o botão de salvar (a não ser com saveStaysAfterClear).
+    if (c === 'delete' && el && el.getAttribute('contenteditable') === 'true') {
+      if (field === o.clearFails) return true;
+      el.innerHTML = lexicalHtml('');
+      if (!o.saveStaysAfterClear && (editorText('first') ?? '') === '' && (editorText('last') ?? '') === '') {
+        document.querySelectorAll('[data-testid="save-contact-btn"]').forEach((b) => b.remove());
+      }
+      return true;
+    }
     if (c !== 'insertText' || !el || field === o.reject) return false;
     if (el.localName === 'input') {
       (el as HTMLInputElement).value += v ?? '';
@@ -632,13 +646,41 @@ describe('answerSaveContact (fixture de ponta a ponta)', () => {
     noKeys();
   });
 
-  it('nome ou sobrenome não vazio antes de digitar: nada digitado', async () => {
-    for (const values of [{ first: 'Ana' }, { last: 'Exemplo' }]) {
-      const r = await run({ form: { values } });
-      expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED');
-      expect(messageOf(r)).toBe(SAVE_MSG.notEmpty);
-      expect(typedInto('first')).toBe('');
+  it('sessão 4.9 (ao vivo): nome e sobrenome preenchidos pelo WhatsApp (com o botão de salvar já montado) são apagados como pessoa, e o nome é digitado só no Nome', async () => {
+    const cases: MountOptions[] = [
+      { form: { values: { first: 'Padaria', last: 'Inventada Ltda' }, saveEarly: true } },
+      { form: { values: { first: 'Padaria' }, saveEarly: true } },
+      { form: { values: { last: 'Inventada' } } },
+      { form: { values: { first: 'Padaria', last: 'Inventada Ltda' }, saveEarly: true }, saveStaysAfterClear: true },
+    ];
+    for (const c of cases) {
+      const r = await run(c);
+      expect(r, JSON.stringify(c)).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
+      expect(typedInto('first'), JSON.stringify(c)).toBe(CONTACT_NAME);
+      expect(typed.filter((t) => t.field !== 'pesquisa' && t.field !== 'first' && t.field !== 'last')).toEqual([]);
+      expect(typed.filter((t) => t.field === 'last').every((t) => t.s === '')).toBe(true);
+      expect(execCalls.filter((x) => x === 'delete').length).toBe((c.form!.values!.first ? 1 : 0) + (c.form!.values!.last ? 1 : 0));
+      expect(execCalls.every((x) => x === 'insertText' || x === 'delete')).toBe(true);
+      expect(clicked().filter((x) => x === 'save')).toHaveLength(1);
     }
+  });
+
+  it('sessão 4.9: o nome preenchido que não sai com o delete, ou dois botões de salvar já montados: nada digitado nem salvo', async () => {
+    for (const field of ['first', 'last']) {
+      const r = await run({ form: { values: { first: 'Padaria', last: 'Inventada' }, saveEarly: true }, clearFails: field });
+      // Como o expectSafeFailure, mas o delete do clearField é esperado (nenhuma tecla, nada digitado).
+      expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED', message: SAVE_MSG.notCleared } });
+      expect(formOpen() || drawerOpen() || dialogOpen()).toBe(false);
+      expect(execCalls.every((x) => x === 'insertText' || x === 'delete')).toBe(true);
+      expect(recorded.filter((x) => x.type !== 'click')).toEqual([]);
+      expectCleanMessage(r);
+      expect(typedInto('first')).toBe('');
+      expect(clicked()).not.toContain('save');
+    }
+    // Sem nome nem sobrenome preenchidos, o botão de salvar antes de digitar continua inesperado.
+    const r = await run({ form: { saveEarly: true } });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED');
+    expect(typedInto('first')).toBe('');
   });
 
   it('a linha de baixo do telefone: o aviso informativo, vazia ou ausente passam; desconhecida, um aviso role=alert ou os de erro, não', async () => {
@@ -1205,7 +1247,8 @@ describe('código-fonte do savecontact.ts', () => {
     expect(code).not.toMatch(/__lexical|window\.Store|webpack|wa-js/i);
     expect(code).not.toMatch(/console\./);
     const exec = code.match(/execCommand\([^)]*\)/g) ?? [];
-    expect(exec).toEqual(["execCommand('insertText', false, s)"]);
+    // Sessão 4.9: e o delete, só no clearField (o nome e o sobrenome que o WhatsApp preencheu).
+    expect(exec).toEqual(["execCommand('insertText', false, s)", "execCommand('delete')"]);
   });
 
   it('nunca clica no país nem digita no telefone; os seletores vêm só do selectors.ts; o padrão do sync não mora aqui', () => {
