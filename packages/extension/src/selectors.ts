@@ -783,20 +783,30 @@ export const NEW_CONTACT_SELECTORS = {
  * div[role=listbox][data-testid=menu-controller-focus-receiver][aria-activedescendant] > ... > div[role=listitem][data-testid=list-item-N]
  * > button[role=option][aria-label] > div[role=button][data-testid=cell-frame-container] com a bandeira (img.emoji[alt=<bandeira>]), o
  * nome do país, uma segunda linha (o nome na língua do país, parece) e div[dir=ltr] > span[dir=ltr] com o código ("+1", "+375"). Uns 18
- * itens montados por vez (lista virtual). Os popovers são procurados na página inteira; tem que haver exatamente um, com exatamente uma
- * pesquisa e uma lista. O que a pesquisa casa (nome, dígitos ou os dois), se o clique no botão da opção escolhe o país e se a lista
+ * itens montados por vez (lista virtual). Os popovers são procurados na página inteira e só contam os com uma pesquisa ou uma lista
+ * dentro; tem que haver exatamente um, com exatamente uma pesquisa e uma lista. O que a pesquisa casa (nome, dígitos ou os dois), se o clique no botão da opção escolhe o país e se a lista
  * fecha sozinha ficam a conferir ao vivo (docs/dom-map.md, "Seletor de país do formulário Novo contato"). Fora do SELECTOR_GROUPS; os
  * escopos estão no teste do save_contact, com a fixture newcontact-2026-12.
  */
 export const COUNTRY_PICKER_SELECTORS = {
-  /** A lista suspensa aberta (sonda; confiança alta para o testid). Na página inteira. */
+  /**
+   * A lista suspensa aberta (sonda; confiança alta para o testid). Na página inteira. Só conta um popover que tem uma pesquisa (search)
+   * ou uma lista (listbox) dentro: outro popover (uma dica que o WhatsApp deixe montada) é ignorado, nunca recebe o Escape.
+   */
   popover: entry('[data-testid="popover"]'),
   /** Relativo ao popover: o editor Lexical da pesquisa (sonda; confiança alta). A alternativa pelo role é suposição. */
   search: entry('[data-testid="search-input"][contenteditable="true"]', ['[role="textbox"][contenteditable="true"]']),
   /** Relativo ao popover: a lista de países (sonda; confiança alta). */
   listbox: entry('[role="listbox"]'),
-  /** Relativo à lista: cada país, um botão (sonda; confiança alta). Onde a pessoa clica para escolher (a conferir ao vivo). */
+  /** Relativo à lista: cada país, um botão (sonda; confiança alta). */
   option: entry('button[role="option"]', ['[role="option"]']),
+  /**
+   * Relativo à opção: onde a pessoa clica para escolher (sonda: o div[role=button][data-testid=cell-frame-container] de dentro do
+   * botão; confiança alta na forma). O humanClick despacha os eventos no próprio elemento: clicar no de dentro faz o clique subir até o
+   * botão, e não o contrário. Exatamente um na opção; senão o clique vai no botão da opção. Qual dos dois o WhatsApp ouve, a conferir ao
+   * vivo.
+   */
+  optionClick: entry('[data-testid="cell-frame-container"]'),
   /**
    * Relativo à opção: o código (sonda: div[dir=ltr] > span[dir=ltr] "+N"; confiança alta na forma). Vale o texto "+" e 1 a 4 dígitos;
    * os dois elementos aninhados contam como um (o de fora); exatamente um por opção, senão a opção fica sem código.

@@ -155,6 +155,13 @@ interface PickerFake {
   escape?: boolean;
   /** Os países da lista (padrão PICKER_COUNTRIES). */
   countries?: readonly PickerCountry[];
+  /** true: a opção só escolhe com o clique na cell-frame-container de dentro dela (o handler do React só nela). */
+  innerOnly?: boolean;
+  /**
+   * O WhatsApp marcando o telefone: inválido (aria-invalid e esse texto na linha de baixo) enquanto o seletor não mostra cc (padrão 44)
+   * e o telefone não tem exatamente a parte nacional national (padrão NATIONAL); válido, o aviso informativo. stuck: nunca fica válido.
+   */
+  validity?: { note: string; cc?: string; national?: string; stuck?: boolean };
 }
 
 /** No máximo tantas opções montadas por vez (a sonda viu uns 18). */
@@ -197,6 +204,17 @@ function mount(o: MountOptions = {}): void {
   execCalls = [];
   typed = [];
   phoneAtSave = null;
+  /** Sessão 4.8: o WhatsApp marca o telefone como inválido ou válido (validity). */
+  const updateValidity = (): void => {
+    const v = o.picker?.validity;
+    const phone = document.querySelector('[data-zap-field="phone"]') as HTMLInputElement | null;
+    const label = document.querySelector('[data-zap-field="país"] [aria-label]');
+    if (!v || !phone || !label) return;
+    const ok = v.stuck !== true && countryCodes(label.textContent ?? '')[0] === (v.cc ?? '44') && fieldDigits(phone.value) === (v.national ?? NATIONAL);
+    phone.setAttribute('aria-invalid', ok ? 'false' : 'true');
+    const note = document.querySelector('#contact-phone-number-fields-error span');
+    if (note) note.textContent = ok ? INFO_TEXT : v.note;
+  };
   /** Sessão 4.8: a lista falsa remonta as opções com o que está na pesquisa dela. */
   const renderOptions = (): void => {
     if (!o.picker) return;
@@ -214,6 +232,7 @@ function mount(o: MountOptions = {}): void {
     // Sessão 4.8: o delete (selecionar tudo + apagar) no telefone o esvazia (a não ser com clearFails 'phone').
     if (c === 'delete' && el && el.localName === 'input') {
       if (field !== o.clearFails) (el as HTMLInputElement).value = '';
+      updateValidity();
       return true;
     }
     if (c === 'delete' && el && el.getAttribute('contenteditable') === 'true') {
@@ -228,6 +247,7 @@ function mount(o: MountOptions = {}): void {
     if (c !== 'insertText' || !el || field === o.reject) return false;
     if (el.localName === 'input') {
       (el as HTMLInputElement).value += v ?? '';
+      updateValidity();
       o.onType?.(field, (el as HTMLInputElement).value);
       return true;
     }
@@ -276,6 +296,7 @@ function mount(o: MountOptions = {}): void {
     } else if (where.startsWith('opção-') && o.picker) {
       const p = o.picker;
       if ((p.pick ?? 'ok') === 'noop') return;
+      if (p.innerOnly && !(e.target as Element).matches('[data-testid="cell-frame-container"]')) return;
       const all = p.countries ?? PICKER_COUNTRIES;
       const c = p.pick === 'other' ? all.find((x) => x.iso === 'BR')! : all.find((x) => 'opção-' + x.iso === where)!;
       const label = document.querySelector('[data-zap-field="país"] [aria-label]')!;
@@ -286,6 +307,7 @@ function mount(o: MountOptions = {}): void {
       if (mode === 'national') phone.value = p.nationalShown ?? NATIONAL_SHOWN;
       else if (mode === 'clear') phone.value = '';
       else if (mode === 'other') phone.value = '7700 900456';
+      updateValidity();
       if (p.closes !== false) slot('popovers').innerHTML = '';
     } else if (where === 'save') {
       phoneAtSave = (document.querySelector('[data-zap-field="phone"]') as HTMLInputElement | null)?.value ?? null;
@@ -491,7 +513,7 @@ describe('sessão 4.8: phoneFieldState e chooseCountryOption', () => {
   });
 
   it('a opção: uma só com o código; várias, a única com a bandeira da região principal; senão none ou several', () => {
-    const opt = (el: string, code: string | null, iso: string | null) => ({ el, code, flag: iso === null ? null : flagEmoji(iso) });
+    const opt = (el: string, code: string | null, iso: string | null) => ({ el, code, flag: iso === null ? null : flagEmoji(iso), target: el });
     expect(chooseCountryOption([opt('a', '+55', 'BR'), opt('b', '+44', 'GB')], '44')).toEqual({ ok: true, option: opt('b', '+44', 'GB') });
     // Uma só candidata, mesmo sem a bandeira da principal (o número inteiro é o mesmo).
     expect(chooseCountryOption([opt('a', '+44', 'JE')], '44')).toMatchObject({ ok: true, option: { el: 'a' } });
@@ -1423,10 +1445,13 @@ describe('sessão 4.8: a troca de país no formulário "Novo contato"', () => {
     expect(p.options.map((o) => o.code)).toEqual(PICKER_COUNTRIES.slice(0, 18).map((c) => '+' + c.code));
     expect(p.options.map((o) => o.flag)).toEqual(PICKER_COUNTRIES.slice(0, 18).map((c) => flagEmoji(c.iso)));
     expect(new Set(p.options.map((o) => o.key)).size).toBe(18);
+    // Revisão: o clique vai na cell-frame-container de dentro da opção (o humanClick despacha no próprio elemento).
+    expect(p.options.every((o) => o.target !== o.el && o.target.getAttribute('data-testid') === 'cell-frame-container' && o.el.contains(o.target))).toBe(true);
     // Dois códigos numa opção, ou duas imagens: sem código, sem bandeira.
     const first = document.querySelector('[role="option"]')!;
-    first.insertAdjacentHTML('beforeend', '<div dir="ltr">+55</div><img alt="x">');
-    expect(page.readPicker()!.options[0]).toMatchObject({ code: null, flag: null });
+    first.insertAdjacentHTML('beforeend', '<div dir="ltr">+55</div><img alt="x"><div data-testid="cell-frame-container"></div>');
+    // Duas cell-frame-container: o clique vai no botão da opção.
+    expect(page.readPicker()!.options[0]).toMatchObject({ code: null, flag: null, target: first });
     // Dois popovers, ou um sem a pesquisa: nada.
     slot('popovers').innerHTML = countryPickerHtml([]) + countryPickerHtml([]);
     expect(page.pickers()).toBe(2);
@@ -1443,6 +1468,7 @@ describe('sessão 4.8: a troca de país no formulário "Novo contato"', () => {
     const option = queryFirst(popover, COUNTRY_PICKER_SELECTORS.option)!;
     const scopes: [keyof typeof COUNTRY_PICKER_SELECTORS, ParentNode][] = [
       ['popover', document], ['search', popover], ['listbox', popover], ['option', popover], ['optionCode', option], ['optionFlag', option],
+      ['optionClick', option],
     ];
     for (const [key, root] of scopes) expect(queryFirst(root, COUNTRY_PICKER_SELECTORS[key]), key).not.toBeNull();
     expect(new Set(scopes.map(([k]) => k))).toEqual(new Set(Object.keys(COUNTRY_PICKER_SELECTORS)));
@@ -1451,6 +1477,68 @@ describe('sessão 4.8: a troca de país no formulário "Novo contato"', () => {
     }
     // A pesquisa do painel "Nova conversa" e o formulário nunca são a lista.
     expect(selectorList(COUNTRY_PICKER_SELECTORS.popover).some((s) => document.body.matches(s))).toBe(false);
+  });
+
+  it('revisão: o telefone marcado como inválido durante a troca (aria-invalid e o aviso) é tolerado até a leitura final estrita', async () => {
+    const cases: [string, PickerFake['phone'], string][] = [
+      [NUMBER_FULL_SHOWN, 'keep', INVALID_TEXT], ['', 'keep', 'Aviso inventado do telefone'], [NATIONAL_SHOWN, 'keep', INVALID_TEXT],
+      [NATIONAL_SHOWN, 'clear', NOT_ON_WA_TEXT],
+    ];
+    for (const [phoneValue, phone, note] of cases) {
+      const label = phoneValue + '/' + phone + '/' + note;
+      const r = await run({ form: { ...BR_FORM, phoneValue, phoneInvalid: true, note }, picker: { phone, validity: { note } } });
+      expectSavedWithCountry(r, 'GB', NATIONAL);
+      expect(document.querySelector('[data-zap-field="phone"]'), label).toBeNull();
+    }
+    // Sem a troca (o formulário já no país do número), o telefone inválido continua falhando como sempre.
+    let r = await run({ form: { phoneInvalid: true, note: INVALID_TEXT }, picker: {} });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED');
+    expect(messageOf(r)).toBe(SAVE_MSG.invalid);
+    // O aviso de já salvo nunca é tolerado: CONTACT_EXISTS sem abrir a lista.
+    r = await run({ form: { ...BR_FORM, note: EXISTS_TEXT, phoneInvalid: true }, picker: {} });
+    expectSafeFailure(r, 'CONTACT_EXISTS');
+    expect(clicked()).not.toContain('país');
+    // Um número sem código com país e o telefone inválido: a falha estrita de sempre (nada aberto).
+    r = await runNumber('+80000000001', '+800 0000 0001', { form: { ...BR_FORM, phoneInvalid: true, note: INVALID_TEXT }, picker: {} });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED');
+    expect(messageOf(r)).toBe(SAVE_MSG.invalid);
+  });
+
+  it('revisão: o telefone que continua inválido depois de digitada a parte nacional: a leitura final estrita falha fechada', async () => {
+    const r = await run({ form: { ...BR_FORM, phoneValue: '', phoneInvalid: true, note: INVALID_TEXT }, picker: { validity: { note: INVALID_TEXT, stuck: true } } });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.invalid);
+    expect(typedInto('phone')).toBe(NATIONAL);
+    expect(typedInto('first')).toBe('');
+  });
+
+  it('revisão: a opção só escolhe com o clique na cell-frame-container de dentro (o clique de pessoa vai nela)', async () => {
+    const r = await run({ form: BR_FORM, picker: { innerOnly: true } });
+    expectSavedWithCountry(r, 'GB', NATIONAL);
+  });
+
+  it('revisão: um popover sem pesquisa nem lista (uma dica) montado antes e durante: ignorado, salva, nunca recebe o Escape', async () => {
+    const tip = '<div data-testid="popover" data-zap-field="dica"><div role="tooltip"><span>Dica de tela qualquer</span></div></div>';
+    mount({ form: BR_FORM, picker: {} });
+    document.querySelector('#app')!.insertAdjacentHTML('beforeend', tip);
+    const page = domSaveContactPage(document);
+    expect(page.pickers()).toBe(0);
+    expect(page.escapePicker()).toBe(false);
+    opened();
+    const r = await answerSaveContact(document, PARAMS, fakePace());
+    expect(r).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
+    expect(recorded.filter((e) => e.type === 'keydown')).toEqual([]);
+    expect(document.querySelectorAll('[data-zap-field="dica"]')).toHaveLength(1);
+    // Numa falha com a lista aberta, o Escape vai só nela; a dica fica.
+    mount({ form: BR_FORM, picker: { match: 'none' } });
+    document.querySelector('#app')!.insertAdjacentHTML('beforeend', tip);
+    opened();
+    const f = await answerSaveContact(document, PARAMS, fakePace());
+    expect(f).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED', message: SAVE_MSG.countryNotFound } });
+    expect(recorded.filter((e) => e.type === 'keydown').map((e) => e.target)).toEqual(['paísPesquisa']);
+    expect(document.querySelectorAll('[data-zap-field="dica"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-zap-field="paísPesquisa"]')).toHaveLength(0);
+    expect(formOpen() || drawerOpen()).toBe(false);
   });
 
   it('clearPhone só apaga o telefone do formulário, e escapePicker só aperta dentro de uma lista', async () => {
