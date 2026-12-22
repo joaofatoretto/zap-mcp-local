@@ -119,6 +119,7 @@ Sonda da sessão 0.3: uma conversa 1 a 1 com foto, áudio, documento, figurinha 
 | `album` / `albumItem` | `[data-testid="media-album"]` / `[data-testid="media-album-grid-cell"]` | Álbum (várias fotos num balão; cada célula tem seu `image-thumb`). Sem `data-pre-plain-text` mesmo com legenda; o autor (grupo) e a legenda (`album-caption selectable-text`) ficam dentro do álbum | 1 recebido em grupo, 3 fotos | média (1 exemplo) |
 | `video` | `[data-testid="video-content"]` | Vídeo (botão com miniatura; um span vizinho traz a duração "0:15") | 1 no grupo | média (1 exemplo) |
 | `audio` | `[data-testid="ptt_audio_body"]` | Mensagem de voz (botão "Reproduzir mensagem de voz", rótulo "Mensagem de voz") | 3 | alta |
+| `audioPlay` | `[data-testid="ptt_audio_body"] button[aria-label]` | Botão de reproduzir/pausar da mensagem de voz, **só lido** (`readAudioPlayLabel`, filtrado por `AUDIO_PLAY_LABELS` / `AUDIO_PAUSE_LABELS`): o `download_audio` compara o rótulo antes e depois do clique em "Baixar" (`playStateChanged`). Nada clica nele. Alternativa: `ptt_audio_body [role=button][aria-label]` | 3 + ao vivo em 2026-12-22 | alta |
 | `audioProgress` | `[data-testid="ptt-message-waveform"][aria-valuetext]` | Barra `role=slider`; `aria-valuetext` = "posição/duração" -> `parseAudioDuration`. Um dos áudios **não tinha o testid**: a alternativa é `ptt_audio_body [role=slider][aria-valuetext]` | 3 (2 com testid) | alta |
 | `document` | `[data-testid="document-thumb"]` | Documento; o `title` traz "Baixar "nome"" | 1 | alta |
 | `documentName` | `[data-testid="document-thumb-details"] span[dir="auto"]` | Nome do arquivo | 1 | alta |
@@ -465,6 +466,35 @@ footer … span > div[data-testid=popup_panel]
 | `quoteCancel` | `footer [data-testid="compose-quoted-message-cancel"] button` | O botão "Cancelar" da citação pendente | 1 sonda; o clique desmontou a citação | alta |
 
 O `popup_panel` e o `quoted-message` do `footer` viraram zonas pessoais (autor e texto da mensagem citada).
+
+## Mensagem de voz e o item Baixar (sessão 5.2)
+
+Estrutura vista ao vivo pelo coordenador em 2026-12-22, só lendo (nada clicado, nenhum player tocado), numa conversa **lida**:
+
+```
+div[role=row]
+  div[data-testid=conv-msg-<id>][data-id=<id>]
+    …
+      div[data-testid=msg-container]                     <- o balão: o único alvo dos eventos de ponteiro do download_audio
+        …
+          div[data-testid=ptt_audio_body]                <- o player (nunca recebe evento nenhum)
+            … button[aria-label="Reproduzir mensagem de voz"]
+            … span[aria-label="Mensagem de voz"]
+            … div[data-testid=ptt-message-waveform][role=slider][aria-label="Controle deslizante de progresso do recado de voz"][aria-valuetext="0:00/0:12"]
+            … button[data-testid=ptt-playback-speed-btn]
+```
+
+- Antes de tocar não existe nenhum elemento `<audio>` na página: o arquivo não está no DOM (e a extensão nunca busca blob, nunca decifra mídia, nunca usa partes internas do WhatsApp Web).
+- O rótulo da barra visto ao vivo ("Controle deslizante de progresso do recado de voz") é outro que o da fixture antiga ("Barra de reprodução"); nenhum seletor depende dele (a barra é achada pelo testid ou por `[role=slider][aria-valuetext]`). Entrou em `KNOWN_UI_LABELS`.
+- **O caminho de pessoa** (`download_audio`, `packages/extension/src/audio.ts`): o mesmo do `quote_message` (ponteiro por cima do `msg-container`, a seta `icon-down-context`, ou o botão direito no balão sem ela), e o único item clicado é o achado por `DOWNLOAD_LABELS` ("Baixar", "Download"; exato e único no menu de itens). Os eventos sintéticos são despachados no próprio `msg-container`, então sobem para os pais e nunca descem para o player; a seta nunca é aceita dentro do player, e a página recusa um clique em qualquer elemento dentro de `AUDIO_PLAYER_SELECTOR` (`ptt_audio_body`, `ptt-message-waveform`, `ptt-playback-speed-btn`, `[role=slider]`). O Chrome salva o arquivo na pasta de downloads; quem o acha é o MCP. Sem permissão `downloads` na extensão.
+- **A conferir ao vivo** (a sonda do menu de uma mensagem de voz não foi possível nesta sessão): se o menu de uma mensagem de voz tem mesmo o item "Baixar" (e com que `aria-label`); que arquivo o Chrome salva (nome e formato; espera-se um `.ogg` Opus); se baixar marca a mensagem de voz como reproduzida (o tique azul do remetente) ou muda o botão de reproduzir (`playStateChanged` avisa se o rótulo mudou).
+
+| Entrada | Seletor primário | O que acha | Evidência | Confiança |
+|---|---|---|---|---|
+| `audio` | `[data-testid="ptt_audio_body"]` | Corpo da mensagem de voz (`messageMediaKind` = `audio`) | sondas de mídia + ao vivo em 2026-12-22 | alta |
+| `audioPlay` | `[data-testid="ptt_audio_body"] button[aria-label]` | Botão de reproduzir/pausar, só lido (`AUDIO_PLAY_LABELS`: "Reproduzir mensagem de voz", "Play voice message"; `AUDIO_PAUSE_LABELS`: "Pausar mensagem de voz", "Pause voice message") | ao vivo em 2026-12-22 (só "Reproduzir") | alta (o rótulo de pausa: a conferir) |
+| (item) | `aria-label` **exatamente** "Baixar" (ou "Download"), em `DOWNLOAD_LABELS` | O único item que o `download_audio` clica, no menu de itens da mensagem (`MESSAGE_MENU_SELECTORS.menuItem`) | nenhuma (o menu de uma mensagem de voz não foi sondado) | a conferir ao vivo |
+| (player) | `AUDIO_PLAYER_SELECTOR` | Os controles do player: `isInsideAudioPlayer(el)` trava a seta e os cliques dentro deles | ao vivo em 2026-12-22 | alta |
 
 ## Zonas pessoais da sonda
 

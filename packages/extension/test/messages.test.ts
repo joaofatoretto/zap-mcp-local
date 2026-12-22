@@ -5,7 +5,7 @@ import { collectMessages, domMessagesView, finalizeMessages, readMessageRow, rea
 import type { RawMessage } from '../src/messages';
 import { CONVERSATION_SELECTORS, queryAllFirst, queryFirst } from '../src/selectors';
 import { G, GROUP_APP_HTML } from './fixtures/conversation-2026-12';
-import { MESSAGES, WHATSAPP_APP_HTML } from './fixtures/whatsapp-2026-12';
+import { MESSAGES, WHATSAPP_APP_HTML, pttBody, rawMessageRow } from './fixtures/whatsapp-2026-12';
 
 /** "Agora" das leituras de fixture: o dia seguinte ao das mensagens da fixture de grupo (o "ONTEM" dela é 17/12/2026). */
 const NOW = new Date(2026, 11, 18, 12, 0, 0);
@@ -272,6 +272,79 @@ describe('finalizeMessages (sequências)', () => {
 
   it('direção desconhecida: sem fromMe', () => {
     expect(finalizeMessages([raw({ id: 'a', dir: 'unknown' })])[0]!.fromMe).toBeUndefined();
+  });
+});
+
+describe('autor inferido numa conversa individual (sessão 5.2)', () => {
+  const raw = (o: Partial<RawMessage> & { id: string }): RawMessage => ({
+    mounted: true, dir: 'in', firstOfSeq: false, bubbleAuthor: null, preAuthor: null, time: '10:00', date: null, text: null,
+    truncated: false, media: null, quoted: null, edited: false, forwarded: false, dividerBefore: false, dividerDate: null, ...o,
+  });
+  const voice = (id: string, o: Partial<RawMessage> = {}): RawMessage => raw({ id, firstOfSeq: true, media: { kind: 'audio', duration: '0:12' }, ...o });
+  const text = (id: string, author: string, o: Partial<RawMessage> = {}): RawMessage => raw({ id, firstOfSeq: true, preAuthor: author, text: 'Oi', ...o });
+
+  it('1 a 1 com texto e voz: a voz sem autor fica com o único autor das recebidas, marcada authorInferred', () => {
+    const out = finalizeMessages([
+      voice('v1'),
+      raw({ id: 'o1', dir: 'out', firstOfSeq: true, preAuthor: 'Eu Inventado', text: 'Tudo bem?' }),
+      text('t1', 'Lia Inventada'),
+      voice('v2'),
+      raw({ id: 'o2', dir: 'out', firstOfSeq: true, media: { kind: 'audio' } }),
+    ]);
+    const byId = Object.fromEntries(out.map((m) => [m.id, m]));
+    expect(byId.v1).toMatchObject({ author: 'Lia Inventada', authorInferred: true, media: { kind: 'audio' } });
+    expect(byId.v2).toMatchObject({ author: 'Lia Inventada', authorInferred: true });
+    // A do próprio data-pre-plain-text não é inferida; as minhas nunca ganham autor.
+    expect(byId.t1).toEqual(expect.objectContaining({ author: 'Lia Inventada' }));
+    expect(byId.t1!.authorInferred).toBeUndefined();
+    expect(byId.o1!.author).toBeUndefined();
+    expect(byId.o2).not.toHaveProperty('authorInferred');
+  });
+
+  it('a continuação de uma sequência já tem autor (herdado): não é marcada como inferida', () => {
+    const out = finalizeMessages([text('t1', 'Lia Inventada'), voice('v1', { firstOfSeq: false })]);
+    expect(out[1]).toMatchObject({ author: 'Lia Inventada' });
+    expect(out[1]!.authorInferred).toBeUndefined();
+  });
+
+  it('com nome de autor num balão (sinal de grupo): nada é inferido', () => {
+    const out = finalizeMessages([
+      text('t1', 'Lia Inventada', { bubbleAuthor: 'Lia Inventada' }),
+      raw({ id: 'o1', dir: 'out', firstOfSeq: true, text: 'Oi' }),
+      voice('v1'),
+    ]);
+    expect(out[2]!.author).toBeUndefined();
+    expect(out[2]!.authorInferred).toBeUndefined();
+  });
+
+  it('dois autores diferentes nas recebidas: nada é inferido', () => {
+    const out = finalizeMessages([
+      text('t1', 'Lia Inventada'),
+      raw({ id: 'o1', dir: 'out', firstOfSeq: true, text: 'Oi' }),
+      text('t2', 'Caio Inventado'),
+      raw({ id: 'o2', dir: 'out', firstOfSeq: true, text: 'Oi' }),
+      voice('v1'),
+    ]);
+    expect(out[4]!.author).toBeUndefined();
+    expect(out.some((m) => m.authorInferred)).toBe(false);
+  });
+
+  it('sem nenhuma mensagem de texto recebida: nada é inferido', () => {
+    const out = finalizeMessages([voice('v1'), raw({ id: 'o1', dir: 'out', firstOfSeq: true, preAuthor: 'Eu Inventado', text: 'Oi' }), voice('v2')]);
+    expect(out.map((m) => m.author)).toEqual([undefined, undefined, undefined]);
+    expect(out.some((m) => m.authorInferred)).toBe(false);
+  });
+
+  it('na fixture 1 a 1: uma mensagem de voz recebida depois de uma enviada ganha o nome do contato (inferido)', () => {
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    const id = '3EB0C0DE0000VOZ00001';
+    const rows = document.querySelector('[data-testid="conversation-panel-messages"] [data-tab="8"]')!;
+    rows.insertAdjacentHTML('beforeend', rawMessageRow({ id, out: false, first: true, body: pttBody(true) }));
+    const msgs = finalizeMessages(readMountedMessages(document, NOW));
+    const v = msgs.find((m) => m.id === id)!;
+    expect(v).toMatchObject({ fromMe: false, author: 'Ana Exemplo', authorInferred: true, media: { kind: 'audio', duration: '0:12' } });
+    // As de texto continuam com o autor do data-pre-plain-text, sem a marca.
+    expect(msgs.filter((m) => m.id !== id).some((m) => m.authorInferred)).toBe(false);
   });
 });
 

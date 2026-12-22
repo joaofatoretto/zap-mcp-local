@@ -305,7 +305,28 @@ export function finalizeMessages(raw: RawMessage[]): ChatMessage[] {
     if (!r.text && !r.media) m.unsupported = true;
     out.push(m);
   });
+  inferSingleAuthor(rows, out);
   return out;
+}
+
+/**
+ * Autor inferido (sessão 5.2): numa leitura sem nenhum nome de autor nos balões (sem sinal de grupo) em que as recebidas com
+ * data-pre-plain-text (texto e legendas) têm UM só autor, as recebidas ainda sem autor (mensagens de voz e outras mídias sem
+ * legenda, fora de uma sequência) ficam com esse nome e authorInferred. Com nomes nos balões, com dois autores ou sem nenhum, nada
+ * muda. rows e out andam juntos (um ChatMessage por linha montada, na mesma ordem).
+ */
+function inferSingleAuthor(rows: readonly RawMessage[], out: ChatMessage[]): void {
+  if (rows.some((r) => r.bubbleAuthor !== null)) return;
+  const names = new Set(rows.filter((r) => r.dir === 'in' && r.preAuthor !== null).map((r) => r.preAuthor));
+  if (names.size !== 1) return;
+  const name = [...names][0];
+  if (!name) return;
+  out.forEach((m, i) => {
+    if (rows[i]?.dir === 'in' && m.author === undefined) {
+      m.author = name;
+      m.authorInferred = true;
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------------------------

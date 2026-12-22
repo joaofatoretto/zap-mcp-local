@@ -76,6 +76,8 @@ export const KNOWN_UI_LABELS: ReadonlySet<string> = new Set([
   // Mídia
   'Abrir imagem', 'Abrir vídeo', 'Open image', 'Open video', 'Encaminhar mídia', 'Forward media', 'Mensagem de voz', 'Voice message',
   'Reproduzir mensagem de voz', 'Pausar mensagem de voz', 'Play voice message', 'Pause voice message',
+  // Barra de progresso do player de voz (aria-label visto ao vivo em 2026-12-22) e o item "Baixar" do menu da mensagem (sessão 5.2)
+  'Controle deslizante de progresso do recado de voz', 'Baixar', 'Download',
   'Imagem', 'Foto', 'Vídeo', 'Áudio', 'Documento', 'Figurinha', 'GIF', 'Image', 'Photo', 'Video', 'Audio', 'Document', 'Sticker',
   // Botões que aparecem com o ponteiro por cima de uma mensagem e na citação pendente (sessão 2.4, a confirmar)
   'Menu de contexto', 'Context menu', 'Mais opções', 'More options', 'Reagir', 'React', 'Responder', 'Reply',
@@ -333,6 +335,16 @@ export const CONVERSATION_SELECTORS = {
   audioProgress: entry(
     '[data-testid="ptt-message-waveform"][aria-valuetext]',
     ['[data-testid="ptt_audio_body"] [role="slider"][aria-valuetext]'],
+    '[data-testid="quoted-message"]',
+  ),
+  /**
+   * Dentro da linha: o botão de reproduzir/pausar da mensagem de voz (aria-label "Reproduzir mensagem de voz" ao vivo em 2026-12-22).
+   * SÓ LEITURA: o download_audio lê o rótulo antes e depois do clique em "Baixar" para saber se o estado do player mudou; nada no
+   * código clica nele. Filtre pelo rótulo com readAudioPlayLabel (AUDIO_PLAY_LABELS / AUDIO_PAUSE_LABELS).
+   */
+  audioPlay: entry(
+    '[data-testid="ptt_audio_body"] button[aria-label]',
+    ['[data-testid="ptt_audio_body"] [role="button"][aria-label]'],
     '[data-testid="quoted-message"]',
   ),
   /** Dentro da linha: documento (o title traz o nome do arquivo). */
@@ -986,6 +998,21 @@ export const CLICKABLE_SELECTOR = 'button, [role="button"]';
 
 /** Rótulo do ÚNICO item do menu da mensagem que o código clica: "Responder" (nunca "Responder em particular"). */
 export const REPLY_LABELS: ReadonlySet<string> = new Set(['Responder', 'Reply']);
+/**
+ * Rótulo do ÚNICO item do menu da mensagem que o download_audio clica (sessão 5.2): "Baixar" (ou "Download"), exato. Nenhum outro
+ * item do menu de uma mensagem de voz vira alvo de clique. O item no menu de uma mensagem de voz ainda está "a conferir ao vivo".
+ */
+export const DOWNLOAD_LABELS: ReadonlySet<string> = new Set(['Baixar', 'Download']);
+/** Rótulos do botão do player de voz parado (só lidos; nunca clicados). */
+export const AUDIO_PLAY_LABELS: ReadonlySet<string> = new Set(['Reproduzir mensagem de voz', 'Play voice message']);
+/** Rótulos do botão do player de voz tocando (só lidos; nunca clicados). */
+export const AUDIO_PAUSE_LABELS: ReadonlySet<string> = new Set(['Pausar mensagem de voz', 'Pause voice message']);
+/**
+ * Os controles do player de uma mensagem de voz (o corpo inteiro, a barra de progresso, o botão de velocidade, um slider). O
+ * download_audio nunca despacha evento num elemento dentro deles (veja isInsideAudioPlayer).
+ */
+export const AUDIO_PLAYER_SELECTOR =
+  '[data-testid="ptt_audio_body"], [data-testid="ptt-message-waveform"], [data-testid="ptt-playback-speed-btn"], [role="slider"]';
 /** Rótulos possíveis do botão que cancela a citação pendente (a confirmar pela sonda). */
 export const QUOTE_CANCEL_LABELS: ReadonlySet<string> = new Set([
   'Cancelar resposta', 'Cancelar citação', 'Cancelar', 'Fechar', 'Descartar', 'Cancel reply', 'Cancel', 'Close', 'Discard',
@@ -1077,6 +1104,23 @@ export function parsePrePlainText(value: string | null | undefined): PrePlainTex
 export function parseAudioDuration(valueText: string | null | undefined): string | null {
   const m = valueText ? /^\s*\d{1,2}(?::\d{2}){1,2}\s*\/\s*(\d{1,2}(?::\d{2}){1,2})\s*$/.exec(valueText) : null;
   return m?.[1] ?? null;
+}
+
+/**
+ * Rótulo do botão de reproduzir/pausar da mensagem de voz da linha, só quando é um rótulo conhecido (AUDIO_PLAY_LABELS ou
+ * AUDIO_PAUSE_LABELS); null sem o botão ou com outro rótulo. Só lê: nunca clica.
+ */
+export function readAudioPlayLabel(row: Element): string | null {
+  for (const el of queryAllFirst(row, CONVERSATION_SELECTORS.audioPlay)) {
+    const label = (el.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+    if (AUDIO_PLAY_LABELS.has(label) || AUDIO_PAUSE_LABELS.has(label)) return label;
+  }
+  return null;
+}
+
+/** O elemento é (ou está dentro de) um controle do player de voz (AUDIO_PLAYER_SELECTOR)? */
+export function isInsideAudioPlayer(el: Element): boolean {
+  return el.closest(AUDIO_PLAYER_SELECTOR) !== null;
 }
 
 const META_TIME_RE = /^\d{1,2}:\d{2}(?:\s?[AP]M)?$/i;

@@ -4,7 +4,7 @@ import { probeDom } from '../src/probe';
 import {
   CHAT_LIST_SELECTORS, CHAT_MENU_SELECTORS, COMPOSER_SELECTORS, CONTACT_INFO_SELECTORS, CONVERSATION_SELECTORS, MARK_READ_LABELS, MARK_UNREAD_LABELS, MENU_ITEM_LABELS,
   PERSONAL_ZONE_SELECTOR, PROBE_ROOT_SELECTORS,
-  KNOWN_UI_LABELS, MESSAGE_MENU_SELECTORS, NEW_CHAT_SELECTORS, NEW_CONTACT_SELECTORS, REPLY_LABELS, SEARCH_PROBE_CANDIDATES, SEARCH_RESULT_SELECTORS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
+  AUDIO_PAUSE_LABELS, AUDIO_PLAY_LABELS, DOWNLOAD_LABELS, KNOWN_UI_LABELS, MESSAGE_MENU_SELECTORS, isInsideAudioPlayer, readAudioPlayLabel, NEW_CHAT_SELECTORS, NEW_CONTACT_SELECTORS, REPLY_LABELS, SEARCH_PROBE_CANDIDATES, SEARCH_RESULT_SELECTORS, SEARCH_SELECTORS, SELECTORS, SELECTOR_GROUPS, messageDirection, messageMediaKind, parseAudioDuration,
   parseChatRowIndex, parseDateDivider, parsePrePlainText, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument,
   readComposerText, readMessageMeta, readPoll, readVideoDuration, selectorList,
 } from '../src/selectors';
@@ -316,6 +316,31 @@ describe('mídia e marcas na mensagem', () => {
     }
   });
 
+  it('áudio: o rótulo do botão de reproduzir só é lido (conhecido) e os controles do player são reconhecidos', () => {
+    for (const id of [MEDIA_IDS.audio, MEDIA_IDS.audioNoTestid]) {
+      const row = messageRow(id);
+      expect(readAudioPlayLabel(row), id).toBe('Reproduzir mensagem de voz');
+      const play = queryFirst(row, C.audioPlay)!;
+      expect(play.tagName).toBe('BUTTON');
+      play.setAttribute('aria-label', 'Pausar mensagem de voz');
+      expect(readAudioPlayLabel(row)).toBe('Pausar mensagem de voz');
+      // Rótulo desconhecido: null (não é lido como estado do player).
+      play.setAttribute('aria-label', 'Rótulo Inventado');
+      expect(readAudioPlayLabel(row)).toBeNull();
+      play.setAttribute('aria-label', 'Reproduzir mensagem de voz');
+      // O botão, a barra e o botão de velocidade estão dentro do player; o balão e a seta do menu não.
+      expect(isInsideAudioPlayer(play)).toBe(true);
+      expect(isInsideAudioPlayer(queryFirst(row, C.audioProgress)!)).toBe(true);
+      expect(isInsideAudioPlayer(row.querySelector('button[aria-hidden="true"]')!)).toBe(true);
+      expect(isInsideAudioPlayer(queryFirst(row, C.bubble)!)).toBe(false);
+    }
+    expect(readAudioPlayLabel(messageRow(MEDIA_IDS.image))).toBeNull();
+    // A citação de um áudio não tem player.
+    expect(readAudioPlayLabel(messageRow(MEDIA_IDS.quotedAudio))).toBeNull();
+    for (const l of [...AUDIO_PLAY_LABELS, ...AUDIO_PAUSE_LABELS]) expect(KNOWN_UI_LABELS.has(l), l).toBe(true);
+    expect(KNOWN_UI_LABELS.has('Controle deslizante de progresso do recado de voz')).toBe(true);
+  });
+
   it('documento: nome e tipo', () => {
     const row = messageRow(MEDIA_IDS.document);
     expect(text(queryFirst(row, C.documentName))).toBe('cardapio-natal.pdf');
@@ -442,7 +467,7 @@ const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECT
     root: 'doc', header: 'doc', headerTitle: 'doc', messages: 'doc', messageRow: 'doc', messageItem: 'msgRow', bubble: 'msgRow',
     text: 'msgRow', meta: 'msgRow', time: 'msgRow', prePlainText: 'msgRow', quoted: 'msgRow', quotedAuthor: 'msgRow',
     quotedText: 'msgRow', author: 'msgRow', tailIn: 'msgRow', tailOut: 'msgRow', outgoingStatus: 'msgRow',
-    forwarded: 'msgRow', poll: 'msgRow', pollOption: 'msgRow', readMore: 'msgRow', album: 'msgRow', albumItem: 'msgRow', image: 'msgRow', video: 'msgRow', audio: 'msgRow', audioProgress: 'msgRow', document: 'msgRow',
+    forwarded: 'msgRow', poll: 'msgRow', pollOption: 'msgRow', readMore: 'msgRow', album: 'msgRow', albumItem: 'msgRow', image: 'msgRow', video: 'msgRow', audio: 'msgRow', audioProgress: 'msgRow', audioPlay: 'msgRow', document: 'msgRow',
     documentName: 'msgRow', documentType: 'msgRow', sticker: 'msgRow', linkPreview: 'msgRow', linkPreviewTitle: 'msgRow',
     linkPreviewUrl: 'msgRow', link: 'msgRow', quotedMediaSymbol: 'msgRow', virtualized: 'msgRow',
     dateDivider: 'doc', olderHistoryButton: 'doc', scrollDownUnread: 'doc',
@@ -781,6 +806,13 @@ describe('menu da mensagem e citação pendente (MESSAGE_MENU_SELECTORS)', () =>
     expect([...REPLY_LABELS]).toEqual(['Responder', 'Reply']);
     for (const l of REPLY_LABELS) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
     expect(REPLY_LABELS.has('Responder em particular')).toBe(false);
+    // Sessão 5.2: o único item que o download_audio clica é "Baixar"/"Download", exato, conhecido e diferente de "Responder".
+    expect([...DOWNLOAD_LABELS]).toEqual(['Baixar', 'Download']);
+    for (const l of DOWNLOAD_LABELS) {
+      expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
+      expect(KNOWN_UI_LABELS.has(l), l).toBe(true);
+      expect(REPLY_LABELS.has(l), l).toBe(false);
+    }
     for (const l of MESSAGE_MENU_LABELS.filter((x) => x !== 'Rótulo Inventado')) expect(MENU_ITEM_LABELS.has(l), l).toBe(true);
   });
 

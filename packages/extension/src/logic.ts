@@ -8,7 +8,7 @@ import {
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
   searchProbeParamsSchema, searchProbeResultSchema, checkNewChatParamsSchema, checkNewChatResultSchema,
   lookupNumberParamsSchema, lookupNumberResultSchema, openNumberParamsSchema, openNumberResultSchema,
-  saveContactParamsSchema, saveContactResultSchema,
+  saveContactParamsSchema, saveContactResultSchema, downloadAudioParamsSchema, downloadAudioResultSchema,
 } from '@zap/shared';
 import type {
   DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, RequestMessage,
@@ -54,6 +54,11 @@ export const CONTENT_MARK_READ = 'zap:markRead';
 export const CONTENT_QUOTE_MESSAGE = 'zap:quoteMessage';
 /** Mensagem interna service worker -> content script: cancela a citação pendente acima da caixa de texto. */
 export const CONTENT_CANCEL_QUOTE = 'zap:cancelQuote';
+/**
+ * Mensagem interna service worker -> content script (sessão 5.2): pede o download de uma mensagem de voz da conversa aberta (menu da
+ * mensagem → "Baixar"); o Chrome salva o arquivo na pasta de downloads e o MCP o acha.
+ */
+export const CONTENT_DOWNLOAD_AUDIO = 'zap:downloadAudio';
 /** Mensagem interna service worker -> content script: sonda da pesquisa da lista (digita, sonda e sempre limpa a pesquisa; sessão 1.6). */
 export const CONTENT_SEARCH_PROBE = 'zap:searchProbe';
 /** Envio aprovado (sessão 4.1): o service worker só manda depois de autorizar o bilhete do send_draft; params: sendDraftContentParamsSchema. */
@@ -344,6 +349,12 @@ export async function handleRequest(
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para cancel_quote (chat com 1–200 caracteres; id opcional).');
     message = { type: CONTENT_CANCEL_QUOTE, params: params.data };
     resultSchema = cancelQuoteResultSchema;
+  } else if (req.method === Method.download_audio) {
+    // Sessão 5.2. O nome da conversa nunca vai para a mensagem de erro.
+    const params = downloadAudioParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para download_audio (chat com 1–200 caracteres; id de mensagem do read_messages; allowUnread opcional).');
+    message = { type: CONTENT_DOWNLOAD_AUDIO, params: params.data };
+    resultSchema = downloadAudioResultSchema;
   } else if (req.method === Method.send_draft) {
     // Envio aprovado (sessão 4.1): só com o bilhete do envio que este service worker começou para um item aprovado no painel. O
     // authorize roda depois de achar a aba e passar pela trava (um envio que nem chega a uma aba não gasta o teto nem o bilhete); o

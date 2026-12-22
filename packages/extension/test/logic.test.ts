@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDraftQueue } from '../src/drafts';
 import { createSendQueue } from '../src/sends';
-import { CONTENT_SAVE_CONTACT, CONTENT_CHECK_NEW_CHAT, CONTENT_LOOKUP_NUMBER, CONTENT_OPEN_NUMBER, CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
+import { CONTENT_DOWNLOAD_AUDIO, CONTENT_SAVE_CONTACT, CONTENT_CHECK_NEW_CHAT, CONTENT_LOOKUP_NUMBER, CONTENT_OPEN_NUMBER, CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { DraftMethods, NumberMethods, SendMethods, TabsApi } from '../src/logic';
 
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
@@ -397,6 +397,37 @@ describe('handleRequest: type_draft e clear_draft', () => {
     expect(await handleRequest(rq('clear_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => ({ cleared: false }) })))
       .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
     expect(await handleRequest(rq('clear_draft', { chat: 'Ana' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+  });
+});
+
+describe('handleRequest: download_audio (sessão 5.2)', () => {
+  const rq = (params?: unknown) => ({ type: 'request' as const, id: 'a1', method: 'download_audio', ...(params === undefined ? {} : { params }) });
+  const noTabs = tabs({ query: async () => { throw new Error('não deveria'); } });
+  const done = { chat: 'Ana', id: 'A1', fromMe: false, duration: '0:12', via: 'button' };
+
+  it('encaminha com allowUnread false e valida o resultado (campos extras saem)', async () => {
+    let sent: unknown;
+    const res = await handleRequest(rq({ chat: 'Ana', id: 'A1' }), tabs({ sendMessage: async (_id, m) => ((sent = m), { ...done, extra: 1 }) }));
+    expect(sent).toEqual({ type: CONTENT_DOWNLOAD_AUDIO, params: { chat: 'Ana', id: 'A1', allowUnread: false } });
+    expect(CONTENT_DOWNLOAD_AUDIO).toBe('zap:downloadAudio');
+    expect(res).toEqual({ type: 'response', id: 'a1', ok: true, result: done });
+    const flags = { ...done, menuLeftOpen: true, playStateChanged: true, tabHidden: true, via: 'contextmenu' };
+    expect(await handleRequest(rq({ chat: 'Ana', id: 'A1', allowUnread: true }), tabs({ sendMessage: async () => flags }))).toMatchObject({ ok: true, result: flags });
+    for (const bad of [{ ...done, via: 'teclado' }, { ...done, playStateChanged: false }, { ...done, menuLeftOpen: false }, { chat: 'Ana' }]) {
+      expect(await handleRequest(rq({ chat: 'Ana', id: 'A1' }), tabs({ sendMessage: async () => bad })), JSON.stringify(bad)).toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+    }
+    for (const code of ['NOT_A_VOICE_MESSAGE', 'DOWNLOAD_FAILED', 'MENU_ITEM_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'CHAT_MISMATCH', 'CHAT_UNREAD', 'BUSY']) {
+      expect(await handleRequest(rq({ chat: 'Ana', id: 'A1' }), tabs({ sendMessage: async () => ({ ok: false, error: { code, message: 'x' } }) })))
+        .toMatchObject({ ok: false, error: { code } });
+    }
+  });
+
+  it('parâmetros inválidos ou a mais são BAD_REQUEST sem tocar nas abas', async () => {
+    for (const p of [undefined, {}, { chat: 'Ana' }, { id: 'A1' }, { chat: 'Ana', id: 'a b' }, { chat: 'Ana', id: 'A1', path: '/tmp' }, { chat: 'x'.repeat(201), id: 'A1' }, { chat: 'Ana', id: 'A1', allowUnread: 'sim' }]) {
+      const res = await handleRequest(rq(p), noTabs);
+      expect(res, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+      expect(JSON.stringify(res)).not.toContain('Ana');
+    }
   });
 });
 
