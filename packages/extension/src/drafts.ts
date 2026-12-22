@@ -65,6 +65,13 @@ export interface DraftEntry {
    * desmarcado, e ficou desmarcada também (o cartão diz isso). Sai quando o usuário mexe na caixa.
    */
   contactKeptOff?: true;
+  /**
+   * Sessão 4.9, só com newNumber e com saveContact ou declinedContact: o opt-out da sincronização com o celular (syncContact false no
+   * propose_draft), pedido do usuário para aquele contato. Ausente: o contato salvo sincroniza (SYNC_CONTACT_WITH_PHONE_DEFAULT, decisão
+   * do usuário de 2026-12-22). Guardado só como false; acompanha o nome quando o usuário desmarca e marca de novo o salvar (setSaveContact
+   * não mexe nele). Nunca vai à bridge (o payloadOf não o leva): o authorizeSave da fila de envios o põe no sync do content script.
+   */
+  syncContact?: false;
   status: DraftStatus;
   /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
   error?: ProtocolError;
@@ -141,6 +148,33 @@ export function parseDeclined(
   return name.success ? { declinedContact: name.data } : null;
 }
 
+/**
+ * Sessão 4.9: o syncContact de uma entrada lida do storage (rascunho ou envio; sends.ts usa o mesmo). Só false, só com newNumber e com um
+ * nome proposto (saveContact ou declinedContact); qualquer outra coisa (true, outro valor, sem nome, sem newNumber) é null: a entrada
+ * inteira sai, como as outras regras. Falha fechada no sentido de não fazer o que o usuário não quis: uma entrada estragada nunca vira
+ * um contato salvo e sincronizado em silêncio, nem um salvo sem sincronizar que ninguém pediu.
+ */
+export function parseSyncContact(
+  r: Record<string, unknown>,
+  entry: { newNumber?: true | undefined; saveContact?: string | undefined; declinedContact?: string | undefined },
+): { syncContact?: false } | null {
+  if (r.syncContact === undefined) return {};
+  if (r.syncContact !== false || entry.newNumber !== true) return null;
+  if (entry.saveContact === undefined && entry.declinedContact === undefined) return null;
+  return { syncContact: false };
+}
+
+/**
+ * Sessão 4.9: o syncContact de uma entrada que passa de uma fila para a outra (aprovação, cancelamento, resumo): só false e só com
+ * newNumber e um nome proposto, senão nada.
+ */
+export function syncOf(e: {
+  newNumber?: true | undefined; saveContact?: string | undefined; declinedContact?: string | undefined; syncContact?: false | undefined;
+}): { syncContact?: false } {
+  return e.newNumber && (e.saveContact !== undefined || e.declinedContact !== undefined) && e.syncContact === false
+    ? { syncContact: false } : {};
+}
+
 /** Confere uma entrada lida do storage (pode ser de uma versão antiga ou estar estragada: descarta o que não serve). */
 function parseEntry(raw: unknown): DraftEntry | null {
   if (typeof raw !== 'object' || raw === null) return null;
@@ -166,9 +200,11 @@ function parseEntry(raw: unknown): DraftEntry | null {
   if (choice === null) return null;
   // Sessão 4.7: a marca da proposta nova mantida desmarcada só vale como true e com declinedContact (senão a entrada sai).
   if (r.contactKeptOff !== undefined && (r.contactKeptOff !== true || choice.declinedContact === undefined)) return null;
+  const sync = parseSyncContact(r, { ...payload.data, ...choice });
+  if (sync === null) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}),
+    id: id.data, ...payload.data, ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}), ...sync,
     status: r.status as DraftStatus, createdAt: r.createdAt, updatedAt: r.updatedAt,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
   };
@@ -201,6 +237,8 @@ export function summarize(d: DraftEntry): DraftSummary {
     ...(d.newNumber && d.saveContact !== undefined ? { saveContact: d.saveContact } : {}),
     // Sessão 4.7: o usuário desmarcou o salvar no painel (o envio não salva).
     ...(d.newNumber && d.declinedContact !== undefined ? { declinedContact: d.declinedContact } : {}),
+    // Sessão 4.9: o usuário pediu para não sincronizar esse contato com o celular.
+    ...syncOf(d),
     ...(d.error ? { error: d.error.code } : {}),
     createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
@@ -393,6 +431,10 @@ export interface DraftQueue {
    * Sessão 4.7: se o rascunho substituído estava com o salvar desmarcado pelo usuário (declinedContact), o rascunho novo também fica
    * desmarcado (declinedContact = o saveContact da proposta nova ou, sem ele, o nome desmarcado de antes; sem saveContact; com
    * contactKeptOff) e o resultado traz keptContactOff: uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
+   * Sessão 4.9: syncContact (só false, só com saveContact; senão BAD_REQUEST) é o opt-out da sincronização com o celular. A proposta
+   * nova leva o dela (ou nenhum: sincroniza), nunca o do rascunho substituído; a exceção é a proposta sem saveContact que substitui um
+   * rascunho desmarcado: ela fica com o nome desmarcado de antes e, junto, com o opt-out que veio com ele (o par nome + sincronização
+   * é da proposta antiga; marcar de novo nunca sincroniza um contato que o usuário pediu para não sincronizar).
    */
   propose(params: unknown): Promise<QueueResult<ProposeDraftResult>>;
   /** A fila e o último aceite (com o texto: só para o painel). */
@@ -409,8 +451,9 @@ export interface DraftQueue {
   /**
    * Sessão 4.7: o usuário marca (save true) ou desmarca (false) o "Salvar contato como …" no cartão de um número novo com nome proposto.
    * Desmarcar move o nome de saveContact para declinedContact; marcar faz o inverso (o mesmo nome). Não mexe no texto, no status nem no
-   * aviso; tira o contactKeptOff. Já no estado pedido: nada muda. 'accepting' é BUSY; sem nome proposto (nem saveContact nem
-   * declinedContact) ou sem newNumber, BAD_REQUEST. Só o painel chama (PANEL_SET_SAVE_CONTACT): nem a bridge nem o MCP.
+   * aviso; tira o contactKeptOff. Sessão 4.9: não mexe no syncContact (o opt-out do usuário vale de novo se ele marcar outra vez). Já
+   * no estado pedido: nada muda. 'accepting' é BUSY; sem nome proposto (nem saveContact nem declinedContact) ou sem newNumber,
+   * BAD_REQUEST. Só o painel chama (PANEL_SET_SAVE_CONTACT): nem a bridge nem o MCP.
    */
   setSaveContact(id: unknown, save: unknown): Promise<QueueResult<{ save: boolean }>>;
   /**
@@ -546,7 +589,7 @@ export function createDraftQueue(opts: {
         const parsed = proposeDraftParamsSchema.safeParse(params ?? {});
         if (!parsed.success) {
           // O texto e o número nunca vão para a mensagem de erro.
-          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres).');
+          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só false e só com saveContact).');
         }
         let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = parsed.data;
         if (p.newNumber) {
@@ -581,10 +624,15 @@ export function createDraftQueue(opts: {
         // a proposta nova fica sempre desmarcada, com o nome dela como declinedContact ou, sem nome, o desmarcado de antes (levado
         // adiante: uma proposta sem nome e depois outra com nome não religam o salvar), e o cartão diz que é uma proposta nova mantida
         // desmarcada. Uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
+        // Sessão 4.9: o opt-out da sincronização (syncContact false) vem da proposta nova (no rest, só junto do saveContact dela); sem
+        // saveContact, a proposta fica com o nome desmarcado de antes e com o opt-out que veio com ele (o par é da proposta antiga).
         const keptOff = old?.declinedContact !== undefined;
         if (keptOff) {
           const { saveContact: proposed, ...rest } = p;
-          p = { ...rest, declinedContact: proposed ?? old.declinedContact!, contactKeptOff: true };
+          p = {
+            ...rest, declinedContact: proposed ?? old.declinedContact!,
+            ...(proposed === undefined && old.syncContact === false ? { syncContact: false as const } : {}), contactKeptOff: true,
+          };
         }
         const entry: DraftEntry = warning
           ? { id: newId(), ...p, status: 'failed', error: { ...warning }, createdAt: t, updatedAt: t }
@@ -740,6 +788,8 @@ export function createDraftQueue(opts: {
         ...(entry.newNumber && entry.saveContact !== undefined && entry.declinedContact === undefined ? { saveContact: entry.saveContact } : {}),
         // Sessão 4.7: volta com a mesma escolha (desmarcado continua desmarcado).
         ...(entry.newNumber && entry.declinedContact !== undefined ? { declinedContact: entry.declinedContact } : {}),
+        // Sessão 4.9: e com o mesmo opt-out da sincronização.
+        ...syncOf(entry),
         status: 'pending', createdAt: entry.createdAt, updatedAt: t,
       }];
       await save(s);

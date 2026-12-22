@@ -1526,7 +1526,8 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
       const { ticket } = await sentC(s, title);
       const r = await s.sends.authorizeSave({ chat: title, ticket });
       // toEqual: nenhuma chave a mais.
-      expect(r, title).toEqual({ ok: true, value: { chat: title, number: UK, name: NAME } });
+      // Sessão 4.9: sem o opt-out, sync ligado (o padrão do usuário), sempre explícito.
+      expect(r, title).toEqual({ ok: true, value: { chat: title, number: UK, name: NAME, sync: true } });
       expect(saveContactContentParamsSchema.safeParse(r.ok ? r.value : null).success).toBe(true);
       expect(await s.sends.authorizeSave({ chat: title, ticket }), title).toMatchObject(NOT);
     }
@@ -1778,6 +1779,84 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
         { ...base, declinedContact: '' },
         { ...base, declinedContact: 3 },
         { ...base, newNumber: undefined, profile: undefined, chat: 'Fulana Teste', declinedContact: NAME },
+      ]) {
+        expect(parseSendState({ sends: [bad] }).sends, JSON.stringify(bad)).toEqual([]);
+      }
+    });
+  });
+
+  describe('sessão 4.9: sem sincronizar com o celular (syncContact false)', () => {
+    it('o opt-out vai do rascunho ao envio (nunca no payload da bridge) e o authorizeSave manda sync false', async () => {
+      const s = setupC();
+      const { id, ticket } = await sentC(s, TITLE, { syncContact: false });
+      expect(s.calls[0]!.draft).toEqual({ chat: UK, text: TEXT, newNumber: true, profile: PROFILE, saveContact: NAME });
+      expect(draftPayloadSchema.safeParse(s.calls[0]!.draft).success).toBe(true);
+      expect((await s.sends.state()).sends[0]).toMatchObject({ id, saveContact: NAME, syncContact: false });
+      expect(s.sendSaves.at(-1)!.sends[0]).toMatchObject({ syncContact: false });
+      const sum = await s.sends.summaries();
+      expect(listSendsResultSchema.parse(sum)).toEqual(sum);
+      expect(sum.sends[0]).toMatchObject({ id, saveContact: NAME, syncContact: false });
+      const r = await s.sends.authorizeSave({ chat: TITLE, ticket });
+      expect(r).toEqual({ ok: true, value: { chat: TITLE, number: UK, name: NAME, sync: false } });
+      expect(saveContactContentParamsSchema.safeParse(r.ok ? r.value : null).success).toBe(true);
+    });
+
+    it('sem o opt-out: nada de syncContact na fila nem no list_sends, e sync true', async () => {
+      const s = setupC();
+      const { ticket } = await sentC(s);
+      expect((await s.sends.state()).sends[0]).not.toHaveProperty('syncContact');
+      expect((await s.sends.summaries()).sends[0]).not.toHaveProperty('syncContact');
+      expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject({ ok: true, value: { sync: true } });
+    });
+
+    it('desmarcado e marcado de novo antes de aprovar: o opt-out continua (sync false)', async () => {
+      const s = setupC();
+      const p = await s.drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME, syncContact: false });
+      if (!p.ok) throw new Error('propose');
+      expect(await s.drafts.setSaveContact(p.value.id, false)).toMatchObject({ ok: true });
+      expect((await s.drafts.state()).drafts[0]).toMatchObject({ declinedContact: NAME, syncContact: false });
+      expect(await s.drafts.setSaveContact(p.value.id, true)).toMatchObject({ ok: true });
+      expect((await s.sends.approve(p.value.id, TEXT, true)).ok).toBe(true);
+      s.advance(SEND_FIRST_DELAY_MAX_MS);
+      const st = await s.sends.tick(s.ctx);
+      const ticket = s.calls.at(-1)!.ticket;
+      expect(st.started).toBeTruthy();
+      expect((await s.sends.authorize({ chat: TITLE, ticket })).ok).toBe(true);
+      expect(await s.sends.authorizeSave({ chat: TITLE, ticket })).toMatchObject({ ok: true, value: { sync: false } });
+    });
+
+    it('aprovado desmarcado com o opt-out: o envio leva declinedContact e syncContact; cancelar devolve os dois; marcar de novo mantém o opt-out', async () => {
+      const s = setupC();
+      const p = await s.drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME, syncContact: false });
+      if (!p.ok) throw new Error('propose');
+      expect((await s.drafts.setSaveContact(p.value.id, false)).ok).toBe(true);
+      expect((await s.sends.approve(p.value.id, TEXT, false)).ok).toBe(true);
+      expect((await s.sends.state()).sends[0]).toMatchObject({ declinedContact: NAME, syncContact: false });
+      expect((await s.sends.summaries()).sends[0]).toMatchObject({ declinedContact: NAME, syncContact: false });
+      expect(await s.sends.cancel(p.value.id)).toMatchObject({ ok: true });
+      expect((await s.drafts.state()).drafts[0]).toMatchObject({ id: p.value.id, declinedContact: NAME, syncContact: false });
+      expect((await s.drafts.setSaveContact(p.value.id, true)).ok).toBe(true);
+      expect((await s.drafts.state()).drafts[0]).toMatchObject({ saveContact: NAME, syncContact: false });
+      // Aprovado marcado e cancelado: volta com o nome e o opt-out.
+      expect((await s.sends.approve(p.value.id, TEXT, true)).ok).toBe(true);
+      expect(await s.sends.cancel(p.value.id)).toMatchObject({ ok: true });
+      expect((await s.drafts.state()).drafts[0]).toMatchObject({ saveContact: NAME, syncContact: false });
+    });
+
+    it('relido do storage: syncContact false com nome proposto vale; true, outro valor, sem nome ou sem newNumber tiram a entrada', async () => {
+      const s = setupC();
+      await sentC(s, TITLE, { syncContact: false });
+      expect(parseSendState(s.sendSaves.at(-1)).sends[0]).toMatchObject({ saveContact: NAME, syncContact: false });
+      const base = { id: 'd1', chat: UK, text: TEXT, status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0, newNumber: true, profile: PROFILE };
+      expect(parseSendState({ sends: [{ ...base, saveContact: NAME, syncContact: false }] }).sends).toEqual([{ ...base, saveContact: NAME, syncContact: false }]);
+      expect(parseSendState({ sends: [{ ...base, declinedContact: NAME, syncContact: false }] }).sends).toEqual([{ ...base, declinedContact: NAME, syncContact: false }]);
+      for (const bad of [
+        { ...base, saveContact: NAME, syncContact: true },
+        { ...base, saveContact: NAME, syncContact: 'false' },
+        { ...base, saveContact: NAME, syncContact: 0 },
+        { ...base, saveContact: NAME, syncContact: null },
+        { ...base, syncContact: false },
+        { ...base, newNumber: undefined, profile: undefined, chat: 'Fulana Teste', syncContact: false },
       ]) {
         expect(parseSendState({ sends: [bad] }).sends, JSON.stringify(bad)).toEqual([]);
       }

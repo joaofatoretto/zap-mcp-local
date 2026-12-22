@@ -800,7 +800,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
       authorizeSave: async (p) => {
         asked.push(p);
         return allow
-          ? { ok: true, value: { chat: '+44 7700 900123', number: UK, name: NAME } }
+          ? { ok: true, value: { chat: '+44 7700 900123', number: UK, name: NAME, sync: true } }
           : { ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED', message: 'Salvar contato sem um envio aprovado com esse pedido em andamento: nada foi salvo.' } };
       },
       list: async () => ({ sends: [], today: { day: '2026-03-12', count: 0, cap: 20 } }),
@@ -857,7 +857,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     const { sends } = sendsFake(true);
     let sent: unknown;
     const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), saved) }), { scheduleReload: () => {}, sends });
-    expect(sent).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME } });
+    expect(sent).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME, sync: true } });
     expect(CONTENT_SAVE_CONTACT).toBe('zap:saveContact');
     expect(res).toEqual({ type: 'response', id: 'c1', ok: true, result: saved });
     for (const bad of [{ saved: false, name: NAME }, { saved: true }, { saved: true, name: '' }]) {
@@ -889,7 +889,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
   it('com a fila de verdade: o save_contact da bridge só chega à aba depois do send_draft, com o número e o nome da fila', async () => {
     const PROFILE = { title: 'Clínica Exemplo' };
     const TEXT = 'Oi, quero marcar uma consulta.';
-    async function started() {
+    async function started(extra: object = {}) {
       let t = 1_000_000;
       const drafts = createDraftQueue({
         store: { load: async () => ({}), save: () => {} }, now: () => t,
@@ -901,11 +901,14 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
         newNumberCountStore: { load: async () => undefined, save: () => {} },
         drafts, now: () => t, random: () => 0, newTicket: () => ticket,
       });
-      const p = await drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME });
+      const p = await drafts.propose({ chat: UK, text: TEXT, newNumber: true, saveContact: NAME, ...extra });
       if (!p.ok) throw new Error('propose');
+      // Sessão 4.9: desmarcar e marcar de novo o salvar não perde o opt-out da sincronização.
+      if (!(await drafts.setSaveContact(p.value.id, false)).ok || !(await drafts.setSaveContact(p.value.id, true)).ok) throw new Error('setSaveContact');
       if (!(await queue.approve(p.value.id, TEXT, true)).ok) throw new Error('approve');
       t += 60_000;
-      if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: () => new Promise(() => {}) })).started) throw new Error('tick');
+      const drafted: unknown[] = [];
+      if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: (_tk, d) => (drafted.push(d), new Promise(() => {})) })).started) throw new Error('tick');
       const control = { scheduleReload: () => {}, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
       const seen: { type: string; params?: unknown }[] = [];
       const tab = tabs({
@@ -914,7 +917,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
           return (m as { type: string }).type === CONTENT_SAVE_CONTACT ? saved : { chat: '+44 7700 900123', sent: true, verified: true, durationMs: 1 };
         },
       });
-      return { control, seen, tab };
+      return { control, seen, tab, drafted };
     }
     // Antes do send_draft: recusa sem tocar a aba (e queima a vez).
     const a = await started();
@@ -927,9 +930,16 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     const b = await started();
     expect(await handleRequest(rq('send_draft', { chat: '+44 7700 900123', ticket }), b.tab, b.control)).toMatchObject({ ok: true });
     expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), b.tab, b.control)).toMatchObject({ ok: true, result: saved });
-    expect(b.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME } });
+    // Sessão 4.9: sem o opt-out, o sync vai ligado (o padrão do usuário: todo contato salvo sincroniza com o celular).
+    expect(b.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME, sync: true } });
     expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), b.tab, b.control)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
     expect(b.seen).toHaveLength(2);
+    // Sessão 4.9: com o opt-out (syncContact false no propose_draft), o sync vai desligado; o payload da bridge nunca o leva.
+    const c = await started({ syncContact: false });
+    expect(c.drafted).toEqual([{ chat: UK, text: TEXT, newNumber: true, profile: PROFILE, saveContact: NAME }]);
+    expect(await handleRequest(rq('send_draft', { chat: '+44 7700 900123', ticket }), c.tab, c.control)).toMatchObject({ ok: true });
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), c.tab, c.control)).toMatchObject({ ok: true, result: saved });
+    expect(c.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME, sync: false } });
   });
 
   it('com a fila de verdade (sessão 4.7): desmarcado no painel, o save_contact da bridge nunca chega à aba, nem depois do send_draft', async () => {

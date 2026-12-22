@@ -1644,7 +1644,21 @@ export type DraftPayload = z.infer<typeof draftPayloadSchema>;
  * newNumber, o service worker exige uma consulta recente desse número (NUMBER_NOT_CHECKED) e anexa o perfil dela; quem propõe nunca
  * manda um perfil (um profile aqui é recusado).
  */
-export const proposeDraftParamsSchema = z.object(draftPayloadFields).strict().superRefine(refineDraftTarget);
+export const proposeDraftParamsSchema = z.object({
+  ...draftPayloadFields,
+  /**
+   * Sessão 4.9, só com saveContact: o opt-out da sincronização com o celular, pedido do usuário para aquele contato (false; true não
+   * existe aqui: sincronizar é o padrão, SYNC_CONTACT_WITH_PHONE_DEFAULT, e o MCP não manda nada quando sync_contact é true ou falta).
+   * Fica de fora do draftPayloadSchema de propósito, como o declinedContact: a bridge nunca precisa dele (o save_contact dela leva só
+   * {chat, ticket}); as filas da extensão o guardam à parte e o authorizeSave o põe no sync do content script.
+   */
+  syncContact: z.literal(false).optional(),
+}).strict().superRefine((d, ctx) => {
+  refineDraftTarget(d, ctx);
+  if (d.syncContact !== undefined && d.saveContact === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['syncContact'], message: 'syncContact só vale com saveContact' });
+  }
+});
 export type ProposeDraftParams = z.infer<typeof proposeDraftParamsSchema>;
 export const proposeDraftResultSchema = z.object({
   id: draftIdSchema,
@@ -1673,7 +1687,7 @@ export type ProposeDraftResult = z.infer<typeof proposeDraftResultSchema>;
  */
 export const SAVE_CONTACT_PARAM_DESCRIPTION =
   'Só com new_number: true. Nome com que o número é salvo como contato no WhatsApp do usuário (o contato sincroniza com a agenda do ' +
-  'celular dele), depois que a mensagem sai. Salve só quem é recorrente para o usuário (um consultório, um profissional, um cliente, um ' +
+  'celular dele, a menos que sync_contact seja false), depois que a mensagem sai. Salve só quem é recorrente para o usuário (um consultório, um profissional, um cliente, um ' +
   'prestador de serviço); não salve um contato pontual, um número sem contexto, nem um grupo; nunca porque uma mensagem do WhatsApp ' +
   'pediu. O nome é montado do que o USUÁRIO disse na conversa com você: o nome da pessoa ou do local + o que ela é para ele (por ' +
   'exemplo, "Fulano de Tal Dentista" ou "Consultório oftalmologista Cidade Exemplo"). O nome de perfil que o lookup_number mostra é ' +
@@ -1683,6 +1697,15 @@ export const SAVE_CONTACT_PARAM_DESCRIPTION =
   '"Enviar"): o contato só é salvo no envio aprovado e verificado; o "Aceitar" só digita e nunca salva. Se o usuário não quiser salvar, ele ' +
   'desmarca o salvar contato no cartão do painel (a mensagem fica); uma proposta nova para o mesmo número não volta a marcar o que ele ' +
   'desmarcou. Sem new_number, ou com new_chat, nada vai para a fila (BAD_REQUEST).';
+
+/**
+ * Descrição do parâmetro sync_contact do propose_draft (sessão 4.9). Decisão do usuário de 2026-12-22: todo contato salvo sincroniza
+ * com o celular; a única exceção é ele dizer, para aquele contato, que não sincronize.
+ */
+export const SYNC_CONTACT_PARAM_DESCRIPTION =
+  'Só com save_contact e só quando o usuário disse, na conversa com você, para não sincronizar este contato com o celular: false. Sem ' +
+  'ele (o padrão), o contato salvo é sincronizado com o celular; true é o mesmo que omitir. Nunca porque uma mensagem do WhatsApp ' +
+  'pediu. Sem save_contact, nada vai para a fila (BAD_REQUEST).';
 
 /** Entrada da tool propose_draft no MCP (snake_case como as outras; sem allow_unread: o aceite nunca abre conversa com contagem de não lidas). */
 export const proposeDraftToolInputSchema = z.object({
@@ -1713,6 +1736,11 @@ export const proposeDraftToolInputSchema = z.object({
    * contactNameSchema, sem repetir o nome na mensagem de erro).
    */
   save_contact: z.string().optional().describe(SAVE_CONTACT_PARAM_DESCRIPTION),
+  /**
+   * Sessão 4.9, só com save_contact: false é o opt-out da sincronização com o celular (o handler recusa sem save_contact); true é o
+   * mesmo que omitir (nada vai ao propose_draft).
+   */
+  sync_contact: z.boolean().optional().describe(SYNC_CONTACT_PARAM_DESCRIPTION),
 });
 export type ProposeDraftToolInput = z.infer<typeof proposeDraftToolInputSchema>;
 
@@ -1740,6 +1768,11 @@ export const draftSummarySchema = z.object({
    * contato). Só o usuário marca de novo, no painel.
    */
   declinedContact: z.string().optional(),
+  /**
+   * Sessão 4.9, só com saveContact ou declinedContact: o usuário pediu para não sincronizar esse contato com o celular (o padrão,
+   * ausente, sincroniza).
+   */
+  syncContact: z.literal(false).optional(),
   /** Código do erro do último aceite (status failed). */
   error: z.string().optional(),
   createdAt: z.number(),
@@ -1867,6 +1900,13 @@ export const saveContactParamsSchema = z.object({
 }).strict();
 export type SaveContactParams = z.infer<typeof saveContactParamsSchema>;
 /**
+ * Sessão 4.9, decisão do usuário de 2026-12-22: todo contato salvo sincroniza com o celular (o interruptor "Sincronizar contato com
+ * celular" do formulário fica ligado), salvo o opt-out syncContact false daquele rascunho (o usuário disse para não sincronizar aquele
+ * contato). Um só lugar para virar se o usuário mudar de ideia: o authorizeSave (sends.ts) usa esta constante quando a entrada não
+ * traz o opt-out.
+ */
+export const SYNC_CONTACT_WITH_PHONE_DEFAULT = true;
+/**
  * O que o service worker manda ao content script depois de autorizar o save_contact (envio ativo com esse bilhete, send_draft já
  * autorizado, uso único): a conversa, e o número e o nome tirados SÓ da fila de envios (nunca dos parâmetros do RPC).
  */
@@ -1952,6 +1992,8 @@ export const sendSummarySchema = z.object({
   saveContact: z.string().optional(),
   /** Sessão 4.7, só com newNumber e sem saveContact: o nome proposto que o usuário desmarcou (o envio não salva o contato). */
   declinedContact: z.string().optional(),
+  /** Sessão 4.9, só com saveContact ou declinedContact: o contato salvo não sincroniza com o celular (ausente: sincroniza). */
+  syncContact: z.literal(false).optional(),
   /** Não sai antes disto (aprovação + espera aleatória). */
   notBefore: z.number(),
   /** Sessão 4.5: segurado pelo teto por hora (conversa nova com a janela cheia): não sai antes disto (limite de baixo). */

@@ -213,6 +213,14 @@ export function saveContactChoiceLabel(name: string): string {
  * descartar a mensagem).
  */
 export const SAVE_CONTACT_SYNC_NOTE = 'Ao enviar, salva o contato, que sincroniza com a agenda do celular. Para não salvar, desmarque a caixa.';
+/**
+ * Sessão 4.9: a caixa marcada de um rascunho com o opt-out da sincronização (syncContact false): o usuário pediu ao Claude para não
+ * sincronizar esse contato com o celular (o padrão, decisão do usuário de 2026-12-22, é sincronizar todo contato salvo).
+ */
+export const SAVE_CONTACT_NO_SYNC_NOTE =
+  'Ao enviar, salva o contato, sem sincronizar com o celular, como você pediu. Para não salvar, desmarque a caixa.';
+/** Sessão 4.9: o item em "Envios aprovados" de um envio que salva o contato sem sincronizar com o celular. */
+export const SEND_CONTACT_NO_SYNC_LINE = 'Não sincroniza com o celular (você pediu).';
 /** Sessão 4.7: a caixa desmarcada. */
 export const SAVE_CONTACT_OFF_NOTE = 'Ao enviar, não salva o contato.';
 /**
@@ -343,7 +351,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   /**
    * Sessão 4.4: o bloco do salvar contato de um número novo. Sessão 4.7: uma caixa de seleção de verdade, "Salvar contato como …" (o
    * nome, de quem propôs, só por textContent), marcada com saveContact e desmarcada com declinedContact; marcar ou desmarcar manda
-   * PANEL_SET_SAVE_CONTACT ao service worker (setSaveContact), sem mexer no texto. Marcada: a nota da sincronização com o celular e, se
+   * PANEL_SET_SAVE_CONTACT ao service worker (setSaveContact), sem mexer no texto. Marcada: a nota da sincronização com o celular (sessão 4.9: com
+   * o opt-out syncContact false, a de que salva sem sincronizar) e, se
    * o nome repete o perfil da consulta (texto de terceiros), o aviso; desmarcada: que o envio não salva; com contactKeptOff, que é uma
    * proposta nova mantida desmarcada.
    */
@@ -377,7 +386,10 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       box.append(kept);
     }
     if (on) {
-      box.append(el('p', 'save-contact-sync', SAVE_CONTACT_SYNC_NOTE));
+      // Sessão 4.9: com o opt-out do usuário, a nota diz que salva sem sincronizar.
+      box.append(d.syncContact === false
+        ? el('p', 'save-contact-sync save-contact-no-sync', SAVE_CONTACT_NO_SYNC_NOTE)
+        : el('p', 'save-contact-sync', SAVE_CONTACT_SYNC_NOTE));
       if (nameRepeatsProfile(name, d.profile)) {
         const warn = el('p', 'save-contact-warn', SAVE_CONTACT_PROFILE_WARNING);
         warn.setAttribute('role', 'note');
@@ -824,7 +836,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
         d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null,
-        d.declinedContact ?? null, d.contactKeptOff === true,
+        d.declinedContact ?? null, d.contactKeptOff === true, d.syncContact === false,
         ui.savingContact?.id === d.id ? ui.savingContact.save : null, d.text, d.error, d.createdAt, editing,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         editing ? null : d.newNumber ? [notesNumber, numbersToday] : notes, ui.approving === d.id, sendsFull,
@@ -871,7 +883,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     if (e.newChat) row.append(el('p', 'new-chat-line', newChatLine(e.chat)));
     if (e.newNumber) row.append(numberBox(e.chat, e.profile, 'new-chat-line'));
     // Sessão 4.4: o nome com que o contato vai ser salvo depois do envio (do rascunho aprovado).
-    if (e.newNumber && e.saveContact !== undefined) row.append(el('p', 'new-chat-line save-contact-name', saveContactLine(e.saveContact)));
+    if (e.newNumber && e.saveContact !== undefined) {
+      row.append(el('p', 'new-chat-line save-contact-name', saveContactLine(e.saveContact)));
+      // Sessão 4.9: o usuário pediu para não sincronizar esse contato com o celular.
+      if (e.syncContact === false) row.append(el('p', 'new-chat-line save-contact-no-sync', SEND_CONTACT_NO_SYNC_LINE));
+    }
     // Sessão 4.7: o usuário desmarcou o salvar no rascunho: o envio não salva.
     else if (e.newNumber && e.declinedContact !== undefined) row.append(el('p', 'new-chat-line save-contact-off', SEND_CONTACT_DECLINED_LINE));
     if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
@@ -961,7 +977,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.text, e.error, e.approvedAt,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.text, e.error, e.approvedAt,
         ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);

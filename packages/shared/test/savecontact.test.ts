@@ -60,11 +60,16 @@ describe('save_contact (contrato)', () => {
     }
   });
 
-  it('params do content script: {chat, number canônico, name com as regras do contactNameSchema}, estrito', () => {
+  it('params do content script: {chat, number canônico, name com as regras do contactNameSchema, sync sempre explícito}, estrito', () => {
     for (const number of [UK, US, BR_CEL]) {
-      expect(saveContactContentParamsSchema.safeParse({ chat: 'Clínica Exemplo', number, name: NAME }).success, number).toBe(true);
+      expect(saveContactContentParamsSchema.safeParse({ chat: 'Clínica Exemplo', number, name: NAME, sync: true }).success, number).toBe(true);
     }
-    expect(saveContactContentParamsSchema.safeParse({ chat: UK, number: UK, name: 'Consultório oftalmologista Cidade Exemplo' }).success).toBe(true);
+    expect(saveContactContentParamsSchema.safeParse({ chat: UK, number: UK, name: 'Consultório oftalmologista Cidade Exemplo', sync: false }).success).toBe(true);
+    // Sessão 4.9: sync obrigatório e booleano (nunca um padrão escondido no content script).
+    for (const sync of [undefined, 'sim', 1, null]) {
+      const p = { chat: 'Clínica Exemplo', number: UK, name: NAME, ...(sync === undefined ? {} : { sync }) };
+      expect(saveContactContentParamsSchema.safeParse(p).success, JSON.stringify(p)).toBe(false);
+    }
     for (const bad of [
       { chat: 'Clínica Exemplo', number: '+44 7700 900123', name: NAME }, { chat: 'Clínica Exemplo', number: '447700900123', name: NAME },
       { chat: 'Clínica Exemplo', number: '+5511800000000', name: NAME },
@@ -74,7 +79,7 @@ describe('save_contact (contrato)', () => {
       { chat: 'Clínica Exemplo', number: UK, name: 'x'.repeat(101) },
       { chat: '', number: UK, name: NAME }, { number: UK, name: NAME }, { chat: 'Clínica Exemplo', number: UK, name: NAME, ticket: TICKET },
     ]) {
-      expect(saveContactContentParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      expect(saveContactContentParamsSchema.safeParse({ sync: true, ...bad }).success, JSON.stringify(bad)).toBe(false);
     }
   });
 

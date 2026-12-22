@@ -1,5 +1,5 @@
 import {
-  ErrorCode, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
+  ErrorCode, NEW_NUMBER_DAILY_CAP, SYNC_CONTACT_WITH_PHONE_DEFAULT, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
   SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES,
   chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
   sendDraftParamsSchema, typedCleared,
@@ -10,7 +10,8 @@ import type {
 } from '@zap/shared';
 import type { SendReply } from './connection';
 import {
-  CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined,
+  CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined, parseSyncContact,
+  syncOf,
 } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
@@ -69,6 +70,12 @@ export interface SendEntry {
    * não salva o contato (sem saveContact, o payload não leva nome e o authorizeSave recusa); cancelar devolve o rascunho desmarcado.
    */
   declinedContact?: string;
+  /**
+   * Sessão 4.9, só com newNumber e com saveContact ou declinedContact: o usuário pediu para não sincronizar esse contato com o celular
+   * (do rascunho aprovado). Ausente: sincroniza (SYNC_CONTACT_WITH_PHONE_DEFAULT). O authorizeSave o põe no sync do content script;
+   * nunca vai à bridge (o payloadOf não o leva).
+   */
+  syncContact?: false;
   status: SendStatus;
   /** Por que falhou (pt-BR, sem o texto). */
   error?: ProtocolError;
@@ -210,7 +217,8 @@ export interface SendQueue {
   /**
    * Sessão 4.4: o save_contact que a bridge mandou depois do send_draft. Só passa uma vez por envio, com o bilhete do envio em
    * andamento, depois de o send_draft desse envio ter sido autorizado, na mesma conversa, e se o item é um número novo com
-   * saveContact. Devolve o que vai ao content script: a conversa, e o número e o nome tirados só desta fila (nunca do RPC).
+   * saveContact. Devolve o que vai ao content script: a conversa, e o número, o nome e o sync (sessão 4.9: false só com o opt-out
+   * syncContact da entrada, senão SYNC_CONTACT_WITH_PHONE_DEFAULT) tirados só desta fila (nunca do RPC).
    * Qualquer chamada queima a vez (falha fechada). Senão CONTACT_SAVE_NOT_AUTHORIZED.
    */
   authorizeSave(params: unknown): Promise<QueueResult<SaveContactContentParams>>;
@@ -283,9 +291,13 @@ function parseEntry(raw: unknown): SendEntry | null {
   // Sessão 4.7: declinedContact sem newNumber, junto de saveContact ou inválido: a entrada sai (falha fechada).
   const choice = parseDeclined(r, payload.data);
   if (choice === null) return null;
+  // Sessão 4.9: syncContact que não é false, sem newNumber ou sem nome proposto: a entrada sai (falha fechada; nunca sincroniza em
+  // silêncio um contato que o usuário pediu para não sincronizar).
+  const sync = parseSyncContact(r, { ...payload.data, ...choice });
+  if (sync === null) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, ...choice, status: r.status as SendStatus,
+    id: id.data, ...payload.data, ...choice, ...sync, status: r.status as SendStatus,
     createdAt: r.createdAt as number, approvedAt: r.approvedAt as number, notBefore: r.notBefore as number, updatedAt: r.updatedAt as number,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
     ...(typeof r.hourHeldUntil === 'number' && Number.isFinite(r.hourHeldUntil) ? { hourHeldUntil: r.hourHeldUntil } : {}),
@@ -338,6 +350,8 @@ export function summarizeSend(e: SendEntry): SendSummary {
     ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
     // Sessão 4.7: o usuário desmarcou o salvar (o envio não salva).
     ...(e.newNumber && e.declinedContact !== undefined ? { declinedContact: e.declinedContact } : {}),
+    // Sessão 4.9: o contato salvo não sincroniza com o celular.
+    ...syncOf(e),
     notBefore: e.notBefore, ...(e.heldUntil !== undefined ? { heldUntil: e.heldUntil } : {}), ...(e.dayCapped ? { dayCapped: true as const } : {}),
     ...(e.error ? { error: e.error.code } : {}),
     approvedAt: e.approvedAt, updatedAt: e.updatedAt,
@@ -361,11 +375,11 @@ function payloadOf(e: SendEntry): DraftPayload {
 /**
  * Os campos de destino de uma entrada (conversa nova com contato ou com número, e o nome do contato a salvar), para passar entre as
  * filas (aprovação e cancelamento). Sessão 4.7: o nome desmarcado (declinedContact) passa como desmarcado; com ele, nunca um
- * saveContact (o lado seguro: o envio não salva).
+ * saveContact (o lado seguro: o envio não salva). Sessão 4.9: o opt-out da sincronização (syncContact false) vai junto do nome.
  */
 function targetOf(e: {
   newChat?: true | undefined; newNumber?: true | undefined; profile?: NumberProfile | undefined; saveContact?: string | undefined;
-  declinedContact?: string | undefined;
+  declinedContact?: string | undefined; syncContact?: false | undefined;
 }) {
   return {
     ...(e.newChat ? { newChat: true as const } : {}),
@@ -373,6 +387,8 @@ function targetOf(e: {
     ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
     ...(e.newNumber && e.saveContact !== undefined && e.declinedContact === undefined ? { saveContact: e.saveContact } : {}),
     ...(e.newNumber && e.declinedContact !== undefined ? { declinedContact: e.declinedContact } : {}),
+    // Sessão 4.9: o opt-out da sincronização passa junto do nome (marcado ou desmarcado).
+    ...syncOf(e),
   };
 }
 
@@ -1106,7 +1122,10 @@ export function createSendQueue(opts: {
       // Como no authorize: o título tem os dígitos do número da fila, ou é o título do perfil que o usuário confirmou.
       const titleOk = samePhone(parsed.data.chat, e.chat) || (e.profile !== undefined && sameChatName(parsed.data.chat, e.profile.title));
       if (!titleOk) return saveNotAuthorized();
-      const value = saveContactContentParamsSchema.safeParse({ chat: parsed.data.chat, number: e.chat, name: e.saveContact });
+      // Sessão 4.9: sync sempre explícito, tirado só desta fila: o opt-out do usuário para este contato ou, sem ele, o padrão
+      // (SYNC_CONTACT_WITH_PHONE_DEFAULT: todo contato salvo sincroniza com o celular, decisão do usuário de 2026-12-22).
+      const sync = e.syncContact === false ? false : SYNC_CONTACT_WITH_PHONE_DEFAULT;
+      const value = saveContactContentParamsSchema.safeParse({ chat: parsed.data.chat, number: e.chat, name: e.saveContact, sync });
       if (!value.success) return saveNotAuthorized();
       return { ok: true, value: value.data };
     }),

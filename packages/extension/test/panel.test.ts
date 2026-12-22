@@ -7,7 +7,8 @@ import {
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
 import {
-  SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_KEPT_OFF_NOTE, SAVE_CONTACT_OFF_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE, SEND_CONTACT_DECLINED_LINE,
+  SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_KEPT_OFF_NOTE, SAVE_CONTACT_NO_SYNC_NOTE, SAVE_CONTACT_OFF_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE,
+  SEND_CONTACT_DECLINED_LINE, SEND_CONTACT_NO_SYNC_LINE,
   nameRepeatsProfile, saveContactChoiceLabel, saveContactLine,
 } from '../src/panelview';
 import {
@@ -1372,5 +1373,58 @@ describe('painel: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
     await m.panel.refresh();
     expect(m.root.querySelector('img, script')).toBeNull();
     expect(m.root.querySelector('.save-contact-name')!.textContent).toBe('Salvar contato como ' + evil);
+  });
+});
+
+describe('painel: sem sincronizar com o celular (syncContact false, sessão 4.9)', () => {
+  // Dados inventados: número só da faixa reservada para ficção; nomes e perfil inventados.
+  const UK = '+447700900123';
+  const PROFILE = { title: 'Clínica Exemplo', subtitle: 'Atendimento de segunda a sexta' };
+  const NAME = 'Fulano de Tal Dentista';
+  const num = (over: Partial<DraftEntry> = {}) =>
+    draft({ id: 'p1', chat: UK, text: 'Oi, quero marcar uma consulta.', newNumber: true, profile: PROFILE, saveContact: NAME, ...over });
+
+  it('cartão marcado com o opt-out: a nota diz que salva sem sincronizar (no lugar da nota da agenda); sem o opt-out, a de sempre', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num({ syncContact: false }), num({ id: 'p2', chat: '+447700900456' })], sends: sendsView() });
+    await m.panel.refresh();
+    const [noSync, sync] = [...m.root.querySelectorAll('.draft')];
+    const note = noSync!.querySelector('.save-contact-sync')!;
+    expect(note.textContent).toBe(SAVE_CONTACT_NO_SYNC_NOTE);
+    expect(note.classList.contains('save-contact-no-sync')).toBe(true);
+    expect(noSync!.querySelectorAll('.save-contact-sync')).toHaveLength(1);
+    expect(SAVE_CONTACT_NO_SYNC_NOTE).toBe('Ao enviar, salva o contato, sem sincronizar com o celular, como você pediu. Para não salvar, desmarque a caixa.');
+    expect(sync!.querySelector('.save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
+    expect(sync!.querySelector('.save-contact-no-sync')).toBeNull();
+  });
+
+  it('cartão desmarcado com o opt-out: só diz que não salva', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num({ saveContact: undefined, declinedContact: NAME, syncContact: false })], sends: sendsView() });
+    await m.panel.refresh();
+    const row = m.root.querySelector('.draft')!;
+    expect(row.querySelector('.save-contact-off')!.textContent).toBe(SAVE_CONTACT_OFF_NOTE);
+    expect(row.querySelector('.save-contact-sync, .save-contact-no-sync')).toBeNull();
+  });
+
+  it('o opt-out entra na assinatura do cartão: mudar só ele refaz a nota', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView() });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.draft .save-contact-sync')!.textContent).toBe(SAVE_CONTACT_SYNC_NOTE);
+    m.panel.set({ drafts: [num({ syncContact: false })] });
+    expect(m.root.querySelector('.draft .save-contact-sync')!.textContent).toBe(SAVE_CONTACT_NO_SYNC_NOTE);
+  });
+
+  it('fila de envios: com saveContact e o opt-out, a linha "Não sincroniza com o celular"; sem ele, nada; mudar só ele refaz o item', async () => {
+    const item = (over: Partial<SendEntry> = {}) => sendItem({ id: 's1', chat: UK, newNumber: true, profile: PROFILE, saveContact: NAME, ...over });
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [item({ syncContact: false })] }) });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.send-item .save-contact-name')!.textContent).toBe('Ao enviar, salva o contato como: ' + NAME);
+    expect(m.root.querySelector('.send-item .save-contact-no-sync')!.textContent).toBe(SEND_CONTACT_NO_SYNC_LINE);
+    expect(SEND_CONTACT_NO_SYNC_LINE).toBe('Não sincroniza com o celular (você pediu).');
+    m.panel.set({ sends: sendsView({ sends: [item()] }) });
+    expect(m.root.querySelector('.send-item .save-contact-no-sync')).toBeNull();
+    // Desmarcado: não salva, então nada de sincronização.
+    m.panel.set({ sends: sendsView({ sends: [item({ saveContact: undefined, declinedContact: NAME, syncContact: false })] }) });
+    expect(m.root.querySelector('.send-item .save-contact-off')!.textContent).toBe(SEND_CONTACT_DECLINED_LINE);
+    expect(m.root.querySelector('.send-item .save-contact-no-sync')).toBeNull();
   });
 });
