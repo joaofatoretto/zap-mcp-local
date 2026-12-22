@@ -7,7 +7,7 @@ import type { RpcResponse } from '@zap/shared';
 import { resolveConfigDir } from '@zap/shared/node';
 import { BridgeError } from './client';
 import type { BridgeClient } from './client';
-import { claimLaunch } from './launchclaim';
+import { claimLaunch, releaseLaunch } from './launchclaim';
 import type { LaunchClaim } from './launchclaim';
 
 /**
@@ -31,6 +31,8 @@ export interface OpenWhatsappTiming {
   pingPollMs: number;
   /** Depois de uma abertura (deste ou de outro processo, pela reserva em arquivo), ninguém abre de novo por este tempo. */
   cooldownMs: number;
+  /** Sem pelo menos este tempo sobrando no prazo da chamada, não abre (abriria sem poder esperar o WhatsApp). */
+  minLaunchLeftMs: number;
 }
 
 export const OPEN_WHATSAPP_TIMING: Readonly<OpenWhatsappTiming> = Object.freeze({
@@ -40,6 +42,7 @@ export const OPEN_WHATSAPP_TIMING: Readonly<OpenWhatsappTiming> = Object.freeze(
   healthPollMs: 1_000,
   pingPollMs: 2_500,
   cooldownMs: 180_000,
+  minLaunchLeftMs: 20_000,
 });
 
 /** O que a tool precisa do mundo de fora. */
@@ -53,6 +56,8 @@ export interface OpenWhatsappDeps {
    * (ou nossa), ou um erro do sistema de arquivos (aí não abre).
    */
   claimLaunch(nowMs: number, cooldownMs: number): LaunchClaim;
+  /** Solta a reserva feita em claimedAtMs, se ela ainda é a nossa (depois de uma abertura que respondeu pronta, ou de não abrir). Nunca lança. */
+  releaseLaunch(claimedAtMs: number): void;
   sleep(ms: number): Promise<void>;
   now(): number;
 }
@@ -241,6 +246,12 @@ async function waitWithoutLaunch(c: Ctx, reconnected: boolean, atDeadline: OpenW
 
 /** Reserva a abertura (entre processos), abre e espera a extensão conectar e o WhatsApp responder pronto. */
 async function launchAndWait(c: Ctx): Promise<OpenWhatsappOutcome> {
+  if (left(c) < c.t.minLaunchLeftMs) {
+    return {
+      outcome: 'error', opened: false, code: 'TIMEOUT',
+      message: 'Não sobrou tempo no prazo do open_whatsapp para abrir o Chrome do Zap e esperar o WhatsApp; nada foi aberto. Chame open_whatsapp de novo.',
+    };
+  }
   const start = c.deps.now();
   const claim = c.deps.claimLaunch(start, c.t.cooldownMs);
   if (!claim.ok) {
@@ -249,7 +260,17 @@ async function launchAndWait(c: Ctx): Promise<OpenWhatsappOutcome> {
     const since = claim.sinceMs;
     return waitWithoutLaunch(c, false, { outcome: 'recentlyOpened', opened: false, sinceSeconds: Math.round((since + (c.deps.now() - start)) / 1000) });
   }
-  // A reserva fica mesmo se o launcher falhar: uma falha por tempo pode ter aberto a janela.
+  // Com a reserva na mão, confere de novo: outro processo pode ter aberto, visto o WhatsApp pronto e soltado a reserva entre o nosso
+  // primeiro ping e a reserva. Se já há aba (pronta, carregando ou com erro), solta a nossa e não abre.
+  const again = await pingState(c);
+  if (again.kind !== 'noTab' && again.kind !== 'notConnected') {
+    c.deps.releaseLaunch(start);
+    if (again.kind === 'ready') return { outcome: 'alreadyOpen', opened: false };
+    if (again.kind === 'loading') return waitWithoutLaunch(c, false, { outcome: 'notReady', opened: false });
+    if (again.kind === 'timeout') return timeoutError();
+    return { outcome: 'error', opened: false, code: again.code, message: again.message };
+  }
+  // A reserva fica mesmo se o launcher falhar: uma falha por tempo pode ter aberto a janela. Só sai quando o WhatsApp responde pronto.
   let launched: void | typeof TIMED_OUT;
   try {
     launched = await within(c.deps.launch(), left(c));
@@ -263,7 +284,10 @@ async function launchAndWait(c: Ctx): Promise<OpenWhatsappOutcome> {
     const connected = await extensionConnected(c);
     if (connected) {
       const s = await pingState(c);
-      if (s.kind === 'ready') return { outcome: 'opened', opened: true };
+      if (s.kind === 'ready') {
+        c.deps.releaseLaunch(start);
+        return { outcome: 'opened', opened: true };
+      }
       if (s.kind === 'loading') sawLoading = true;
       // noTab (a aba ainda não registrou), notConnected, timeout, erro passageiro (CONTENT_SCRIPT_UNAVAILABLE, TIMEOUT): espera até o prazo.
     }
@@ -363,6 +387,9 @@ export function defaultOpenWhatsappDeps(opts: DefaultDepsOptions = {}): OpenWhat
     },
     zapChromeRunning: async () => parseRunning(await ps('running')),
     claimLaunch: (nowMs, cooldownMs) => claimLaunch(configDir, nowMs, cooldownMs),
+    releaseLaunch: (claimedAtMs) => {
+      releaseLaunch(configDir, claimedAtMs);
+    },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now(),
   };

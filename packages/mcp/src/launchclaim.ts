@@ -83,7 +83,8 @@ export function claimLaunch(configDir: string, nowMs: number, cooldownMs: number
     }
     if (time === null) continue; // sumiu entre a criação e a leitura: tenta de novo
     if (isFresh(time, nowMs, cooldownMs)) return { ok: false, fresh: true, sinceMs: Math.max(0, nowMs - time) };
-    // Velha: toma de forma atômica.
+    // Velha: toma de forma atômica. Limite conhecido: entre o rename e o link de volta (quando a "velha" já era uma nova) o arquivo
+    // some por um instante, e um terceiro processo que reserve nesse instante não a veria (três chamadas no mesmo milissegundo).
     const tmp = path + '.' + process.pid + '.' + randomBytes(6).toString('hex');
     try {
       renameSync(path, tmp);
@@ -114,6 +115,42 @@ export function claimLaunch(configDir: string, nowMs: number, cooldownMs: number
     }
   }
   return { ok: false, fresh: false, message: 'disputa pela reserva de abertura' };
+}
+
+/**
+ * Solta a reserva depois de uma abertura que respondeu pronta (o WhatsApp já responde ao ping, então ninguém abre outra), para o
+ * usuário poder fechar a janela e o Claude reabrir sem esperar o intervalo. Só solta se a reserva ainda é a nossa (a hora que
+ * gravamos): ela sai do lugar por rename e, se for de outro, volta por link. Nunca lança; true se soltou.
+ * Limite conhecido, como na tomada de uma reserva velha: entre o rename e o link de volta o arquivo some por um instante; um terceiro
+ * processo que reserve bem nesse instante abriria sem ver a reserva do outro (três chamadas no mesmo milissegundo).
+ */
+export function releaseLaunch(configDir: string, claimedAtMs: number): boolean {
+  const path = launchClaimPath(configDir);
+  const tmp = path + '.' + process.pid + '.' + randomBytes(6).toString('hex');
+  try {
+    renameSync(path, tmp);
+  } catch {
+    return false;
+  }
+  let ours = false;
+  try {
+    ours = readFileSync(tmp, 'utf8').trim() === String(Math.round(claimedAtMs));
+  } catch {
+    ours = false;
+  }
+  if (!ours) {
+    try {
+      linkSync(tmp, path);
+    } catch {
+      // EEXIST: já há outra reserva no lugar.
+    }
+  }
+  try {
+    unlinkSync(tmp);
+  } catch {
+    // nada a limpar
+  }
+  return ours;
 }
 
 /** Só olha a reserva, sem criar: os ms desde ela se for recente, ou null (sem reserva, velha ou ilegível). Nunca lança. */

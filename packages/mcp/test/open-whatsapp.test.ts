@@ -12,7 +12,7 @@ import WebSocket from 'ws';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import { SERVER_INSTRUCTIONS, openWhatsappHandler, pingHandler } from '../src/tools';
-import { LAUNCH_CLAIM_FILE, claimLaunch, forceClaim, freshClaimSince, launchClaimPath } from '../src/launchclaim';
+import { LAUNCH_CLAIM_FILE, claimLaunch, forceClaim, freshClaimSince, launchClaimPath, releaseLaunch } from '../src/launchclaim';
 import {
   OPEN_WHATSAPP_TIMING, ZAP_CHROME_SCRIPT, defaultOpenWhatsappDeps, openWhatsapp, parseRunning, powershellArgs, resetOpenWhatsappState, zapRepoRoot,
 } from '../src/whatsapp';
@@ -21,7 +21,7 @@ import type { OpenWhatsappDeps, OpenWhatsappTiming } from '../src/whatsapp';
 // Sessão 0.6: open_whatsapp com uma bridge de verdade (porta 0), uma extensão simulada por WebSocket e o launcher e a checagem de
 // processo simulados (contadores). Prazos curtos para a suíte ficar rápida.
 const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
-const FAST: OpenWhatsappTiming = { totalDeadlineMs: 5_000, readyDeadlineMs: 700, reconnectDeadlineMs: 500, healthPollMs: 15, pingPollMs: 15, cooldownMs: 60_000 };
+const FAST: OpenWhatsappTiming = { totalDeadlineMs: 5_000, readyDeadlineMs: 700, reconnectDeadlineMs: 500, healthPollMs: 15, pingPollMs: 15, cooldownMs: 60_000, minLaunchLeftMs: 0 };
 
 let bridge: Bridge | undefined;
 const sockets: WebSocket[] = [];
@@ -92,6 +92,9 @@ function fakeDeps(
       return opts.running();
     },
     claimLaunch: (nowMs, cooldownMs) => claimLaunch(configDir, nowMs, cooldownMs),
+    releaseLaunch: (claimedAtMs) => {
+      releaseLaunch(configDir, claimedAtMs);
+    },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now() + (opts.nowOffset?.() ?? 0),
   };
@@ -423,7 +426,7 @@ describe('open_whatsapp', () => {
   });
 
   it('openWhatsapp usa os prazos padrão quando não recebe outros', () => {
-    expect(OPEN_WHATSAPP_TIMING).toEqual({ totalDeadlineMs: 110_000, readyDeadlineMs: 90_000, reconnectDeadlineMs: 40_000, healthPollMs: 1_000, pingPollMs: 2_500, cooldownMs: 180_000 });
+    expect(OPEN_WHATSAPP_TIMING).toEqual({ totalDeadlineMs: 110_000, readyDeadlineMs: 90_000, reconnectDeadlineMs: 40_000, healthPollMs: 1_000, pingPollMs: 2_500, cooldownMs: 180_000, minLaunchLeftMs: 20_000 });
     expect(typeof openWhatsapp).toBe('function');
   });
 });
@@ -638,5 +641,56 @@ describe('open_whatsapp: programas reais trocados por falsos (wslpath, powershel
     await expect(deps().launch()).rejects.toThrow('powershell.exe não encontrado');
     fakeBin();
     await expect(deps({ cwd: '/caminho-que-nao-existe-zap' }).launch()).rejects.toThrow('não existe: o MCP do Zap precisa rodar no WSL com o disco C montado');
+  });
+});
+
+describe('open_whatsapp: reserva solta depois de abrir e prazo mínimo para abrir', () => {
+  it('releaseLaunch solta só a reserva que é nossa', () => {
+    const d = mkdtempSync(join(tmpdir(), 'zap-rel-'));
+    const now = Date.now();
+    expect(claimLaunch(d, now, 60_000)).toEqual({ ok: true });
+    expect(releaseLaunch(d, now - 1)).toBe(false);
+    expect(existsSync(launchClaimPath(d))).toBe(true);
+    expect(releaseLaunch(d, now)).toBe(true);
+    expect(existsSync(launchClaimPath(d))).toBe(false);
+    expect(releaseLaunch(d, now)).toBe(false);
+  });
+
+  it('abriu e o WhatsApp respondeu: a reserva sai, e uma janela fechada logo depois pode ser reaberta', async () => {
+    const { port, client } = await start();
+    const ext = { mode: 'noTab' as Mode, pings: 0 };
+    await fakeExtension(port, bridge!.token, ext);
+    const { deps, counts, configDir } = fakeDeps({ onLaunch: () => void setTimeout(() => (ext.mode = 'ready'), 40) });
+    expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'opened' });
+    expect(existsSync(launchClaimPath(configDir))).toBe(false);
+    ext.mode = 'noTab';
+    expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'opened' });
+    expect(counts.launch).toBe(2);
+  });
+
+  it('com a reserva na mão, confere de novo: se o WhatsApp já responde, solta a reserva e não abre', async () => {
+    const { port, client } = await start();
+    const ext = {
+      pings: 0,
+      get mode(): Mode {
+        return this.pings >= 2 ? 'ready' : 'noTab';
+      },
+    };
+    await fakeExtension(port, bridge!.token, ext as unknown as { mode: Mode; pings: number });
+    const { deps, counts, configDir } = fakeDeps();
+    expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'alreadyOpen', opened: false });
+    expect(counts.launch).toBe(0);
+    expect(existsSync(launchClaimPath(configDir))).toBe(false);
+  });
+
+  it('sem tempo para abrir e esperar: não reserva nem abre', async () => {
+    const { port, client } = await start();
+    await fakeExtension(port, bridge!.token, { mode: 'noTab', pings: 0 });
+    const { deps, counts, configDir } = fakeDeps();
+    const r = await openWhatsappHandler(client, deps, { ...FAST, minLaunchLeftMs: FAST.totalDeadlineMs + 1 });
+    expect(r.isError).toBe(true);
+    expect(body(r)).toMatchObject({ outcome: 'error', opened: false, code: 'TIMEOUT' });
+    expect(counts.launch).toBe(0);
+    expect(existsSync(launchClaimPath(configDir))).toBe(false);
   });
 });
