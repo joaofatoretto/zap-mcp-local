@@ -4,7 +4,7 @@
 // traz opened (sessão 2.5), para quem chama devolver a marca de não lida (remarkflow.ts). Sem dependências de Node.
 import {
   chatNameKey, checkNewChatResultSchema, contactNameSchema, draftTextSchema, e164Schema, messageIdSchema, numberProfileSchema,
-  openNumberResultSchema, sameChatName, samePhone,
+  openNumberResultSchema, phoneDigits, sameChatName, samePhone,
 } from './index';
 import type {
   DraftFlowOutcome, ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, QuoteFingerprint, QuoteMessageResult, RpcResponse,
@@ -210,7 +210,8 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
     // ou (sessão 4.9, uma conta comercial com o nome da empresa no cabeçalho) o open_number diz que conferiu o número nos dados do
     // contato, e então o nome que ele devolveu é a conversa (o type_draft digita nela, como hoje).
     const name = on.data.name;
-    const verified = on.data.verifiedBy === 'contact_info' && chatNameKey(name) !== '';
+    // Revisão da sessão 4.9: um nome com forma de telefone nunca vale por aqui (com os dígitos certos, o samePhone já aceita).
+    const verified = on.data.verifiedBy === 'contact_info' && chatNameKey(name) !== '' && phoneDigits(name) === null;
     if (!samePhone(name, args.chat) && !sameChatName(name, (args.profile as NumberProfile).title) && !verified) {
       return fail('open', { code: 'CHAT_MISMATCH', message: NUMBER_OPENED_MISMATCH_MESSAGE }, { opened: o.result as OpenChatResult });
     }

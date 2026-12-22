@@ -844,6 +844,11 @@ export const CONTACT_INFO_SELECTORS = {
    * Relativo ao painel: o botão "Fechar" (lido ao vivo; "Close" é suposição). Pela união; tem que haver exatamente um no painel.
    */
   close: entry('button[aria-label="Fechar"]', ['button[aria-label="Close"]']),
+  /**
+   * Relativo ao painel: o cabeçalho "Dados do contato" (div[data-testid=contact-info-header], lido ao vivo; confiança alta). Revisão da
+   * sessão 4.9: tem que haver exatamente um (o painel de um grupo ou de outra coisa não passa).
+   */
+  header: entry('[data-testid="contact-info-header"]'),
   /** Relativo ao painel: a seção "Recado e número de telefone" (lida ao vivo; confiança alta). */
   aboutAndPhone: entry('[data-testid="section-about-and-phone-number"]'),
   /**

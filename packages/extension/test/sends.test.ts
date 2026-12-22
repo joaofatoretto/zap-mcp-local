@@ -1582,6 +1582,8 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
     expect(await s.sends.noteNumberOpened(UK, '')).toBe(false);
     expect(await s.sends.noteNumberOpened(UK, 'x'.repeat(201))).toBe(false);
     expect(await s.sends.noteNumberOpened(UK, 42)).toBe(false);
+    // Revisão da sessão 4.9: um nome com forma de telefone nunca é registrado.
+    expect(await s.sends.noteNumberOpened(UK, '+44 7700 900456')).toBe(false);
     expect(await s.sends.noteNumberOpened(UK, BUSINESS)).toBe(true);
     // O mesmo nome de novo (só o FE0F de diferença) continua valendo.
     expect(await s.sends.noteNumberOpened(UK, BUSINESS + '\u{fe0f}')).toBe(true);

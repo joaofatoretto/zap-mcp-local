@@ -23,7 +23,7 @@ const fail = (code: string, message: string): Failure => ({ ok: false, error: { 
  * painel que só mostra o número do topo do cartão (sem a linha de telefone) só vale depois de continuar assim por topOnlyMs (a linha de
  * telefone, que é a preferida, pode aparecer um instante depois), sempre dentro de openMs.
  */
-export const CONTACT_INFO_WAIT = { openMs: 4_000, closeMs: 2_000, closeOverrunMs: 1_500, minLeftMs: 2_500, topOnlyMs: 1_000 } as const;
+export const CONTACT_INFO_WAIT = { openMs: 4_000, closeMs: 2_000, closeOverrunMs: 1_500, minLeftMs: 2_500, topOnlyMs: 1_000, lateMs: 600 } as const;
 const POLL_MS = 150;
 
 /** O que o painel "Dados do contato" mostra, reduzido a contagens e dígitos (o texto nunca sai da página). */
@@ -34,6 +34,11 @@ export interface ContactInfoRead {
   phoneLines: (string | null)[];
   /** Os dígitos de cada span do número no topo do cartão comercial (CONTACT_INFO_SELECTORS.topCardNumber); null: sem forma de telefone. */
   topCard: (string | null)[];
+  /**
+   * Revisão da sessão 4.9: quantos cabeçalhos "Dados do contato" (contact-info-header, lido ao vivo) o painel tem. A página de verdade
+   * sempre o lê; tem que ser exatamente 1 (o painel de um grupo, por exemplo, não é o de um contato). Ausente só em páginas de teste.
+   */
+  headers?: number;
 }
 
 /** O que a conferência precisa da página, além do painel "Nova conversa". Fácil de imitar nos testes. */
@@ -65,6 +70,7 @@ export const CONTACT_INFO_MSG = {
     NOTHING,
   phoneLines: (n: number): string =>
     PREFIX + 'os dados do contato mostram ' + n + ' linhas de telefone (o esperado é 1): não dá para conferir o número;' + NOTHING,
+  notContact: PREFIX + 'o painel que abriu não é o de dados de um contato (sem exatamente um cabeçalho "Dados do contato"):' + NOTHING,
   noPhone: PREFIX + 'os dados do contato não mostram o telefone (nem a linha de telefone nem um número só no topo):' + NOTHING,
   digits: PREFIX + 'o telefone nos dados do contato não é o número pedido (outros dígitos, ou sem forma de telefone):' + NOTHING,
   topCard: PREFIX + 'o número no topo dos dados do contato não confere com o pedido (outros dígitos, ou mais de um):' + NOTHING,
@@ -86,10 +92,13 @@ type Judged = { ok: true; topOnly?: true } | { ok: false; message: string };
 export function judgeContactInfo(read: ContactInfoRead, e164: string): Judged {
   const digits = e164.slice(1);
   const no = (message: string): Judged => ({ ok: false, message });
+  if (read.headers !== undefined && read.headers !== 1) return no(CONTACT_INFO_MSG.notContact);
   if (read.sections > 1) return no(CONTACT_INFO_MSG.sections(read.sections));
   if (read.phoneLines.length > 1) return no(CONTACT_INFO_MSG.phoneLines(read.phoneLines.length));
   const top = read.topCard.filter((d): d is string => d !== null);
   if (read.phoneLines.length === 1) {
+    // Revisão da sessão 4.9: a linha de telefone só vale com exatamente uma seção "Recado e número de telefone".
+    if (read.sections !== 1) return no(CONTACT_INFO_MSG.sections(read.sections));
     if (read.phoneLines[0] !== digits) return no(CONTACT_INFO_MSG.digits);
     if (top.length > 1 || (top.length === 1 && top[0] !== digits)) return no(CONTACT_INFO_MSG.topCard);
     return { ok: true };
@@ -169,6 +178,9 @@ export async function verifyByContactInfo<E>(
 /** Fecha o painel "Dados do contato" (um clique de pessoa no "Fechar", uma vez só). true se não ficou nenhum painel aberto. */
 async function closeInfo<E>(run: PanelRun<E>, page: ContactInfoPage<E> & Pick<ContactPage<E>, 'click'>): Promise<boolean> {
   const { pace, deadline, pause } = run;
+  // Revisão da sessão 4.9: um painel que abre atrasado (depois da espera) também tem que ser fechado: olha mais um instante.
+  const lateUntil = Math.min(pace.now() + CONTACT_INFO_WAIT.lateMs, deadline + CONTACT_INFO_WAIT.closeOverrunMs);
+  while (page.infoDrawers() === 0 && pace.now() < lateUntil) await pace.sleep(POLL_MS);
   if (page.infoDrawers() === 0) return true;
   const buttons = page.infoCloseButtons();
   const [close] = buttons;
@@ -220,10 +232,14 @@ export function domContactInfoPage(doc: Document): ContactInfoPage<Element> {
       // Revisão do subcoordenador: a leitura ao vivo diz "a seção, depois o recado, depois a linha do telefone", sem deixar claro se a
       // linha fica DENTRO da seção ou ao lado dela. Sem nenhuma linha dentro da seção, valem as linhas do painel inteiro que têm forma
       // de telefone (exatamente uma, com exatamente os dígitos: judgeContactInfo).
+      // Revisão da sessão 4.9: o painel inteiro não (num painel de grupo, a linha de um membro teria a mesma forma): só com exatamente
+      // uma seção, e só no pai dela.
+      const scope = sections.length === 1 ? sections[0]!.parentElement : null;
       const lines = inSections.length > 0
         ? inSections
-        : unionOf(drawer, CONTACT_INFO_SELECTORS.phoneLine).filter((el) => digitsOf(el) !== null);
+        : scope === null ? [] : unionOf(scope, CONTACT_INFO_SELECTORS.phoneLine).filter((el) => digitsOf(el) !== null);
       return {
+        headers: unionOf(drawer, CONTACT_INFO_SELECTORS.header).length,
         sections: sections.length,
         phoneLines: lines.map(digitsOf),
         topCard: unionOf(drawer, CONTACT_INFO_SELECTORS.topCardNumber).map(digitsOf),

@@ -400,7 +400,9 @@ describe('runDraftFlow com newNumber (sessão 4.3: conversa nova com um número 
     expect(o).toMatchObject({ ok: true, opened: { name: BUSINESS, opened: true }, typed });
     expect(draftFlowOutcomeSchema.safeParse(o).success).toBe(true);
     // Sem verifiedBy, o mesmo nome para antes de digitar (CHAT_MISMATCH); um nome vazio com verifiedBy também.
-    for (const reply of [{ name: BUSINESS, opened: true }, { name: '', opened: true, verifiedBy: 'contact_info' }, { name: ' \u{200b} ', opened: true, verifiedBy: 'contact_info' }]) {
+    for (const reply of [{ name: BUSINESS, opened: true }, { name: '', opened: true, verifiedBy: 'contact_info' }, { name: ' \u{200b} ', opened: true, verifiedBy: 'contact_info' },
+      // Revisão da sessão 4.9: um nome com forma de telefone e outros dígitos, mesmo com verifiedBy.
+      { name: '+44 7700 900456', opened: true, verifiedBy: 'contact_info' }]) {
       const g = fakeRpc({ check_new_chat: checked(), open_number: ok(reply) });
       expect(await runDraftFlow(g.rpc, newNumber), JSON.stringify(reply)).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_MISMATCH', message: NUMBER_OPENED_MISMATCH_MESSAGE } });
       expect(g.methods()).toEqual(['check_new_chat', 'open_number']);

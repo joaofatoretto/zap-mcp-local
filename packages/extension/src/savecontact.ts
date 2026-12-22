@@ -645,7 +645,7 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
     const waitMs = Math.max(0, Math.min(confirmMs, deadline - pace.now()));
     const opened = await page.waitOpen((t) => chatNameKey(t) === key, () => page.forms() === 0, waitMs, pace);
     const seconds = (waitMs / 1000).toFixed(1);
-    if (opened === null) {
+    if (opened === null || sameBefore) {
       if (page.forms() > 0) return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, SAVE_MSG.unconfirmedForm(seconds));
       // Sessão 4.9 (SUPOSIÇÃO a confirmar ao vivo): uma conta comercial pode continuar com o nome da empresa no cabeçalho. A segunda
       // confirmação relê o painel "Nova conversa" que ficou aberto na esquerda, sem digitar nada (confirmSavedInPanel), por pouco tempo.
@@ -655,12 +655,15 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
         await pace.sleep(POLL_MS);
         saved = confirmSavedInPanel(page.results(), page.searchValue(), o.number, o.name);
       }
-      if (saved === null || page.forms() > 0) return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, SAVE_MSG.unconfirmedHeader(seconds));
+      // Revisão da sessão 4.9: o cabeçalho que já mostrava o nome antes (sameBefore: o nome escolhido é o da empresa) também tenta o
+      // painel; sem confirmação, a mensagem de antes.
+      if (saved === null || page.forms() > 0) {
+        return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, opened !== null && sameBefore ? SAVE_MSG.unconfirmedSame : SAVE_MSG.unconfirmedHeader(seconds));
+      }
       // Salvo: o painel é fechado pelo Voltar (não salva nada).
       await run.closePanel();
       return { saved: true, name: cleanText(saved), synced };
     }
-    if (sameBefore) return fail(ErrorCode.CONTACT_SAVE_UNCONFIRMED, SAVE_MSG.unconfirmedSame);
     // Salvo: o painel "Nova conversa" que ficou aberto na esquerda é fechado pelo Voltar (não salva nada).
     if (page.panelOpen()) await run.closePanel();
     return { saved: true, name: cleanText(opened), synced };

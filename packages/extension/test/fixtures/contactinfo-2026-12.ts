@@ -46,6 +46,8 @@ export interface ContactInfoSpec {
   sections?: number;
   /** As linhas de telefone ficam depois da seção (irmãs dela), e não dentro: a outra leitura possível da estrutura ao vivo. */
   linesAfterSection?: boolean;
+  /** Sem o cabeçalho "Dados do contato" (contact-info-header): um painel que não é o de um contato (o de um grupo, por exemplo). */
+  noContactHeader?: boolean;
   /** Quantos botões "Fechar" (padrão 1). */
   closeButtons?: number;
 }
@@ -69,7 +71,7 @@ export function contactInfoDrawerHtml(shown: string, o: ContactInfoSpec = {}): s
   const close = Array.from({ length: o.closeButtons ?? 1 }, () =>
     `<div><button aria-label="Fechar" type="button" tabindex="0"><span aria-hidden="true">${SVG}</span></button></div>`).join('');
   return `<div data-testid="drawer-right"><span><div tabindex="-1"><div data-testid="chat-info-drawer">
-    <header>${close}<div data-testid="contact-info-header"><h1>Dados do contato</h1></div></header>
+    <header>${close}${o.noContactHeader ? '<div><h1>Dados do grupo</h1></div>' : '<div data-testid="contact-info-header"><h1>Dados do contato</h1></div>'}</header>
     <section>${card}${Array.from({ length: o.sections ?? 1 }, () => section).join('')}</section>
   </div></div></span></div>`;
 }

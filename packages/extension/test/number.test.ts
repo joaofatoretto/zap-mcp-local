@@ -621,6 +621,19 @@ describe('openNumber (página falsa)', () => {
     const r = await openNumber(f.page, fakePace(), { number: NUMBER, profile: PROFILE });
     expect(r).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message: expect.stringContaining('não carregou') } });
     expectCleanMessage(r);
+    // Revisão da sessão 4.9: o cabeçalho da conversa de antes redesenhado (nó novo) sem trocar de conversa: os dados do contato são os
+    // dela (outros dígitos, ou um painel de grupo com a linha de um membro igual ao número): CHAT_OPEN_FAILED, nada digitado.
+    const reads: [ContactInfoRead, string][] = [
+      [{ sections: 1, phoneLines: ['447700900456'], topCard: [] }, CONTACT_INFO_MSG.digits],
+      [{ sections: 0, phoneLines: [NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.sections(0)],
+      [{ headers: 0, sections: 0, phoneLines: [NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.notContact],
+    ];
+    for (const [read, message] of reads) {
+      const g = fakePage({ before: 'Outra Pessoa', header: 'Outra Pessoa', info: { read } });
+      const s = await openNumber(g.page, fakePace(), { number: NUMBER, profile: PROFILE });
+      expect(s, JSON.stringify(read)).toEqual({ ok: false, error: { code: 'CHAT_OPEN_FAILED', message } });
+      expectCleanMessage(s);
+    }
   });
 
   it('aba escondida: sem pausas, e o resultado diz tabHidden', async () => {
@@ -724,6 +737,11 @@ describe('openNumber de uma conta comercial (sessão 4.9, página falsa)', () =>
       [{ sections: 1, phoneLines: [NUMBER.slice(1)], topCard: ['447700900456'] }, CONTACT_INFO_MSG.topCard],
       [{ sections: 0, phoneLines: [], topCard: [] }, CONTACT_INFO_MSG.noPhone],
       [{ sections: 2, phoneLines: [NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.sections(2)],
+      // Revisão da sessão 4.9: a linha de telefone sem exatamente uma seção (um painel de grupo, com a linha de um membro) e um painel sem
+      // o cabeçalho "Dados do contato" não passam.
+      [{ sections: 0, phoneLines: [NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.sections(0)],
+      [{ headers: 0, sections: 1, phoneLines: [NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.notContact],
+      [{ headers: 2, sections: 1, phoneLines: [NUMBER.slice(1)], topCard: [] }, CONTACT_INFO_MSG.notContact],
     ];
     for (const [read, message] of cases) {
       const { f } = await failsWith({ info: { read } }, message);
@@ -1165,6 +1183,8 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
       [{ business: { buttons: 0 } }, CONTACT_INFO_MSG.noButton(0), []],
       [{ business: { closes: false } }, CONTACT_INFO_MSG.notClosed + ' ' + CONTACT_INFO_MSG.notClosedSuffix, ['dados', 'fechar-dados']],
       [{ business: { info: { closeButtons: 2 } } }, CONTACT_INFO_MSG.notClosed + ' ' + CONTACT_INFO_MSG.notClosedSuffix, ['dados']],
+      // Revisão da sessão 4.9: um painel sem o cabeçalho "Dados do contato" (o de um grupo) não confere nada.
+      [{ business: { info: { noContactHeader: true } } }, CONTACT_INFO_MSG.notContact, ['dados', 'fechar-dados']],
     ];
     for (const [o, message, extra] of cases) {
       mount(o);
@@ -1202,16 +1222,16 @@ describe('answerLookupNumber e answerOpenNumber (fixture de ponta a ponta)', () 
       document.body.innerHTML = newChatPageHtml({ conversation: businessConversationHtml(BUSINESS_NAME) }) + contactInfoDrawerHtml(SHOWN, spec);
       return domNumberPage(document).readInfo();
     };
-    expect(read()).toEqual({ sections: 1, phoneLines: [D], topCard: [D] });
-    expect(read({ topCardAfterTitle: true })).toEqual({ sections: 1, phoneLines: [D], topCard: [D] });
+    expect(read()).toEqual({ headers: 1, sections: 1, phoneLines: [D], topCard: [D] });
+    expect(read({ topCardAfterTitle: true })).toEqual({ headers: 1, sections: 1, phoneLines: [D], topCard: [D] });
     // A linha de telefone ao lado da seção (e não dentro): valem as linhas do painel com forma de telefone.
-    expect(read({ linesAfterSection: true })).toEqual({ sections: 1, phoneLines: [D], topCard: [D] });
-    expect(read({ linesAfterSection: true, phoneLines: ['Texto inventado'] })).toEqual({ sections: 1, phoneLines: [], topCard: [D] });
-    expect(read({ linesAfterSection: true, phoneLines: [SHOWN, LIVE_OTHER_SHOWN] })).toEqual({ sections: 1, phoneLines: [D, '447700900456'], topCard: [D] });
-    expect(read({ phoneLines: [SHOWN, LIVE_OTHER_SHOWN] })).toEqual({ sections: 1, phoneLines: [D, '447700900456'], topCard: [D] });
-    expect(read({ sections: 0, name: null })).toEqual({ sections: 0, phoneLines: [], topCard: [] });
-    expect(read({ phoneLines: ['Texto inventado'] })).toEqual({ sections: 1, phoneLines: [null], topCard: [D] });
-    expect(read({ sections: 2 })).toEqual({ sections: 2, phoneLines: [D, D], topCard: [D] });
+    expect(read({ linesAfterSection: true })).toEqual({ headers: 1, sections: 1, phoneLines: [D], topCard: [D] });
+    expect(read({ linesAfterSection: true, phoneLines: ['Texto inventado'] })).toEqual({ headers: 1, sections: 1, phoneLines: [], topCard: [D] });
+    expect(read({ linesAfterSection: true, phoneLines: [SHOWN, LIVE_OTHER_SHOWN] })).toEqual({ headers: 1, sections: 1, phoneLines: [D, '447700900456'], topCard: [D] });
+    expect(read({ phoneLines: [SHOWN, LIVE_OTHER_SHOWN] })).toEqual({ headers: 1, sections: 1, phoneLines: [D, '447700900456'], topCard: [D] });
+    expect(read({ sections: 0, name: null })).toEqual({ headers: 1, sections: 0, phoneLines: [], topCard: [] });
+    expect(read({ phoneLines: ['Texto inventado'] })).toEqual({ headers: 1, sections: 1, phoneLines: [null], topCard: [D] });
+    expect(read({ sections: 2 })).toEqual({ headers: 1, sections: 2, phoneLines: [D, D], topCard: [D] });
     expect(JSON.stringify(read())).not.toMatch(/Padaria|Recado/);
     // Dois painéis: nada é lido nem fechado; nenhum: idem.
     document.body.innerHTML = contactInfoDrawerHtml(SHOWN) + contactInfoDrawerHtml(SHOWN);

@@ -986,6 +986,11 @@ describe('answerSaveContact (fixture de ponta a ponta)', () => {
     opened({ chat: CONTACT_NAME });
     const r = await answerSaveContact(document, { ...PARAMS, chat: CONTACT_NAME }, fakePace());
     expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_UNCONFIRMED', message: SAVE_MSG.unconfirmedSame } });
+    // Revisão da sessão 4.9: o nome escolhido é o mesmo do cabeçalho (o da empresa); o painel "Nova conversa" confirma: salvo.
+    mount({ header: CONTACT_NAME, onSave: 'closesOnly', afterSave: [{ row: CONTACT_NAME }] });
+    opened({ chat: CONTACT_NAME });
+    expect(await answerSaveContact(document, { ...PARAMS, chat: CONTACT_NAME }, fakePace())).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
+    expect(clicked().filter((c) => c === 'save')).toHaveLength(1);
   });
 
   it('params inválidos (inclusive sem o sync): BAD_REQUEST sem tocar em nada nem consumir a abertura', async () => {

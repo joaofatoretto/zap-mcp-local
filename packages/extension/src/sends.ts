@@ -1,7 +1,7 @@
 import {
   ErrorCode, NEW_NUMBER_DAILY_CAP, SYNC_CONTACT_WITH_PHONE_DEFAULT, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
   SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES,
-  CHAT_NAME_MAX, chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
+  CHAT_NAME_MAX, chatNameKey, contactNameSchema, phoneDigits, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
   sendDraftParamsSchema, typedCleared,
 } from '@zap/shared';
 import type {
@@ -1236,7 +1236,8 @@ export function createSendQueue(opts: {
       if (!a || a.used || typeof number !== 'string' || typeof name !== 'string') return false;
       const e = find(s, a.id);
       if (!e || e.status !== 'sending' || !e.newNumber || e.chat !== number) return false;
-      if (chatNameKey(name) === '' || name.length > CHAT_NAME_MAX) return false;
+      // Revisão da sessão 4.9: um nome com forma de telefone nunca é registrado (com os dígitos certos, o samePhone já aceita).
+      if (chatNameKey(name) === '' || name.length > CHAT_NAME_MAX || phoneDigits(name) !== null) return false;
       // Um segundo nome diferente no mesmo envio: nenhum dos dois vale (falha fechada).
       if (a.numberName === null || (a.numberName !== undefined && !sameChatName(a.numberName, name))) {
         a.numberName = null;
