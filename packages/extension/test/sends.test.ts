@@ -1655,7 +1655,8 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
 
   it('finish com o salvar recusado antes do clique: a fila para com o código e a mensagem, sem nome nem número', async () => {
     const cases: [string, RegExp][] = [
-      ['CONTACT_FORM_UNEXPECTED', /formulário "Novo contato" do WhatsApp não estava como o esperado/],
+      // Sessão 4.8: depois de uma troca de país, a pesquisa e o telefone podem ter recebido texto: só "nada foi salvo".
+      ['CONTACT_FORM_UNEXPECTED', /formulário "Novo contato" do WhatsApp não estava como o esperado, então nada foi salvo \(o formulário foi fechado sem salvar\)/],
       ['CONTACT_EXISTS', /já está nos seus contatos/],
       ['CONTACT_SAVE_NOT_AUTHORIZED', /não deu para conferir que a conversa aberta/],
       ['CHAT_MISMATCH', /não deu para conferir que a conversa aberta/],

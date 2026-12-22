@@ -169,6 +169,8 @@ export interface CountryOption<E> {
 
 /** Sessão 4.8: a lista de países aberta (exatamente um popover com uma pesquisa e uma lista). */
 export interface PickerRead<E> {
+  /** Revisão: a raiz da lista (o popover). */
+  root: E;
   search: FormField<E>;
   /** As opções montadas, em ordem; key: forma comparável (código, bandeira, texto), só na memória, para saber se pararam de mudar. */
   options: (CountryOption<E> & { key: string })[];
@@ -204,10 +206,13 @@ export interface SaveContactPage<E = unknown> extends NumberPage<E> {
   /** Sessão 4.8: a lista de países, só com exatamente um popover montado, com exatamente uma pesquisa e uma lista; senão null. */
   readPicker(): PickerRead<E> | null;
   /**
-   * Sessão 4.8: a tecla Escape dentro da lista suspensa (no elemento com o foco, se ele está num popover; senão, com um só popover, na
-   * pesquisa ou na lista dele). false (nada apertado) sem popover ou sem onde apertar.
+   * Sessão 4.8 (revisão): a tecla Escape dentro da lista que o Zap abriu (root, guardada na primeira leitura depois do clique): no
+   * elemento com o foco, se ele está nela; senão na pesquisa dela; senão na lista dela. false (nada apertado) se ela não está mais
+   * montada ou não há onde apertar. Outra lista nunca recebe o Escape.
    */
-  escapePicker(): boolean;
+  escapePicker(root: E): boolean;
+  /** Revisão: a lista com essa raiz ainda está montada (e ainda é uma lista de escolha). */
+  pickerMounted(root: E): boolean;
   /**
    * Sessão 4.8: apaga o telefone do formulário como uma pessoa (clique de pessoa, foco, selecionar tudo dentro dele, execCommand
    * delete). Só o input do telefone do único formulário montado; true só se ele ficou vazio.
@@ -554,6 +559,8 @@ interface CountryRun<E> {
   national: string;
   /** Chamado logo antes do clique no seletor: daí em diante, fechar tudo inclui a lista de países. */
   touched: () => void;
+  /** Revisão: chamado com a raiz da lista que o Zap abriu (a primeira leitura dela depois do clique); só ela recebe o Escape. */
+  opened: (root: E) => void;
 }
 
 /** Forma comparável das opções montadas (só memória). */
@@ -587,19 +594,26 @@ async function changeCountry<E>(c: CountryRun<E>, f0: CheckedForm<E>): Promise<S
    * O formulário como antes da troca: os mesmos campos e seletor, os mesmos valores e o mesmo código. Durante a troca (unchanged, fresh
    * e a espera da lista fechar) o telefone pode estar marcado como inválido (phonePending); a leitura final, não.
    */
-  const unchanged = (): boolean => {
+  /** Uma leitura tolerante (phonePending) do formulário (allowSave: o botão de salvar pode existir depois da troca); null sem ele. */
+  const lenient = (allowSave: boolean): Judged<E> | null => {
     const snap = page.readForm();
-    const j = snap === null ? null : judgeForm(snap, { typed: false, phonePending: true });
-    if (j === null || !j.ok) return false;
-    const f = j.form;
-    return f.first.el === f0.first.el && f.last.el === f0.last.el && f.phone.el === f0.phone.el && f.country === f0.country &&
-      f.first.value === f0.first.value && f.last.value === f0.last.value && f.phone.value === f0.phone.value && f.cc === f0.cc;
+    return snap === null ? null : judgeForm(snap, { typed: false, allowSave, phonePending: true });
   };
-  /** Uma leitura do formulário conferido (o botão de salvar pode existir depois da troca: no máximo um, com o rótulo). */
-  const fresh = (): CheckedForm<E> | null => {
-    const snap = page.readForm();
-    const j = snap === null ? null : judgeForm(snap, { typed: false, allowSave: true, phonePending: true });
-    return j !== null && j.ok ? j.form : null;
+  /** Revisão: o aviso de já salvo que aparece no meio da troca sai como ele é (CONTACT_EXISTS), nunca como outra falha. */
+  const existsIn = (j: Judged<E> | null): Step<E> | null => (j !== null && !j.ok && j.code === ErrorCode.CONTACT_EXISTS ? j : null);
+  /** null: o formulário está como antes; senão a falha (o aviso de já salvo, ou message). */
+  const unchanged = (message: string): Step<E> | null => {
+    const j = lenient(false);
+    if (j === null || !j.ok) return existsIn(j) ?? no(message);
+    const f = j.form;
+    const same = f.first.el === f0.first.el && f.last.el === f0.last.el && f.phone.el === f0.phone.el && f.country === f0.country &&
+      f.first.value === f0.first.value && f.last.value === f0.last.value && f.phone.value === f0.phone.value && f.cc === f0.cc;
+    return same ? null : no(message);
+  };
+  /** O formulário conferido (tolerante), ou a falha (o aviso de já salvo, ou message). */
+  const fresh = (message: string): { ok: true; form: CheckedForm<E> } | { ok: false; step: Step<E> } => {
+    const j = lenient(true);
+    return j !== null && j.ok ? { ok: true, form: j.form } : { ok: false, step: existsIn(j) ?? no(message) };
   };
 
   // (b) O clique de pessoa no seletor de país e a espera da lista.
@@ -609,13 +623,22 @@ async function changeCountry<E>(c: CountryRun<E>, f0: CheckedForm<E>): Promise<S
   const openUntil = Math.min(pace.now() + NEW_CONTACT_PICKER_WAIT_MS, stop);
   while (page.readPicker() === null && page.pickers() <= 1 && pace.now() < openUntil) await pace.sleep(POLL_MS);
   if (page.pickers() > 1) return no(SAVE_MSG.pickerSeveral(page.pickers()));
-  if (page.readPicker() === null) return no(SAVE_MSG.pickerNoOpen);
+  const opened = page.readPicker();
+  if (opened === null) return no(SAVE_MSG.pickerNoOpen);
+  // Revisão: a lista que o Zap abriu (a raiz dela) é a única que recebe o Escape ao fechar, e a única que vale nas leituras seguintes.
+  const root = opened.root;
+  c.opened(root);
+  /** A lista, só se é a que o Zap abriu. */
+  const ours = (): PickerRead<E> | null => {
+    const p = page.readPicker();
+    return p !== null && p.root === root ? p : null;
+  };
   await pause(TYPING_PACE.lookMs);
 
   /** Espera as opções assentarem com a pesquisa exatamente term: um mínimo e depois duas leituras seguidas iguais. */
   const settle = async (search: E, term: string): Promise<PickerRead<E> | null> => {
     const read = (): PickerRead<E> | null => {
-      const p = page.readPicker();
+      const p = ours();
       return p !== null && p.search.el === search && p.search.value === term ? p : null;
     };
     await pace.sleep(Math.max(0, Math.min(NEW_CONTACT_PICKER_SETTLE.minWaitMs, stop - pace.now())));
@@ -639,17 +662,17 @@ async function changeCountry<E>(c: CountryRun<E>, f0: CheckedForm<E>): Promise<S
   let chosen: { option: CountryOption<E>; search: E; term: string } | null = null;
   let several = 0;
   for (const term of countrySearchTerms(cc, page.pageLanguage())) {
-    const p = page.readPicker();
+    const p = ours();
     if (p === null) return no(SAVE_MSG.pickerChanged);
     const search = p.search.el;
     await pause(CLICK_PACE.hoverMs);
     if (!(await page.focusField(search, pace))) return no(SAVE_MSG.pickerNoFocus);
-    const before = page.readPicker();
+    const before = ours();
     if (before === null || before.search.el !== search) return no(SAVE_MSG.pickerChanged);
     if (before.search.value !== '') {
       // O termo anterior (ou o que já estava lá): apagado como pessoa e conferido vazio antes de digitar.
       if (!(await page.clearField(search, pace))) return no(SAVE_MSG.pickerNoFocus);
-      const cleared = page.readPicker();
+      const cleared = ours();
       if (cleared === null || cleared.search.el !== search || cleared.search.value !== '') return no(SAVE_MSG.pickerNoFocus);
     }
     await pause(TYPING_PACE.startMs);
@@ -658,9 +681,10 @@ async function changeCountry<E>(c: CountryRun<E>, f0: CheckedForm<E>): Promise<S
     });
     if (typed === 'late') return no(SAVE_MSG.pickerLate);
     if (typed === 'rejected') return no(SAVE_MSG.pickerRejected);
-    const after = page.readPicker();
+    const after = ours();
     if (after === null || after.search.el !== search || after.search.value !== term) return no(SAVE_MSG.pickerNotTyped);
-    if (!unchanged()) return no(SAVE_MSG.pickerFormChanged);
+    const formChanged = unchanged(SAVE_MSG.pickerFormChanged);
+    if (formChanged !== null) return formChanged;
     const settled = await settle(search, term);
     if (settled === null) return no(pace.now() >= stop ? SAVE_MSG.pickerLate : SAVE_MSG.pickerUnstable);
     const choice = chooseCountryOption(settled.options, cc);
@@ -674,55 +698,57 @@ async function changeCountry<E>(c: CountryRun<E>, f0: CheckedForm<E>): Promise<S
 
   // (d) Relê logo antes do clique: a mesma pesquisa, a mesma opção, ainda a única escolha, e o formulário igual.
   await pause(CLICK_PACE.hoverMs);
-  const again = page.readPicker();
+  const again = ours();
   const still = again === null ? null : chooseCountryOption(again.options, cc);
   if (
     again === null || again.search.el !== chosen.search || again.search.value !== chosen.term || still === null || !still.ok ||
-    still.option.el !== chosen.option.el || still.option.target !== chosen.option.target || still.option.code !== chosen.option.code ||
-    !unchanged()
+    still.option.el !== chosen.option.el || still.option.target !== chosen.option.target || still.option.code !== chosen.option.code
   ) {
     return no(SAVE_MSG.pickerChanged);
   }
+  const changedBefore = unchanged(SAVE_MSG.pickerChanged);
+  if (changedBefore !== null) return changedBefore;
   if (pace.now() >= stop) return no(SAVE_MSG.countryLate);
   await page.click(chosen.option.target, pace);
 
   // (e) A lista fecha e o seletor passa a mostrar o código do número.
   const closeUntil = Math.min(pace.now() + NEW_CONTACT_PICKER_CLOSE_WAIT_MS, stop);
-  let picked = fresh();
-  while (!(page.pickers() === 0 && picked !== null && picked.cc === cc) && pace.now() < closeUntil) {
+  const pickedNow = (): { ok: true; form: CheckedForm<E> } | { ok: false; step: Step<E> } =>
+    fresh(page.forms() === 0 ? SAVE_MSG.formGone : SAVE_MSG.countryFinal);
+  let picked = pickedNow();
+  const done = (): boolean =>
+    !picked.ok ? picked.step.ok === false && picked.step.code === ErrorCode.CONTACT_EXISTS : !page.pickerMounted(root) && picked.form.cc === cc;
+  while (!done() && pace.now() < closeUntil) {
     await pace.sleep(POLL_MS);
-    picked = fresh();
+    picked = pickedNow();
   }
-  if (page.pickers() > 0) return no(SAVE_MSG.pickerNotClosed);
-  if (picked === null) {
-    const snap = page.readForm();
-    const j = snap === null ? null : judgeForm(snap, { typed: false, allowSave: true, phonePending: true });
-    return j !== null && !j.ok ? j : no(snap === null ? SAVE_MSG.formGone : SAVE_MSG.countryFinal);
-  }
-  if (picked.cc !== cc) return no(SAVE_MSG.countryNotChanged);
-  if (picked.first.el !== f0.first.el || picked.last.el !== f0.last.el || picked.phone.el !== f0.phone.el) return no(SAVE_MSG.countryFinal);
+  // O aviso de já salvo sai como ele é, mesmo com a lista aberta.
+  if (!picked.ok && !picked.step.ok && picked.step.code === ErrorCode.CONTACT_EXISTS) return picked.step;
+  if (page.pickerMounted(root)) return no(SAVE_MSG.pickerNotClosed);
+  if (!picked.ok) return picked.step;
+  const form = picked.form;
+  if (form.cc !== cc) return no(SAVE_MSG.countryNotChanged);
+  if (form.first.el !== f0.first.el || form.last.el !== f0.last.el || form.phone.el !== f0.phone.el) return no(SAVE_MSG.countryFinal);
 
   // (f) O telefone depois da troca.
-  const phoneEl = picked.phone.el;
-  const state = phoneFieldState(picked.phone.value, cc, national);
+  const phoneEl = form.phone.el;
+  const state = phoneFieldState(form.phone.value, cc, national);
   if (state === 'other') return no(SAVE_MSG.phoneAfterCountry);
   const typedPhone = state !== 'national';
   if (state === 'full') {
     await pause(CLICK_PACE.hoverMs);
     if (!(await page.clearPhone(phoneEl, pace))) return no(SAVE_MSG.phoneNotCleared);
-    const cleared = fresh();
-    if (cleared === null || cleared.phone.el !== phoneEl || phoneFieldState(cleared.phone.value, cc, national) !== 'empty') {
-      return no(SAVE_MSG.phoneNotCleared);
-    }
+    const cleared = fresh(SAVE_MSG.phoneNotCleared);
+    if (!cleared.ok) return cleared.step;
+    if (cleared.form.phone.el !== phoneEl || phoneFieldState(cleared.form.phone.value, cc, national) !== 'empty') return no(SAVE_MSG.phoneNotCleared);
   }
   if (typedPhone) {
     await pause(CLICK_PACE.hoverMs);
     if (!(await page.focusField(phoneEl, pace))) return no(SAVE_MSG.phoneTyping);
     // Conferido vazio logo antes da digitação (uma leitura nova, depois do foco).
-    const empty = fresh();
-    if (empty === null || empty.phone.el !== phoneEl || phoneFieldState(empty.phone.value, cc, national) !== 'empty') {
-      return no(SAVE_MSG.phoneTyping);
-    }
+    const empty = fresh(SAVE_MSG.phoneTyping);
+    if (!empty.ok) return empty.step;
+    if (empty.form.phone.el !== phoneEl || phoneFieldState(empty.form.phone.value, cc, national) !== 'empty') return no(SAVE_MSG.phoneTyping);
     await pause(TYPING_PACE.startMs);
     const typed = await typeLikePerson(run, national, (ch) => page.insertInto(phoneEl, ch), {
       stopAt: stop, budgetMs: NEW_CONTACT_PICKER_TYPING_BUDGET_MS,
@@ -739,7 +765,7 @@ async function changeCountry<E>(c: CountryRun<E>, f0: CheckedForm<E>): Promise<S
     const j = judgeForm(snap, { typed: false, allowSave: true });
     if (!j.ok) return j;
     const f = j.form;
-    if (page.pickers() > 0) return no(SAVE_MSG.pickerNotClosed);
+    if (page.pickerMounted(root)) return no(SAVE_MSG.pickerNotClosed);
     if (f.cc !== cc) return no(SAVE_MSG.countryNotChanged);
     const sameFields = f.first.el === f0.first.el && f.last.el === f0.last.el && f.phone.el === phoneEl;
     if (!sameFields || f.first.value !== f0.first.value || f.last.value !== f0.last.value) {
@@ -827,6 +853,8 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
   const wanted = o.sync;
   /** Sessão 4.8: o seletor de país foi clicado (a lista de países pode estar aberta: fechar tudo a fecha primeiro, pelo Escape). */
   let pickerTouched = false;
+  /** Revisão: a raiz da lista que o Zap abriu (a primeira leitura depois do clique); só ela recebe o Escape. */
+  let pickerRoot: E | null = null;
 
   /**
    * Fecha o formulário (pelo "Fechar" dele) e o painel (pelo Voltar); nunca salva. Com um nome digitado, o "Fechar" abre o diálogo
@@ -840,10 +868,12 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
     const closeStop = deadline + NEW_CONTACT_CLOSE_OVERRUN_MS;
     // Sessão 4.8: a lista de países que o Zap abriu fecha primeiro, pela tecla Escape dentro dela (no máximo 2 vezes); uma lista
     // suspensa que o Zap não abriu nunca recebe o Escape.
-    for (let i = 0; i < 2 && pickerTouched && page.pickers() > 0 && pace.now() < closeStop; i++) {
-      if (!page.escapePicker()) break;
+    // Revisão: o Escape só vai na lista cuja raiz o Zap guardou (montada ainda), dentro dela.
+    const root = pickerRoot;
+    for (let i = 0; i < 2 && root !== null && page.pickerMounted(root) && pace.now() < closeStop; i++) {
+      if (!page.escapePicker(root)) break;
       const until = Math.min(pace.now() + NEW_CONTACT_CLOSE_WAIT_MS, closeStop);
-      while (page.pickers() > 0 && pace.now() < until) await pace.sleep(POLL_MS);
+      while (page.pickerMounted(root) && pace.now() < until) await pace.sleep(POLL_MS);
     }
     for (let i = 0; i < 5 && pace.now() < closeStop; i++) {
       const forms = page.forms();
@@ -864,7 +894,10 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
       // Depois do "Descartar", o diálogo e o formulário fecham juntos (ou um depois do outro): espera os dois.
       while (dialogs > 0 && (page.dialogs() > 0 || page.forms() > 0) && pace.now() < until) await pace.sleep(POLL_MS);
     }
-    return page.forms() === 0 && !page.panelOpen() && page.dialogs() === 0 && (!pickerTouched || page.pickers() === 0);
+    // A lista do Zap desmontada conta como fechada; clicado o seletor sem saber qual lista abriu (nenhuma lida, ou várias), qualquer
+    // lista de escolha aberta conta como não fechada.
+    const pickerClosed = root !== null ? !page.pickerMounted(root) : !pickerTouched || page.pickers() === 0;
+    return page.forms() === 0 && !page.panelOpen() && page.dialogs() === 0 && pickerClosed;
   };
   state.closeAll = closeAll;
   const failClosed = async (code: string, message: string): Promise<Failure> => {
@@ -938,6 +971,7 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
       page, pace, run, cc: numberCc, national,
       stop: deadline - clickReserve - NEW_CONTACT_SETTLE.minWaitMs - NEW_CONTACT_NAME_ALLOWANCE_MS,
       touched: () => { pickerTouched = true; },
+      opened: (root) => { pickerRoot = root; },
     }, f0);
     if (!changed.ok) return failClosed(changed.code, changed.message);
     f0 = changed.form;
@@ -1334,21 +1368,20 @@ export function domSaveContactPage(doc: Document): SaveContactPage<Element> {
       const [search] = searches;
       const [list] = lists;
       if (searches.length !== 1 || lists.length !== 1 || !search || !list || list.contains(search)) return null;
-      return { search: fieldOf(search), options: unionOf(list, COUNTRY_PICKER_SELECTORS.option, { outermost: true }).map(readCountryOption) };
+      return { root, search: fieldOf(search), options: unionOf(list, COUNTRY_PICKER_SELECTORS.option, { outermost: true }).map(readCountryOption) };
     },
-    escapePicker() {
-      const roots = popoverRoots(doc);
+    escapePicker(root) {
+      // Só na lista que o Zap abriu (a raiz guardada, ainda montada e ainda uma lista de escolha): no elemento com o foco, se está
+      // nela; senão na pesquisa dela; senão na lista dela. Nunca fora dela.
+      if (!popoverRoots(doc).includes(root)) return false;
       const active = doc.activeElement;
-      // O Escape vai onde está o foco, se ele está numa lista suspensa; senão (uma só) na pesquisa ou na lista dela. Nunca fora delas.
-      let target: Element | null = active !== null && roots.some((r) => r.contains(active)) ? active : null;
-      const [only] = roots;
-      if (target === null && roots.length === 1 && only) {
-        target = unionOf(only, COUNTRY_PICKER_SELECTORS.search)[0] ?? unionOf(only, COUNTRY_PICKER_SELECTORS.listbox)[0] ?? null;
-      }
-      if (target === null || !target.isConnected) return false;
+      const target = active !== null && active !== root && root.contains(active) ? active
+        : unionOf(root, COUNTRY_PICKER_SELECTORS.search)[0] ?? unionOf(root, COUNTRY_PICKER_SELECTORS.listbox)[0] ?? null;
+      if (target === null || !target.isConnected || !root.contains(target)) return false;
       pressEscape(target);
       return true;
     },
+    pickerMounted: (root) => popoverRoots(doc).includes(root),
     async clearPhone(el, pace) {
       // Só o input do telefone do único formulário montado.
       const root = one();

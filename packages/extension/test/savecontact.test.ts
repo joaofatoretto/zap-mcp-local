@@ -162,6 +162,8 @@ interface PickerFake {
    * e o telefone não tem exatamente a parte nacional national (padrão NATIONAL); válido, o aviso informativo. stuck: nunca fica válido.
    */
   validity?: { note: string; cc?: string; national?: string; stuck?: boolean };
+  /** Depois de a opção escolher o país (para mexer no formulário). */
+  afterPick?: () => void;
 }
 
 /** No máximo tantas opções montadas por vez (a sonda viu uns 18). */
@@ -308,6 +310,7 @@ function mount(o: MountOptions = {}): void {
       else if (mode === 'clear') phone.value = '';
       else if (mode === 'other') phone.value = '7700 900456';
       updateValidity();
+      p.afterPick?.();
       if (p.closes !== false) slot('popovers').innerHTML = '';
     } else if (where === 'save') {
       phoneAtSave = (document.querySelector('[data-zap-field="phone"]') as HTMLInputElement | null)?.value ?? null;
@@ -1523,7 +1526,7 @@ describe('sessão 4.8: a troca de país no formulário "Novo contato"', () => {
     document.querySelector('#app')!.insertAdjacentHTML('beforeend', tip);
     const page = domSaveContactPage(document);
     expect(page.pickers()).toBe(0);
-    expect(page.escapePicker()).toBe(false);
+    expect(page.escapePicker(document.querySelector('[data-zap-field="dica"]')!)).toBe(false);
     opened();
     const r = await answerSaveContact(document, PARAMS, fakePace());
     expect(r).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
@@ -1541,20 +1544,171 @@ describe('sessão 4.8: a troca de país no formulário "Novo contato"', () => {
     expect(formOpen() || drawerOpen()).toBe(false);
   });
 
+  /**
+   * Revisão: a página de verdade com ganchos, no pace determinístico de sempre; jumpTo adianta o relógio. O formulário abre no Brasil
+   * para o número do Reino Unido (o prazo padrão começa em 0: o fim da troca é 40 s - 9 s - 1 s - 4 s = 26 s).
+   */
+  async function hookedCountry(
+    o: MountOptions, wrap: (page: SaveContactPage<Element>, jumpTo: (ms: number) => void) => Partial<SaveContactPage<Element>>,
+  ): Promise<unknown> {
+    mount(o);
+    let now = 0;
+    let seed = 7;
+    const pace: Pace = {
+      sleep: async (ms) => { now += ms; },
+      random: () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648),
+      now: () => now,
+    };
+    const page = domSaveContactPage(document);
+    const hooked = { ...page, ...wrap(page, (ms) => { now = Math.max(now, ms); }) };
+    return saveContact(hooked, pace, { ...PARAMS, opening: { chat: HEADER, number: NUMBER, at: 0 } });
+  }
+
+  /** Falhou numa guarda da lista: nenhuma opção clicada, o Escape só dentro da lista, tudo fechado, nada no nome, mensagem limpa. */
+  function expectPickerGuard(r: unknown, message: string): void {
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true, escape: true });
+    expect(messageOf(r)).toBe(message);
+    expect(clicked().filter((c) => c.startsWith('opção-'))).toEqual([]);
+    expect(recorded.filter((e) => e.type === 'keydown').map((e) => e.target)).toEqual(['paísPesquisa']);
+    expect(typedInto('first')).toBe('');
+  }
+
+  it('revisão: as guardas da opção: trocada ou com outro código logo antes do clique, opções que não assentam, pesquisa que não apaga, tempo esgotado', async () => {
+    // Quantas leituras da lista até o clique na opção, num sucesso (a última é a releitura logo antes do clique).
+    let readsAtClick = -1;
+    const probe = await hookedCountry({ form: BR_FORM, picker: {} }, (page) => {
+      let n = 0;
+      return {
+        readPicker: () => { n++; return page.readPicker(); },
+        click: async (el, pace) => {
+          if (el.closest('[role="option"]')) readsAtClick = n;
+          return page.click(el, pace);
+        },
+      };
+    });
+    expect(probe).toMatchObject({ saved: true });
+    expect(readsAtClick).toBeGreaterThan(3);
+    const atReread = (mutate: () => void) => (page: SaveContactPage<Element>): Partial<SaveContactPage<Element>> => {
+      let n = 0;
+      return { readPicker: () => { if (++n === readsAtClick) mutate(); return page.readPicker(); } };
+    };
+    const gb = (): Element => document.querySelector('[data-zap-field="opção-GB"]')!;
+    // A opção escolhida trocada por outro elemento igual (o React redesenhou), ou com outro código: nada clicado.
+    for (const mutate of [
+      () => { gb().replaceWith(gb().cloneNode(true)); },
+      () => { gb().querySelector('span[dir="ltr"]')!.textContent = '+45'; },
+      () => { gb().querySelector('[data-testid="cell-frame-container"]')!.replaceWith(gb().querySelector('[data-testid="cell-frame-container"]')!.cloneNode(true)); },
+    ]) {
+      expectPickerGuard(await hookedCountry({ form: BR_FORM, picker: {} }, atReread(mutate)), SAVE_MSG.pickerChanged);
+    }
+    // As opções nunca param de mudar (o texto da primeira muda a cada leitura).
+    const flicker = (page: SaveContactPage<Element>): Partial<SaveContactPage<Element>> => ({
+      readPicker: () => {
+        const search = document.querySelector('[data-zap-field="paísPesquisa"]');
+        const name = document.querySelector('[role="option"] span span span');
+        if (search && readComposerText(search) !== '' && name) name.textContent = name.textContent === 'Reino Unido' ? 'Reino Unido.' : 'Reino Unido';
+        return page.readPicker();
+      },
+    });
+    expectPickerGuard(await hookedCountry({ form: BR_FORM, picker: {} }, flicker), SAVE_MSG.pickerUnstable);
+    // A pesquisa não apaga o primeiro termo antes do segundo.
+    expectPickerGuard(await hookedCountry({ form: BR_FORM, picker: { match: 'digits' }, clearFails: 'paísPesquisa' }, () => ({})), SAVE_MSG.pickerNoFocus);
+    // O tempo da troca acaba no meio da digitação da pesquisa.
+    const slow = (page: SaveContactPage<Element>, jumpTo: (ms: number) => void): Partial<SaveContactPage<Element>> => ({
+      insertInto: (el, s) => {
+        const ok = page.insertInto(el, s);
+        if (el.getAttribute('data-zap-field') === 'paísPesquisa') jumpTo(26_001);
+        return ok;
+      },
+    });
+    const late = await hookedCountry({ form: BR_FORM, picker: {} }, slow);
+    expectPickerGuard(late, SAVE_MSG.pickerLate);
+    expect(typedInto('paísPesquisa')).toBe('R');
+  });
+
+  it('revisão: o formulário muda depois da escolha (o sobrenome ganha texto): countryFinal, nada digitado no nome', async () => {
+    const r = await run({ form: BR_FORM, picker: { afterPick: () => { document.querySelector('[data-zap-field="last"]')!.innerHTML = lexicalHtml('Inventado'); } } });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.countryFinal);
+    expect(clicked().filter((c) => c.startsWith('opção-'))).toEqual(['opção-GB']);
+    expect(typedInto('first')).toBe('');
+  });
+
+  it('revisão: o aviso de já salvo no meio da troca sai como CONTACT_EXISTS (com a lista aberta, depois de apagar o telefone, antes de digitá-lo)', async () => {
+    const exists = (): void => { document.querySelector('#contact-phone-number-fields-error span')!.textContent = EXISTS_TEXT; };
+    // Com a lista aberta (enquanto se digita na pesquisa).
+    let r = await run({ form: BR_FORM, picker: {}, onType: (f) => { if (f === 'paísPesquisa') exists(); } });
+    expectSafeFailure(r, 'CONTACT_EXISTS', { country: true, escape: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.exists);
+    expect(clicked().filter((c) => c.startsWith('opção-'))).toEqual([]);
+    // Depois de apagar o telefone inteiro.
+    r = await hookedCountry({ form: { ...BR_FORM, phoneValue: NUMBER_FULL_SHOWN }, picker: {} }, (page) => ({
+      clearPhone: async (el, pace) => { const ok = await page.clearPhone(el, pace); exists(); return ok; },
+    }));
+    expectSafeFailure(r, 'CONTACT_EXISTS', { country: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.exists);
+    expect(typedInto('phone')).toBe('');
+    // Logo antes de digitar no telefone vazio.
+    r = await hookedCountry({ form: { ...BR_FORM, phoneValue: '' }, picker: {} }, (page) => ({
+      focusField: async (el, pace) => { const ok = await page.focusField(el, pace); if (el.getAttribute('data-zap-field') === 'phone') exists(); return ok; },
+    }));
+    expectSafeFailure(r, 'CONTACT_EXISTS', { country: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.exists);
+    expect(typedInto('phone')).toBe('');
+    // Enquanto a lista fecha (o aviso logo depois da escolha).
+    r = await run({ form: BR_FORM, picker: { afterPick: exists } });
+    expectSafeFailure(r, 'CONTACT_EXISTS', { country: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.exists);
+  });
+
+  it('revisão: outra lista de escolha que aparece no meio do fluxo nunca recebe o Escape (só a que o Zap abriu)', async () => {
+    let added = false;
+    const r = await run({
+      form: BR_FORM, picker: {},
+      onType: (f) => {
+        if (f !== 'paísPesquisa' || added) return;
+        added = true;
+        document.querySelector('#app')!.insertAdjacentHTML('beforeend', countryPickerHtml([]).replace('data-zap-field="paísPesquisa"', 'data-zap-field="alheia"'));
+      },
+    });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED', message: SAVE_MSG.pickerNotTyped } });
+    expect(recorded.filter((e) => e.type === 'keydown').map((e) => e.target)).toEqual(['paísPesquisa']);
+    // A do Zap fechou; a outra ficou (nunca tocada), e a mensagem diz que fechou.
+    expect(document.querySelectorAll('[data-zap-field="paísPesquisa"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-zap-field="alheia"]')).toHaveLength(1);
+    expect(messageOf(r)).not.toContain(SAVE_MSG.notClosedSuffix);
+    expect(formOpen() || drawerOpen() || dialogOpen()).toBe(false);
+    expect(clicked().filter((c) => c.startsWith('opção-') || c === 'alheia')).toEqual([]);
+    expect(typedInto('first')).toBe('');
+    expectCleanMessage(r);
+  });
+
   it('clearPhone só apaga o telefone do formulário, e escapePicker só aperta dentro de uma lista', async () => {
     mount({ form: { ...BR_FORM, phoneValue: NUMBER_FULL_SHOWN }, picker: {} });
     slot('right').innerHTML = formDrawerHtml({ ...BR_FORM, phoneValue: NUMBER_FULL_SHOWN });
     const page = domSaveContactPage(document);
     const first = document.querySelector('[data-zap-field="first"]')!;
     expect(await page.clearPhone(first, fakePace())).toBe(false);
-    expect(page.escapePicker()).toBe(false);
+    expect(page.escapePicker(document.createElement('div'))).toBe(false);
     const phone = document.querySelector('[data-zap-field="phone"]') as HTMLInputElement;
     expect(await page.clearPhone(phone, fakePace())).toBe(true);
     expect(phone.value).toBe('');
     expect(execCalls).toEqual(['delete']);
     slot('popovers').innerHTML = countryPickerHtml([]);
-    expect(page.escapePicker()).toBe(true);
+    const root = page.readPicker()!.root;
+    expect(page.pickerMounted(root)).toBe(true);
+    // Outra lista de escolha (não a guardada) nunca recebe o Escape.
+    document.querySelector('#app')!.insertAdjacentHTML('beforeend', countryPickerHtml([]).replace('data-zap-field="paísPesquisa"', 'data-zap-field="alheia"'));
+    const other = document.querySelector('[data-zap-field="alheia"]')!.closest('[data-testid="popover"]')!;
+    expect(page.readPicker()).toBeNull();
+    // Mesmo com o foco na outra, o Escape vai na pesquisa da guardada.
+    (other.querySelector('[data-zap-field="alheia"]') as HTMLElement).focus();
+    expect(page.escapePicker(root)).toBe(true);
     expect(recorded.filter((e) => e.type === 'keydown').map((e) => e.target)).toEqual(['paísPesquisa']);
+    expect(page.pickerMounted(root)).toBe(false);
+    expect(other.isConnected).toBe(true);
+    expect(page.escapePicker(root)).toBe(false);
+    other.remove();
     expect(pickersOpen()).toBe(0);
   });
 });

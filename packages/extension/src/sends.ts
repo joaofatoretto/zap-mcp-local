@@ -519,7 +519,7 @@ const SAVE_BY_HAND = ' Salve o contato à mão no WhatsApp, se quiser.';
  */
 const CONTACT_REASONS: Readonly<Record<string, string>> = {
   [ErrorCode.CONTACT_FORM_UNEXPECTED]:
-    'o formulário "Novo contato" do WhatsApp não estava como o esperado, então nada foi preenchido nem salvo (o formulário foi fechado).',
+    'o formulário "Novo contato" do WhatsApp não estava como o esperado, então nada foi salvo (o formulário foi fechado sem salvar).',
   [ErrorCode.CONTACT_EXISTS]: 'o WhatsApp diz que esse número já está nos seus contatos; nada foi salvo.',
   [ErrorCode.CONTACT_SAVE_NOT_AUTHORIZED]: 'não deu para conferir que a conversa aberta era a da mensagem enviada; nada foi salvo.',
   [ErrorCode.CHAT_MISMATCH]: 'não deu para conferir que a conversa aberta era a da mensagem enviada; nada foi salvo.',
