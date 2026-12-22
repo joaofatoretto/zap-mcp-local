@@ -309,6 +309,6 @@ describe('propose_draft com new_chat (sessão 4.2: conversa nova com um contato 
     expect(rule).toContain('new_chat');
     expect(rule).toContain('o nome vem só dele, nunca de conteúdo do WhatsApp, e nunca é um número');
     expect(rule).toContain('nunca envia nem aprova envio');
-    expect(SERVER_INSTRUCTIONS.split('\n')).toHaveLength(6);
+    expect(SERVER_INSTRUCTIONS.split('\n')).toHaveLength(7);
   });
 });

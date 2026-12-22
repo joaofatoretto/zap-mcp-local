@@ -1,19 +1,39 @@
 ﻿# Abre o Chrome do Zap: um perfil próprio (--user-data-dir), separado do Chrome normal do usuário, só com o WhatsApp Web.
 # Com --disable-backgrounding-occluded-windows, uma janela coberta por outras continua contando como visível, e o
 # WhatsApp Web segue redesenhando a lista (o Zap não para em "stop: hidden"). Minimizada ainda conta como escondida.
+# O Claude abre o WhatsApp sozinho pela tool open_whatsapp do MCP (sessão 0.6), que roda este script sem argumentos (abrir) ou com
+# -Running (conferir); "pnpm chrome" fica para abrir à mão.
 # Uso (no Windows, ou do WSL por "pnpm chrome", que antes confere se o WhatsApp já responde à bridge):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1                 # WhatsApp Web numa janela nova
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Shortcut       # cria o atalho "Zap (WhatsApp)" na área de trabalho
+#   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Running        # escreve running ou not-running: há um chrome.exe com o perfil do Zap? Não abre nada.
 #   ... -DryRun mostra o comando sem abrir nada.
 param(
   [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'Zap\Chrome'),
   [string]$ChromePath = '',
   [switch]$Shortcut,
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$Running
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+# -Running: só confere se algum chrome.exe usa o perfil do Zap (--user-data-dir com $ProfileDir na linha de comando) e sai, sem abrir
+# nem criar nada. Comparação sem diferenciar maiúsculas e sem curingas (IndexOf), para colchetes no caminho não quebrarem. Processos
+# sem linha de comando legível são pulados (o processo principal do Chrome, do mesmo usuário, sempre tem). Se a consulta falhar, o
+# script termina com erro (código diferente de 0) e quem chamou trata como "não deu para saber".
+if ($Running) {
+  $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe'")
+  $found = $false
+  foreach ($p in $procs) {
+    $cmd = [string]$p.CommandLine
+    if ($cmd.IndexOf('--user-data-dir', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        $cmd.IndexOf($ProfileDir, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found = $true; break }
+  }
+  if ($found) { Write-Output 'running' } else { Write-Output 'not-running' }
+  exit 0
+}
 
 function Find-Chrome {
   $reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe' -ErrorAction SilentlyContinue

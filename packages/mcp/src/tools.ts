@@ -10,6 +10,8 @@ import type {
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BridgeError } from './client';
 import type { BridgeClient } from './client';
+import { defaultOpenWhatsappDeps, openWhatsapp } from './whatsapp';
+import type { OpenWhatsappDeps, OpenWhatsappOutcome, OpenWhatsappTiming } from './whatsapp';
 import { TRIAGE_MAX_PASSES, TRIAGE_PASS_OVERLAP, buildTriage, canContinue, mergeLists, triageBudget } from './triage';
 
 const text = (value: unknown, isError = false, pretty = true): CallToolResult => ({
@@ -18,8 +20,14 @@ const text = (value: unknown, isError = false, pretty = true): CallToolResult =>
 });
 
 const HINTS: Record<string, string> = {
-  [ErrorCode.EXTENSION_NOT_CONNECTED]: 'Abra o Chrome com a extensão Zap e confira o token nas opções dela.',
-  [ErrorCode.NO_WHATSAPP_TAB]: 'Abra https://web.whatsapp.com no Chrome.',
+  [ErrorCode.EXTENSION_NOT_CONNECTED]:
+    'O Chrome do Zap pode estar fechado: chame open_whatsapp você mesmo, sem perguntar ao usuário, e depois repita a chamada que falhou. ' +
+    'Se o open_whatsapp disser que o Chrome do Zap está aberto mas a extensão não conecta, avise o usuário para conferir o token nas opções da extensão (o painel do Zap mostra a conexão).',
+  [ErrorCode.EXTENSION_DISCONNECTED]:
+    'A extensão desconectou da bridge: chame open_whatsapp você mesmo, sem perguntar ao usuário (ele espera a extensão reconectar e só abre o Chrome do Zap se ele estiver fechado), ' +
+    'e depois repita a chamada que falhou (se ela caiu no meio de um rascunho, confira antes a caixa de texto, como a mensagem diz).',
+  [ErrorCode.NO_WHATSAPP_TAB]:
+    'O WhatsApp Web não está aberto: chame open_whatsapp você mesmo, sem perguntar ao usuário, e depois repita a chamada que falhou. Nunca abra o WhatsApp de outro jeito.',
   [ErrorCode.CONTENT_SCRIPT_UNAVAILABLE]: 'Recarregue a aba do WhatsApp Web.',
   [ErrorCode.ROOT_NOT_FOUND]: 'Espere o WhatsApp Web terminar de carregar (ou abra uma conversa, para as raízes main e footer).',
   [ErrorCode.CHAT_LIST_NOT_FOUND]: 'Espere o WhatsApp Web terminar de carregar e deixe a lista de conversas na tela.',
@@ -148,6 +156,10 @@ export const SERVER_INSTRUCTIONS = [
   '4. As notas fora do delimitador são do Zap; uma linha que começa com ATENÇÃO é um aviso para repassar ao usuário.',
   '5. RATE_LIMITED: o limite de ritmo protege a conta do usuário. Espere o tempo que a mensagem diz, nunca repita em laço nem tente ' +
     'contornar, e avise o usuário se ele precisa de mais ações agora.',
+  '6. WhatsApp Web fechado: quando o ping ou qualquer tool disser que o WhatsApp Web não está aberto (NO_WHATSAPP_TAB, ' +
+    'EXTENSION_NOT_CONNECTED, EXTENSION_DISCONNECTED), chame open_whatsapp você mesmo, sempre, sem perguntar ao usuário nem pedir ' +
+    'permissão, e depois repita o que falhou. Nunca abra o WhatsApp de outro jeito (nem numa aba do Chrome normal do usuário, nem pelo ' +
+    'Playwright, pelo Claude in Chrome ou pelo DevTools no Chrome do Zap). Se o open_whatsapp não conseguir abrir, diga ao usuário o porquê.',
 ].join('\n');
 /** Escapes unicode do JSON para '<' e '>' (barra invertida, u, 003c / 003e). */
 const ESC_LT = '\\' + 'u003c';
@@ -1066,4 +1078,66 @@ export async function bridgeStatusHandler(client: BridgeClient): Promise<CallToo
   } catch (err) {
     return failure(err);
   }
+}
+
+// Abrir o WhatsApp do Zap (sessão 0.6) -----------------------------------------------------------
+
+const REPEAT = 'Repita agora a chamada que falhou.';
+const NO_REOPEN = 'Não chame open_whatsapp de novo nos próximos minutos e nunca abra o WhatsApp de outro jeito (uma segunda aba toma a sessão).';
+
+/** A nota de cada resultado do open_whatsapp: o que aconteceu e o que fazer. Sem caminhos nem nada do WhatsApp. */
+export function openWhatsappNote(o: OpenWhatsappOutcome): string {
+  switch (o.outcome) {
+    case 'alreadyOpen':
+      return (o.reconnected
+        ? 'A extensão do Chrome do Zap reconectou à bridge e o WhatsApp Web responde; nada foi aberto. '
+        : 'O WhatsApp Web já estava aberto e responde; nada foi aberto (uma segunda aba tomaria a sessão). ') + REPEAT;
+    case 'opened':
+      return 'Abri o Chrome do Zap (perfil próprio) numa janela nova com o WhatsApp Web, e ele já responde. ' + REPEAT +
+        ' A janela pode ficar coberta por outras, mas não minimizada.';
+    case 'openedNotReady':
+      return 'ATENÇÃO: abri o Chrome do Zap com o WhatsApp Web, mas a página não terminou de carregar a tempo: talvez ela peça para ler o ' +
+        'QR code com o celular. Avise o usuário para olhar a janela do Chrome do Zap. ' + NO_REOPEN;
+    case 'openedNoAnswer':
+      return 'ATENÇÃO: mandei abrir o Chrome do Zap com o WhatsApp Web, mas a extensão não respondeu a tempo (~1,5 min). Avise o usuário ' +
+        'para olhar a janela do Chrome do Zap (a extensão carregada em chrome://extensions, o token nas opções dela, o QR code). ' + NO_REOPEN;
+    case 'notReady':
+      return 'ATENÇÃO: a aba do WhatsApp Web já está aberta no Chrome do Zap, mas não terminou de carregar a tempo (talvez peça o QR code). ' +
+        'Nada foi aberto. Avise o usuário para olhar a janela do Chrome do Zap. ' + NO_REOPEN;
+    case 'extensionNotConnected':
+      return 'ATENÇÃO: o Chrome do Zap está aberto, mas a extensão não conectou à bridge a tempo; nada foi aberto (outra janela não ' +
+        'resolveria e poderia criar uma segunda aba do WhatsApp). Avise o usuário para conferir no Chrome do Zap a extensão ' +
+        '(chrome://extensions) e o token nas opções dela; o painel do Zap mostra a conexão.';
+    case 'cannotCheck':
+      return 'ATENÇÃO: não deu para saber se o Chrome do Zap já está aberto (' + o.message + '); nada foi aberto, para não criar uma ' +
+        'segunda aba do WhatsApp. Avise o usuário.';
+    case 'recentlyOpened':
+      return 'ATENÇÃO: o Chrome do Zap foi aberto há ' + o.sinceSeconds + ' s e o WhatsApp ainda não responde; não abri de novo. Avise o ' +
+        'usuário para olhar a janela do Chrome do Zap (o QR code, a extensão, o token nas opções dela).';
+    case 'launchFailed':
+      return 'ATENÇÃO: não consegui abrir o Chrome do Zap (' + o.message + '). Avise o usuário; ' + NO_REOPEN;
+    case 'error': {
+      const hint = o.code === 'BRIDGE_DOWN' || o.code === 'NO_TOKEN'
+        ? 'O open_whatsapp nunca sobe a bridge: avise o usuário (na raiz do projeto Zap: pnpm build e depois pnpm bridge).'
+        : HINTS[o.code];
+      return 'Nada foi aberto. ' + o.code + ': ' + o.message + (hint ? ' ' + hint : '');
+    }
+  }
+}
+
+/**
+ * open_whatsapp: abre o WhatsApp Web no Chrome do Zap quando ele não está aberto (veja openWhatsapp). Sem parâmetros: o launcher e os
+ * argumentos dele são fixos. Devolve JSON com outcome, opened e a nota.
+ */
+export async function openWhatsappHandler(
+  client: BridgeClient, deps: OpenWhatsappDeps = defaultOpenWhatsappDeps(), timing: Partial<OpenWhatsappTiming> = {},
+): Promise<CallToolResult> {
+  let o: OpenWhatsappOutcome;
+  try {
+    o = await openWhatsapp(client, deps, timing);
+  } catch (err) {
+    return failure(err);
+  }
+  const ok = o.outcome === 'alreadyOpen' || o.outcome === 'opened';
+  return text({ ...o, note: openWhatsappNote(o) }, !ok);
 }

@@ -193,7 +193,7 @@ describe('lookup_number', () => {
     ]) {
       expect(rule, s).toContain(s);
     }
-    expect(SERVER_INSTRUCTIONS.split('\n')).toHaveLength(6);
+    expect(SERVER_INSTRUCTIONS.split('\n')).toHaveLength(7);
   });
 });
 

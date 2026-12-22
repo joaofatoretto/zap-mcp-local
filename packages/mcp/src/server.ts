@@ -7,7 +7,7 @@ import {
 } from '@zap/shared';
 import type { BridgeClient } from './client';
 import {
-  bridgeStatusHandler, domProbeHandler, draftReplyHandler, listChatsHandler, lookupNumberHandler, markUnreadHandler, openChatHandler, pingHandler, proposeDraftHandler,
+  bridgeStatusHandler, domProbeHandler, draftReplyHandler, listChatsHandler, lookupNumberHandler, markUnreadHandler, openChatHandler, openWhatsappHandler, pingHandler, proposeDraftHandler,
   readMessagesHandler, SERVER_INSTRUCTIONS, triageUnreadHandler,
 } from './tools';
 
@@ -231,6 +231,22 @@ export function createMcpServer(client: BridgeClient): McpServer {
       inputSchema: markUnreadToolInputSchema.shape,
     },
     (args) => run('mark_unread', (c) => markUnreadHandler(c, args)),
+  );
+  server.registerTool(
+    'open_whatsapp',
+    {
+      description:
+        'Abre o WhatsApp Web no Chrome do Zap (o Chrome com perfil próprio, só com o WhatsApp e a extensão do Zap), numa janela nova, quando ' +
+        'ele não está aberto. Chame você mesmo, sempre, sem perguntar ao usuário nem pedir permissão, quando o ping ou outra tool disser que o ' +
+        'WhatsApp Web não está aberto (NO_WHATSAPP_TAB, EXTENSION_NOT_CONNECTED, EXTENSION_DISCONNECTED), e depois repita a chamada que falhou. ' +
+        'Nunca abre uma aba do Chrome normal do usuário e nunca usa depurador (Playwright, Claude in Chrome, DevTools); é o único jeito de ' +
+        'abrir o WhatsApp do Zap. Não faz nada quando o WhatsApp já responde, e nunca abre quando ele pode já estar aberto (uma segunda aba ' +
+        'toma a sessão): com o Chrome do Zap aberto e a extensão desconectada, espera ela reconectar (até ~40 s); sem dar para saber, não abre. ' +
+        'Depois de abrir, espera o WhatsApp Web carregar: pode levar até ~1,5 min. Não sobe a bridge. Sem parâmetros. ' +
+        'outcome diz o que aconteceu (alreadyOpen, opened; ou, sem o WhatsApp pronto, openedNotReady, openedNoAnswer, notReady, ' +
+        'extensionNotConnected, cannotCheck, recentlyOpened, launchFailed, error) e a nota diz o que fazer; quando ele não consegue, diga ao usuário o porquê.',
+    },
+    () => run('open_whatsapp', (c) => openWhatsappHandler(c)),
   );
   server.registerTool(
     'bridge_status',
