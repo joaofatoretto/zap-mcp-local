@@ -20,6 +20,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 6. [Sessão 4.6 — Não lidas antes da conversa nova](./session-4.6-nao-lidas-antes-da-conversa-nova.md)
 7. [Sessão 4.7 — Desmarcar salvar contato no cartão](./session-4.7-desmarcar-salvar-contato-no-cartao.md)
 8. [Sessão 4.8 — Escolher o país no formulário Novo contato](./session-4.8-escolher-o-pais-no-formulario-novo.md)
+9. [Sessão 4.9 — Número e Novo contato conforme a sonda ao vivo](./session-4.9-numero-e-novo-contato-conforme-a.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
