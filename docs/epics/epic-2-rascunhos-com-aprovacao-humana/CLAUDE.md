@@ -17,6 +17,7 @@ O Claude escreve respostas na caixa de texto do WhatsApp Web e o usuário revisa
 3. [Sessão 2.3 — Painel da extensão](./session-2.3-painel-da-extensao.md)
 4. [Sessão 2.4 — Citação no rascunho](./session-2.4-citacao-no-rascunho.md)
 5. [Sessão 2.5 — Rascunho e ritmo](./session-2.5-rascunho-e-ritmo.md)
+6. [Sessão 2.6 — Listas e marcadores na digitação](./session-2.6-listas-e-marcadores-na-digitacao.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
