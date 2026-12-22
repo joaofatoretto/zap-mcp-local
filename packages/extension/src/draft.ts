@@ -10,7 +10,7 @@
 // Listas (sessão 2.6): o WhatsApp formata "1. ", "- " e "* " no começo de uma linha como item de lista e, na quebra de linha
 // num item, põe sozinho o próximo marcador. Depois de cada quebra, a digitação lê a linha nova: não repete o marcador que o
 // rascunho quer, ou sai da lista com mais uma quebra no item vazio (como uma pessoa); qualquer outra coisa para (afterLineBreak).
-import { DRAFT_TYPED_CLEARED, ErrorCode, autoListMarker, draftListPrefix, draftMatches, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
+import { DRAFT_TYPED_CLEARED, ErrorCode, autoListMarker, draftListPrefix, draftMatches, hasEmptyListItemInside, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
@@ -178,6 +178,9 @@ const MSG = {
     'Há uma resposta pendente na caixa de texto (a faixa de uma mensagem citada, acima da caixa), provavelmente do usuário: o rascunho ' +
     'viraria resposta a ela, então nada foi digitado nem tocado.',
   quoteMissing: 'A resposta à mensagem pedida não está na caixa de texto (nenhuma citação pendente): nada foi digitado.',
+  emptyListItem:
+    'O rascunho tem, antes de outra linha, uma linha só com o marcador de uma lista (como "2. " ou "- ", sem nada depois): o WhatsApp ' +
+    'acaba a lista nessa linha e a caixa não ficaria igual ao texto. Nada foi digitado: escreva algo nessa linha ou tire-a.',
 } as const;
 
 /**
@@ -215,6 +218,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     return { quoting: quotingOf(opts.quote, strip), key: quoteKey(strip) };
   };
 
+  // Sessão 2.6: um item de lista vazio no meio do texto não tem como ficar na caixa (a quebra seguinte acaba a lista): nem começa.
+  if (hasEmptyListItemInside(text)) return fail(ErrorCode.BAD_REQUEST, MSG.emptyListItem);
   // (a)-(d): conferências, sem tocar em nada.
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, MSG.mismatch);
   const below = page.unreadBelow();

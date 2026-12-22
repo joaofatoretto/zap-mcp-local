@@ -43,6 +43,24 @@ export function autoListMarker(prevLine: string, newLine: string): string | null
   return null;
 }
 
+/** Uma linha que é só o marcador de uma lista ("2. ", "- ", "* " ou "• "), sem nada depois. */
+const MARKER_ONLY_RE = /^(?:\d{1,9}\. |[-*\u{2022}] )$/u;
+
+/**
+ * O texto tem, antes de outra linha, uma linha que é só o marcador de uma lista ("2. ", "- ", "* " ou "• ")? O WhatsApp faz dela um
+ * item vazio e a quebra de linha seguinte acaba a lista ali (tira o marcador), então a caixa nunca fica igual ao texto: o type_draft
+ * recusa antes de digitar e o cartão do painel avisa. Na última linha não há problema (nenhuma quebra depois dela).
+ */
+export function hasEmptyListItemInside(text: string): boolean {
+  const lines = text.replace(/\r\n?/gu, '\n').split('\n');
+  return lines.slice(0, -1).some((l) => MARKER_ONLY_RE.test(l));
+}
+
+/** O texto tem alguma linha começando com "- " ou "* ", que o WhatsApp mostra como marcador de lista ("• "). */
+export function hasWhatsAppBullet(text: string): boolean {
+  return /^[-*] /mu.test(text.replace(/\r\n?/gu, '\n'));
+}
+
 /**
  * A linha do rascunho começa com o marcador automático (marker, de autoListMarker)? Para o número, o mesmo texto ("2. "); para o
  * marcador, "- ", "* " ou "• ". Devolve o começo da linha que ele cobre (o que não precisa ser digitado), ou null.

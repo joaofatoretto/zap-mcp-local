@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WHATSAPP_BULLET, autoListMarker, draftListPrefix, draftMatches, unbulletBox } from '../src/index';
+import { WHATSAPP_BULLET, autoListMarker, draftListPrefix, draftMatches, hasEmptyListItemInside, hasWhatsAppBullet, unbulletBox } from '../src/index';
 
 // Sessão 2.6: listas e marcadores do WhatsApp na caixa de texto (lists.ts). Só texto inventado.
 describe('lists', () => {
@@ -35,6 +35,19 @@ describe('lists', () => {
     expect(autoListMarker('1. a', '\u{2022} ')).toBeNull();
     expect(autoListMarker('- a', '\u{2022} ')).toBeNull();
     expect(autoListMarker('\u{2022} a', '2. ')).toBeNull();
+  });
+
+  it('hasEmptyListItemInside e hasWhatsAppBullet', () => {
+    expect(hasEmptyListItemInside('1. a\n2. \n3. c')).toBe(true);
+    expect(hasEmptyListItemInside('a\r\n- \r\nb')).toBe(true);
+    expect(hasEmptyListItemInside('a\n\u{2022} \nb')).toBe(true);
+    expect(hasEmptyListItemInside('1. a\n2. ')).toBe(false);
+    expect(hasEmptyListItemInside('1. a\n2.\n3. c')).toBe(false);
+    expect(hasEmptyListItemInside('1. a\n2.  \n3. c')).toBe(false);
+    expect(hasWhatsAppBullet('x\n- a')).toBe(true);
+    expect(hasWhatsAppBullet('* a')).toBe(true);
+    expect(hasWhatsAppBullet('a - b')).toBe(false);
+    expect(hasWhatsAppBullet('-a')).toBe(false);
   });
 
   it('draftListPrefix: o mesmo número, ou "- ", "* " e "• " para o marcador', () => {

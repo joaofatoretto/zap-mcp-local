@@ -117,11 +117,11 @@ function bubbleComparable(s: string): string {
 const ELLIPSIS_END_RE = /\s*(?:…|\.\.\.)$/u;
 
 /**
- * Prefixos de lista ("- ", "* ", "• " e, sessão 2.6, o número "1. ") e de citação ("> ") no começo de uma linha, um ou vários
- * seguidos (lista dentro de citação). O WhatsApp pode desenhar a lista e a citação sem eles no texto do balão (o número da lista
- * numerada: a confirmar ao vivo).
+ * Prefixos de lista ("- ", "* ", "• ") e de citação ("> ") no começo de uma linha, um ou vários seguidos (lista dentro de citação),
+ * e depois deles, uma vez só (sessão 2.6), o número de uma lista numerada ("1. "; "2. 2. " continua com um "2. "). O WhatsApp pode
+ * desenhar a lista e a citação sem eles no texto do balão (o número da lista numerada: a confirmar ao vivo).
  */
-const LINE_PREFIX_RE = /^[ \t]*(?:[-*•][ \t]+|\d{1,9}\.[ \t]+|>[ \t]*)+/gmu;
+const LINE_PREFIX_RE = /^[ \t]*(?:[-*•][ \t]+|>[ \t]*)*(?:\d{1,9}\.[ \t]+)?/gmu;
 /** Marcadores de formatação (*negrito*, _itálico_, ~riscado~, `código` e ```mono```): o balão mostra o texto sem eles. */
 const FORMAT_MARK_RE = /[*_~`]/gu;
 

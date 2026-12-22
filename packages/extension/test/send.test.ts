@@ -412,6 +412,18 @@ describe('sessão 4.5: emoticons que o WhatsApp troca por emoji na caixa', () =>
       expect(f.enters).toBe(0);
     }
   });
+  it('sessão 2.6: send_draft aceita a caixa com "• " onde o texto aprovado tem "- "/"* "; recusa "2. 2." e o marcador fora do lugar', async () => {
+    const text = 'Levar:\n- pão\n* café\n1. um\n2. dois';
+    const ok = 'Levar:\n\u{2022} pão\n\u{2022} café\n1. um\n2. dois';
+    const f = fakeSendPage({ box: ok, appends: raw('NEW1', { dir: 'out', text: ok }) });
+    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text }))).toMatchObject({ sent: true, verified: true });
+    expect(f.enters).toBe(1);
+    for (const box of ['Levar:\n\u{2022} pão\n\u{2022} café\n1. um\n2. 2. dois', 'Levar: \u{2022} pão\n\u{2022} café\n1. um\n2. dois', 'Levar:\n\u{2022} pão\n\u{2022} café\n1. um']) {
+      const g = fakeSendPage({ box });
+      expect(await sendDraft(g.page, fakePace({ fake: g }).pace, opts({ text })), box).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(g.enters).toBe(0);
+    }
+  });
   it('isSentBubble aceita o balão com o emoji (e com a formatação), recusa outro emoji', () => {
     const before = new Set(['M1', 'M2']);
     expect(isSentBubble(raw('N', { dir: 'out', text: SWAPPED }), before, T)).toBe(true);
@@ -454,6 +466,8 @@ describe('isSentBubble', () => {
     // Outro texto continua recusado; um número no meio da linha (sem espaço depois do ponto) fica como está.
     expect(isSentBubble(out('Falta:\nAbrir o portal\nConfirmar outra coisa\n\nDepois me avisa.'), before, list)).toBe(false);
     expect(isSentBubble(out('A 5 km'), before, 'A 2.5 km')).toBe(false);
+    // O número sai uma vez só por linha: o "2. 2." do bug não confere com o texto aprovado.
+    expect(isSentBubble(out('Falta:\n1. Abrir o portal\n2. 2. Confirmar o cadastro\n\nDepois me avisa.'), before, list)).toBe(false);
   });
 
   it('listas ("- ", "* ") e citação ("> ") no começo da linha: com ou sem as quebras de linha no balão', () => {

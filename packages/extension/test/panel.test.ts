@@ -856,6 +856,17 @@ describe('painel: avisos do texto que vai sair (revisão de segurança)', () => 
     expect(sendTextWarnings('Data:Domingo, f(y) e oi:)')).toEqual([]);
   });
 
+  it('sessão 2.6: listas: nota do marcador para "- "/"* " no começo de uma linha; aviso do item vazio no meio do texto', () => {
+    const bullet = 'O WhatsApp mostra "- " e "* " no começo de uma linha como marcador de lista (•).';
+    expect(sendTextWarnings('Levar:\n- pão\n* café')).toEqual([bullet]);
+    expect(sendTextWarnings('Passos:\n1. um\n2. dois\n\nFim')).toEqual([]);
+    expect(sendTextWarnings('a - b e 2*3')).toEqual([]);
+    const w = sendTextWarnings('1. um\n2. \n3. três');
+    expect(w).toHaveLength(1);
+    expect(w[0]).toContain('o Zap não vai digitar este texto');
+    expect(sendTextWarnings('Itens:\n1. um\n2. ')).toEqual([]);
+  });
+
   it('avisos: link, 3+ linhas em branco seguidas, linhas em branco no começo ou no fim', () => {
     expect(sendTextWarnings('Oi, tudo bem?\n\nAté quinta.')).toEqual([]);
     for (const t of ['veja https://exemplo.test/x', 'veja http://a.b', 'veja www.exemplo.test', 'veja exemplo.com.br/promo', 'site.io/']) {

@@ -1,6 +1,7 @@
 import {
   DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_CLICK_LOCK_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS,
-  SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, SEND_QUEUE_MAX, WHATSAPP_EMOTICONS, foldChatName, formatPhoneForDisplay, whatsAppEmoticonsIn,
+  SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, SEND_QUEUE_MAX, WHATSAPP_EMOTICONS, foldChatName, formatPhoneForDisplay, hasEmptyListItemInside,
+  hasWhatsAppBullet, whatsAppEmoticonsIn,
 } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
@@ -159,6 +160,11 @@ export function sendTextWarnings(text: string): string[] {
   }
   const emoticons = whatsAppEmoticonsIn(text);
   if (emoticons.length > 0) out.push(emoticonNote(emoticons));
+  // Sessão 2.6: listas. O texto aprovado não muda; a conferência aceita o "• " no lugar de "- "/"* ".
+  if (hasWhatsAppBullet(text)) out.push('O WhatsApp mostra "- " e "* " no começo de uma linha como marcador de lista (•).');
+  if (hasEmptyListItemInside(text)) {
+    out.push('A mensagem tem uma linha só com o marcador de uma lista (como "2. " ou "- ") antes de outra linha: o WhatsApp acaba a lista nela, e o Zap não vai digitar este texto. Escreva algo nessa linha ou tire-a.');
+  }
   return out;
 }
 

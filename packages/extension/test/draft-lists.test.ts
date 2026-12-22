@@ -30,10 +30,22 @@ const nextMarker = (p: Para): string => (p.kind === 'num' ? String(Number(/^\d+/
 const markerOnly = (p: Para): boolean => (p.kind === 'num' ? /^\d+\. $/u.test(p.text) : p.text === '\u{2022} ');
 
 /** Página falsa com o editor de listas do WhatsApp: um parágrafo por linha, o marcador automático na quebra e a saída da lista. */
-function listPage(mode: Mode, o: { autoNext?: (p: Para) => string; exitMakesNewLine?: boolean; failBreaksFrom?: number } = {}) {
+function listPage(
+  mode: Mode,
+  o: {
+    autoNext?: (p: Para) => string;
+    exitMakesNewLine?: boolean;
+    failBreaksFrom?: number;
+    /** O marcador automático só aparece na próxima inserção (editor que atualiza depois de a linha nova ser lida). */
+    lateMarker?: boolean;
+    /** Depois de cada quebra (n a partir de 1), para simular alguém mexendo na caixa. */
+    onBreak?: (paras: Para[], n: number) => void;
+  } = {},
+) {
   const paras: Para[] = [{ kind: 'plain', text: '' }];
   const actions: Action[] = [];
   let breaks = 0;
+  let late: Para | null = null;
   const text = (): string => paras.map((p) => p.text).join('\n');
   const page: ComposerPage = {
     headerTitle: () => 'Ana Exemplo',
@@ -49,6 +61,11 @@ function listPage(mode: Mode, o: { autoNext?: (p: Para) => string; exitMakesNewL
     },
     insertText(s) {
       const p = paras.at(-1)!;
+      if (late !== null) {
+        p.kind = late.kind;
+        p.text = late.text + p.text;
+        late = null;
+      }
       p.text += s;
       actions.push({ kind: 'insertText', value: s });
       const trigger =
@@ -72,7 +89,11 @@ function listPage(mode: Mode, o: { autoNext?: (p: Para) => string; exitMakesNewL
       else if (markerOnly(p)) {
         if (o.exitMakesNewLine) paras.push({ kind: 'plain', text: '' });
         else paras[paras.length - 1] = { kind: 'plain', text: '' };
+      } else if (o.lateMarker) {
+        late = { kind: p.kind, text: nextMarker(p) };
+        paras.push({ kind: 'plain', text: '' });
       } else paras.push({ kind: p.kind, text: o.autoNext?.(p) ?? nextMarker(p) });
+      o.onBreak?.(paras, breaks);
       return true;
     },
     clear() {
@@ -177,6 +198,18 @@ describe('sessão 2.6: marcadores e saídas da lista', () => {
   });
 });
 
+describe('sessão 2.6: misturas', () => {
+  it('começa com marcadores (com emoticons), depois uma lista numerada e texto: verified', async () => {
+    const text = '- Oi :)\n- tudo certo? <3\n1. primeiro\n2. segundo\nFim.';
+    for (const mode of ['char', 'burst', 'off'] as const) {
+      const f = listPage(mode);
+      expect(await typeDraft(f.page, fakePace(), opts(text)), mode).toMatchObject({ verified: true });
+      expect(draftMatches(f.text(), text), mode).toBe(true);
+      if (mode !== 'off') expect(f.text(), mode).toBe('\u{2022} Oi :)\n\u{2022} tudo certo? <3\n1. primeiro\n2. segundo\nFim.');
+    }
+  });
+});
+
 describe('sessão 2.6: o que não é a lista conhecida para do lado seguro', () => {
   it('marcador automático inesperado (outro número): DRAFT_INTERRUPTED só com contagens; nada mais é digitado nem apagado', async () => {
     const f = listPage('char', { autoNext: () => '7. ' });
@@ -205,6 +238,37 @@ describe('sessão 2.6: o que não é a lista conhecida para do lado seguro', () 
     expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('perdeu o foco') } });
     expect(f.actions.at(-1)).toEqual({ kind: 'clear' });
     expect(f.text()).toBe('');
+  });
+
+  it('marcador que só aparece depois de a linha nova ser lida: para do lado seguro (sem apagar o que não é exatamente nosso)', async () => {
+    for (const text of ['1. Um\n2. Dois', '1. Um\nTexto']) {
+      const f = listPage('char', { lateMarker: true });
+      const r = await typeDraft(f.page, fakePace(), opts(text));
+      expect(r, text).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('o texto da caixa mudou') } });
+      expect(f.actions.some((a) => a.kind === 'clear'), text).toBe(false);
+    }
+  });
+
+  it('alguém escreve na linha nova enquanto o marcador automático está lá: para, sem apagar nada', async () => {
+    const f = listPage('char', { onBreak: (paras, n) => { if (n === 1) paras.at(-1)!.text += 'x'; } });
+    const r = await typeDraft(f.page, fakePace(), opts('1. Um\n2. Dois'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('o texto da caixa mudou') } });
+    expect(f.text()).toBe('1. Um\n2. x');
+    expect(f.actions.some((a) => a.kind === 'clear')).toBe(false);
+  });
+
+  it('item vazio no meio do texto ("2. " ou "- " sozinho antes de outra linha): recusado antes de tocar em qualquer coisa', async () => {
+    for (const text of ['1. Um\n2. \n3. Três', 'Lista:\n- \nFim', '* \nFim', 'a\n\u{2022} \nb']) {
+      const f = listPage('char');
+      const r = await typeDraft(f.page, fakePace(), opts(text));
+      expect(r, text).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST', message: expect.stringContaining('Nada foi digitado') } });
+      expect(f.actions, text).toEqual([]);
+    }
+    // Na última linha, ou com algo depois do marcador, segue.
+    for (const text of ['Itens:\n1. um\n2. ', '1. Um\n2.  \nFim', '- a\n-\nb']) {
+      const f = listPage('off');
+      expect(await typeDraft(f.page, fakePace(), opts(text)), text).toMatchObject({ verified: true });
+    }
   });
 
   it('"• " no meio da linha, ou onde o rascunho não tem "- "/"* ", não é aceito', () => {
