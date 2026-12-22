@@ -480,7 +480,7 @@ div[role=row]
           div[data-testid=ptt_audio_body]                <- o player (nunca recebe evento nenhum)
             … button[aria-label="Reproduzir mensagem de voz"]
             … span[aria-label="Mensagem de voz"]
-            … div[data-testid=ptt-message-waveform][role=slider][aria-label="Controle deslizante de progresso do recado de voz"][aria-valuetext="0:00/0:12"]
+            … div[data-testid=ptt-message-waveform][role=slider][aria-label="Controle deslizante de progresso do recado de voz"][aria-valuetext="posição/duração"]
             … button[data-testid=ptt-playback-speed-btn]
 ```
 

@@ -94,7 +94,7 @@ export const ErrorCode = {
   ROOT_NOT_FOUND: 'ROOT_NOT_FOUND',
   /** A lista de conversas não está na página (WhatsApp Web carregando, ou outra tela aberta). */
   CHAT_LIST_NOT_FOUND: 'CHAT_LIST_NOT_FOUND',
-  /** Outra operação (list_chats, open_chat, read_messages, type_draft, clear_draft, mark_unread, quote_message ou cancel_quote) já está rodando na mesma aba. */
+  /** Outra operação (list_chats, open_chat, read_messages, type_draft, clear_draft, mark_unread, quote_message, cancel_quote, download_audio...) já está rodando na mesma aba. */
   BUSY: 'BUSY',
   /** A conversa tem não lidas (contagem ou marcada como não lida) e allowUnread não foi passado: abrir/rolar marcaria como lidas. */
   CHAT_UNREAD: 'CHAT_UNREAD',
