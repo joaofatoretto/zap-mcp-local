@@ -32,9 +32,11 @@ export const CONTACT_TYPING_BUDGET_MS = 8_000;
 /**
  * Espera dos resultados da pesquisa: no mínimo minWaitMs depois do último caractere e, depois, até duas leituras seguidas (com
  * gapMs entre elas) darem a mesma lista; no máximo maxWaitMs (cortado ao prazo). Resultados ainda pendentes (ContactResults.pending,
- * sessão 4.9: só a página do número os marca) só assentam depois de pendingMinMs da primeira leitura (ou no fim da espera).
+ * sessão 4.9: só a página do número os marca) só assentam depois de pendingMinMs da primeira leitura (ou no fim da espera): quase a
+ * espera inteira, porque o WhatsApp pode demorar a responder a pesquisa de um número, e assentar cedo daria um NUMBER_NOT_FOUND
+ * enganoso (revisão da sessão 4.9).
  */
-export const CONTACT_RESULTS_WAIT = { minWaitMs: 800, gapMs: 400, maxWaitMs: 5_000, pendingMinMs: 2_500 } as const;
+export const CONTACT_RESULTS_WAIT = { minWaitMs: 800, gapMs: 400, maxWaitMs: 5_000, pendingMinMs: 4_500 } as const;
 const POLL_MS = 150;
 
 /** Um item da lista de resultados do painel, na ordem da tela: um cabeçalho de seção ou uma linha. */

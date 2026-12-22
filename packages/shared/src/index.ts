@@ -1880,8 +1880,9 @@ export type SendDraftResult = z.infer<typeof sendDraftResultSchema>;
 
 // Salvar contato novo (sessão 4.4) ---------------------------------------------------
 /**
- * Prazo do save_contact inteiro no content script (abrir "Nova conversa" e "Novo contato", ler o formulário, digitar como pessoa um
- * nome de até 100 caracteres e a parte nacional do número, reler, salvar e confirmar). Fica abaixo do timeout próprio com que a
+ * Prazo do save_contact inteiro no content script (sessão 4.9: abrir "Nova conversa", digitar e conferir o número na pesquisa, clicar
+ * em "Adicionar aos contatos" da linha, ler o formulário, digitar como pessoa um nome de até 100 caracteres no Nome, ligar o
+ * interruptor de sincronizar, reler, salvar e confirmar; o telefone já vem preenchido). Fica abaixo do timeout próprio com que a
  * bridge espera o save_contact (SAVE_CONTACT_RPC_TIMEOUT_MS, 45 s, e não os 30 s de REQUEST_TIMEOUT_MS: a digitação de um nome longo
  * não caberia): com mais, a bridge daria TIMEOUT enquanto a aba ainda trabalha.
  */

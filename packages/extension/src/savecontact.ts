@@ -51,6 +51,11 @@ export const NEW_CONTACT_TYPING_BUDGET_MS = 8_000;
 export const NEW_CONTACT_SETTLE = { minWaitMs: 1_000, gapMs: 400, maxWaitMs: 4_000 } as const;
 /** Quanto esperar o formulário ou o painel reagir a um clique no "Fechar" ou no Voltar, ao fechar sem salvar. */
 export const NEW_CONTACT_CLOSE_WAIT_MS = 2_000;
+/**
+ * Quanto o fechamento sem salvar pode passar do prazo do save_contact (SAVE_CONTACT_DEADLINE_MS, 40 s): a bridge espera 45 s
+ * (SAVE_CONTACT_RPC_TIMEOUT_MS); sobra folga para a resposta chegar antes dela desistir.
+ */
+export const NEW_CONTACT_CLOSE_OVERRUN_MS = 2_500;
 /** Quanto esperar o botão de salvar aparecer (e o formulário ficar como o esperado) depois de digitar o nome (cortado ao prazo). */
 export const NEW_CONTACT_AFTER_TYPING_WAIT_MS = 3_000;
 /** Quanto esperar o interruptor mudar depois de um clique nele (cortado ao prazo). São no máximo duas tentativas. */
@@ -167,6 +172,8 @@ export const SAVE_MSG = {
   alreadyOpen: 'O painel "Nova conversa" ou o formulário "Novo contato" já estava aberto: nada foi tocado, nenhum contato foi salvo ' +
     '(feche o painel e confira a tela).',
   search: (message: string): string => message + ' Nenhum contato foi salvo.',
+  searchNotClosed: 'A pesquisa do número no painel "Nova conversa" falhou antes de abrir o formulário "Novo contato": nenhum contato foi ' +
+    'salvo.',
   numberIsContact: 'A pesquisa do número no painel "Nova conversa" mostra o número como um contato salvo: ' + CLOSED,
   numberRow: 'A pesquisa do número no painel "Nova conversa" não mostrou exatamente uma linha com o número (nenhuma, mais de uma, ' +
     'ilegível, longa demais ou a lista incompleta); ' + CLOSED,
@@ -415,7 +422,10 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
    */
   const closeAll = async (): Promise<boolean> => {
     let discarded = false;
-    for (let i = 0; i < 5; i++) {
+    // Revisão da sessão 4.9: fechar não passa muito do prazo (a bridge espera SAVE_CONTACT_RPC_TIMEOUT_MS, 5 s além dele; sem resposta,
+    // o fluxo de envio diria "pode ter salvo" sem que nada tenha sido clicado).
+    const closeStop = deadline + NEW_CONTACT_CLOSE_OVERRUN_MS;
+    for (let i = 0; i < 5 && pace.now() < closeStop; i++) {
       const forms = page.forms();
       const panel = page.panelOpen();
       const dialogs = page.dialogs();
@@ -429,7 +439,7 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
       if (target === null) break;
       await pause(CLICK_PACE.hoverMs);
       await page.click(target, pace);
-      const until = pace.now() + NEW_CONTACT_CLOSE_WAIT_MS;
+      const until = Math.min(pace.now() + NEW_CONTACT_CLOSE_WAIT_MS, closeStop);
       while (page.forms() === forms && page.panelOpen() === panel && page.dialogs() === dialogs && pace.now() < until) await pace.sleep(POLL_MS);
       // Depois do "Descartar", o diálogo e o formulário fecham juntos (ou um depois do outro): espera os dois.
       while (dialogs > 0 && (page.dialogs() > 0 || page.forms() > 0) && pace.now() < until) await pace.sleep(POLL_MS);
@@ -454,7 +464,8 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
     // O condutor já tentou fechar o painel; o código vira o do save_contact (o fluxo de envio só conhece os dele antes do clique).
     let closed = page.forms() === 0 && !page.panelOpen();
     if (!closed) closed = await closeAll().catch(() => false);
-    return fail(ErrorCode.CONTACT_FORM_UNEXPECTED, SAVE_MSG.search(settled.error.message) + (closed ? '' : ' ' + SAVE_MSG.notClosedSuffix));
+    // Revisão da sessão 4.9: a mensagem do condutor diz que fechou o painel; se não fechou, vai a genérica com o aviso.
+    return fail(ErrorCode.CONTACT_FORM_UNEXPECTED, closed ? SAVE_MSG.search(settled.error.message) : SAVE_MSG.searchNotClosed + ' ' + SAVE_MSG.notClosedSuffix);
   }
 
   // (2) A mesma conferência do open_number (judgeNumber) e, além dela, a linha solta (sob o cabeçalho de quem não está nos contatos)

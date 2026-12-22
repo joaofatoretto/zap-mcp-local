@@ -8,7 +8,7 @@ import { clearOpenMark, noteOpenMark, takeNumberOpening, takeOpenMark } from '..
 import { cleanText } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import {
-  NUMBER_OPENING_MAX_AGE_MS, SAVE_MSG, answerSaveContact, countryCodes, domSaveContactPage, fieldDigits, judgeForm, nationalPart, noteKind,
+  NEW_CONTACT_CLOSE_OVERRUN_MS, NUMBER_OPENING_MAX_AGE_MS, SAVE_MSG, answerSaveContact, countryCodes, domSaveContactPage, fieldDigits, judgeForm, nationalPart, noteKind,
   readFormAt, saveContact,
 } from '../src/savecontact';
 import type { FormSnapshot, SaveContactOptions, SaveContactPage } from '../src/savecontact';
@@ -759,6 +759,19 @@ describe('answerSaveContact (fixture de ponta a ponta)', () => {
     expect(clicked()).not.toContain('save');
     expect(clicked().filter((c) => c === 'fechar').length).toBeGreaterThan(0);
     expectCleanMessage(r);
+  });
+
+  it('revisão da sessão 4.9: o fechamento sem salvar não passa do prazo mais NEW_CONTACT_CLOSE_OVERRUN_MS, mesmo com o "Fechar" mudo', async () => {
+    mount({ form: { phoneValue: '' }, fechar: 'none' });
+    opened();
+    let now = 0;
+    const pace: Pace = { sleep: async (ms) => { now += ms; }, random: () => 0.5, now: () => now };
+    const params = { ...PARAMS, opening: takeNumberOpening(), deadlineMs: 9_000 } as unknown as SaveContactOptions;
+    const r = await saveContact(domSaveContactPage(document), pace, params);
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED' } });
+    expect(messageOf(r)).toContain('ATENÇÃO');
+    expect(clicked()).not.toContain('save');
+    expect(now).toBeLessThanOrEqual(9_000 + NEW_CONTACT_CLOSE_OVERRUN_MS + 1_000);
   });
 
   it('o nome que não pegou (o editor perde um caractere, o sobrenome recebe texto, o telefone muda) ou o campo recusa: nada salvo', async () => {

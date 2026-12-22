@@ -399,6 +399,10 @@ describe('lookupNumber (página falsa)', () => {
     // Só o cabeçalho e depois a linha: também espera.
     const g = fakePage({ resultsAt: (n) => (n <= 4 ? LIVE_SCENARIOS.headingOnly : LIVE_SCENARIOS.profile) });
     expect(await lookupNumber(g.page, fakePace(), { number: NUMBER })).toEqual({ number: NUMBER, profile: PROFILE });
+    // Revisão da sessão 4.9: a linha que chega depois de uns 4 s (o WhatsApp demorando a responder) ainda é lida; antes, com 2,5 s de
+    // espera dos pendentes, assentava vazio e dava um NUMBER_NOT_FOUND enganoso.
+    const late = fakePage({ resultsAt: (n) => (n <= 9 ? [] : LIVE_SCENARIOS.profile) });
+    expect(await lookupNumber(late.page, fakePace(), { number: NUMBER })).toEqual({ number: NUMBER, profile: PROFILE });
     // Pendente o tempo todo: assenta no fim da espera dos pendentes, como está (NUMBER_NOT_FOUND), com o painel fechado.
     const pace = fakePace();
     const h = fakePage({ resultsAt: () => [] });
