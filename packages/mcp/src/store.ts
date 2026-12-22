@@ -742,16 +742,19 @@ class SqliteMessageStore implements MessageStore {
   }
 
   private recordMessage(chatId: number, m: ChatMessage, now: string): void {
+    // Sessão 5.2: um autor deduzido (authorInferred, não lido no balão nem no data-pre-plain-text) nunca vai para o banco: a
+    // mensagem é gravada sem autor (e sem contato), e uma leitura que o leu de verdade o grava depois.
+    const author = m.authorInferred === true ? undefined : m.author;
     let contactId: number | null = null;
-    if (m.author !== undefined && m.fromMe !== true) {
-      const name = this.storedName(m.author, 'contacts');
+    if (author !== undefined && m.fromMe !== true) {
+      const name = this.storedName(author, 'contacts');
       const c = this.stmt(UPSERT_CONTACT).get({ name, name_norm: norm(name), now }) as { id: number };
       contactId = c.id;
     }
     const params: Record<string, SQLInputValue> = {
       id: m.id, chat_id: chatId, contact_id: contactId,
       from_me: m.fromMe === undefined ? null : m.fromMe ? 1 : 0,
-      author: nullable(m.author), author_norm: m.author === undefined ? null : norm(m.author),
+      author: nullable(author), author_norm: author === undefined ? null : norm(author),
       time: nullable(m.time), date: nullable(m.date), sent_at: sentAt(m.date, m.time),
       text: nullable(m.text), text_norm: m.text === undefined ? null : norm(m.text),
       media: json(m.media), quoted: json(m.quoted),

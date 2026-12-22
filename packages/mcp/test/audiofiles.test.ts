@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AUDIO_MAX_BYTES, ErrorCode } from '@zap/shared';
 import {
-  AUDIO_PART_TTL_MS, AudioFileError, WINDOWS_FOLDERS_COMMAND, cleanupAudioDir, isPartialName, moveToAudioDir, parseDownloadPrefs, parseWindowsFolders,
-  resolveDownloadsDir, snapshotDir, validateAudioFile, waitForNewDownload,
+  AUDIO_PART_TTL_MS, AudioFileError, WHATSAPP_DOWNLOAD_NAME, WINDOWS_FOLDERS_COMMAND, cleanupAudioDir, cleanupAudioDirInBackground, isPartialName,
+  mergeSnapshots, moveToAudioDir, parseDownloadPrefs, parseWindowsFolders, resolveDownloadsDir, snapshotDir, validateAudioFile, waitForNewDownload,
 } from '../src/audiofiles';
 import type { DownloadsDirDeps } from '../src/audiofiles';
 
@@ -61,8 +61,8 @@ describe('waitForNewDownload', () => {
     writeFileSync(join(dl, 'antigo do usuario.ogg'), OGG);
     mkdirSync(join(dl, 'pasta do usuario'));
     const snap = await snapshotDir(dl);
-    expect(snap.get('antigo do usuario.ogg')).toMatchObject({ size: OGG.length });
-    expect(snap.get('pasta do usuario')).toBeNull();
+    // Só os nomes (de qualquer tipo).
+    expect([...snap].sort()).toEqual(['antigo do usuario.ogg', 'pasta do usuario']);
     writeFileSync(join(dl, VOICE), OGG);
     const c = clock();
     const found = await waitForNewDownload(dl, snap, { waitMs: 5000, pollMs: 500, now: c.now, sleep: c.sleep });
@@ -150,6 +150,30 @@ describe('waitForNewDownload', () => {
     expect(e.code).toBe(ErrorCode.DOWNLOAD_AMBIGUOUS);
     expect(e.message).not.toContain('Contrato');
     expect(readFileSync(join(dl, 'Contrato Inventado.pdf'), 'utf8')).toBe('pdf');
+  });
+
+  it('um só áudio novo sem "WhatsApp" no nome: DOWNLOAD_AMBIGUOUS (provavelmente do usuário), só com a contagem, e ele fica onde está', async () => {
+    const dl = tmp();
+    const snap = await snapshotDir(dl);
+    writeFileSync(join(dl, 'Podcast Inventado.ogg'), OGG);
+    const c = clock();
+    const e = await caught(waitForNewDownload(dl, snap, { waitMs: 2000, now: c.now, sleep: c.sleep }));
+    expect(e.code).toBe(ErrorCode.DOWNLOAD_AMBIGUOUS);
+    expect(e.message).toContain('1 arquivo de áudio');
+    expect(e.message).not.toMatch(/Podcast|Inventado|\.ogg/);
+    expect(readFileSync(join(dl, 'Podcast Inventado.ogg')).equals(OGG)).toBe(true);
+    expect(readdirSync(dl)).toEqual(['Podcast Inventado.ogg']);
+  });
+
+  it('WHATSAPP_DOWNLOAD_NAME: "WhatsApp" no nome, sem diferenciar maiúsculas', () => {
+    for (const n of [VOICE, 'whatsapp audio 1.opus', 'WHATSAPP-PTT.oga', 'Audio WhatsApp Inventado.ogg']) expect(WHATSAPP_DOWNLOAD_NAME.test(n), n).toBe(true);
+    for (const n of ['Podcast Inventado.ogg', 'whats app.ogg', 'audio.ogg']) expect(WHATSAPP_DOWNLOAD_NAME.test(n), n).toBe(false);
+  });
+
+  it('mergeSnapshots: a união dos nomes; sem a segunda foto, a primeira', () => {
+    const a = new Set(['a.ogg', 'b.pdf']);
+    expect([...mergeSnapshots(a, new Set(['b.pdf', 'c.ogg']))].sort()).toEqual(['a.ogg', 'b.pdf', 'c.ogg']);
+    expect(mergeSnapshots(a, undefined)).toBe(a);
   });
 
   it('links e pastas novos são ignorados (nunca seguidos); um .ogg comum ao lado deles é o achado', async () => {
@@ -279,6 +303,36 @@ describe('cleanupAudioDir', () => {
 
   it('sem a pasta de áudios: nada a fazer, sem erro', async () => {
     expect(await cleanupAudioDir(join(tmp(), 'nao-existe'))).toEqual({ deleted: 0, errors: 0 });
+  });
+
+  it('cleanupAudioDirInBackground (início do MCP): não espera, nunca lança (nem com falha síncrona ou rejeição) e apaga o velho', async () => {
+    const seen: string[] = [];
+    expect(cleanupAudioDirInBackground('/config/inventada', async (d) => {
+      seen.push(d);
+      throw new Error('falha simulada');
+    })).toBeUndefined();
+    expect(() => cleanupAudioDirInBackground('/config/inventada', () => {
+      throw new Error('falha síncrona simulada');
+    })).not.toThrow();
+    // Não bloqueia: devolve antes de a limpeza terminar.
+    let release!: () => void;
+    let done = false;
+    cleanupAudioDirInBackground('/config/inventada', () => new Promise<void>((r) => { release = r; }).then(() => { done = true; }));
+    expect(done).toBe(false);
+    release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(done).toBe(true);
+    expect(seen).toEqual(['/config/inventada']);
+    // Com a limpeza de verdade: o áudio velho sai.
+    const config = tmp();
+    mkdirSync(join(config, 'audio'));
+    const old = join(config, 'audio', 'velho.ogg');
+    writeFileSync(old, OGG);
+    const twoDaysAgo = (Date.now() - 2 * 24 * 60 * 60 * 1000) / 1000;
+    utimesSync(old, twoDaysAgo, twoDaysAgo);
+    cleanupAudioDirInBackground(config);
+    for (let i = 0; i < 50 && existsSync(old); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(existsSync(old)).toBe(false);
   });
 });
 

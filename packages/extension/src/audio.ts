@@ -9,7 +9,9 @@
 // para os filhos. O botão de reproduzir só é LIDO (o rótulo, antes e depois do clique), para avisar se o estado do player mudou.
 // Fora do menu, o único clique é na seta do menu da mensagem (e ela nunca é aceita dentro do player). Nunca digita, nunca manda
 // Enter, nunca clica em reproduzir, na barra, na velocidade nem em outro item. Escape só dentro de um menu que nós abrimos e que
-// ainda está na página, e nunca depois do clique em "Baixar". Nenhuma mensagem de erro traz conteúdo da tela.
+// ainda está na página, e nunca depois do clique em "Baixar". Nunca rola para baixo (nem com allowUnread): uma mensagem abaixo da
+// parte visível da conversa é MESSAGE_NOT_FOUND, então nada daqui faz o WhatsApp mostrar (e marcar como lidas) mensagens não lidas.
+// Nenhuma mensagem de erro traz conteúdo da tela.
 import { DOWNLOAD_AUDIO_DEADLINE_MS, ErrorCode, downloadAudioParamsSchema, sameChatName } from '@zap/shared';
 import type { DownloadAudioResult, ProtocolError } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
@@ -61,7 +63,7 @@ const MSG = {
   unread:
     'A conversa aberta tem mensagens não lidas abaixo da tela: nada foi clicado. Só baixe com allowUnread se o usuário autorizou explicitamente.',
   below:
-    'A mensagem está abaixo da parte visível da conversa, e rolar para baixo até ela poderia marcar mensagens como lidas: nada foi clicado nem rolado.',
+    'A mensagem está abaixo da parte visível da conversa, e o Zap nunca rola para baixo até ela (isso poderia marcar mensagens como lidas), nem com allowUnread: nada foi clicado nem rolado.',
   notFound:
     'A mensagem não está montada na conversa aberta (só as que estão perto da tela ficam na página): nada foi clicado. Leia a conversa com read_messages e use um id devolvido agora.',
   notVoice: 'A mensagem pedida não é uma mensagem de voz: nada foi clicado.',
@@ -69,11 +71,13 @@ const MSG = {
 
 /**
  * Pede o download da mensagem de voz id da conversa aberta, como uma pessoa:
- * 1. o cabeçalho tem que ser chat (CHAT_MISMATCH); sem não lidas abaixo da tela a não ser com allowUnread (CHAT_UNREAD);
+ * 1. o cabeçalho tem que ser chat (CHAT_MISMATCH); sem não lidas abaixo da tela a não ser com allowUnread (CHAT_UNREAD; o
+ *    allowUnread só tira esta recusa);
  * 2. acha a linha pelo id entre as montadas com balão (MESSAGE_NOT_FOUND); ela tem que ser uma mensagem de voz
- *    (NOT_A_VOICE_MESSAGE). Balão acima da parte visível: rola para cima até ele; abaixo: só com allowUnread, senão
- *    MESSAGE_NOT_FOUND sem rolar;
- * 3. pausa, confere de novo (conversa, mensagem montada e de voz, prazo); lê o rótulo do botão de reproduzir (só lê);
+ *    (NOT_A_VOICE_MESSAGE). Balão acima da parte visível: rola para cima até ele; abaixo: sempre MESSAGE_NOT_FOUND, sem rolar
+ *    (nunca rola para baixo, nem com allowUnread);
+ * 3. pausa, confere de novo (conversa, mensagem montada, de voz e não abaixo da tela, prazo); lê o rótulo do botão de reproduzir
+ *    (só lê);
  * 4. passa o ponteiro por cima do balão e espera a seta do menu (até 1,5 s); clica nela. Só sem a seta, botão direito no balão;
  * 5. espera (até 2 s) menus NOVOS; o de itens é o novo que tem itens. O alvo é o único item "Baixar" (DOWNLOAD_LABELS). Sem ele
  *    (ou com dois): fecha os menus novos com Escape e MENU_ITEM_NOT_FOUND. Nenhum menu novo: DOWNLOAD_FAILED;
@@ -81,7 +85,8 @@ const MSG = {
  * 7. clica em "Baixar" (o único clique num item). Depois disso nunca sai Escape;
  * 8. espera (até 1,2 s) os menus sumirem (se algum ficar, menuLeftOpen) e lê de novo o rótulo do botão de reproduzir: se mudou,
  *    playStateChanged (o MCP avisa o usuário).
- * No fim (sucesso ou falha), o ponteiro sai de cima do balão, se passou por ele.
+ * No fim (sucesso, falha ou exceção), o ponteiro sai de cima do balão, se passou por ele. Numa exceção antes do clique em "Baixar",
+ * os menus que nós abrimos são fechados (Escape, como numa falha); depois do clique, nunca. A exceção segue para quem chamou (INTERNAL).
  */
 export async function downloadAudio<E, M>(page: AudioPage<E, M>, pace: Pace, opts: DownloadAudioOptions): Promise<DownloadAudioResult | Failure> {
   // Pior caso (aba visível): conferências e rolagem ~1,2 s; só abre o menu com pelo menos 9 s de prazo; só clica em "Baixar" com
@@ -99,11 +104,6 @@ export async function downloadAudio<E, M>(page: AudioPage<E, M>, pace: Pace, opt
     return title !== null && sameChatName(title, target);
   };
   const isVoice = (row: MessageHandle<E>): boolean => row.read.media?.kind === 'audio';
-  let hoveredRow: MessageHandle<E> | null = null;
-  const finish = <T>(value: T): T => {
-    if (hoveredRow) page.unhover(hoveredRow, pace);
-    return value;
-  };
 
   // 1. Conferências, sem tocar em nada.
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, MSG.mismatch);
@@ -115,7 +115,7 @@ export async function downloadAudio<E, M>(page: AudioPage<E, M>, pace: Pace, opt
   if (row === null) return fail(ErrorCode.MESSAGE_NOT_FOUND, MSG.notFound);
   if (!isVoice(row)) return fail(ErrorCode.NOT_A_VOICE_MESSAGE, MSG.notVoice);
   const where = page.position(row);
-  if (where === 'below' && !opts.allowUnread) return fail(ErrorCode.MESSAGE_NOT_FOUND, MSG.below);
+  if (where === 'below') return fail(ErrorCode.MESSAGE_NOT_FOUND, MSG.below);
   if (where !== 'visible' && !page.isHidden() && page.bringIntoView(row)) await pace.sleep(between(pace, CLICK_PACE.settleMs));
 
   // 3. Olha e confere de novo.
@@ -124,6 +124,7 @@ export async function downloadAudio<E, M>(page: AudioPage<E, M>, pace: Pace, opt
   row = page.findMessage(opts.id);
   if (row === null) return fail(ErrorCode.MESSAGE_NOT_FOUND, MSG.notFound);
   if (!isVoice(row)) return fail(ErrorCode.NOT_A_VOICE_MESSAGE, MSG.notVoice);
+  if (page.position(row) === 'below') return fail(ErrorCode.MESSAGE_NOT_FOUND, MSG.below);
   if (deadline - pace.now() < MIN_TIME_TO_OPEN_DOWNLOAD_MENU_MS) {
     return fail(ErrorCode.DOWNLOAD_FAILED, 'O tempo acabou antes de abrir o menu da mensagem (a página está lenta?): nada foi clicado. Tente de novo.');
   }
@@ -134,90 +135,116 @@ export async function downloadAudio<E, M>(page: AudioPage<E, M>, pace: Pace, opt
   // 4. Ponteiro por cima do balão (o msg-container, nunca o player dentro dele); a seta do menu aparece. Sem ela, o botão direito
   //    no balão abre o mesmo menu.
   if (!page.hover(row, pace)) return fail(ErrorCode.DOWNLOAD_FAILED, 'Não achei o balão da mensagem para passar o ponteiro: nada foi clicado.');
-  hoveredRow = row;
   const msgRow = row;
-  const button = await waitFor(() => page.menuButton(msgRow), QUOTE_PACE.buttonWaitMs, pace);
-  if (button !== null) await pause(CLICK_PACE.hoverMs);
-  const before = new Set(page.menus());
-  const fresh = (): M[] => page.menus().filter((m) => !before.has(m));
-  let via: 'button' | 'contextmenu';
-  if (button !== null) {
-    via = 'button';
-    await page.click(button, pace);
-  } else {
-    via = 'contextmenu';
-    if (!(await page.rightClick(row, pace))) {
-      return finish(fail(ErrorCode.DOWNLOAD_FAILED, 'A seta do menu da mensagem não apareceu e não achei onde clicar com o botão direito: nada foi clicado.'));
+  // Daqui em diante o ponteiro está no balão: no fim (retorno ou exceção) ele sai. Numa exceção antes do clique em "Baixar", os
+  // menus que nós abrimos (os novos desde a foto before) são fechados como numa falha; depois do clique, nunca sai Escape.
+  let before: Set<M> | null = null;
+  let opened: M[] | null = null;
+  let clicked = false;
+  try {
+    const button = await waitFor(() => page.menuButton(msgRow), QUOTE_PACE.buttonWaitMs, pace);
+    if (button !== null) await pause(CLICK_PACE.hoverMs);
+    before = new Set(page.menus());
+    const seen = before;
+    const fresh = (): M[] => page.menus().filter((m) => !seen.has(m));
+    let via: 'button' | 'contextmenu';
+    if (button !== null) {
+      via = 'button';
+      await page.click(button, pace);
+    } else {
+      via = 'contextmenu';
+      if (!(await page.rightClick(row, pace))) {
+        return fail(ErrorCode.DOWNLOAD_FAILED, 'A seta do menu da mensagem não apareceu e não achei onde clicar com o botão direito: nada foi clicado.');
+      }
+    }
+
+    // 5. Os menus novos; o de itens é o que tem itens (a barra de reações também é um [role=menu], sem itens).
+    const withItems = (ms: M[]): M[] => ms.filter((m) => page.menuItems(m).length > 0);
+    await waitFor(() => (withItems(fresh()).length > 0 ? true : null), QUOTE_PACE.menuWaitMs, pace);
+    const ours = fresh();
+    opened = ours;
+    const close = async (): Promise<void> => {
+      await closeOpenedMenus(page, ours, pace, () => left(QUOTE_PACE.closeWaitMs));
+    };
+    if (ours.length === 0) {
+      return fail(ErrorCode.DOWNLOAD_FAILED, 'O menu da mensagem não abriu (' + (via === 'button' ? 'seta do menu' : 'botão direito') + '): nenhum item foi clicado.');
+    }
+    const itemMenus = withItems(ours);
+    if (itemMenus.length !== 1) {
+      await close();
+      return itemMenus.length === 0
+        ? fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu da mensagem abriu sem itens; fechei-o sem clicar em nada.')
+        : fail(ErrorCode.DOWNLOAD_FAILED, 'Mais de um menu com itens abriu ao mesmo tempo; fechei-os sem clicar em nada.');
+    }
+    const menu = itemMenus[0]!;
+    const pick = pickDownloadItem(page.menuItems(menu));
+    if ('missing' in pick) {
+      await close();
+      const why = pick.missing === 0 ? 'não tem o item "Baixar"' : 'tem mais de um item "Baixar"';
+      return fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu da mensagem abriu, mas ' + why + '; fechei o menu sem clicar em nada.');
+    }
+    const item = pick.item;
+
+    // 6. Olha o item antes de clicar e confere tudo de novo.
+    await pause(CLICK_PACE.hoverMs);
+    const recheck = (): Failure | null => {
+      if (!page.isConnected(menu)) return fail(ErrorCode.DOWNLOAD_FAILED, 'O menu da mensagem fechou antes do clique: nada foi clicado. Tente de novo.');
+      if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa mudou antes do clique em "Baixar": fechei o menu sem clicar em nada.');
+      const now = page.findMessage(opts.id);
+      if (now === null) return fail(ErrorCode.MESSAGE_NOT_FOUND, 'A mensagem saiu da tela antes do clique: fechei o menu sem clicar em nada.');
+      if (!isVoice(now)) return fail(ErrorCode.DOWNLOAD_FAILED, 'A mensagem mudou antes do clique (não parece mais uma mensagem de voz): fechei o menu sem clicar em nada.');
+      if (!page.menuItems(menu).some((i) => i.el === item.el && DOWNLOAD_LABELS.has(i.label))) {
+        return fail(ErrorCode.DOWNLOAD_FAILED, 'O item do menu mudou antes do clique: fechei o menu sem clicar em nada. Tente de novo.');
+      }
+      if (deadline - pace.now() < MIN_TIME_TO_CLICK_DOWNLOAD_MS) {
+        return fail(ErrorCode.DOWNLOAD_FAILED, 'O tempo acabou antes do clique em "Baixar": fechei o menu sem clicar em nada. Tente de novo.');
+      }
+      return null;
+    };
+    const changed = recheck();
+    if (changed) {
+      await close();
+      return changed;
+    }
+
+    // 7. O clique (o único num item de menu). Daqui em diante nunca sai Escape (nem se o clique lançar: ele pode ter acontecido).
+    clicked = true;
+    await page.click(item.el, pace);
+
+    // 8. Os menus somem sozinhos depois do clique: só espera; se algum continuar na página, fica. Depois, só LÊ o botão de reproduzir.
+    await waitFor(() => (ours.every((m) => !page.isConnected(m)) ? true : null), left(QUOTE_PACE.closeWaitMs), pace);
+    const menuLeftOpen = ours.some((m) => page.isConnected(m));
+    const after = page.findMessage(opts.id);
+    const playAfter = after ? page.playLabel(after) : null;
+    const playStateChanged = playAfter !== null && playAfter !== playBefore;
+    return {
+      chat: target,
+      id: opts.id,
+      ...(read.dir !== 'unknown' ? { fromMe: read.dir === 'out' } : {}),
+      ...(read.media?.duration ? { duration: read.media.duration } : {}),
+      via,
+      ...(menuLeftOpen ? { menuLeftOpen: true as const } : {}),
+      ...(playStateChanged ? { playStateChanged: true as const } : {}),
+      ...(hidden0 || page.isHidden() ? { tabHidden: true as const } : {}),
+    };
+  } catch (err) {
+    if (!clicked) {
+      try {
+        const seen = before;
+        const ours = opened ?? (seen ? page.menus().filter((m) => !seen.has(m)) : []);
+        if (ours.length > 0) await closeOpenedMenus(page, ours, pace, () => left(QUOTE_PACE.closeWaitMs));
+      } catch {
+        // A página falhou de novo: a exceção original é a que vale.
+      }
+    }
+    throw err;
+  } finally {
+    try {
+      page.unhover(msgRow, pace);
+    } catch {
+      // Tirar o ponteiro é o melhor esforço: nunca troca o resultado nem a exceção.
     }
   }
-
-  // 5. Os menus novos; o de itens é o que tem itens (a barra de reações também é um [role=menu], sem itens).
-  const withItems = (ms: M[]): M[] => ms.filter((m) => page.menuItems(m).length > 0);
-  await waitFor(() => (withItems(fresh()).length > 0 ? true : null), QUOTE_PACE.menuWaitMs, pace);
-  const opened = fresh();
-  const close = async (): Promise<void> => {
-    await closeOpenedMenus(page, opened, pace, () => left(QUOTE_PACE.closeWaitMs));
-  };
-  if (opened.length === 0) {
-    return finish(fail(ErrorCode.DOWNLOAD_FAILED, 'O menu da mensagem não abriu (' + (via === 'button' ? 'seta do menu' : 'botão direito') + '): nenhum item foi clicado.'));
-  }
-  const itemMenus = withItems(opened);
-  if (itemMenus.length !== 1) {
-    await close();
-    return finish(itemMenus.length === 0
-      ? fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu da mensagem abriu sem itens; fechei-o sem clicar em nada.')
-      : fail(ErrorCode.DOWNLOAD_FAILED, 'Mais de um menu com itens abriu ao mesmo tempo; fechei-os sem clicar em nada.'));
-  }
-  const menu = itemMenus[0]!;
-  const pick = pickDownloadItem(page.menuItems(menu));
-  if ('missing' in pick) {
-    await close();
-    const why = pick.missing === 0 ? 'não tem o item "Baixar"' : 'tem mais de um item "Baixar"';
-    return finish(fail(ErrorCode.MENU_ITEM_NOT_FOUND, 'O menu da mensagem abriu, mas ' + why + '; fechei o menu sem clicar em nada.'));
-  }
-  const item = pick.item;
-
-  // 6. Olha o item antes de clicar e confere tudo de novo.
-  await pause(CLICK_PACE.hoverMs);
-  const recheck = (): Failure | null => {
-    if (!page.isConnected(menu)) return fail(ErrorCode.DOWNLOAD_FAILED, 'O menu da mensagem fechou antes do clique: nada foi clicado. Tente de novo.');
-    if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, 'A conversa mudou antes do clique em "Baixar": fechei o menu sem clicar em nada.');
-    const now = page.findMessage(opts.id);
-    if (now === null) return fail(ErrorCode.MESSAGE_NOT_FOUND, 'A mensagem saiu da tela antes do clique: fechei o menu sem clicar em nada.');
-    if (!isVoice(now)) return fail(ErrorCode.DOWNLOAD_FAILED, 'A mensagem mudou antes do clique (não parece mais uma mensagem de voz): fechei o menu sem clicar em nada.');
-    if (!page.menuItems(menu).some((i) => i.el === item.el && DOWNLOAD_LABELS.has(i.label))) {
-      return fail(ErrorCode.DOWNLOAD_FAILED, 'O item do menu mudou antes do clique: fechei o menu sem clicar em nada. Tente de novo.');
-    }
-    if (deadline - pace.now() < MIN_TIME_TO_CLICK_DOWNLOAD_MS) {
-      return fail(ErrorCode.DOWNLOAD_FAILED, 'O tempo acabou antes do clique em "Baixar": fechei o menu sem clicar em nada. Tente de novo.');
-    }
-    return null;
-  };
-  const changed = recheck();
-  if (changed) {
-    await close();
-    return finish(changed);
-  }
-
-  // 7. O clique (o único num item de menu). Daqui em diante nunca sai Escape.
-  await page.click(item.el, pace);
-
-  // 8. Os menus somem sozinhos depois do clique: só espera; se algum continuar na página, fica. Depois, só LÊ o botão de reproduzir.
-  await waitFor(() => (opened.every((m) => !page.isConnected(m)) ? true : null), left(QUOTE_PACE.closeWaitMs), pace);
-  const menuLeftOpen = opened.some((m) => page.isConnected(m));
-  const after = page.findMessage(opts.id);
-  const playAfter = after ? page.playLabel(after) : null;
-  const playStateChanged = playAfter !== null && playAfter !== playBefore;
-  return finish({
-    chat: target,
-    id: opts.id,
-    ...(read.dir !== 'unknown' ? { fromMe: read.dir === 'out' } : {}),
-    ...(read.media?.duration ? { duration: read.media.duration } : {}),
-    via,
-    ...(menuLeftOpen ? { menuLeftOpen: true as const } : {}),
-    ...(playStateChanged ? { playStateChanged: true as const } : {}),
-    ...(hidden0 || page.isHidden() ? { tabHidden: true as const } : {}),
-  });
 }
 
 // ---------------------------------------------------------------------------------------------

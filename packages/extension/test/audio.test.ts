@@ -84,6 +84,11 @@ interface FakeOptions {
   play?: string | null;
   /** O rótulo depois do clique em "Baixar" (padrão: o mesmo). */
   playAfterClick?: string | null;
+  /**
+   * O clique lança: na seta antes de abrir o menu ('button'), na seta depois de abrir o menu ('button-after-open') ou no item
+   * depois do clique ter acontecido ('item').
+   */
+  throwOn?: 'button' | 'button-after-open' | 'item';
 }
 
 interface Fake {
@@ -147,11 +152,14 @@ function fakeAudioPage(o: FakeOptions = {}): Fake {
     },
     async click(el, pace) {
       if (el.kind === 'button') {
+        if (o.throwOn === 'button') throw new Error('falha simulada da página');
         f.events.push('button:' + el.id);
         if (o.slowMenuMs) await pace.sleep(o.slowMenuMs);
         mount();
+        if (o.throwOn === 'button-after-open') throw new Error('falha simulada da página');
       } else if (el.kind === 'item') {
         f.events.push('item:' + el.label);
+        if (o.throwOn === 'item') throw new Error('falha simulada da página');
         if (o.playAfterClick !== undefined) f.play = o.playAfterClick;
         if (o.closesOnClick !== false) for (const m of f.menus) m.connected = false;
       } else {
@@ -297,13 +305,32 @@ describe('downloadAudio (página falsa)', () => {
     }
   });
 
-  it('com allowUnread: não lidas abaixo e mensagem abaixo da tela não impedem (rola até ela); acima: rola sem allowUnread', async () => {
-    const f = fakeAudioPage({ below: 2, position: 'below' });
+  it('com allowUnread: não lidas abaixo não impedem uma mensagem visível; acima: rola para cima sem allowUnread', async () => {
+    const f = fakeAudioPage({ below: 2 });
     expect(await downloadAudio(f.page, fakePace(), opts({ allowUnread: true }))).toMatchObject({ via: 'button' });
-    expect(f.events).toEqual(['scroll:V1', 'hover:V1', 'button:V1', 'item:Baixar']);
+    expect(f.events).toEqual(['hover:V1', 'button:V1', 'item:Baixar']);
     const g = fakeAudioPage({ position: 'above' });
     expect(await downloadAudio(g.page, fakePace(), opts())).toMatchObject({ via: 'button' });
     expect(g.events[0]).toBe('scroll:V1');
+  });
+
+  it('mensagem abaixo da tela: MESSAGE_NOT_FOUND sem rolar para baixo, mesmo com allowUnread', async () => {
+    for (const o of [{ below: 2, position: 'below' }, { position: 'below' }, { position: 'below', below: 0 }] as FakeOptions[]) {
+      const f = fakeAudioPage(o);
+      const r = await downloadAudio(f.page, fakePace(), opts({ allowUnread: true }));
+      expect(r, JSON.stringify(o)).toMatchObject({ ok: false, error: { code: 'MESSAGE_NOT_FOUND' } });
+      expect(f.events).toEqual([]);
+      expect(f.unhovers).toEqual([]);
+      expect(JSON.stringify(r)).toMatch(/nunca rola para baixo/);
+    }
+  });
+
+  it('a mensagem fica abaixo da tela durante a pausa antes do menu: MESSAGE_NOT_FOUND, nada é tocado', async () => {
+    let calls = 0;
+    const f = fakeAudioPage();
+    f.page.position = () => (++calls === 1 ? 'visible' : 'below');
+    expect(await downloadAudio(f.page, fakePace(), opts({ allowUnread: true }))).toMatchObject({ ok: false, error: { code: 'MESSAGE_NOT_FOUND' } });
+    expect(f.events).toEqual([]);
   });
 
   it('a tela muda na pausa antes de abrir o menu: nada é tocado', async () => {
@@ -364,6 +391,31 @@ describe('downloadAudio (página falsa)', () => {
     const f = fakeAudioPage({ closesOnClick: false });
     expect(await downloadAudio(f.page, fakePace(), opts())).toMatchObject({ menuLeftOpen: true });
     expect(f.events).toEqual(['hover:V1', 'button:V1', 'item:Baixar']);
+    expectInvariants(f.events);
+  });
+
+  it('o clique lança antes de o menu abrir: a exceção segue, o ponteiro sai do balão, nenhum Escape', async () => {
+    const f = fakeAudioPage({ throwOn: 'button' });
+    await expect(downloadAudio(f.page, fakePace(), opts())).rejects.toThrow('falha simulada');
+    expect(f.events).toEqual(['hover:V1']);
+    expect(f.unhovers).toEqual([{ id: V1, after: 1 }]);
+  });
+
+  it('o clique lança com o menu já aberto: fecha os menus que abrimos (Escape), tira o ponteiro e a exceção segue', async () => {
+    const f = fakeAudioPage({ throwOn: 'button-after-open' });
+    await expect(downloadAudio(f.page, fakePace(), opts())).rejects.toThrow('falha simulada');
+    expect(f.events).toEqual(['hover:V1', 'button:V1', 'escape', 'escape']);
+    expect(f.menus.every((m) => !m.connected)).toBe(true);
+    expect(f.unhovers).toEqual([{ id: V1, after: 4 }]);
+    expectInvariants(f.events);
+  });
+
+  it('o clique em "Baixar" lança: nunca Escape depois dele; o ponteiro sai e a exceção segue', async () => {
+    const f = fakeAudioPage({ throwOn: 'item' });
+    await expect(downloadAudio(f.page, fakePace(), opts())).rejects.toThrow('falha simulada');
+    expect(f.events).toEqual(['hover:V1', 'button:V1', 'item:Baixar']);
+    expect(f.menus.some((m) => m.connected)).toBe(true);
+    expect(f.unhovers).toEqual([{ id: V1, after: 3 }]);
     expectInvariants(f.events);
   });
 
@@ -641,10 +693,19 @@ describe('código-fonte do audio.ts', () => {
     expect(code).toContain("if (isInsideAudioPlayer(el)) throw new Error(");
   });
 
-  it('depois do clique em "Baixar", nenhum Escape', () => {
-    const afterClick = fn.slice(fn.indexOf('await page.click(item.el, pace);'));
+  it('depois do clique em "Baixar", nenhum Escape (nem no tratamento de exceção, que só fecha menus antes do clique)', () => {
+    const clickAt = fn.indexOf('await page.click(item.el, pace);');
+    const catchAt = fn.indexOf('} catch (err) {');
+    expect(clickAt).toBeGreaterThan(0);
+    expect(catchAt).toBeGreaterThan(clickAt);
     const noStrings = (s: string): string => s.replace(/\/\/.*$/gm, '').replace(/'(?:[^'\\]|\\.)*'/g, "''");
-    expect(noStrings(afterClick)).not.toMatch(/escape|close\(|closeOpenedMenus|pressEscape/i);
+    expect(noStrings(fn.slice(clickAt, catchAt))).not.toMatch(/escape|close\(|closeOpenedMenus|pressEscape/i);
+    // A marca vem antes do clique, e o fechamento na exceção só roda sem ela.
+    expect(fn.slice(clickAt - 40, clickAt)).toContain('clicked = true;');
+    const handler = noStrings(fn.slice(catchAt));
+    expect(handler.indexOf('if (!clicked) {')).toBeGreaterThanOrEqual(0);
+    expect(handler.indexOf('if (!clicked) {')).toBeLessThan(handler.indexOf('closeOpenedMenus'));
+    expect(handler.match(/closeOpenedMenus/g)).toHaveLength(1);
   });
 
   it('nunca digita, nunca usa partes internas do WhatsApp, nem .click() nativo, nem busca a mídia', () => {

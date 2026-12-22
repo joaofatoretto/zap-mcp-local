@@ -329,6 +329,24 @@ describe('autor inferido numa conversa individual (sessão 5.2)', () => {
     expect(out.some((m) => m.authorInferred)).toBe(false);
   });
 
+  it('grupo, leitura que começa no meio da sequência de textos de uma pessoa, seguida da voz de outra: nada é inferido', () => {
+    // Num grupo, o nome só aparece no balão da primeira da sequência; aqui ela ficou acima da leitura (sem nenhum nome nos balões).
+    const out = finalizeMessages([
+      text('t1', 'Lia Inventada', { firstOfSeq: false }),
+      text('t2', 'Lia Inventada', { firstOfSeq: false }),
+      voice('v1'),
+    ]);
+    expect(out[2]!.author).toBeUndefined();
+    expect(out.some((m) => m.authorInferred)).toBe(false);
+  });
+
+  it('sem uma recebida que abre sequência com data-pre-plain-text, nada é inferido (com ela, sim)', () => {
+    const rows = [text('t1', 'Lia Inventada', { firstOfSeq: false }), raw({ id: 'o1', dir: 'out', firstOfSeq: true, text: 'Oi' }), voice('v1')];
+    expect(finalizeMessages(rows)[2]!.authorInferred).toBeUndefined();
+    const withProof = finalizeMessages([...rows, raw({ id: 'o2', dir: 'out', firstOfSeq: true, text: 'Oi' }), text('t2', 'Lia Inventada')]);
+    expect(withProof[2]).toMatchObject({ author: 'Lia Inventada', authorInferred: true });
+  });
+
   it('sem nenhuma mensagem de texto recebida: nada é inferido', () => {
     const out = finalizeMessages([voice('v1'), raw({ id: 'o1', dir: 'out', firstOfSeq: true, preAuthor: 'Eu Inventado', text: 'Oi' }), voice('v2')]);
     expect(out.map((m) => m.author)).toEqual([undefined, undefined, undefined]);

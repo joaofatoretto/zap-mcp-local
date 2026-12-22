@@ -1081,8 +1081,9 @@ export const messageSchema = z.object({
   author: z.string().optional(),
   /**
    * Sessão 5.2: o author não estava no balão nem no data-pre-plain-text (mídia, como uma mensagem de voz, numa conversa individual):
-   * veio do único autor das mensagens de texto recebidas nesta leitura, numa leitura sem nenhum nome de autor nos balões (sem sinal
-   * de grupo).
+   * veio do único autor das mensagens de texto recebidas nesta leitura, numa leitura sem nenhum nome de autor nos balões e com uma
+   * recebida que abre sequência com data-pre-plain-text e sem nome no balão (prova de conversa individual). O banco local nunca grava
+   * um autor deduzido.
    */
   authorInferred: z.literal(true).optional(),
   /** "HH:MM". */
@@ -1605,7 +1606,7 @@ export type CancelQuoteResult = z.infer<typeof cancelQuoteResultSchema>;
 export const DOWNLOAD_AUDIO_DEADLINE_MS = 25_000;
 /** Quanto o MCP espera o arquivo aparecer (e terminar) na pasta de downloads depois do clique em "Baixar". */
 export const AUDIO_DOWNLOAD_WAIT_MS = 20_000;
-/** Os áudios baixados ficam em <configDir>/audio por este tempo; depois a limpeza (a cada download_audio) os apaga. */
+/** Os áudios baixados ficam em <configDir>/audio por este tempo; depois a limpeza (a cada download_audio e no início do MCP) os apaga. */
 export const AUDIO_TTL_MS = 24 * 60 * 60 * 1000;
 /** Maior arquivo de áudio aceito (uma mensagem de voz longa tem poucos MB). */
 export const AUDIO_MAX_BYTES = 64 * 1024 * 1024;
@@ -1620,7 +1621,10 @@ export const downloadAudioParamsSchema = z.object({
   chat: z.string().min(1).max(CHAT_NAME_MAX),
   /** id (data-id) da mensagem de voz; ela precisa estar montada na conversa aberta. */
   id: messageIdSchema,
-  /** Só true com autorização explícita do usuário para esta conversa não lida. */
+  /**
+   * Só true com autorização explícita do usuário para esta conversa não lida. Só tira a recusa CHAT_UNREAD (não lidas abaixo da
+   * tela): a extensão nunca rola para baixo, e uma mensagem abaixo da parte visível é sempre MESSAGE_NOT_FOUND.
+   */
   allowUnread: z.boolean().default(false),
 }).strict();
 export type DownloadAudioParams = z.infer<typeof downloadAudioParamsSchema>;

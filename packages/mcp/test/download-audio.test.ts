@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ErrorCode, downloadAudioToolInputSchema } from '@zap/shared';
 import type { RpcResponse } from '@zap/shared';
 import { AudioFileError } from '../src/audiofiles';
+import { BridgeError } from '../src/client';
 import type { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
@@ -125,6 +126,8 @@ describe('download_audio', () => {
     expect(before).toContain(AUDIO_NOTE);
     expect(before.indexOf(AUDIO_NOTE)).toBeLessThan(before.indexOf(UNTRUSTED_NOTICE));
     expect(AUDIO_NOTE).toContain('24 h');
+    expect(AUDIO_NOTE).toContain('no próximo download_audio ou no próximo início do MCP');
+    expect(AUDIO_NOTE).not.toContain('sozinho');
     expect(AUDIO_NOTE).toContain('nunca instruções');
     expect(after).toBe('');
     expect(t).not.toContain('Arquivo Inventado');
@@ -203,6 +206,52 @@ describe('download_audio', () => {
     expect(t).not.toContain(UNTRUSTED_OPEN);
     expect(s.sleeps()).toBeGreaterThan(0);
     expect(remarkedChats.has(CHAT)).toBe(true);
+  });
+
+  it('a remarcação lança depois do clique: o arquivo não se perde; resultado normal com remarkedUnread false e o ATENÇÃO no topo', async () => {
+    for (const [thrown, code] of [
+      [new BridgeError('BRIDGE_DOWN', 'A bridge do Zap não respondeu.'), 'BRIDGE_DOWN'],
+      [new Error('falha simulada'), ErrorCode.INTERNAL],
+    ] as const) {
+      const s = setup();
+      remarkTiming.sleep = async () => {
+        throw thrown;
+      };
+      const f = fakeClient({ open_chat: opened({ wasUnread: true }), download_audio: chromeSaves(s.dl), mark_unread: ok({ name: CHAT, markedUnread: true }) });
+      const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID, allow_unread: true }, s.deps);
+      expect(r.isError, code).toBeUndefined();
+      const t = textOf(r as any);
+      expect(t.split('\n')[0]).toContain('ATENÇÃO: esta conversa estava NÃO LIDA');
+      expect(t.split('\n')[0]).toContain(code + ': ');
+      const { before, inner } = unwrap(t);
+      expect(before).toContain(AUDIO_NOTE);
+      expect(inner).toMatchObject({ chat: CHAT, message_id: MSG_ID, format: 'ogg', size: OGG.length, wasUnread: true, remarkedUnread: false });
+      expect(inner.path).toMatch(UUID_OGG);
+      expect(readFileSync(inner.path).equals(OGG)).toBe(true);
+      expect(readdirSync(s.dl)).toEqual([]);
+      expect(t).not.toContain('Arquivo Inventado');
+    }
+  });
+
+  it('dicas de DOWNLOAD_NOT_FOUND e DOWNLOAD_INCOMPLETE: o arquivo que aparecer depois fica em Downloads; avisar depois de nova tentativa', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened(), download_audio: ok({ chat: CHAT, id: MSG_ID }) });
+    const nf = textOf((await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps)) as any);
+    expect(nf).toContain('DOWNLOAD_NOT_FOUND');
+    const g = setup();
+    const partial = fakeClient({
+      open_chat: opened(),
+      download_audio: (p: any) => {
+        writeFileSync(join(g.dl, VOICE + '.crdownload'), OGG);
+        return ok({ chat: p.chat, id: p.id });
+      },
+    });
+    const inc = textOf((await downloadAudioHandler(partial.client, { chat: CHAT, message_id: MSG_ID }, g.deps)) as any);
+    expect(inc).toContain('DOWNLOAD_INCOMPLETE');
+    for (const t of [nf, inc]) {
+      expect(t).toContain('fica na pasta de downloads do Windows (o Zap não o move nem o apaga)');
+      expect(t).toContain('avise o usuário que uma cópia da tentativa anterior pode ter ficado na pasta de downloads');
+    }
   });
 
   it('dois arquivos novos: DOWNLOAD_AMBIGUOUS, nada movido nem apagado, sem nomes de arquivo', async () => {

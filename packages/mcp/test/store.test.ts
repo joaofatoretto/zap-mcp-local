@@ -254,12 +254,24 @@ describe('recordMessages', () => {
 });
 
 describe('recordMessages: authorInferred (sessão 5.2)', () => {
-  it('uma mensagem de voz com o autor deduzido é gravada como as outras (o marcador não vai para o banco) e passa pelo schema da gravação', async () => {
+  it('uma mensagem com o autor deduzido é gravada sem autor e sem contato (o autor deduzido nunca vai para o banco)', async () => {
     const s = await open();
     const voice: ChatMessage = { id: 'false_1@c.us_VOZ1', fromMe: false, author: 'Ana Exemplo', authorInferred: true, media: { kind: 'audio', duration: '0:12' } };
     expect(readMessagesResultSchema.safeParse(read('Ana Exemplo', [voice])).success).toBe(true);
     s.recordMessages(read('Ana Exemplo', [voice]));
-    expect(row('SELECT author, media FROM messages WHERE id = ?', voice.id)).toEqual({ author: 'Ana Exemplo', media: JSON.stringify(voice.media) });
+    expect(row('SELECT author, author_norm, contact_id, media FROM messages WHERE id = ?', voice.id)).toEqual({
+      author: null, author_norm: null, contact_id: null, media: JSON.stringify(voice.media),
+    });
+    expect(s.counts()).toEqual({ chats: 1, contacts: 0, messages: 1 });
+  });
+
+  it('um autor lido de verdade antes não é apagado por uma leitura depois em que ele veio deduzido', async () => {
+    const s = await open();
+    const base: ChatMessage = { id: 'false_1@c.us_VOZ2', fromMe: false, media: { kind: 'audio' } };
+    s.recordMessages(read('Ana Exemplo', [{ ...base, author: 'Ana Exemplo' }]));
+    s.recordMessages(read('Ana Exemplo', [{ ...base, author: 'Caio Inventado', authorInferred: true }]));
+    expect(row('SELECT author FROM messages WHERE id = ?', base.id)).toEqual({ author: 'Ana Exemplo' });
+    expect(row('SELECT count(*) AS n FROM contacts WHERE name = ?', 'Caio Inventado')).toEqual({ n: 0 });
   });
 });
 

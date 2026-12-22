@@ -310,13 +310,19 @@ export function finalizeMessages(raw: RawMessage[]): ChatMessage[] {
 }
 
 /**
- * Autor inferido (sessão 5.2): numa leitura sem nenhum nome de autor nos balões (sem sinal de grupo) em que as recebidas com
- * data-pre-plain-text (texto e legendas) têm UM só autor, as recebidas ainda sem autor (mensagens de voz e outras mídias sem
- * legenda, fora de uma sequência) ficam com esse nome e authorInferred. Com nomes nos balões, com dois autores ou sem nenhum, nada
- * muda. rows e out andam juntos (um ChatMessage por linha montada, na mesma ordem).
+ * Autor inferido (sessão 5.2): só numa leitura que prova ser de uma conversa individual (1 a 1). As três condições:
+ * - nenhum nome de autor nos balões;
+ * - pelo menos uma recebida que abre uma sequência (firstOfSeq) com data-pre-plain-text (texto ou legenda) e SEM nome no balão:
+ *   num grupo, a primeira recebida de texto de uma sequência sempre mostra o nome do autor no balão, então essa linha é a prova de
+ *   que não é grupo (uma leitura que começa no meio da sequência de textos de uma pessoa não prova nada);
+ * - as recebidas com data-pre-plain-text têm UM só autor.
+ * Aí as recebidas ainda sem autor (mensagens de voz e outras mídias sem legenda, fora de uma sequência) ficam com esse nome e
+ * authorInferred. Senão, nada muda. rows e out andam juntos (um ChatMessage por linha montada, na mesma ordem).
  */
 function inferSingleAuthor(rows: readonly RawMessage[], out: ChatMessage[]): void {
   if (rows.some((r) => r.bubbleAuthor !== null)) return;
+  const oneToOne = rows.some((r) => r.mounted && r.dir === 'in' && r.firstOfSeq && r.preAuthor !== null && r.bubbleAuthor === null);
+  if (!oneToOne) return;
   const names = new Set(rows.filter((r) => r.dir === 'in' && r.preAuthor !== null).map((r) => r.preAuthor));
   if (names.size !== 1) return;
   const name = [...names][0];

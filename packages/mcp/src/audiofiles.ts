@@ -1,6 +1,7 @@
 // Mensagens de voz (sessão 5.2): o lado do MCP do download_audio. A extensão clica em "Baixar" no menu da mensagem; o Chrome do Zap
 // (Windows) salva o arquivo na pasta de downloads; daqui o MCP (WSL) acha a pasta, espera o arquivo novo aparecer e terminar, confere
-// que é um Ogg e o move para <configDir>/audio (privado, apagado depois de AUDIO_TTL_MS). Tudo o que toca o mundo de fora é injetável.
+// que é um Ogg e o move para <configDir>/audio (privado; a limpeza apaga o que passou de AUDIO_TTL_MS a cada download_audio e no
+// início do MCP). Tudo o que toca o mundo de fora é injetável.
 // Nenhuma mensagem de erro traz caminhos, nomes de arquivo ou conteúdo: só códigos e contagens.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -27,6 +28,12 @@ export const AUDIO_SUBDIR = 'audio';
 export const AUDIO_PART_TTL_MS = 60 * 60 * 1000;
 /** Extensões aceitas para a mensagem de voz (o WhatsApp Web salva .ogg; Opus em Ogg). */
 export const AUDIO_EXTENSIONS: ReadonlySet<string> = new Set(['.ogg', '.opus', '.oga']);
+/**
+ * O nome que o WhatsApp Web dá ao download de uma mensagem de voz tem "WhatsApp" (algo como "WhatsApp Ptt <data> at <hora>.ogg").
+ * A CONFERIR AO VIVO (sessão 5.2: o nome real ainda não foi visto). Um único áudio novo sem isso no nome é, provavelmente, um
+ * download do usuário: DOWNLOAD_AMBIGUOUS, e nada é movido.
+ */
+export const WHATSAPP_DOWNLOAD_NAME = /whatsapp/i;
 /** Cabeçalho de todo arquivo Ogg. */
 const OGG_MAGIC = 'OggS';
 
@@ -219,26 +226,21 @@ export function defaultDownloadsDirDeps(env: Record<string, string | undefined> 
 
 // Achar o arquivo novo ------------------------------------------------------------------------------
 
-/** Nome -> tamanho e mtime (arquivos comuns) ou null (pastas, links e o resto: só o nome conta, como "já existia"). */
-export type DirSnapshot = Map<string, { size: number; mtimeMs: number } | null>;
+/** Os nomes que já estavam na pasta de downloads (de qualquer tipo: só o nome conta, como "já existia"). */
+export type DirSnapshot = ReadonlySet<string>;
 
+/** Os nomes da pasta (só o readdir: nada é aberto nem lido). */
 export async function snapshotDir(dir: string): Promise<DirSnapshot> {
-  let names: string[];
   try {
-    names = await readdir(dir);
+    return new Set(await readdir(dir));
   } catch (err) {
     throw unavailable('Não deu para listar a pasta de downloads (' + errnoCode(err) + ').');
   }
-  const snap: DirSnapshot = new Map();
-  for (const name of names) {
-    try {
-      const st = await lstat(join(dir, name));
-      snap.set(name, st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : null);
-    } catch {
-      snap.set(name, null);
-    }
-  }
-  return snap;
+}
+
+/** Junta os nomes de duas fotos da pasta: um arquivo que apareceu entre elas (do usuário) conta como "já existia". */
+export function mergeSnapshots(a: DirSnapshot, b: DirSnapshot | undefined): DirSnapshot {
+  return b ? new Set([...a, ...b]) : a;
 }
 
 /** Nomes de download em andamento do Chrome (e de outros programas): ainda não é o arquivo final. */
@@ -268,8 +270,9 @@ const plural = (n: number, one: string, many: string): string => n + ' ' + (n ==
 
 /**
  * Espera um arquivo novo (fora do snapshot) na pasta de downloads: sucesso só sem downloads em andamento, com exatamente um arquivo
- * final novo, de áudio (.ogg, .opus, .oga), comum (não link) e com o mesmo tamanho em duas leituras seguidas. Mais de um final novo
- * (a qualquer momento), ou um só de outro tipo: DOWNLOAD_AMBIGUOUS. No prazo: DOWNLOAD_INCOMPLETE (ainda em andamento ou mudando de
+ * final novo, de áudio (.ogg, .opus, .oga) com "WhatsApp" no nome (WHATSAPP_DOWNLOAD_NAME), comum (não link) e com o mesmo tamanho
+ * em duas leituras seguidas. Mais de um final novo (a qualquer momento), um só de outro tipo ou um áudio sem "WhatsApp" no nome:
+ * DOWNLOAD_AMBIGUOUS. No prazo: DOWNLOAD_INCOMPLETE (ainda em andamento ou mudando de
  * tamanho) ou DOWNLOAD_NOT_FOUND. Nunca mexe em nada da pasta.
  */
 export async function waitForNewDownload(dir: string, snapshot: DirSnapshot, opts: WaitOptions = {}): Promise<NewDownload> {
@@ -311,6 +314,13 @@ export async function waitForNewDownload(dir: string, snapshot: DirSnapshot, opt
       throw new AudioFileError(
         ErrorCode.DOWNLOAD_AMBIGUOUS,
         'Apareceu 1 arquivo novo na pasta de downloads que não é de áudio (provavelmente do usuário). Nada foi movido nem apagado.',
+      );
+    }
+    if (only && !WHATSAPP_DOWNLOAD_NAME.test(only.name)) {
+      throw new AudioFileError(
+        ErrorCode.DOWNLOAD_AMBIGUOUS,
+        'Apareceu 1 arquivo de áudio novo na pasta de downloads, mas sem o nome que o WhatsApp Web dá às mensagens de voz ' +
+          '(provavelmente do usuário). Nada foi movido nem apagado.',
       );
     }
     if (partials.length > 0) sawPartial = true;
@@ -501,4 +511,18 @@ export async function cleanupAudioDir(
     }
   }
   return { deleted, errors };
+}
+
+/**
+ * A limpeza no início do MCP (além da de cada download_audio): roda em segundo plano, nunca lança nem atrasa o início (uma falha,
+ * até síncrona, é engolida). Sem ela, um áudio velho ficaria na pasta até o próximo download_audio.
+ */
+export function cleanupAudioDirInBackground(
+  configDir: string, cleanup: (configDir: string) => Promise<unknown> = cleanupAudioDir,
+): void {
+  try {
+    void cleanup(configDir).catch(() => undefined);
+  } catch {
+    // Nunca derruba o início do MCP.
+  }
 }

@@ -247,8 +247,8 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
         'Baixa UMA mensagem de voz do WhatsApp Web para você transcrever: use o id de uma mensagem com media.kind audio que o read_messages ' +
         'devolveu (ela precisa estar na tela da conversa). Abre a conversa como o open_chat (chat e, para homônimas, o index do list_chats), ' +
         'abre o menu da mensagem como uma pessoa e clica em "Baixar"; nunca a reproduz nem clica em outro item. O Chrome do Zap salva o arquivo ' +
-        'na pasta de downloads do Windows e o Zap o move para uma pasta privada (path no resultado: um .ogg, Opus, que o Zap apaga sozinho depois ' +
-        'de 24 h); transcreva-o com as suas próprias ferramentas. As mesmas regras de não lidas do open_chat: conversa com não lidas é recusada ' +
+        'na pasta de downloads do Windows e o Zap o move para uma pasta privada (path no resultado: um .ogg, Opus, que o Zap apaga depois ' +
+        'de 24 h, no próximo download_audio ou no próximo início do MCP depois desse prazo, não num horário exato); transcreva-o com as suas próprias ferramentas. As mesmas regras de não lidas do open_chat: conversa com não lidas é recusada ' +
         '(CHAT_UNREAD) a não ser com allow_unread: true, e keep_read: true só quando o usuário pediu; se ela estava não lida, a tool a marca ' +
         'como não lida de novo no fim (remarkedUnread). Conta no limite de ritmo como as outras ações. Erros: NOT_A_VOICE_MESSAGE, ' +
         'MESSAGE_NOT_FOUND, DOWNLOAD_FAILED (nada clicado), DOWNLOADS_DIR_UNAVAILABLE (nada aberto), DOWNLOAD_NOT_FOUND, DOWNLOAD_INCOMPLETE, ' +
