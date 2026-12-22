@@ -18,6 +18,8 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 4. [Sessão 4.4 — Salvar contato novo](./session-4.4-salvar-contato-novo.md)
 5. [Sessão 4.5 — Testes ao vivo do envio e do banco local](./session-4.5-testes-ao-vivo-do-envio-e.md)
 6. [Sessão 4.6 — Não lidas antes da conversa nova](./session-4.6-nao-lidas-antes-da-conversa-nova.md)
+7. [Sessão 4.7 — Desmarcar salvar contato no cartão](./session-4.7-desmarcar-salvar-contato-no-cartao.md)
+8. [Sessão 4.8 — Escolher o país no formulário Novo contato](./session-4.8-escolher-o-pais-no-formulario-novo.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
