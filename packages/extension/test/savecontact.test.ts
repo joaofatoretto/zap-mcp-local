@@ -8,13 +8,14 @@ import { clearOpenMark, noteOpenMark, takeNumberOpening, takeOpenMark } from '..
 import { cleanText } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import {
-  NEW_CONTACT_CLOSE_OVERRUN_MS, NEW_CONTACT_PANEL_CONFIRM_MS, NUMBER_OPENING_MAX_AGE_MS, SAVE_MSG, answerSaveContact, confirmSavedInPanel, countryCodes,
-  domSaveContactPage, fieldDigits, judgeForm, nationalPart, noteKind, readFormAt, saveContact,
+  NEW_CONTACT_CLOSE_OVERRUN_MS, NEW_CONTACT_COUNTRY_MIN_MS, NEW_CONTACT_NAME_ALLOWANCE_MS, NEW_CONTACT_PANEL_CONFIRM_MS, NEW_CONTACT_SETTLE,
+  NUMBER_OPENING_MAX_AGE_MS, SAVE_MSG, answerSaveContact, chooseCountryOption, confirmSavedInPanel, countryCodes, domSaveContactPage, fieldDigits,
+  judgeForm, nationalPart, noteKind, phoneFieldState, readFormAt, saveContact,
 } from '../src/savecontact';
 import type { ContactItem } from '../src/contact';
 import type { FormSnapshot, SaveContactOptions, SaveContactPage } from '../src/savecontact';
 import {
-  NEW_CONTACT_DISCARD_LABELS, NEW_CONTACT_DISCARD_TEXTS, NEW_CONTACT_NEVER_CLICK_LABELS, NEW_CONTACT_SAVE_LABELS, NEW_CONTACT_SELECTORS, queryFirst,
+  COUNTRY_PICKER_SELECTORS, NEW_CONTACT_DISCARD_LABELS, NEW_CONTACT_DISCARD_TEXTS, NEW_CONTACT_NEVER_CLICK_LABELS, NEW_CONTACT_SAVE_LABELS, NEW_CONTACT_SELECTORS, queryFirst,
   readComposerText, selectorList,
 } from '../src/selectors';
 import type { SelectorEntry } from '../src/selectors';
@@ -23,10 +24,11 @@ import { conversationHtml, newChatPageHtml } from './fixtures/newchat-2026-12';
 import { LIVE_NOT_IN_CONTACTS, LIVE_SCENARIOS, LIVE_SHOWN, liveDrawerHtml, liveResultsAreaHtml } from './fixtures/newchat-number-live-2026-12';
 import type { LiveSpec } from './fixtures/newchat-number-live-2026-12';
 import {
-  CONTACT_NAME, CONTACT_NAME_ACCENTS, DISCARD_TEXT, EXISTS_TEXT, INFO_TEXT, INVALID_TEXT, NATIONAL, NATIONAL_SHOWN, NOT_ON_WA_TEXT, NUMBER,
-  NUMBER_HEADER, US_NATIONAL, US_NUMBER, USERNAME_TEXT, discardDialogHtml, formDrawerHtml, lexicalHtml, saveButtonHtml,
+  AU_NATIONAL, AU_NUMBER, CONTACT_NAME, CONTACT_NAME_ACCENTS, DISCARD_TEXT, EXISTS_TEXT, FR_NATIONAL, FR_NUMBER, INFO_TEXT, INVALID_TEXT, NATIONAL,
+  NATIONAL_SHOWN, NOT_ON_WA_TEXT, NUMBER, NUMBER_FULL_SHOWN, NUMBER_HEADER, PICKER_COUNTRIES, US_NATIONAL, US_NUMBER, USERNAME_TEXT, countryListInnerHtml,
+  countryPickerHtml, discardDialogHtml, flagEmoji, formDrawerHtml, lexicalHtml, saveButtonHtml,
 } from './fixtures/newcontact-2026-12';
-import type { FormSpec, SaveSpec } from './fixtures/newcontact-2026-12';
+import type { FormSpec, PickerCountry, SaveSpec } from './fixtures/newcontact-2026-12';
 
 /** O cabeçalho da conversa com o número, como a página o lê (sem as marcas de direção). */
 const HEADER = cleanText(NUMBER_HEADER);
@@ -38,6 +40,8 @@ const PRE_CLICK_CODES = [
 const SCREEN_TEXTS = [
   'Fulano', 'Dentista', 'Consultório', 'Cidade Exemplo', '7700', '900123', '2025550123', 'já está nos seus', 'já está no WhatsApp', 'Empresa',
   'Reino Unido', 'nome de usuário', 'Descrição inventada', 'inventado', 'descartar as mudanças',
+  // Sessão 4.8: os nomes dos países da lista (texto da tela) e os números da Austrália e da França.
+  'Estados Unidos', 'Brasil', 'Austrália', 'França', 'United Kingdom', '491570156', '639981234',
 ];
 
 function fakePace(seed = 7) {
@@ -68,6 +72,8 @@ interface Rec { type: string; target: string }
 let recorded: Rec[] = [];
 let execCalls: string[] = [];
 let typed: { field: string; s: string }[] = [];
+/** Sessão 4.8: o telefone do formulário no clique em salvar. */
+let phoneAtSave: string | null = null;
 let cleanup: (() => void)[] = [];
 
 const describeTarget = (t: EventTarget | null): string => {
@@ -128,6 +134,44 @@ interface MountOptions {
   clearFails?: string;
   /** Sessão 4.9: o botão de salvar continua lá depois de apagar o nome e o sobrenome preenchidos. */
   saveStaysAfterClear?: boolean;
+  /** Sessão 4.8: a lista de países que o clique no seletor de país abre (sem isto, o clique não abre nada). */
+  picker?: PickerFake;
+}
+
+/** Sessão 4.8: como a lista de países falsa se comporta. */
+interface PickerFake {
+  /** O que a pesquisa casa: o nome (ou a segunda linha), os dígitos do código, os dois, ou nada (padrão 'name'). */
+  match?: 'name' | 'digits' | 'both' | 'none';
+  /** false: o clique no seletor não abre nada; 'two': abre duas listas. */
+  opens?: boolean | 'two';
+  /** O clique na opção: escolhe ela (padrão), não faz nada, ou escolhe outro país (o Brasil). */
+  pick?: 'ok' | 'noop' | 'other';
+  /** false: a lista não fecha depois da escolha. */
+  closes?: boolean;
+  /** O telefone depois da escolha: como estava (padrão), a parte nacional (nationalShown), vazio, ou outros dígitos. */
+  phone?: 'keep' | 'national' | 'clear' | 'other';
+  nationalShown?: string;
+  /** false: o Escape não fecha a lista. */
+  escape?: boolean;
+  /** Os países da lista (padrão PICKER_COUNTRIES). */
+  countries?: readonly PickerCountry[];
+}
+
+/** No máximo tantas opções montadas por vez (a sonda viu uns 18). */
+const PICKER_MOUNTED = 18;
+const foldKey = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/** O que a pesquisa da lista falsa mostra para query (vazia: o começo da lista). */
+function pickerMatches(p: PickerFake, query: string): PickerCountry[] {
+  const all = p.countries ?? PICKER_COUNTRIES;
+  const q = query.trim();
+  const match = p.match ?? 'name';
+  if (q === '') return all.slice(0, PICKER_MOUNTED);
+  if (match === 'none') return [];
+  const digits = q.replace(/^\+/, '');
+  const byName = (c: PickerCountry): boolean => foldKey(c.name).includes(foldKey(q)) || foldKey(c.second).includes(foldKey(q));
+  const byDigits = (c: PickerCountry): boolean => /^\d+$/.test(digits) && c.code.includes(digits);
+  return all.filter((c) => (match !== 'digits' && byName(c)) || (match !== 'name' && byDigits(c))).slice(0, PICKER_MOUNTED);
 }
 
 const slot = (name: string): Element => document.querySelector('[data-zap-slot="' + name + '"]')!;
@@ -148,8 +192,18 @@ function mount(o: MountOptions = {}): void {
   document.body.innerHTML = newChatPageHtml({ conversation: header === null ? null : conversationHtml(header) });
   document.querySelector('[data-testid="wa-web-main-screen"] > div')!.insertAdjacentHTML('beforeend', '<div data-zap-slot="right"></div>');
   document.querySelector('#app')!.insertAdjacentHTML('beforeend', '<div data-zap-slot="dialog"></div>');
+  // Sessão 4.8: onde a lista de países é montada (na sonda, div#wa-popovers-bucket na raiz do app, fora do formulário).
+  document.querySelector('#app')!.insertAdjacentHTML('beforeend', '<div data-zap-slot="popovers" id="wa-popovers-bucket"></div>');
   execCalls = [];
   typed = [];
+  phoneAtSave = null;
+  /** Sessão 4.8: a lista falsa remonta as opções com o que está na pesquisa dela. */
+  const renderOptions = (): void => {
+    if (!o.picker) return;
+    const search = document.querySelector('[data-zap-field="paísPesquisa"]');
+    const list = document.querySelector('[data-testid="popover"] [role="listbox"]');
+    if (search && list) list.innerHTML = countryListInnerHtml(pickerMatches(o.picker, readComposerText(search)));
+  };
   setExecCommand((c, _u, v) => {
     execCalls.push(c);
     const el = document.activeElement as HTMLElement | null;
@@ -157,9 +211,15 @@ function mount(o: MountOptions = {}): void {
     typed.push({ field, s: v ?? '' });
     // Sessão 4.9: o delete (selecionar tudo + apagar) esvazia o editor com o foco, a não ser que clearFails seja esse campo; sem nome
     // nem sobrenome, o WhatsApp tira o botão de salvar (a não ser com saveStaysAfterClear).
+    // Sessão 4.8: o delete (selecionar tudo + apagar) no telefone o esvazia (a não ser com clearFails 'phone').
+    if (c === 'delete' && el && el.localName === 'input') {
+      if (field !== o.clearFails) (el as HTMLInputElement).value = '';
+      return true;
+    }
     if (c === 'delete' && el && el.getAttribute('contenteditable') === 'true') {
       if (field === o.clearFails) return true;
       el.innerHTML = lexicalHtml('');
+      if (field === 'paísPesquisa') renderOptions();
       if (!o.saveStaysAfterClear && (editorText('first') ?? '') === '' && (editorText('last') ?? '') === '') {
         document.querySelectorAll('[data-testid="save-contact-btn"]').forEach((b) => b.remove());
       }
@@ -168,12 +228,14 @@ function mount(o: MountOptions = {}): void {
     if (c !== 'insertText' || !el || field === o.reject) return false;
     if (el.localName === 'input') {
       (el as HTMLInputElement).value += v ?? '';
+      o.onType?.(field, (el as HTMLInputElement).value);
       return true;
     }
     if (el.getAttribute('contenteditable') === 'true') {
       const cur = readComposerText(el);
       const next = o.transform ? o.transform(field, cur, v ?? '') : cur + (v ?? '');
       el.innerHTML = lexicalHtml(next);
+      if (field === 'paísPesquisa') renderOptions();
       // O WhatsApp monta o botão de salvar quando o nome ganha texto.
       const save = o.save ?? 'ok';
       if (field === 'first' && next !== '' && save !== 'none' && document.querySelector('[data-testid="save-contact-btn"]') === null) {
@@ -205,7 +267,28 @@ function mount(o: MountOptions = {}): void {
       slot('right').innerHTML = '';
     } else if (where === 'cancelar') slot('dialog').innerHTML = '';
     else if (where === 'voltar') slot('drawer').innerHTML = '';
-    else if (where === 'save') {
+    else if (where === 'país' && o.picker) {
+      // Sessão 4.8: o seletor de país abre a lista (o começo dela, pesquisa vazia), uma ou duas, ou nada.
+      const opens = o.picker.opens ?? true;
+      if (opens === false) return;
+      const one = countryPickerHtml(pickerMatches(o.picker, ''));
+      slot('popovers').innerHTML = opens === 'two' ? one + one : one;
+    } else if (where.startsWith('opção-') && o.picker) {
+      const p = o.picker;
+      if ((p.pick ?? 'ok') === 'noop') return;
+      const all = p.countries ?? PICKER_COUNTRIES;
+      const c = p.pick === 'other' ? all.find((x) => x.iso === 'BR')! : all.find((x) => 'opção-' + x.iso === where)!;
+      const label = document.querySelector('[data-zap-field="país"] [aria-label]')!;
+      label.setAttribute('aria-label', 'País: ' + c.name + ' +' + c.code);
+      label.textContent = c.iso + ' +' + c.code;
+      const phone = document.querySelector('[data-zap-field="phone"]') as HTMLInputElement;
+      const mode = p.phone ?? 'keep';
+      if (mode === 'national') phone.value = p.nationalShown ?? NATIONAL_SHOWN;
+      else if (mode === 'clear') phone.value = '';
+      else if (mode === 'other') phone.value = '7700 900456';
+      if (p.closes !== false) slot('popovers').innerHTML = '';
+    } else if (where === 'save') {
+      phoneAtSave = (document.querySelector('[data-zap-field="phone"]') as HTMLInputElement | null)?.value ?? null;
       const name = editorText('first') ?? '';
       const mode = o.onSave ?? 'saves';
       if (mode === 'noop') return;
@@ -232,6 +315,14 @@ function mount(o: MountOptions = {}): void {
     window.addEventListener(type, record, true);
     cleanup.push(() => window.removeEventListener(type, record, true));
   }
+  // Sessão 4.8: o Escape dentro da lista de países a fecha (a não ser com escape false).
+  const onKey = (e: Event): void => {
+    const k = e as KeyboardEvent;
+    if (k.key !== 'Escape' || !o.picker || o.picker.escape === false) return;
+    if ((k.target as Element).closest('[data-testid="popover"]')) slot('popovers').innerHTML = '';
+  };
+  document.addEventListener('keydown', onKey);
+  cleanup.push(() => document.removeEventListener('keydown', onKey));
   document.addEventListener('click', onClick);
   document.addEventListener('click', onSwitchClick, true);
   document.addEventListener('change', onChange);
@@ -265,6 +356,28 @@ function noKeys(): void {
   expect(clicked().filter((c) => ['país', 'phone', 'last', 'remover', 'username', 'cancelar', 'linha', 'lista', 'outro'].includes(c))).toEqual([]);
 }
 
+/** Sessão 4.8: quantas listas suspensas estão montadas. */
+const pickersOpen = (): number => document.querySelectorAll('[data-testid="popover"]').length;
+
+/**
+ * Sessão 4.8: como o noKeys, com a troca de país. Só execCommand insertText (um grafema por vez) e delete; texto só na pesquisa do
+ * painel, na pesquisa da lista de países, no telefone e no nome; nunca clica no sobrenome, no "Remover", no "Adicionar nome de
+ * usuário", no "Cancelar", na linha do número nem fora do mapeado; teclas só o Escape (keydown/keyup) dentro da lista, se escape.
+ */
+function countryKeys(o: { escape?: boolean | undefined } = {}): void {
+  const keys = recorded.filter((r) => r.type !== 'click' && !(r.type === 'change' && r.target === 'sync'));
+  expect(keys.every((r) => o.escape === true && (r.type === 'keydown' || r.type === 'keyup') && r.target === 'paísPesquisa'), JSON.stringify(keys)).toBe(true);
+  expect(execCalls.every((c) => c === 'insertText' || c === 'delete')).toBe(true);
+  const inserted = typed.filter((t) => t.s !== '');
+  expect(inserted.every((t) => Array.from(t.s).length === 1 && !/[\r\n\t]/.test(t.s))).toBe(true);
+  expect(typed.every((t) => ['pesquisa', 'paísPesquisa', 'phone', 'first'].includes(t.field)), JSON.stringify(typed.map((t) => t.field))).toBe(true);
+  expect(clicked().filter((c) => ['last', 'remover', 'username', 'cancelar', 'linha', 'lista', 'outro'].includes(c))).toEqual([]);
+}
+
+/** Sessão 4.8: os campos em que se digitou, em ordem, sem repetir os seguidos (os delete não contam). */
+const typedSequence = (): string[] =>
+  typed.filter((t) => t.s !== '').map((t) => t.field).filter((f, i, all) => i === 0 || all[i - 1] !== f);
+
 /** A abertura pelo open_number (o que o answerOpenNumber anota no sucesso). */
 function opened(o: { chat?: string; number?: string; at?: number } = {}): void {
   noteOpenMark({ chat: o.chat ?? HEADER, lastId: null, at: o.at ?? 0, origin: { kind: 'number', number: o.number ?? NUMBER } });
@@ -276,14 +389,16 @@ const PARAMS = { chat: HEADER, number: NUMBER, name: CONTACT_NAME, sync: SYNC_CO
  * Falha antes do clique em salvar: código da lista, salvar nunca clicado, formulário, diálogo e painel fechados, nenhuma tecla,
  * mensagem limpa.
  */
-function expectSafeFailure(r: unknown, code: string): void {
+function expectSafeFailure(r: unknown, code: string, o: { country?: boolean; escape?: boolean } = {}): void {
   expect(r).toMatchObject({ ok: false, error: { code } });
   expect(PRE_CLICK_CODES).toContain(code);
   expect(clicked()).not.toContain('save');
   expect(formOpen()).toBe(false);
   expect(drawerOpen()).toBe(false);
   expect(dialogOpen()).toBe(false);
-  noKeys();
+  expect(pickersOpen()).toBe(0);
+  if (o.country) countryKeys({ escape: o.escape });
+  else noKeys();
   expectCleanMessage(r);
 }
 
@@ -358,6 +473,36 @@ describe('countryCodes, nationalPart, fieldDigits e noteKind', () => {
   });
 });
 
+
+describe('sessão 4.8: phoneFieldState e chooseCountryOption', () => {
+  it('o telefone: a parte nacional, vazio, o número inteiro (com ou sem +) ou outra coisa', () => {
+    expect(phoneFieldState(NATIONAL_SHOWN, '44', NATIONAL)).toBe('national');
+    expect(phoneFieldState('\u{202a}7700\u{a0}900123\u{202c}', '44', NATIONAL)).toBe('national');
+    expect(phoneFieldState('', '44', NATIONAL)).toBe('empty');
+    expect(phoneFieldState('  \u{a0}', '44', NATIONAL)).toBe('empty');
+    expect(phoneFieldState('\u{202a}\u{202c}', '44', NATIONAL)).toBe('empty');
+    expect(phoneFieldState(NUMBER_FULL_SHOWN, '44', NATIONAL)).toBe('full');
+    expect(phoneFieldState(' +44 (7700) 900-123', '44', NATIONAL)).toBe('full');
+    expect(phoneFieldState('447700900123', '44', NATIONAL)).toBe('full');
+    expect(phoneFieldState('+1 202-555-0123', '1', US_NATIONAL)).toBe('full');
+    for (const other of ['7700 900456', '+7700900123', '++447700900123', '07700 900123', '44 7700 90012', 'a7700900123', '+55 7700 900123', '+']) {
+      expect(phoneFieldState(other, '44', NATIONAL), other).toBe('other');
+    }
+  });
+
+  it('a opção: uma só com o código; várias, a única com a bandeira da região principal; senão none ou several', () => {
+    const opt = (el: string, code: string | null, iso: string | null) => ({ el, code, flag: iso === null ? null : flagEmoji(iso) });
+    expect(chooseCountryOption([opt('a', '+55', 'BR'), opt('b', '+44', 'GB')], '44')).toEqual({ ok: true, option: opt('b', '+44', 'GB') });
+    // Uma só candidata, mesmo sem a bandeira da principal (o número inteiro é o mesmo).
+    expect(chooseCountryOption([opt('a', '+44', 'JE')], '44')).toMatchObject({ ok: true, option: { el: 'a' } });
+    expect(chooseCountryOption([opt('a', '+1', 'CA'), opt('b', '+1', 'US'), opt('c', '+1', 'BS')], '1')).toMatchObject({ ok: true, option: { el: 'b' } });
+    expect(chooseCountryOption([opt('a', '+1', 'CA'), opt('c', '+1', 'BS')], '1')).toEqual({ ok: false, reason: 'several', count: 2 });
+    expect(chooseCountryOption([opt('a', '+1', 'US'), opt('b', '+1', 'US')], '1')).toEqual({ ok: false, reason: 'several', count: 2 });
+    expect(chooseCountryOption([opt('a', '+1', null), opt('b', '+1', null)], '1')).toEqual({ ok: false, reason: 'several', count: 2 });
+    expect(chooseCountryOption([opt('a', '+12', 'US'), opt('b', '1', 'US'), opt('c', null, 'US'), opt('d', '+ 1', 'US')], '1')).toEqual({ ok: false, reason: 'none' });
+    expect(chooseCountryOption([], '44')).toEqual({ ok: false, reason: 'none' });
+  });
+});
 
 describe('confirmSavedInPanel (sessão 4.9, a segunda confirmação do salvar)', () => {
   const row = (title: string | null, o: { self?: boolean; loose?: boolean } = {}): ContactItem<string> =>
@@ -619,13 +764,17 @@ describe('answerSaveContact (fixture de ponta a ponta)', () => {
     expect(messageOf(r)).toBe(SAVE_MSG.invalid);
   });
 
-  it('país diferente do número, ou texto e rótulo do país discordando: nada digitado, nunca escolhe outro país', async () => {
+  it('país diferente do número (sessão 4.8): troca o país pela lista e salva; texto e rótulo do país discordando: nada digitado', async () => {
     for (const country of ['BR +55', 'US +1', 'IE +353']) {
-      const r = await run({ form: { country, countryLabel: 'País: Outro ' + country.slice(3) } });
-      expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED');
-      expect(messageOf(r)).toBe(SAVE_MSG.countryOther);
-      expect(typedInto('first')).toBe('');
+      const r = await run({ form: { country, countryLabel: 'País: Outro ' + country.slice(3) }, picker: {} });
+      expect(r, country).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
+      expect(clicked().filter((c) => c === 'país' || c.startsWith('opção-'))).toEqual(['país', 'opção-GB']);
+      expect(typedInto('first')).toBe(CONTACT_NAME);
     }
+    // Sem a lista (o clique no seletor não abre nada): falha fechada, nada digitado no nome.
+    const r = await run({ form: { country: 'BR +55', countryLabel: 'País: Brasil +55' } });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.pickerNoOpen);
     for (const form of [{ countryLabel: 'País: Brasil +55' }, { country: 'BR +55' }, { countryLabel: null }] as FormSpec[]) {
       const r = await run({ form });
       expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED');
@@ -1063,6 +1212,266 @@ describe('answerSaveContact (fixture de ponta a ponta)', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// Sessão 4.8: a troca de país no formulário (a lista de países falsa, na forma da sonda)
+// ---------------------------------------------------------------------------------------------
+
+describe('sessão 4.8: a troca de país no formulário "Novo contato"', () => {
+  const BR_FORM: FormSpec = { country: 'BR +55', countryLabel: 'País: Brasil +55' };
+
+  /** O save_contact de outro número (o cabeçalho e a linha solta mostram shown). */
+  async function runNumber(number: string, shown: string, o: MountOptions = {}, params: Record<string, unknown> = {}): Promise<unknown> {
+    mount({ results: [{ looseHeading: 'Não está na sua lista de contatos' }, { loose: shown }], header: shown, ...o });
+    opened({ chat: shown, number });
+    return answerSaveContact(document, { chat: shown, number, name: CONTACT_NAME, sync: true, ...params }, fakePace());
+  }
+
+  /** Salvou com o país trocado: o seletor e a opção clicados uma vez, nada aberto, o telefone com a parte nacional no clique em salvar. */
+  function expectSavedWithCountry(r: unknown, iso: string, national: string): void {
+    expect(r).toEqual({ saved: true, name: CONTACT_NAME, synced: true });
+    expect(clicked().filter((c) => c === 'país' || c.startsWith('opção-'))).toEqual(['país', 'opção-' + iso]);
+    expect(clicked().filter((c) => c === 'save')).toHaveLength(1);
+    expect(fieldDigits(phoneAtSave ?? '')).toBe(national);
+    expect(typedInto('first')).toBe(CONTACT_NAME);
+    expect(pickersOpen()).toBe(0);
+    expect(formOpen() || drawerOpen() || dialogOpen()).toBe(false);
+    countryKeys();
+  }
+
+  it('Reino Unido com o formulário no Brasil: cada telefone antes (parte nacional, inteiro, vazio) e depois (igual, parte nacional, vazio)', async () => {
+    const befores: [string, string][] = [['national', NATIONAL_SHOWN], ['full', NUMBER_FULL_SHOWN], ['empty', '']];
+    for (const [before, phoneValue] of befores) {
+      for (const after of ['keep', 'national', 'clear'] as const) {
+        const label = before + '/' + after;
+        const r = await run({ form: { ...BR_FORM, phoneValue }, picker: { phone: after } });
+        expectSavedWithCountry(r, 'GB', NATIONAL);
+        const shownAfter = after === 'national' ? 'national' : after === 'clear' ? 'empty' : before;
+        const typesPhone = shownAfter !== 'national';
+        expect(typedSequence(), label).toEqual(['pesquisa', 'paísPesquisa', ...(typesPhone ? ['phone'] : []), 'first']);
+        expect(typedInto('pesquisa'), label).toBe(NUMBER);
+        expect(typedInto('paísPesquisa'), label).toBe('Reino Unido');
+        expect(typedInto('phone'), label).toBe(typesPhone ? NATIONAL : '');
+        // O telefone com o número inteiro é apagado (um delete, só nele) antes de digitar a parte nacional.
+        expect(typed.filter((t) => t.s === '').map((t) => t.field), label).toEqual(shownAfter === 'full' ? ['phone'] : []);
+        expect(clicked().filter((c) => c === 'phone').length > 0, label).toBe(typesPhone);
+      }
+    }
+  });
+
+  it('EUA (+1): a pesquisa pelo nome mostra duas opções com +1; escolhe a da bandeira dos EUA', async () => {
+    const r = await runNumber(US_NUMBER, '+1 202-555-0123', { form: { ...BR_FORM, phoneValue: '(202) 555-0123' }, picker: {} });
+    expectSavedWithCountry(r, 'US', US_NATIONAL);
+    expect(typedInto('paísPesquisa')).toBe('Estados Unidos');
+  });
+
+  it('a pesquisa só casa os dígitos do código: o nome não acha nada e o código (o segundo termo) acha', async () => {
+    const r = await run({ form: BR_FORM, picker: { match: 'digits' } });
+    expectSavedWithCountry(r, 'GB', NATIONAL);
+    expect(typedInto('paísPesquisa')).toBe('Reino Unido44');
+    // O primeiro termo é apagado (selecionar tudo + apagar) e conferido vazio antes do segundo.
+    expect(typed.filter((t) => t.s === '').map((t) => t.field)).toEqual(['paísPesquisa']);
+  });
+
+  it('uma só opção com o código, mesmo sem a bandeira do país principal, vale (o número inteiro é o mesmo)', async () => {
+    const countries = PICKER_COUNTRIES.filter((c) => c.iso !== 'US');
+    const r = await runNumber(US_NUMBER, '+1 202-555-0123', { form: { ...BR_FORM, phoneValue: '(202) 555-0123' }, picker: { countries } });
+    expectSavedWithCountry(r, 'UM', US_NATIONAL);
+  });
+
+  it('Austrália e França (números de ficção), de outros países no formulário', async () => {
+    let r = await runNumber(AU_NUMBER, '+61 491 570 156', { form: { ...BR_FORM, phoneValue: '491 570 156' }, picker: { phone: 'national', nationalShown: '491 570 156' } });
+    expectSavedWithCountry(r, 'AU', AU_NATIONAL);
+    expect(typedInto('paísPesquisa')).toBe('Austrália');
+    r = await runNumber(FR_NUMBER, '+33 6 39 98 12 34', {
+      form: { country: 'GB +44', countryLabel: 'País: Reino Unido +44', phoneValue: '' }, picker: { phone: 'clear' },
+    });
+    expectSavedWithCountry(r, 'FR', FR_NATIONAL);
+    expect(typedInto('paísPesquisa')).toBe('França');
+    expect(typedInto('phone')).toBe(FR_NATIONAL);
+  });
+
+  it('a página em inglês: o nome do país em inglês na pesquisa', async () => {
+    document.documentElement.setAttribute('lang', 'en');
+    try {
+      mount({ form: BR_FORM, picker: {} });
+      document.documentElement.setAttribute('lang', 'en');
+      opened();
+      const r = await answerSaveContact(document, PARAMS, fakePace());
+      expectSavedWithCountry(r, 'GB', NATIONAL);
+      expect(typedInto('paísPesquisa')).toBe('United Kingdom');
+    } finally {
+      document.documentElement.removeAttribute('lang');
+    }
+  });
+
+  it('cada falha da troca: nada digitado no nome, salvar nunca clicado, a lista, o formulário e o painel fechados', async () => {
+    const usOnly = PICKER_COUNTRIES.filter((c) => c.iso !== 'US' && c.iso !== 'UM');
+    const cases: [string, MountOptions, string | RegExp, { escape?: boolean; picked?: boolean }][] = [
+      ['não abre', { form: BR_FORM, picker: { opens: false } }, SAVE_MSG.pickerNoOpen, {}],
+      ['nada casa', { form: BR_FORM, picker: { match: 'none' } }, SAVE_MSG.countryNotFound, { escape: true }],
+      ['a opção não faz nada', { form: BR_FORM, picker: { pick: 'noop' } }, SAVE_MSG.pickerNotClosed, { escape: true, picked: true }],
+      ['a opção escolhe outro país', { form: BR_FORM, picker: { pick: 'other' } }, SAVE_MSG.countryNotChanged, { picked: true }],
+      ['a lista não fecha', { form: BR_FORM, picker: { closes: false } }, SAVE_MSG.pickerNotClosed, { escape: true, picked: true }],
+      ['o telefone com outros dígitos depois', { form: BR_FORM, picker: { phone: 'other' } }, SAVE_MSG.phoneAfterCountry, { picked: true }],
+      ['o telefone inteiro que não sai', { form: { ...BR_FORM, phoneValue: NUMBER_FULL_SHOWN }, picker: {}, clearFails: 'phone' }, SAVE_MSG.phoneNotCleared, { picked: true }],
+      ['o telefone recusa o texto', { form: { ...BR_FORM, phoneValue: '' }, picker: {}, reject: 'phone' }, SAVE_MSG.phoneTyping, { picked: true }],
+      ['a pesquisa perde um caractere', { form: BR_FORM, picker: {}, transform: (f, v, ch) => (f === 'paísPesquisa' && ch === 'U' ? v : v + ch) }, SAVE_MSG.pickerNotTyped, { escape: true }],
+      ['a pesquisa recusa o texto', { form: BR_FORM, picker: {}, reject: 'paísPesquisa' }, SAVE_MSG.pickerRejected, { escape: true }],
+      ['o formulário muda com a lista aberta', {
+        form: BR_FORM, picker: {},
+        onType: (f) => { if (f === 'paísPesquisa') (document.querySelector('[data-zap-field="phone"]') as HTMLInputElement).value = '7700 900124'; },
+      }, SAVE_MSG.pickerFormChanged, { escape: true }],
+    ];
+    for (const [label, o, message, x] of cases) {
+      const r = await run(o);
+      expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true, escape: x.escape });
+      expect(messageOf(r), label).toEqual(message);
+      expect(typedInto('first'), label).toBe('');
+      expect(clicked().filter((c) => c.startsWith('opção-')), label).toHaveLength(x.picked ? 1 : 0);
+      expect(clicked().filter((c) => c === 'país'), label).toHaveLength(1);
+      // O Escape só dentro da lista, só quando ela ficou aberta.
+      expect(recorded.some((e) => e.type === 'keydown'), label).toBe(x.escape === true);
+    }
+    // EUA sem a opção dos EUA (nem a dos territórios com o nome): várias opções com +1 e nenhuma com a bandeira dos EUA.
+    const r = await runNumber(US_NUMBER, '+1 202-555-0123', { form: { ...BR_FORM, phoneValue: '(202) 555-0123' }, picker: { match: 'both', countries: usOnly } });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true, escape: true });
+    const several = pickerMatches({ countries: usOnly, match: 'both' }, '1').filter((c) => c.code === '1').length;
+    expect(several).toBeGreaterThan(1);
+    expect(messageOf(r)).toBe(SAVE_MSG.countryAmbiguous(several));
+    expect(typedInto('paísPesquisa')).toBe('Estados Unidos1');
+  });
+
+  it('o telefone com outra coisa antes da troca: o seletor de país nem é clicado', async () => {
+    for (const phoneValue of ['7700 900456', '+55 7700 900123', '07700 900123']) {
+      const r = await run({ form: { ...BR_FORM, phoneValue }, picker: {} });
+      expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true });
+      expect(messageOf(r), phoneValue).toBe(SAVE_MSG.phoneBeforeCountry);
+      expect(clicked()).not.toContain('país');
+      expect(typed.filter((t) => t.field !== 'pesquisa')).toEqual([]);
+    }
+  });
+
+  it('o Escape não fecha a lista: ATENÇÃO, nada salvo, nada clicado depois do "Fechar" e do Voltar', async () => {
+    const r = await run({ form: BR_FORM, picker: { pick: 'noop', escape: false } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED' } });
+    expect(messageOf(r)).toContain(SAVE_MSG.notClosedSuffix);
+    expect(messageOf(r)).not.toContain('fechei');
+    expect(clicked()).not.toContain('save');
+    expect(typedInto('first')).toBe('');
+    // Duas tentativas de Escape, sempre dentro da lista.
+    expect(recorded.filter((e) => e.type === 'keydown').map((e) => e.target)).toEqual(['paísPesquisa', 'paísPesquisa']);
+    expect(pickersOpen()).toBe(1);
+    countryKeys({ escape: true });
+    expectCleanMessage(r);
+  });
+
+  it('duas listas abertas depois do clique: nada escolhido, ATENÇÃO (não dá para saber onde apertar o Escape)', async () => {
+    const r = await run({ form: BR_FORM, picker: { opens: 'two' } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED' } });
+    expect(messageOf(r)).toBe(SAVE_MSG.pickerSeveral(2).replace('fechei o formulário e o painel sem salvar nada.', 'nada foi salvo.') + ' ' + SAVE_MSG.notClosedSuffix);
+    expect(clicked().filter((c) => c.startsWith('opção-'))).toEqual([]);
+    expect(typed.filter((t) => t.field !== 'pesquisa')).toEqual([]);
+    expectCleanMessage(r);
+  });
+
+  it('uma lista suspensa já aberta antes: nada é aberto nem escolhido, e ela nunca recebe o Escape (não é do Zap)', async () => {
+    mount({ form: BR_FORM, picker: {} });
+    slot('popovers').innerHTML = countryPickerHtml([]);
+    opened();
+    const r = await answerSaveContact(document, PARAMS, fakePace());
+    expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED', message: SAVE_MSG.pickerOpenBefore } });
+    expect(clicked()).not.toContain('país');
+    expect(recorded.filter((e) => e.type === 'keydown')).toEqual([]);
+    expect(pickersOpen()).toBe(1);
+    expect(formOpen() || drawerOpen()).toBe(false);
+  });
+
+  it('o número sem um código com país (+800) ou curto demais depois do código: nada é escolhido no formulário', async () => {
+    const r = await runNumber('+80000000001', '+800 0000 0001', { form: BR_FORM, picker: {} });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED');
+    expect(messageOf(r)).toBe(SAVE_MSG.countryUnknown);
+    expect(clicked()).not.toContain('país');
+  });
+
+  it('prazo curto: sem tempo para a troca, a lista nem é aberta', async () => {
+    // Quando o formulário é lido pela primeira vez num sucesso (o mesmo pace determinístico).
+    mount({ form: BR_FORM, picker: {} });
+    const page = domSaveContactPage(document);
+    let at = -1;
+    const pace = fakePace();
+    const probe = { ...page, readForm: () => { const f = page.readForm(); if (f !== null && at < 0) at = pace.now(); return f; } };
+    const opts = { ...PARAMS, opening: { chat: HEADER, number: NUMBER, at: 0 } };
+    expect(await saveContact(probe, pace, opts)).toMatchObject({ saved: true });
+    expect(at).toBeGreaterThan(0);
+    // O prazo em que, logo depois da leitura do formulário, sobra menos que o mínimo da troca.
+    const reserve = SAVE_CONTACT_CONFIRM_MS + 1_000 + NEW_CONTACT_SETTLE.minWaitMs + NEW_CONTACT_NAME_ALLOWANCE_MS;
+    mount({ form: BR_FORM, picker: {} });
+    const r = await saveContact(domSaveContactPage(document), fakePace(), { ...opts, deadlineMs: at + reserve + NEW_CONTACT_COUNTRY_MIN_MS - 1 });
+    expectSafeFailure(r, 'CONTACT_FORM_UNEXPECTED', { country: true });
+    expect(messageOf(r)).toBe(SAVE_MSG.countryLate);
+    expect(clicked()).not.toContain('país');
+  });
+
+  it('readPicker na lista da sonda: a pesquisa, as opções com o código (os dois elementos dir=ltr contam como um) e a bandeira', () => {
+    mount({ form: BR_FORM, picker: {} });
+    const page = domSaveContactPage(document);
+    expect(page.pickers()).toBe(0);
+    expect(page.readPicker()).toBeNull();
+    slot('popovers').innerHTML = countryPickerHtml(PICKER_COUNTRIES.slice(0, 18), 'Rei');
+    const p = page.readPicker()!;
+    expect(p.search.value).toBe('Rei');
+    expect(p.options).toHaveLength(18);
+    expect(p.options.map((o) => o.code)).toEqual(PICKER_COUNTRIES.slice(0, 18).map((c) => '+' + c.code));
+    expect(p.options.map((o) => o.flag)).toEqual(PICKER_COUNTRIES.slice(0, 18).map((c) => flagEmoji(c.iso)));
+    expect(new Set(p.options.map((o) => o.key)).size).toBe(18);
+    // Dois códigos numa opção, ou duas imagens: sem código, sem bandeira.
+    const first = document.querySelector('[role="option"]')!;
+    first.insertAdjacentHTML('beforeend', '<div dir="ltr">+55</div><img alt="x">');
+    expect(page.readPicker()!.options[0]).toMatchObject({ code: null, flag: null });
+    // Dois popovers, ou um sem a pesquisa: nada.
+    slot('popovers').innerHTML = countryPickerHtml([]) + countryPickerHtml([]);
+    expect(page.pickers()).toBe(2);
+    expect(page.readPicker()).toBeNull();
+    slot('popovers').innerHTML = countryPickerHtml([]).replace('contenteditable="true"', 'contenteditable="false"').replace('role="textbox"', '');
+    expect(page.pickers()).toBe(1);
+    expect(page.readPicker()).toBeNull();
+    expect(page.pageLanguage()).toBe('pt-BR');
+  });
+
+  it('os seletores da lista de países (COUNTRY_PICKER_SELECTORS) acham o que devem na fixture', () => {
+    document.body.innerHTML = '<div id="app"><div id="wa-popovers-bucket">' + countryPickerHtml(PICKER_COUNTRIES.slice(0, 3)) + '</div></div>';
+    const popover = queryFirst(document, COUNTRY_PICKER_SELECTORS.popover)!;
+    const option = queryFirst(popover, COUNTRY_PICKER_SELECTORS.option)!;
+    const scopes: [keyof typeof COUNTRY_PICKER_SELECTORS, ParentNode][] = [
+      ['popover', document], ['search', popover], ['listbox', popover], ['option', popover], ['optionCode', option], ['optionFlag', option],
+    ];
+    for (const [key, root] of scopes) expect(queryFirst(root, COUNTRY_PICKER_SELECTORS[key]), key).not.toBeNull();
+    expect(new Set(scopes.map(([k]) => k))).toEqual(new Set(Object.keys(COUNTRY_PICKER_SELECTORS)));
+    for (const e of Object.values(COUNTRY_PICKER_SELECTORS) as SelectorEntry[]) {
+      for (const s of selectorList(e)) expect(() => document.querySelector(s), s).not.toThrow();
+    }
+    // A pesquisa do painel "Nova conversa" e o formulário nunca são a lista.
+    expect(selectorList(COUNTRY_PICKER_SELECTORS.popover).some((s) => document.body.matches(s))).toBe(false);
+  });
+
+  it('clearPhone só apaga o telefone do formulário, e escapePicker só aperta dentro de uma lista', async () => {
+    mount({ form: { ...BR_FORM, phoneValue: NUMBER_FULL_SHOWN }, picker: {} });
+    slot('right').innerHTML = formDrawerHtml({ ...BR_FORM, phoneValue: NUMBER_FULL_SHOWN });
+    const page = domSaveContactPage(document);
+    const first = document.querySelector('[data-zap-field="first"]')!;
+    expect(await page.clearPhone(first, fakePace())).toBe(false);
+    expect(page.escapePicker()).toBe(false);
+    const phone = document.querySelector('[data-zap-field="phone"]') as HTMLInputElement;
+    expect(await page.clearPhone(phone, fakePace())).toBe(true);
+    expect(phone.value).toBe('');
+    expect(execCalls).toEqual(['delete']);
+    slot('popovers').innerHTML = countryPickerHtml([]);
+    expect(page.escapePicker()).toBe(true);
+    expect(recorded.filter((e) => e.type === 'keydown').map((e) => e.target)).toEqual(['paísPesquisa']);
+    expect(pickersOpen()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // Mudanças no meio, prazo e exceções (a página de verdade, com ganchos)
 // ---------------------------------------------------------------------------------------------
 
@@ -1247,13 +1656,20 @@ describe('código-fonte do savecontact.ts', () => {
     expect(code).not.toMatch(/__lexical|window\.Store|webpack|wa-js/i);
     expect(code).not.toMatch(/console\./);
     const exec = code.match(/execCommand\([^)]*\)/g) ?? [];
-    // Sessão 4.9: e o delete, só no clearField (o nome e o sobrenome que o WhatsApp preencheu).
-    expect(exec).toEqual(["execCommand('insertText', false, s)", "execCommand('delete')"]);
+    // Sessão 4.9: e o delete, só no clearField (o nome e o sobrenome que o WhatsApp preencheu, e a pesquisa da lista de países) e, sessão
+    // 4.8, no clearPhone (o telefone com o número inteiro depois da troca de país).
+    expect(exec).toEqual(["execCommand('insertText', false, s)", "execCommand('delete')", "execCommand('delete')"]);
+    // A única tecla é o Escape do pressEscape (do chatmenu.ts), só no escapePicker.
+    expect(code.match(/pressEscape\(/g)).toHaveLength(1);
   });
 
-  it('nunca clica no país nem digita no telefone; os seletores vêm só do selectors.ts; o padrão do sync não mora aqui', () => {
-    expect(code).not.toMatch(/click\([^)]*country/i);
-    expect(code).not.toMatch(/insertInto\([^)]*phone/i);
+  it('o país só é clicado e o telefone só recebe texto na troca de país; os seletores vêm só do selectors.ts; o padrão do sync não mora aqui', () => {
+    // Sessão 4.8: um clique no seletor de país (o de f0, dentro do changeCountry) e uma digitação no telefone (a parte nacional).
+    expect(code.match(/click\([^)]*country/gi)).toEqual(['click(f0.country']);
+    expect(code.match(/insertInto\([^)]*phone/gi)).toEqual(['insertInto(phone']);
+    const change = code.slice(code.indexOf('async function changeCountry'), code.indexOf('export interface SaveContactOptions'));
+    expect(change).toContain('click(f0.country');
+    expect(change).toContain('insertInto(phoneEl');
     expect(code).not.toMatch(/data-testid|querySelector\(/);
     expect(code).not.toMatch(/SYNC_CONTACT_WITH_PHONE_DEFAULT\s*=/);
     expect(code).not.toMatch(/import[^;]*SYNC_CONTACT_WITH_PHONE_DEFAULT/);

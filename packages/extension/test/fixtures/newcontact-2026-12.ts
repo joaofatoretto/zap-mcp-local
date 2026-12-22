@@ -5,7 +5,8 @@
 // usuário" (o último button, que nunca é clicado), o salvar div[role=button][data-testid=save-contact-btn][aria-label="Salvar
 // contato"] (só existe depois de um nome digitado: os testes o põem quando o nome ganha texto, saveButtonHtml) e o diálogo
 // role=alertdialog "Deseja descartar as mudanças?" com "Descartar" e "Cancelar" (discardDialogHtml). Números só das faixas
-// reservadas para ficção (Reino Unido +44 7700 900xxx, EUA +1 202-555-01xx); nomes inventados.
+// reservadas para ficção (Reino Unido +44 7700 900xxx, EUA +1 202-555-01xx, Austrália +61 491 570 156, França +33 6 39 98 xx xx);
+// nomes inventados. Sessão 4.8: a lista de países do seletor de país (countryPickerHtml), na forma da sonda do coordenador.
 // Forma vista: drawer-right > span > div[tabindex=-1] > div[data-testid=save-contact-drawer] com: header (button "Fechar" e
 // drawer-title-body > h2); os editores Lexical do nome e do sobrenome (div[contenteditable=true][role=textbox][data-testid=contact-
 // first-name-input / contact-last-name-input][aria-label][data-lexical-editor][tabindex=3], vazios <p dir=auto><br
@@ -180,4 +181,84 @@ export function formHtml(o: FormSpec = {}): string {
 /** A coluna da direita com o formulário aberto (o painel "Nova conversa" continua na esquerda). */
 export function formDrawerHtml(o: FormSpec = {}): string {
   return `<div data-testid="drawer-right"><span><div tabindex="-1">${formHtml(o)}</div></span></div>`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessão 4.8: a lista de países que o seletor de país abre (sonda do coordenador com o Playwright em 2026-12-22, só a estrutura; os
+// nomes, as bandeiras e os códigos abaixo são dados públicos, na forma pt-BR do CLDR que os tamanhos mascarados da sonda mostram).
+// ---------------------------------------------------------------------------------------------
+
+/** Um número da Austrália na faixa de ficção da ACMA (+61 491 570 156) e a parte nacional dele. */
+export const AU_NUMBER = '+61491570156';
+export const AU_NATIONAL = '491570156';
+/** Um número da França na faixa de ficção da ARCEP (+33 6 39 98 xx xx) e a parte nacional dele. */
+export const FR_NUMBER = '+33639981234';
+export const FR_NATIONAL = '639981234';
+/** O número do Reino Unido inteiro, como o telefone poderia mostrá-lo antes ou depois da troca de país. */
+export const NUMBER_FULL_SHOWN = '+44 7700 900123';
+
+/** Um país da lista: a região ISO, o nome em pt-BR, a segunda linha (o nome na língua do país) e o código (só dígitos). */
+export interface PickerCountry {
+  iso: string;
+  name: string;
+  second: string;
+  code: string;
+}
+
+/** A bandeira de uma região (os dois símbolos indicadores regionais), como o alt da imagem da opção. */
+export function flagEmoji(iso: string): string {
+  return String.fromCodePoint(...[...iso].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
+}
+
+const C = (iso: string, name: string, second: string, code: string): PickerCountry => ({ iso, name, second, code });
+
+/** Uns países (vários com +1, +44, +7 e +61), na ordem do nome em pt-BR, como a lista os mostraria. */
+export const PICKER_COUNTRIES: readonly PickerCountry[] = [
+  C('ZA', 'África do Sul', 'South Africa', '27'), C('DE', 'Alemanha', 'Deutschland', '49'), C('AG', 'Antígua e Barbuda', 'Antigua and Barbuda', '1'),
+  C('AR', 'Argentina', 'Argentina', '54'), C('AU', 'Austrália', 'Australia', '61'), C('BS', 'Bahamas', 'Bahamas', '1'),
+  C('BB', 'Barbados', 'Barbados', '1'), C('BM', 'Bermudas', 'Bermuda', '1'), C('BY', 'Bielorrússia', 'Беларусь', '375'),
+  C('BR', 'Brasil', 'Brasil', '55'), C('CA', 'Canadá', 'Canada', '1'), C('KZ', 'Cazaquistão', 'Қазақстан', '7'),
+  C('CN', 'China', '中国', '86'), C('DM', 'Dominica', 'Dominica', '1'), C('ES', 'Espanha', 'España', '34'),
+  C('US', 'Estados Unidos', 'United States', '1'), C('FR', 'França', 'France', '33'), C('GD', 'Granada', 'Grenada', '1'),
+  C('GU', 'Guam', 'Guam', '1'), C('GG', 'Guernsey', 'Guernsey', '44'), C('CX', 'Ilha Christmas', 'Christmas Island', '61'),
+  C('IM', 'Ilha de Man', 'Isle of Man', '44'), C('KY', 'Ilhas Cayman', 'Cayman Islands', '1'), C('CC', 'Ilhas Cocos (Keeling)', 'Cocos (Keeling) Islands', '61'),
+  C('UM', 'Ilhas Menores Distantes dos Estados Unidos', 'U.S. Outlying Islands', '1'), C('VI', 'Ilhas Virgens Americanas', 'U.S. Virgin Islands', '1'),
+  C('VG', 'Ilhas Virgens Britânicas', 'British Virgin Islands', '1'), C('IN', 'Índia', 'भारत', '91'), C('IE', 'Irlanda', 'Ireland', '353'),
+  C('IT', 'Itália', 'Italia', '39'), C('JM', 'Jamaica', 'Jamaica', '1'), C('JP', 'Japão', '日本', '81'), C('JE', 'Jersey', 'Jersey', '44'),
+  C('MX', 'México', 'México', '52'), C('NL', 'Países Baixos', 'Nederland', '31'), C('PR', 'Porto Rico', 'Puerto Rico', '1'),
+  C('PT', 'Portugal', 'Portugal', '351'), C('GB', 'Reino Unido', 'United Kingdom', '44'), C('DO', 'República Dominicana', 'República Dominicana', '1'),
+  C('RU', 'Rússia', 'Россия', '7'), C('CH', 'Suíça', 'Schweiz', '41'), C('TT', 'Trinidad e Tobago', 'Trinidad and Tobago', '1'),
+];
+
+/** Uma opção da lista, na forma da sonda: listitem > button[role=option] > cell-frame-container (bandeira, nome, segunda linha, código). */
+export function countryOptionHtml(c: PickerCountry, i: number): string {
+  return `<div role="listitem" data-testid="list-item-${i}" style="z-index: ${1000 - i}; transform: translateY(${i * 64}px);">
+    <button id="pais-opcao-${i}" role="option" tabindex="-1" data-tab="-1" aria-disabled="false" type="button" aria-label="País da lista: ${c.name}. Toque para escolher" data-zap-field="opção-${c.iso}">
+      <div role="button" data-testid="cell-frame-container" aria-disabled="false" tabindex="-1"><div>
+        <div><img class="emoji" alt="${flagEmoji(c.iso)}" draggable="false" tabindex="-1" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></div>
+        <div><div><div><span><span><span>${c.name}</span></span></span></div></div><div><div><span><span><span>${c.second}</span></span></span></div></div></div>
+        <div><div dir="ltr"><span dir="ltr">+${c.code}</span></div></div>
+      </div></div>
+    </button></div>`;
+}
+
+/** O conteúdo da lista (o que fica dentro do listbox): as opções montadas. */
+export function countryListInnerHtml(items: readonly PickerCountry[]): string {
+  return `<div><div tabindex="-1"><div style="height: ${items.length * 64}px;">${items.map(countryOptionHtml).join('')}</div></div></div>`;
+}
+
+/**
+ * A lista de países aberta (o popover da raiz do app): a pesquisa (editor Lexical, com query) e a lista (as opções items). Na sonda, o
+ * popover fica em div#wa-popovers-bucket, fora do formulário.
+ */
+export function countryPickerHtml(items: readonly PickerCountry[], query = ''): string {
+  return `<div data-testid="popover" data-animate-dropdown-item="true" style="top: 200px; left: 900px;">
+    <div style="top: -8px;"></div>
+    <div><div><div style="--x: 0;"><div><div><span aria-hidden="true">${SVG}</span></div>
+      <div><div><div role="textbox" contenteditable="true" data-testid="search-input" spellcheck="true" aria-autocomplete="list" data-lexical-editor="true" data-tab="undefined" data-zap-field="paísPesquisa">${lexicalHtml(query)}</div></div></div></div></div></div>
+      <div data-testid="dropdown" style="max-height: 400px;"><div tabindex="-1">
+        <div role="listbox" data-testid="menu-controller-focus-receiver" tabindex="0" data-tab="0" aria-activedescendant="pais-opcao-0">${countryListInnerHtml(items)}</div>
+      </div></div>
+    </div>
+  </div>`;
 }

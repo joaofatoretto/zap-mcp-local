@@ -707,8 +707,9 @@ export const NEW_CONTACT_SELECTORS = {
     '[contenteditable="true"][aria-label="Sobrenome"]', '[contenteditable="true"][aria-label="Last name"]',
   ]),
   /**
-   * Relativo ao formulário: o telefone (sonda; confiança alta). Vem preenchido pelo WhatsApp com a parte nacional formatada; o
-   * save_contact só confere os dígitos e NUNCA digita nele.
+   * Relativo ao formulário: o telefone (sonda; confiança alta). Vem preenchido pelo WhatsApp com a parte nacional formatada; com o país
+   * do número, o save_contact só confere os dígitos. Sessão 4.8: depois de trocar o país, se o telefone ficou vazio (ou com o número
+   * inteiro, que é apagado antes), a parte nacional é digitada nele, sempre conferido vazio logo antes.
    */
   phone: entry('input[data-testid="phone-number-input"]', [
     'input[aria-label="Número de telefone"]', 'input[aria-label="Phone number"]',
@@ -721,7 +722,10 @@ export const NEW_CONTACT_SELECTORS = {
     'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
     ['textarea', '[contenteditable]:not([contenteditable="false"])'],
   ),
-  /** Relativo ao formulário: o seletor de país (sonda; confiança alta). Lido, nunca clicado: o texto mostra "BR +55". */
+  /**
+   * Relativo ao formulário: o seletor de país (sonda; confiança alta). O texto mostra "BR +55". Sessão 4.8: clicado só quando o código
+   * dele não é o do número, para abrir a lista de países (COUNTRY_PICKER_SELECTORS).
+   */
   country: entry('[data-testid="phone-number-country-selector"]'),
   /**
    * Relativo ao seletor de país: o elemento com o rótulo "País: Brasil +55" (sonda; confiança alta). O código dele tem que ser o
@@ -769,6 +773,37 @@ export const NEW_CONTACT_SELECTORS = {
    * alternativas Voltar/Back/Close são suposição.
    */
   back: entry('button[aria-label="Fechar"]', ['button[aria-label="Close"]', 'button[aria-label="Voltar"]', 'button[aria-label="Back"]']),
+} as const;
+
+/**
+ * A lista de países que o seletor de país do formulário "Novo contato" abre (sessão 4.8). Fonte: sonda do coordenador com o Playwright
+ * em 2026-12-22, só a estrutura (texto mascarado): o clique no seletor monta um div[data-testid=popover] na raiz do app
+ * (div#wa-popovers-bucket), FORA do formulário, com um editor Lexical de pesquisa (div[contenteditable=true][data-testid=search-input]
+ * [role=textbox][data-lexical-editor], vazio <p dir=auto><br data-lexical-managed-linebreak></p>) e div[data-testid=dropdown] > div >
+ * div[role=listbox][data-testid=menu-controller-focus-receiver][aria-activedescendant] > ... > div[role=listitem][data-testid=list-item-N]
+ * > button[role=option][aria-label] > div[role=button][data-testid=cell-frame-container] com a bandeira (img.emoji[alt=<bandeira>]), o
+ * nome do país, uma segunda linha (o nome na língua do país, parece) e div[dir=ltr] > span[dir=ltr] com o código ("+1", "+375"). Uns 18
+ * itens montados por vez (lista virtual). Os popovers são procurados na página inteira; tem que haver exatamente um, com exatamente uma
+ * pesquisa e uma lista. O que a pesquisa casa (nome, dígitos ou os dois), se o clique no botão da opção escolhe o país e se a lista
+ * fecha sozinha ficam a conferir ao vivo (docs/dom-map.md, "Seletor de país do formulário Novo contato"). Fora do SELECTOR_GROUPS; os
+ * escopos estão no teste do save_contact, com a fixture newcontact-2026-12.
+ */
+export const COUNTRY_PICKER_SELECTORS = {
+  /** A lista suspensa aberta (sonda; confiança alta para o testid). Na página inteira. */
+  popover: entry('[data-testid="popover"]'),
+  /** Relativo ao popover: o editor Lexical da pesquisa (sonda; confiança alta). A alternativa pelo role é suposição. */
+  search: entry('[data-testid="search-input"][contenteditable="true"]', ['[role="textbox"][contenteditable="true"]']),
+  /** Relativo ao popover: a lista de países (sonda; confiança alta). */
+  listbox: entry('[role="listbox"]'),
+  /** Relativo à lista: cada país, um botão (sonda; confiança alta). Onde a pessoa clica para escolher (a conferir ao vivo). */
+  option: entry('button[role="option"]', ['[role="option"]']),
+  /**
+   * Relativo à opção: o código (sonda: div[dir=ltr] > span[dir=ltr] "+N"; confiança alta na forma). Vale o texto "+" e 1 a 4 dígitos;
+   * os dois elementos aninhados contam como um (o de fora); exatamente um por opção, senão a opção fica sem código.
+   */
+  optionCode: entry('[dir="ltr"]'),
+  /** Relativo à opção: a bandeira (sonda: img.emoji com o alt da bandeira; confiança alta). Exatamente uma por opção. */
+  optionFlag: entry('img[alt]'),
 } as const;
 
 /**

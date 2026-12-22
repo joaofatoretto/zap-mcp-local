@@ -4,8 +4,12 @@
 // Como uma pessoa (sessão 4.9, pelo formulário que a sonda ao vivo de 2026-12-22 mostrou): abre "Nova conversa" e pesquisa o número
 // exatamente como o open_number (o condutor do painel do contact.ts e a conferência judgeNumber do number.ts: uma só linha solta, de
 // quem não está nos contatos, com exatamente os dígitos do número), relê a linha e clica no botão "Adicionar aos contatos" DELA
-// (nunca na linha). O formulário abre na coluna da direita com o telefone já preenchido pelo WhatsApp: confere que ele traz exatamente
-// a parte nacional do número e que o país é o do número (nunca digita no telefone, nunca escolhe outro país), digita o nome inteiro no
+// (nunca na linha). O formulário abre na coluna da direita com o telefone já preenchido pelo WhatsApp: com o país do número, confere
+// que ele traz exatamente a parte nacional (e não digita nele). Sessão 4.8: com outro país no seletor (o código dele não é o do número,
+// callingcodes.ts), escolhe o país como uma pessoa: clica no seletor, digita na pesquisa da lista de países o nome do país na língua da
+// página e, sem achar, o código, escolhe a única opção com o código do número (entre várias, a da bandeira da região principal),
+// clica nela e confere o seletor com o código do número; o telefone tem que ficar com a parte nacional (vazio, ela é digitada; com o
+// número inteiro, ele é apagado e ela é digitada; sempre conferido vazio antes); depois o fluxo segue igual. Digita o nome inteiro no
 // campo do nome (o sobrenome fica vazio), um caractere por vez (execCommand insertText, sem eventos de tecla, nunca a tecla de
 // confirmar), deixa o interruptor "Sincronizar contato com celular" como o envio pede (params.sync: ligado por padrão, decisão do
 // usuário de 2026-12-22; desligado só com o opt-out do rascunho), espera o formulário assentar, relê tudo e clica no botão de salvar
@@ -19,22 +23,25 @@
 // mensagens de erro trazem só contagens: nunca o número, o nome nem texto lido da tela. Não loga nada.
 // Confiança dos seletores (NEW_CONTACT_SELECTORS, docs/dom-map.md, "Formulário Novo contato"): a estrutura veio da sonda e o botão de
 // salvar e o diálogo de descartar foram lidos ao vivo; onde o botão de salvar é montado (dentro do formulário ou só na coluna da
-// direita) fica a confirmar no teste ao vivo.
+// direita) fica a confirmar no teste ao vivo. A lista de países (COUNTRY_PICKER_SELECTORS, sessão 4.8) veio de uma sonda só da estrutura:
+// o que a pesquisa dela casa, o clique na opção e o telefone depois da troca ficam a conferir ao vivo.
 import { ErrorCode, SAVE_CONTACT_CONFIRM_MS, SAVE_CONTACT_DEADLINE_MS, chatNameKey, sameChatName, saveContactContentParamsSchema } from '@zap/shared';
 import type { SaveContactResult } from '@zap/shared';
 import { takeNumberOpening } from './baseline';
+import { NATIONAL_MIN_DIGITS, callingCodeOf, countrySearchTerms, flagOf, mainRegionOf } from './callingcodes';
+import { pressEscape } from './chatmenu';
 import type { NumberOpening } from './baseline';
 import { cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { isContactSection, searchInPanel, startPanelRun, typeLikePerson } from './contact';
-import type { ContactResults, Failure } from './contact';
+import type { ContactResults, Failure, PanelRun } from './contact';
 import { TYPING_PACE } from './draft';
 import { exclusive } from './lock';
 import { NUMBER_PANEL_MSG, domNumberPage, judgeNumber, numberResultsKey } from './number';
 import type { NumberPage } from './number';
 import { CLICK_PACE, foldName, humanClick } from './openchat';
 import {
-  NEW_CHAT_SELECTORS, NEW_CONTACT_DISCARD_LABELS, NEW_CONTACT_DISCARD_TEXTS, NEW_CONTACT_EXISTS_TEXTS, NEW_CONTACT_INFO_TEXTS,
+  COUNTRY_PICKER_SELECTORS, NEW_CHAT_SELECTORS, NEW_CONTACT_DISCARD_LABELS, NEW_CONTACT_DISCARD_TEXTS, NEW_CONTACT_EXISTS_TEXTS, NEW_CONTACT_INFO_TEXTS,
   NEW_CONTACT_INVALID_TEXTS, NEW_CONTACT_NEVER_CLICK_LABELS, NEW_CONTACT_NOT_ON_WHATSAPP_TEXTS, NEW_CONTACT_SAVE_LABELS, NEW_CONTACT_SELECTORS, plainText, queryFirst, readComposerText, selectorList,
 } from './selectors';
 import type { SelectorEntry } from './selectors';
@@ -80,9 +87,26 @@ export const SAVE_CLICK_RESERVE_MS = SAVE_CONTACT_CONFIRM_MS + 1_000;
  * depois do outro, cada um com no máximo 30 s.
  */
 export const NUMBER_OPENING_MAX_AGE_MS = 180_000;
-/** Mínimo de dígitos na parte nacional do número (depois do +CC). */
-const NATIONAL_MIN_DIGITS = 4;
 const POLL_MS = 150;
+
+// Sessão 4.8: a troca de país no formulário.
+/** Quanto esperar a lista de países abrir depois do clique no seletor (cortado ao prazo da troca). */
+export const NEW_CONTACT_PICKER_WAIT_MS = 3_000;
+/** Quanto esperar a lista fechar e o seletor mostrar o código do número depois do clique na opção (cortado ao prazo da troca). */
+export const NEW_CONTACT_PICKER_CLOSE_WAIT_MS = 3_000;
+/**
+ * Espera das opções assentarem depois de digitar na pesquisa da lista: no mínimo minWaitMs e, depois, até duas leituras seguidas (com
+ * gapMs entre elas) iguais; no máximo maxWaitMs (cortado ao prazo da troca).
+ */
+export const NEW_CONTACT_PICKER_SETTLE = { minWaitMs: 600, gapMs: 300, maxWaitMs: 3_000 } as const;
+/** Orçamento de cada digitação da troca (um termo da pesquisa, a parte nacional no telefone); faltando tempo, o resto vai sem pausas. */
+export const NEW_CONTACT_PICKER_TYPING_BUDGET_MS = 4_000;
+/** Quanto esperar o formulário ficar como o esperado depois da troca (país, telefone, nome; cortado ao prazo da troca). */
+export const NEW_CONTACT_COUNTRY_FINAL_WAIT_MS = 2_000;
+/** Quanto do prazo a troca deixa para a digitação do nome (além da sobra do clique em salvar e da espera de assentar). */
+export const NEW_CONTACT_NAME_ALLOWANCE_MS = 4_000;
+/** O mínimo de tempo para começar a troca; com menos, a lista nem é aberta. */
+export const NEW_CONTACT_COUNTRY_MIN_MS = 6_000;
 
 /** Um campo de texto do formulário e o valor dele agora. */
 export interface FormField<E> {
@@ -128,6 +152,22 @@ export interface FormSnapshot<E> {
   alerts: number;
 }
 
+/** Sessão 4.8: uma opção da lista de países como lida (só memória: o nome do país nunca sai daqui). */
+export interface CountryOption<E> {
+  el: E;
+  /** O código como a opção mostra ("+44"): o texto do único elemento de código com "+" e 1 a 4 dígitos; senão null. */
+  code: string | null;
+  /** O alt da única imagem da opção (a bandeira); senão null. */
+  flag: string | null;
+}
+
+/** Sessão 4.8: a lista de países aberta (exatamente um popover com uma pesquisa e uma lista). */
+export interface PickerRead<E> {
+  search: FormField<E>;
+  /** As opções montadas, em ordem; key: forma comparável (código, bandeira, texto), só na memória, para saber se pararam de mudar. */
+  options: (CountryOption<E> & { key: string })[];
+}
+
 /** O que o save_contact precisa da página: a do painel "Nova conversa" (a do open_number) e o formulário. Fácil de imitar nos testes. */
 export interface SaveContactPage<E = unknown> extends NumberPage<E> {
   /** Quantos formulários "Novo contato" estão montados. */
@@ -153,6 +193,22 @@ export interface SaveContactPage<E = unknown> extends NumberPage<E> {
   clickAddContact(el: E, rowTarget: E, pace: Pace): Promise<boolean>;
   /** Quantos diálogos (role=alertdialog) estão abertos na página. */
   dialogs(): number;
+  /** Sessão 4.8: quantas listas suspensas (popover) estão montadas na página (qualquer uma conta). */
+  pickers(): number;
+  /** Sessão 4.8: a lista de países, só com exatamente um popover montado, com exatamente uma pesquisa e uma lista; senão null. */
+  readPicker(): PickerRead<E> | null;
+  /**
+   * Sessão 4.8: a tecla Escape dentro da lista suspensa (no elemento com o foco, se ele está num popover; senão, com um só popover, na
+   * pesquisa ou na lista dele). false (nada apertado) sem popover ou sem onde apertar.
+   */
+  escapePicker(): boolean;
+  /**
+   * Sessão 4.8: apaga o telefone do formulário como uma pessoa (clique de pessoa, foco, selecionar tudo dentro dele, execCommand
+   * delete). Só o input do telefone do único formulário montado; true só se ele ficou vazio.
+   */
+  clearPhone(el: E, pace: Pace): Promise<boolean>;
+  /** Sessão 4.8: a língua da página (o lang do documento; 'pt-BR' sem ele), para o nome do país na pesquisa da lista. */
+  pageLanguage(): string;
   /**
    * O "Descartar" do diálogo "Deseja descartar as mudanças?": só com exatamente um diálogo aberto, com o texto conhecido
    * (NEW_CONTACT_DISCARD_TEXTS) e exatamente um botão de NEW_CONTACT_DISCARD_LABELS; senão null (nada é clicado num diálogo
@@ -209,8 +265,41 @@ export const SAVE_MSG = {
   countryLabel: (n: number): string =>
     'O seletor de país do formulário tem ' + n + ' rótulo(s) de país com exatamente um código (o esperado é 1, com o mesmo código do ' +
     'texto); ' + CLOSED,
-  countryOther: 'O país escolhido no formulário não é o do número (o número não começa com o código que o formulário mostra, ou sobra ' +
-    'pouco depois dele); ' + CLOSED + ' Escolher outro país ainda não é feito pelo Zap: salve o contato à mão.',
+  // Sessão 4.8: a troca de país (quando o código do seletor não é o do número).
+  countryUnknown: 'Não reconheci o código de país do número (código sem país, ou sobra pouco depois dele): nada foi escolhido no ' +
+    'formulário "Novo contato"; ' + CLOSED,
+  countryLate: 'Não sobrou tempo para trocar o país do formulário "Novo contato" (página lenta?): a lista de países nem foi aberta; ' +
+    CLOSED,
+  phoneBeforeCountry: 'O telefone que o formulário "Novo contato" trouxe preenchido não é o número da conversa (nem a parte nacional, ' +
+    'nem o número inteiro, nem vazio): a lista de países nem foi aberta; ' + CLOSED,
+  pickerOpenBefore: 'Já havia uma lista suspensa aberta na página antes de eu abrir a lista de países: nada foi escolhido; ' + CLOSED,
+  pickerNoOpen: 'A lista de países não abriu como o esperado depois do clique no seletor de país (nenhuma, ou sem exatamente uma ' +
+    'pesquisa e uma lista): nada foi escolhido; ' + CLOSED,
+  pickerSeveral: (n: number): string =>
+    'Depois do clique no seletor de país, a página mostrou ' + n + ' listas suspensas (o esperado é 1): nada foi escolhido; ' + CLOSED,
+  pickerNoFocus: 'Não consegui pôr o foco na pesquisa da lista de países (ou apagar o que estava nela): nada foi escolhido; ' + CLOSED,
+  pickerLate: 'O tempo acabou enquanto eu digitava na pesquisa da lista de países (página lenta?): nada foi escolhido; ' + CLOSED,
+  pickerRejected: 'A pesquisa da lista de países não aceitou o texto: nada foi escolhido; ' + CLOSED,
+  pickerNotTyped: 'A pesquisa da lista de países não ficou com o que eu digitei: nada foi escolhido; ' + CLOSED,
+  pickerUnstable: 'As opções da lista de países não pararam de mudar depois da pesquisa: nada foi escolhido; ' + CLOSED,
+  pickerFormChanged: 'O formulário "Novo contato" mudou enquanto a lista de países estava aberta: nada foi escolhido; ' + CLOSED,
+  countryNotFound: 'A lista de países não mostrou nenhuma opção com o código do número (pelo nome do país nem pelo código): nada foi ' +
+    'escolhido; ' + CLOSED,
+  countryAmbiguous: (n: number): string =>
+    'A lista de países mostrou ' + n + ' opções com o código do número e nenhuma só com a bandeira do país principal dele: nada foi ' +
+    'escolhido; ' + CLOSED,
+  pickerChanged: 'A lista de países mudou logo antes do clique na opção: nada foi escolhido; ' + CLOSED,
+  pickerNotClosed: 'A lista de países não fechou (ou o seletor não ficou com o código do número) depois do clique na opção; ' + CLOSED,
+  countryNotChanged: 'O seletor de país do formulário "Novo contato" não passou a mostrar o código do número depois do clique na opção; ' +
+    CLOSED,
+  phoneAfterCountry: 'Depois da troca de país, o telefone do formulário "Novo contato" não é o número da conversa (outros dígitos); ' +
+    CLOSED,
+  phoneNotCleared: 'Depois da troca de país, o telefone do formulário "Novo contato" trazia o número inteiro e não ficou vazio depois de ' +
+    'eu apagá-lo; ' + CLOSED,
+  phoneTyping: 'Não consegui digitar a parte nacional do número no telefone do formulário "Novo contato" (sem foco, campo não vazio, ' +
+    'texto recusado ou tempo esgotado); ' + CLOSED,
+  countryFinal: 'O formulário "Novo contato" não ficou como o esperado depois da troca de país (o país, o telefone, o nome ou os ' +
+    'campos mudaram); ' + CLOSED,
   phone: 'O telefone que o formulário "Novo contato" trouxe preenchido não é o número da conversa (vazio ou com outros dígitos); ' +
     CLOSED,
   switches: (n: number): string =>
@@ -311,6 +400,44 @@ export function fieldDigits(value: string): string | null {
   return d === '' ? null : d;
 }
 
+/** Sessão 4.8: o que o telefone do formulário mostra, para o número com o código cc e a parte nacional national. */
+export type PhoneFieldState = 'national' | 'empty' | 'full' | 'other';
+
+/**
+ * Sessão 4.8: 'national' (os dígitos, pelas regras do fieldDigits, são exatamente a parte nacional), 'empty' (nada além de espaços),
+ * 'full' (um + opcional e os dígitos, pelas mesmas regras, são exatamente o código e a parte nacional) ou 'other' (qualquer outra coisa).
+ */
+export function phoneFieldState(value: string, cc: string, national: string): PhoneFieldState {
+  const t = value.normalize('NFC').replace(/\p{Cf}/gu, '');
+  if (/^[\s\u{a0}\u{202f}]*$/u.test(t)) return 'empty';
+  if (fieldDigits(t) === national) return 'national';
+  const plus = /^[\s\u{a0}\u{202f}]*\+(.*)$/su.exec(t);
+  if (fieldDigits(plus ? plus[1]! : t) === cc + national) return 'full';
+  return 'other';
+}
+
+/** Sessão 4.8: a escolha na lista de países, ou por que não deu (none: nenhuma opção com o código; several: n opções e nenhuma só). */
+export type CountryChoice<E> =
+  | { ok: true; option: CountryOption<E> }
+  | { ok: false; reason: 'none' }
+  | { ok: false; reason: 'several'; count: number };
+
+/**
+ * Sessão 4.8: a opção do país do número. Candidatas: as opções cujo código é exatamente "+cc". Uma só: ela. Várias: a única delas com a
+ * bandeira da região principal do código (flagOf(mainRegionOf(cc))); nenhuma ou mais de uma assim, several. Nenhuma candidata, none.
+ * Qualquer candidata dá o mesmo número inteiro (o código é o mesmo); a bandeira só desempata.
+ */
+export function chooseCountryOption<E>(options: readonly CountryOption<E>[], cc: string): CountryChoice<E> {
+  const candidates = options.filter((o) => o.code === '+' + cc);
+  const [only] = candidates;
+  if (candidates.length === 1 && only) return { ok: true, option: only };
+  if (candidates.length === 0) return { ok: false, reason: 'none' };
+  const main = flagOf(mainRegionOf(cc));
+  const flagged = main === null ? [] : candidates.filter((o) => o.flag === main);
+  const [one] = flagged;
+  return flagged.length === 1 && one ? { ok: true, option: one } : { ok: false, reason: 'several', count: candidates.length };
+}
+
 const fold = (s: string): string => foldName(cleanText(s));
 const INFO_KEYS: ReadonlySet<string> = new Set(NEW_CONTACT_INFO_TEXTS.map(fold));
 const EXISTS_KEYS = NEW_CONTACT_EXISTS_TEXTS.map(fold);
@@ -401,6 +528,217 @@ function sameElements<E>(a: CheckedForm<E>, b: CheckedForm<E>): boolean {
     a.sync.el === b.sync.el && (a.save === null || b.save === null || a.save.el === b.save.el);
 }
 
+/** Sessão 4.8: o resultado de um passo da troca de país (a falha leva o código e a mensagem; quem chama fecha tudo). */
+type Step<E> = { ok: true; form: CheckedForm<E> } | { ok: false; code: string; message: string };
+
+/** Sessão 4.8: o que a troca de país precisa. */
+interface CountryRun<E> {
+  page: SaveContactPage<E>;
+  pace: Pace;
+  run: PanelRun<E>;
+  /** Fim do prazo da troca (o prazo menos a sobra do clique em salvar, a espera de assentar e a digitação do nome). */
+  stop: number;
+  /** O código do número (só os dígitos) e a parte nacional dele. */
+  cc: string;
+  national: string;
+  /** Chamado logo antes do clique no seletor: daí em diante, fechar tudo inclui a lista de países. */
+  touched: () => void;
+}
+
+/** Forma comparável das opções montadas (só memória). */
+const pickerKey = <E>(p: PickerRead<E>): string => p.options.map((o) => o.key).join('\n');
+
+/**
+ * Sessão 4.8: troca o país do formulário para o do número, como uma pessoa. f0 é o formulário conferido, com outro código no seletor.
+ * (a) o telefone tem que mostrar a parte nacional, o número inteiro ou nada (senão nada é aberto); sem tempo, nada é aberto; nenhuma
+ * lista suspensa aberta antes. (b) clique de pessoa no seletor e a espera de exatamente uma lista, com uma pesquisa e uma lista. (c) cada
+ * termo de countrySearchTerms (o nome do país na língua da página, depois o código): foco na pesquisa, apagada se tinha texto,
+ * digitação de pessoa, a pesquisa exatamente com o termo, o formulário igual ao de antes, as opções assentadas, chooseCountryOption.
+ * (d) relê a lista (a mesma opção, a única escolha, a mesma pesquisa, o formulário igual) e clica na opção. (e) a espera da lista
+ * fechar e do seletor mostrar o código do número. (f) o telefone: a parte nacional fica; vazio, ela é digitada; com o número inteiro, ele
+ * é apagado (clearPhone, conferido vazio) e ela é digitada; nunca se digita num telefone que não foi conferido vazio logo antes. (g) a
+ * leitura final: os mesmos campos, o nome e o sobrenome como antes, o código do número, o telefone com a parte nacional, nenhuma lista
+ * aberta. Devolve o formulário conferido (sem botão de salvar: nunca clicado antes da digitação do nome) ou a falha.
+ */
+async function changeCountry<E>(c: CountryRun<E>, f0: CheckedForm<E>): Promise<Step<E>> {
+  const { page, pace, run, stop, cc, national } = c;
+  const { pause } = run;
+  const no = (message: string): Step<E> => ({ ok: false, code: ErrorCode.CONTACT_FORM_UNEXPECTED, message });
+
+  // (a) O telefone antes da troca, o tempo e nenhuma lista suspensa aberta: sem tocar em nada.
+  if (phoneFieldState(f0.phone.value, cc, national) === 'other') return no(SAVE_MSG.phoneBeforeCountry);
+  if (stop - pace.now() < NEW_CONTACT_COUNTRY_MIN_MS) return no(SAVE_MSG.countryLate);
+  if (page.pickers() > 0) return no(SAVE_MSG.pickerOpenBefore);
+
+  /** O formulário como antes da troca: os mesmos campos e seletor, os mesmos valores e o mesmo código. */
+  const unchanged = (): boolean => {
+    const snap = page.readForm();
+    const j = snap === null ? null : judgeForm(snap, { typed: false });
+    if (j === null || !j.ok) return false;
+    const f = j.form;
+    return f.first.el === f0.first.el && f.last.el === f0.last.el && f.phone.el === f0.phone.el && f.country === f0.country &&
+      f.first.value === f0.first.value && f.last.value === f0.last.value && f.phone.value === f0.phone.value && f.cc === f0.cc;
+  };
+  /** Uma leitura do formulário conferido (o botão de salvar pode existir depois da troca: no máximo um, com o rótulo). */
+  const fresh = (): CheckedForm<E> | null => {
+    const snap = page.readForm();
+    const j = snap === null ? null : judgeForm(snap, { typed: false, allowSave: true });
+    return j !== null && j.ok ? j.form : null;
+  };
+
+  // (b) O clique de pessoa no seletor de país e a espera da lista.
+  await pause(CLICK_PACE.hoverMs);
+  c.touched();
+  await page.click(f0.country, pace);
+  const openUntil = Math.min(pace.now() + NEW_CONTACT_PICKER_WAIT_MS, stop);
+  while (page.readPicker() === null && page.pickers() <= 1 && pace.now() < openUntil) await pace.sleep(POLL_MS);
+  if (page.pickers() > 1) return no(SAVE_MSG.pickerSeveral(page.pickers()));
+  if (page.readPicker() === null) return no(SAVE_MSG.pickerNoOpen);
+  await pause(TYPING_PACE.lookMs);
+
+  /** Espera as opções assentarem com a pesquisa exatamente term: um mínimo e depois duas leituras seguidas iguais. */
+  const settle = async (search: E, term: string): Promise<PickerRead<E> | null> => {
+    const read = (): PickerRead<E> | null => {
+      const p = page.readPicker();
+      return p !== null && p.search.el === search && p.search.value === term ? p : null;
+    };
+    await pace.sleep(Math.max(0, Math.min(NEW_CONTACT_PICKER_SETTLE.minWaitMs, stop - pace.now())));
+    const until = Math.min(pace.now() + NEW_CONTACT_PICKER_SETTLE.maxWaitMs, stop);
+    let previous = read();
+    while (pace.now() < until) {
+      await pace.sleep(NEW_CONTACT_PICKER_SETTLE.gapMs);
+      const current = read();
+      if (
+        previous !== null && current !== null && pickerKey(previous) === pickerKey(current) &&
+        previous.options.every((o, i) => o.el === current.options[i]?.el)
+      ) {
+        return current;
+      }
+      previous = current;
+    }
+    return null;
+  };
+
+  // (c) A pesquisa da lista: o nome do país na língua da página e, sem achar, o código.
+  let chosen: { option: CountryOption<E>; search: E; term: string } | null = null;
+  let several = 0;
+  for (const term of countrySearchTerms(cc, page.pageLanguage())) {
+    const p = page.readPicker();
+    if (p === null) return no(SAVE_MSG.pickerChanged);
+    const search = p.search.el;
+    await pause(CLICK_PACE.hoverMs);
+    if (!(await page.focusField(search, pace))) return no(SAVE_MSG.pickerNoFocus);
+    const before = page.readPicker();
+    if (before === null || before.search.el !== search) return no(SAVE_MSG.pickerChanged);
+    if (before.search.value !== '') {
+      // O termo anterior (ou o que já estava lá): apagado como pessoa e conferido vazio antes de digitar.
+      if (!(await page.clearField(search, pace))) return no(SAVE_MSG.pickerNoFocus);
+      const cleared = page.readPicker();
+      if (cleared === null || cleared.search.el !== search || cleared.search.value !== '') return no(SAVE_MSG.pickerNoFocus);
+    }
+    await pause(TYPING_PACE.startMs);
+    const typed = await typeLikePerson(run, term, (ch) => page.insertInto(search, ch), {
+      stopAt: stop, budgetMs: NEW_CONTACT_PICKER_TYPING_BUDGET_MS,
+    });
+    if (typed === 'late') return no(SAVE_MSG.pickerLate);
+    if (typed === 'rejected') return no(SAVE_MSG.pickerRejected);
+    const after = page.readPicker();
+    if (after === null || after.search.el !== search || after.search.value !== term) return no(SAVE_MSG.pickerNotTyped);
+    if (!unchanged()) return no(SAVE_MSG.pickerFormChanged);
+    const settled = await settle(search, term);
+    if (settled === null) return no(pace.now() >= stop ? SAVE_MSG.pickerLate : SAVE_MSG.pickerUnstable);
+    const choice = chooseCountryOption(settled.options, cc);
+    if (choice.ok) {
+      chosen = { option: choice.option, search, term };
+      break;
+    }
+    if (choice.reason === 'several') several = Math.max(several, choice.count);
+  }
+  if (chosen === null) return no(several > 0 ? SAVE_MSG.countryAmbiguous(several) : SAVE_MSG.countryNotFound);
+
+  // (d) Relê logo antes do clique: a mesma pesquisa, a mesma opção, ainda a única escolha, e o formulário igual.
+  await pause(CLICK_PACE.hoverMs);
+  const again = page.readPicker();
+  const still = again === null ? null : chooseCountryOption(again.options, cc);
+  if (
+    again === null || again.search.el !== chosen.search || again.search.value !== chosen.term || still === null || !still.ok ||
+    still.option.el !== chosen.option.el || still.option.code !== chosen.option.code || !unchanged()
+  ) {
+    return no(SAVE_MSG.pickerChanged);
+  }
+  if (pace.now() >= stop) return no(SAVE_MSG.countryLate);
+  await page.click(chosen.option.el, pace);
+
+  // (e) A lista fecha e o seletor passa a mostrar o código do número.
+  const closeUntil = Math.min(pace.now() + NEW_CONTACT_PICKER_CLOSE_WAIT_MS, stop);
+  let picked = fresh();
+  while (!(page.pickers() === 0 && picked !== null && picked.cc === cc) && pace.now() < closeUntil) {
+    await pace.sleep(POLL_MS);
+    picked = fresh();
+  }
+  if (page.pickers() > 0) return no(SAVE_MSG.pickerNotClosed);
+  if (picked === null) {
+    const snap = page.readForm();
+    const j = snap === null ? null : judgeForm(snap, { typed: false, allowSave: true });
+    return j !== null && !j.ok ? j : no(snap === null ? SAVE_MSG.formGone : SAVE_MSG.countryFinal);
+  }
+  if (picked.cc !== cc) return no(SAVE_MSG.countryNotChanged);
+  if (picked.first.el !== f0.first.el || picked.last.el !== f0.last.el || picked.phone.el !== f0.phone.el) return no(SAVE_MSG.countryFinal);
+
+  // (f) O telefone depois da troca.
+  const phoneEl = picked.phone.el;
+  const state = phoneFieldState(picked.phone.value, cc, national);
+  if (state === 'other') return no(SAVE_MSG.phoneAfterCountry);
+  const typedPhone = state !== 'national';
+  if (state === 'full') {
+    await pause(CLICK_PACE.hoverMs);
+    if (!(await page.clearPhone(phoneEl, pace))) return no(SAVE_MSG.phoneNotCleared);
+    const cleared = fresh();
+    if (cleared === null || cleared.phone.el !== phoneEl || phoneFieldState(cleared.phone.value, cc, national) !== 'empty') {
+      return no(SAVE_MSG.phoneNotCleared);
+    }
+  }
+  if (typedPhone) {
+    await pause(CLICK_PACE.hoverMs);
+    if (!(await page.focusField(phoneEl, pace))) return no(SAVE_MSG.phoneTyping);
+    // Conferido vazio logo antes da digitação (uma leitura nova, depois do foco).
+    const empty = fresh();
+    if (empty === null || empty.phone.el !== phoneEl || phoneFieldState(empty.phone.value, cc, national) !== 'empty') {
+      return no(SAVE_MSG.phoneTyping);
+    }
+    await pause(TYPING_PACE.startMs);
+    const typed = await typeLikePerson(run, national, (ch) => page.insertInto(phoneEl, ch), {
+      stopAt: stop, budgetMs: NEW_CONTACT_PICKER_TYPING_BUDGET_MS,
+    });
+    if (typed !== 'ok') return no(SAVE_MSG.phoneTyping);
+    await pause(TYPING_PACE.lookMs);
+  }
+
+  // (g) A leitura final (espera curta: o telefone digitado e o aviso dele podem demorar um instante).
+  const final = (): Step<E> => {
+    const snap = page.readForm();
+    if (snap === null) return no(SAVE_MSG.formGone);
+    const j = judgeForm(snap, { typed: false, allowSave: true });
+    if (!j.ok) return j;
+    const f = j.form;
+    if (page.pickers() > 0) return no(SAVE_MSG.pickerNotClosed);
+    if (f.cc !== cc) return no(SAVE_MSG.countryNotChanged);
+    const sameFields = f.first.el === f0.first.el && f.last.el === f0.last.el && f.phone.el === phoneEl;
+    if (!sameFields || f.first.value !== f0.first.value || f.last.value !== f0.last.value) {
+      return no(SAVE_MSG.countryFinal);
+    }
+    if (phoneFieldState(f.phone.value, cc, national) !== 'national') return no(typedPhone ? SAVE_MSG.phoneTyping : SAVE_MSG.phoneAfterCountry);
+    return { ok: true, form: { ...f, save: null } };
+  };
+  const finalUntil = Math.min(pace.now() + NEW_CONTACT_COUNTRY_FINAL_WAIT_MS, stop);
+  let result = final();
+  while (!result.ok && result.code !== ErrorCode.CONTACT_EXISTS && result.message !== SAVE_MSG.formGone && pace.now() < finalUntil) {
+    await pace.sleep(POLL_MS);
+    result = final();
+  }
+  return result;
+}
+
 export interface SaveContactOptions {
   /** A conversa em que o envio saiu (o typed.chat do type_draft). */
   chat: string;
@@ -430,8 +768,8 @@ interface SaveState {
 
 /**
  * save_contact: confere a conversa (sem tocar em nada), pesquisa o número no painel, clica no "Adicionar aos contatos" da linha dele,
- * confere o formulário e o telefone preenchido, digita o nome, acerta o interruptor, espera assentar, relê e clica em salvar; confirma
- * pelo formulário fechado e pelo cabeçalho com o nome. Uma exceção no meio não escapa: antes do clique em salvar vira
+ * confere o formulário e o telefone preenchido (sessão 4.8: com outro país no seletor, troca o país antes, changeCountry), digita o
+ * nome, acerta o interruptor, espera assentar, relê e clica em salvar; confirma pelo formulário fechado e pelo cabeçalho com o nome. Uma exceção no meio não escapa: antes do clique em salvar vira
  * CONTACT_FORM_UNEXPECTED (com o formulário e o painel fechados), depois dele CONTACT_SAVE_UNCONFIRMED.
  */
 export async function saveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveContactOptions): Promise<SaveContactResult | Failure> {
@@ -469,6 +807,8 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
   const confirmMs = o.confirmMs ?? SAVE_CONTACT_CONFIRM_MS;
   const clickReserve = confirmMs + 1_000;
   const wanted = o.sync;
+  /** Sessão 4.8: o seletor de país foi clicado (a lista de países pode estar aberta: fechar tudo a fecha primeiro, pelo Escape). */
+  let pickerTouched = false;
 
   /**
    * Fecha o formulário (pelo "Fechar" dele) e o painel (pelo Voltar); nunca salva. Com um nome digitado, o "Fechar" abre o diálogo
@@ -480,6 +820,13 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
     // Revisão da sessão 4.9: fechar não passa muito do prazo (a bridge espera SAVE_CONTACT_RPC_TIMEOUT_MS, 5 s além dele; sem resposta,
     // o fluxo de envio diria "pode ter salvo" sem que nada tenha sido clicado).
     const closeStop = deadline + NEW_CONTACT_CLOSE_OVERRUN_MS;
+    // Sessão 4.8: a lista de países que o Zap abriu fecha primeiro, pela tecla Escape dentro dela (no máximo 2 vezes); uma lista
+    // suspensa que o Zap não abriu nunca recebe o Escape.
+    for (let i = 0; i < 2 && pickerTouched && page.pickers() > 0 && pace.now() < closeStop; i++) {
+      if (!page.escapePicker()) break;
+      const until = Math.min(pace.now() + NEW_CONTACT_CLOSE_WAIT_MS, closeStop);
+      while (page.pickers() > 0 && pace.now() < until) await pace.sleep(POLL_MS);
+    }
     for (let i = 0; i < 5 && pace.now() < closeStop; i++) {
       const forms = page.forms();
       const panel = page.panelOpen();
@@ -499,7 +846,7 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
       // Depois do "Descartar", o diálogo e o formulário fecham juntos (ou um depois do outro): espera os dois.
       while (dialogs > 0 && (page.dialogs() > 0 || page.forms() > 0) && pace.now() < until) await pace.sleep(POLL_MS);
     }
-    return page.forms() === 0 && !page.panelOpen() && page.dialogs() === 0;
+    return page.forms() === 0 && !page.panelOpen() && page.dialogs() === 0 && (!pickerTouched || page.pickers() === 0);
   };
   state.closeAll = closeAll;
   const failClosed = async (code: string, message: string): Promise<Failure> => {
@@ -556,9 +903,22 @@ async function runSaveContact<E>(page: SaveContactPage<E>, pace: Pace, o: SaveCo
   const j0 = judgeForm(snap0, { typed: false });
   if (!j0.ok) return failClosed(j0.code, j0.message);
   let f0 = j0.form;
-  const national = nationalPart(o.number, f0.cc);
-  if (national === null) return unexpected(SAVE_MSG.countryOther);
-  // O WhatsApp preenche o telefone com o número da linha; o Zap nunca digita nele. Vazio ou outros dígitos: não é o formulário certo.
+  // Sessão 4.8: o código do número (callingcodes.ts). Sem um código com país, nada é escolhido no formulário.
+  const numberCc = callingCodeOf(o.number);
+  const national = numberCc === null ? null : nationalPart(o.number, numberCc);
+  if (numberCc === null || national === null) return unexpected(SAVE_MSG.countryUnknown);
+  if (f0.cc !== numberCc) {
+    // Sessão 4.8: outro país no seletor: a troca de país como uma pessoa (changeCountry), com tempo guardado para o resto.
+    const changed = await changeCountry({
+      page, pace, run, cc: numberCc, national,
+      stop: deadline - clickReserve - NEW_CONTACT_SETTLE.minWaitMs - NEW_CONTACT_NAME_ALLOWANCE_MS,
+      touched: () => { pickerTouched = true; },
+    }, f0);
+    if (!changed.ok) return failClosed(changed.code, changed.message);
+    f0 = changed.form;
+  }
+  // Com o país do número, o WhatsApp preenche o telefone com o número da linha (ou a troca de país o deixou assim); o Zap não digita
+  // mais nele. Vazio ou outros dígitos: não é o formulário certo.
   if (fieldDigits(f0.phone.value) !== national) return unexpected(SAVE_MSG.phone);
   // Sessão 4.9 (ao vivo): o nome e o sobrenome podem vir preenchidos pelo WhatsApp (o nome de uma conta comercial). Como uma pessoa,
   // cada campo com texto é apagado (clique, selecionar tudo, apagar) e conferido vazio; depois o formulário tem que ficar com os dois
@@ -842,6 +1202,25 @@ export function readFormAt(root: Element): FormSnapshot<Element> {
   };
 }
 
+/** Sessão 4.8: as listas suspensas (popover) montadas na página inteira (só as de fora). */
+function popoverRoots(doc: Document): Element[] {
+  return unionOf(doc, COUNTRY_PICKER_SELECTORS.popover, { outermost: true });
+}
+
+/**
+ * Sessão 4.8: uma opção da lista de países (só memória). O código: os elementos de código da opção cujo texto é "+" e 1 a 4 dígitos,
+ * os aninhados contando como um (o de fora; a sonda mostra div[dir=ltr] > span[dir=ltr]); exatamente um, senão null. A bandeira: o alt
+ * da única imagem com alt, senão null.
+ */
+function readCountryOption(el: Element): CountryOption<Element> & { key: string } {
+  const coded = unionOf(el, COUNTRY_PICKER_SELECTORS.optionCode).filter((c) => /^\+\d{1,4}$/.test(textOf(c)));
+  const codes = coded.filter((c) => !coded.some((other) => other !== c && other.contains(c)));
+  const flags = unionOf(el, COUNTRY_PICKER_SELECTORS.optionFlag);
+  const code = codes.length === 1 ? textOf(codes[0]!) : null;
+  const flag = flags.length === 1 ? flags[0]!.getAttribute('alt') : null;
+  return { el, code, flag, key: JSON.stringify([code, flag, textOf(el)]) };
+}
+
 /** Põe o cursor no fim do último parágrafo de um editor (antes do `<br>` que o Lexical usa em linha vazia). */
 function caretAtEnd(doc: Document, box: Element): void {
   const selection = doc.getSelection();
@@ -914,6 +1293,47 @@ export function domSaveContactPage(doc: Document): SaveContactPage<Element> {
       return true;
     },
     dialogs: () => unionOf(doc, NEW_CONTACT_SELECTORS.discardDialog, { outermost: true }).length,
+    pickers: () => popoverRoots(doc).length,
+    readPicker() {
+      const roots = popoverRoots(doc);
+      const [root] = roots;
+      if (roots.length !== 1 || !root) return null;
+      const searches = unionOf(root, COUNTRY_PICKER_SELECTORS.search, { outermost: true });
+      const lists = unionOf(root, COUNTRY_PICKER_SELECTORS.listbox, { outermost: true });
+      const [search] = searches;
+      const [list] = lists;
+      if (searches.length !== 1 || lists.length !== 1 || !search || !list || list.contains(search)) return null;
+      return { search: fieldOf(search), options: unionOf(list, COUNTRY_PICKER_SELECTORS.option, { outermost: true }).map(readCountryOption) };
+    },
+    escapePicker() {
+      const roots = popoverRoots(doc);
+      const active = doc.activeElement;
+      // O Escape vai onde está o foco, se ele está numa lista suspensa; senão (uma só) na pesquisa ou na lista dela. Nunca fora delas.
+      let target: Element | null = active !== null && roots.some((r) => r.contains(active)) ? active : null;
+      const [only] = roots;
+      if (target === null && roots.length === 1 && only) {
+        target = unionOf(only, COUNTRY_PICKER_SELECTORS.search)[0] ?? unionOf(only, COUNTRY_PICKER_SELECTORS.listbox)[0] ?? null;
+      }
+      if (target === null || !target.isConnected) return false;
+      pressEscape(target);
+      return true;
+    },
+    async clearPhone(el, pace) {
+      // Só o input do telefone do único formulário montado.
+      const root = one();
+      const phones = root === null ? [] : unionOf(root, NEW_CONTACT_SELECTORS.phone);
+      if (phones.length !== 1 || phones[0] !== el || el.localName !== 'input') return false;
+      const input = el as HTMLInputElement;
+      await humanClick(el, pace);
+      if (!el.isConnected) return false;
+      input.focus();
+      if (!focused(el)) return false;
+      input.select();
+      if (input.selectionStart !== 0 || input.selectionEnd !== input.value.length) return false;
+      doc.execCommand('delete');
+      return el.isConnected && input.value === '';
+    },
+    pageLanguage: () => cleanText(doc.documentElement.getAttribute('lang') ?? '') || 'pt-BR',
     discardButton() {
       const dialogs = unionOf(doc, NEW_CONTACT_SELECTORS.discardDialog, { outermost: true });
       const [dialog] = dialogs;
