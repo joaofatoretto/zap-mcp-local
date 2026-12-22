@@ -1,10 +1,10 @@
-// Fixture do painel "Nova conversa" com um NÚMERO digitado na pesquisa (sessão 4.3: lookup_number, open_number). Parte da estrutura
-// da fixture newchat-2026-12 (sonda mascarada de 2026-12-18: drawer-left > … > new-chat-drawer, a pesquisa do painel e a lista
-// contact-list-key com um [role=listitem][data-testid=list-item-N] por item).
-// SUPOSIÇÃO, até a sonda ao vivo com um número digitado: a forma da linha de resultado de um número (role=button > cell-frame-title >
-// span[title] com o número formatado, cercado das marcas de direção U+202A/U+202C; cell-frame-secondary > span[title] com a linha de
-// baixo, que pode ser o nome do perfil ou o recado), o cabeçalho da seção ("Não está nos seus contatos") e o que aparece para um
-// número sem WhatsApp (lista vazia). Nada disso foi visto: veja docs/dom-map.md, "Pesquisa por número".
+// Fixture do painel "Nova conversa" com um NÚMERO digitado na pesquisa, na forma SUPOSTA na sessão 4.3 (lookup_number, open_number):
+// as linhas na lista contact-list-key, um [role=listitem][data-testid=list-item-N] por item, com a estrutura da fixture newchat-2026-12
+// (sonda mascarada de 2026-12-18).
+// A sonda ao vivo de 2026-12-22 (sessão 4.9) mostrou que um número que não está nos contatos NÃO aparece assim: aparece num bloco
+// solto fora da lista (fixture newchat-number-live-2026-12). Esta fixture fica para (1) a lista de contatos com o número digitado
+// (o caminho do contato salvo, NUMBER_IS_CONTACT, ainda suposição) e (2) provar que a forma suposta antes (a linha do número como
+// list-item sob um cabeçalho "Não está nos seus contatos", inventado) não passa mais como número fora dos contatos.
 // Números só das faixas reservadas para ficção (Reino Unido +44 7700 900xxx, EUA +1 202-555-01xx); nomes e recados inventados.
 import { CONTACT_RESULTS_MAX } from '@zap/shared';
 import { drawerHtml } from './newchat-2026-12';

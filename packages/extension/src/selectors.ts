@@ -579,12 +579,53 @@ export const NEW_CHAT_SELECTORS = {
     ':scope > div > [data-testid="cell-frame-container"]', ':scope > [role="button"]', '[role="button"]',
   ]),
   /**
-   * Relativo ao item: a linha de baixo da linha de resultado (sessão 4.3: o recado de um contato; para um número digitado, talvez o
-   * nome do perfil ou o recado). SUPOSIÇÃO de confiança baixa: segue a linha "(você)" da sonda de 2026-12-18 e a linha da lista de
-   * conversas (cell-frame-secondary); nenhuma linha de resultado com um número digitado foi vista. O texto é o atributo title do
-   * span e, sem ele, o texto com os emojis (plainText). A confirmar pela sonda ao vivo (docs/dom-map.md, "Pesquisa por número").
+   * Relativo ao item (ou à linha solta, sessão 4.9): a linha de baixo da linha de resultado (o recado de um contato; para um número
+   * digitado, o que o WhatsApp mostra embaixo). A sonda ao vivo de 2026-12-22 com um número inteiro digitado confirmou a forma na
+   * linha solta (cell-frame-secondary > div > span[title][dir=auto], com o número formatado; confiança alta na forma); que ali
+   * apareça o nome do perfil para outros números ainda é SUPOSIÇÃO. O texto é o atributo title do span e, sem ele, o texto com os
+   * emojis (plainText). Veja docs/dom-map.md, "Pesquisa por número".
    */
   resultSubtitle: entry('[data-testid="cell-frame-secondary"] span[title]', ['[data-testid="cell-frame-secondary"] span[dir="auto"]']),
+  /**
+   * Relativo ao painel: o conteúdo do seletor de contatos (sessão 4.9). Sonda ao vivo de 2026-12-22 com um número inteiro digitado
+   * (confiança alta): new-chat-drawer > div > network_directory_slide_picker > new_chat_contact_picker_contents, com o header
+   * (Voltar, título, botão "Número de telefone"), a pesquisa (chat-list-search-container), um div > span vazio e um div com (a)
+   * div[tabindex=0][data-tab=3] > div vazio (nenhum contact-list-key) e (b) o bloco solto do número, div[tabindex=-1].
+   */
+  pickerContents: entry('[data-testid="new_chat_contact_picker_contents"]'),
+  /**
+   * Relativo ao conteúdo do seletor (pickerContents): a linha solta, fora da lista de contatos (sessão 4.9). Na sonda de 2026-12-22
+   * (confiança alta na forma; uma sonda só, com um número só): um div[data-testid=cell-frame-container][tabindex=0][data-tab=4] filho
+   * direto do bloco div[tabindex=-1], sem list-item, sem section-header, com o avatar, div[aria-colindex=2] > cell-frame-title >
+   * span[title][dir=auto] (o número formatado), cell-frame-secondary > div > span[title][dir=auto] (o número de novo; para outros
+   * números, talvez o nome do perfil: SUPOSIÇÃO) e o botão "Adicionar aos contatos" (addContactButton). Nunca dentro de um item da
+   * lista de contatos nem das células fixas do painel ("Novo grupo", "Novo contato"...).
+   */
+  looseRow: entry('[data-testid="cell-frame-container"]', [],
+    '[data-testid^="list-item-"], [role="listitem"], [data-testid="contact-list-key"], [data-testid^="new-chat-drawer-"]'),
+  /**
+   * Relativo ao conteúdo do seletor: o cabeçalho do bloco solto (sessão 4.9). Sonda de 2026-12-22 (confiança alta na forma): o bloco
+   * div[tabindex=-1] começa por div > div > div > h2 > span com o texto (mascarado na sonda; pela forma, "Não está na sua lista de
+   * contatos", NOT_IN_CONTACTS_LABELS) e depois a linha solta. Fora o h2 do título do painel (no header), os da lista de contatos e os
+   * de dentro de uma linha. A seção de cada linha solta é a do último destes antes dela, na ordem do documento. Confirmado ao vivo
+   * pelo coordenador (2026-12-22, número canônico digitado): o conteúdo do seletor tem dois h2, "Nova conversa" (dentro do header,
+   * excluído aqui) e "Não está na sua lista de contatos" (o do bloco da linha solta), exatamente 1 cell-frame-container e 0 list-item-N.
+   */
+  looseHeading: entry('h2', [], 'header, [data-testid="contact-list-key"], [data-testid^="list-item-"], [data-testid="cell-frame-container"]'),
+  /**
+   * Relativo à linha solta: onde a pessoa clica para abrir a conversa com o número (sessão 4.9): a coluna do título
+   * (div[aria-colindex=2], vista na sonda de 2026-12-22) e, sem ela, o cell-frame-title. Nunca o botão "Adicionar aos contatos", que
+   * fica noutro ramo da linha (o number.ts confere que o alvo não o contém nem está nele). O role (gridcell) não veio na sonda.
+   */
+  looseClickTarget: entry('[aria-colindex="2"]', ['[role="gridcell"]', '[data-testid="cell-frame-title"]']),
+  /**
+   * Relativo à linha solta: o botão "Adicionar aos contatos" (sessão 4.9; usado pelo save_contact). Sonda de 2026-12-22 (confiança
+   * alta): div > span > button[data-testid=new-chat-add-contact-btn][aria-label="Adicionar aos contatos"][type=button], o último
+   * filho da linha. A alternativa em inglês do aria-label é SUPOSIÇÃO. A linha tem que ter exatamente um (pela união dos seletores).
+   */
+  addContactButton: entry('button[data-testid="new-chat-add-contact-btn"]', [
+    'button[aria-label="Adicionar aos contatos"]', 'button[aria-label="Add to contacts"]',
+  ]),
 } as const;
 
 /**
@@ -597,84 +638,162 @@ export const NEW_CHAT_SELECTORS = {
 export const CONTACT_SECTION_LABELS: ReadonlySet<string> = new Set(['Contatos', 'Contacts', 'Contatos no WhatsApp', 'Contacts on WhatsApp']);
 
 /**
- * Formulário "Novo contato" (sessão 4.4, save_contact): a célula "Novo contato" do painel "Nova conversa" abre um formulário com
- * nome, sobrenome, país, telefone, o interruptor de sincronizar com o telefone e o botão de salvar. SÓ a célula foi vista ao vivo
- * (sonda do painel de 2026-12-18: [role=button][data-testid=new-chat-drawer-new-contact-cell] com aria-label "Novo contato"); TUDO
- * o mais aqui é SUPOSIÇÃO de confiança baixa, com alternativas por aria-label, placeholder e data-testid em pt-BR e en, até a sonda
- * ao vivo do formulário (docs/dom-map.md, "Formulário Novo contato"). O save_contact falha fechado em qualquer diferença: os campos
- * são procurados pela UNIÃO de todos os seletores de cada entrada (um campo achado por dois seletores diferentes, ou dois campos,
- * não passam), e qualquer campo editável fora dos três mapeados derruba a operação. Fora do SELECTOR_GROUPS (a fixture da página
- * não tem o formulário); os escopos estão no teste do save_contact, com a fixture newcontact-2026-12.
+ * O cabeçalho do bloco solto do painel "Nova conversa" com um número inteiro digitado (sessão 4.9; texto fixo da interface; a
+ * comparação é sem maiúsculas nem acentos, como CONTACT_SECTION_LABELS). A sonda ao vivo de 2026-12-22 mostrou o texto mascarado
+ * com a forma de "Não está na sua lista de contatos" (confiança alta para o pt-BR); as formas em inglês são SUPOSIÇÃO. Uma linha
+ * solta só vale como o número fora dos contatos sob um destes (number.ts, matchNumber).
+ */
+export const NOT_IN_CONTACTS_LABELS: ReadonlySet<string> = new Set([
+  'Não está na sua lista de contatos', 'Not in your contacts', 'Not in your contact list',
+]);
+
+/**
+ * Formulário "Novo contato" (sessões 4.4 e 4.9, save_contact). Sonda ao vivo de 2026-12-22 (texto mascarado; docs/dom-map.md,
+ * "Formulário Novo contato"): o botão "Adicionar aos contatos" da linha do número no painel "Nova conversa"
+ * (NEW_CHAT_SELECTORS.addContactButton, number.ts) abre o formulário na coluna da DIREITA, drawer-right > span > div[tabindex=-1] >
+ * div[data-testid=save-contact-drawer], e o painel "Nova conversa" continua aberto na esquerda. Dentro dele: o cabeçalho (header,
+ * com o botão "Fechar" e o título no drawer-title-body), o nome e o sobrenome (editores Lexical: div[contenteditable=true][role=textbox]
+ * com data-testid contact-first-name-input / contact-last-name-input; vazios, <p dir=auto><br data-lexical-managed-linebreak></p>),
+ * o seletor de país (div[role=button][data-testid=phone-number-country-selector], com um div[aria-label="País: Brasil +55"] de texto
+ * "BR +55"), o telefone JÁ PREENCHIDO com a parte nacional formatada (input[type=text][data-testid=phone-number-input] dentro de um
+ * <form>, com um span aria-hidden espelho), a linha #contact-phone-number-fields-error (na sonda, um aviso informativo de que o número
+ * está no WhatsApp), o botão "Remover número de telefone" (nunca clicado), o interruptor "Sincronizar contato com celular"
+ * (input#sync-contact-switch[type=checkbox][role=switch] com aria-checked=false por padrão, e um label[for] com o texto e uma
+ * descrição) e, por último, o botão "Adicionar nome de usuário" (texto, sem aria-label), que NÃO é o salvar e nunca é clicado.
+ * Lido ao vivo pelo coordenador em 2026-12-22 (confiança alta): o salvar é div[role=button][data-testid=save-contact-btn]
+ * [aria-label="Salvar contato"], o botão verde flutuante no pé do formulário, e SÓ EXISTE depois que um nome foi digitado no campo do
+ * nome; o "Fechar" com um nome digitado não fecha: abre um div[role=alertdialog] "Deseja descartar as mudanças?" com os botões
+ * "Descartar" e "Cancelar".
+ * O save_contact falha fechado em qualquer diferença: os campos são procurados pela UNIÃO de todos os seletores de cada entrada (um
+ * campo achado por dois seletores diferentes, ou dois campos, não passam), e qualquer campo editável fora dos três mapeados derruba a
+ * operação. Fora do SELECTOR_GROUPS (a fixture da página não tem o formulário); os escopos estão no teste do save_contact, com a
+ * fixture newcontact-2026-12.
  */
 export const NEW_CONTACT_SELECTORS = {
-  /** Relativo ao painel "Nova conversa": a célula "Novo contato" (vista ao vivo; confiança média-alta). */
-  cell: entry('[data-testid="new-chat-drawer-new-contact-cell"]', [
-    '[role="button"][aria-label="Novo contato"]', '[role="button"][aria-label="New contact"]',
+  /** O formulário aberto (sonda de 2026-12-22; confiança alta). Tem que haver exatamente um montado. */
+  form: entry('[data-testid="save-contact-drawer"]'),
+  /** Relativo ao formulário: o cabeçalho (o "Fechar" mora nele; o salvar, nunca). Sonda: header filho do formulário. */
+  panelHeader: entry('header'),
+  /**
+   * Relativo ao formulário: o campo do nome, um editor Lexical (sonda; confiança alta). Recebe o nome inteiro. Lido com
+   * readComposerText (vazio é '').
+   */
+  firstName: entry('[data-testid="contact-first-name-input"]', [
+    '[contenteditable="true"][aria-label="Nome"]', '[contenteditable="true"][aria-label="First name"]',
+  ]),
+  /** Relativo ao formulário: o campo do sobrenome, outro editor Lexical (sonda; confiança alta). Nunca recebe nada. */
+  lastName: entry('[data-testid="contact-last-name-input"]', [
+    '[contenteditable="true"][aria-label="Sobrenome"]', '[contenteditable="true"][aria-label="Last name"]',
   ]),
   /**
-   * O formulário aberto (SUPOSIÇÃO). Sem nenhum destes, o formulário é o painel da coluna da esquerda (NEW_CHAT_SELECTORS.host) cujo
-   * cabeçalho (panelHeader) tem um título de NEW_CONTACT_TITLES (o pai do cabeçalho, se ele tem só esse cabeçalho).
+   * Relativo ao formulário: o telefone (sonda; confiança alta). Vem preenchido pelo WhatsApp com a parte nacional formatada; o
+   * save_contact só confere os dígitos e NUNCA digita nele.
    */
-  form: entry('[data-testid="new-contact-drawer"]', ['[data-testid="contact-form"]', '[data-testid="add-contact-drawer"]']),
-  /** Relativo à coluna da esquerda: os cabeçalhos dos painéis (para achar o formulário pelo título). */
-  panelHeader: entry('header'),
-  /** Relativo ao formulário: o campo do nome (SUPOSIÇÃO). */
-  firstName: entry('input[aria-label="Nome"]', [
-    'input[placeholder="Nome"]', 'input[aria-label="First name"]', 'input[placeholder="First name"]',
-  ]),
-  /** Relativo ao formulário: o campo do sobrenome (SUPOSIÇÃO). Fica sempre vazio. */
-  lastName: entry('input[aria-label="Sobrenome"]', [
-    'input[placeholder="Sobrenome"]', 'input[aria-label="Last name"]', 'input[placeholder="Last name"]',
-  ]),
-  /** Relativo ao formulário: o campo do telefone (SUPOSIÇÃO): recebe só a parte nacional, depois do +CC do país. */
-  phone: entry('input[type="tel"]', [
-    'input[aria-label="Telefone"]', 'input[placeholder="Telefone"]', 'input[aria-label="Número de telefone"]',
-    'input[aria-label="Phone"]', 'input[placeholder="Phone"]', 'input[aria-label="Phone number"]',
+  phone: entry('input[data-testid="phone-number-input"]', [
+    'input[aria-label="Número de telefone"]', 'input[aria-label="Phone number"]',
   ]),
   /**
    * Relativo ao formulário: todo campo em que se digita (input de texto, textarea, contenteditable). Os desabilitados e os só de
-   * leitura não contam. Tem que ser exatamente os três campos acima.
+   * leitura não contam (o checkbox do interruptor também não). Tem que ser exatamente os três acima.
    */
   editable: entry(
     'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
     ['textarea', '[contenteditable]:not([contenteditable="false"])'],
   ),
-  /** Relativo ao formulário: o seletor de país, que mostra o código ("+55") (SUPOSIÇÃO). Nunca é clicado. */
-  country: entry('[data-testid="country-selector"]', [
-    'button[aria-label^="País"]', 'button[aria-label^="Country"]', '[role="combobox"]', 'button[aria-haspopup="listbox"]',
-  ]),
-  /** Relativo ao formulário: o interruptor de sincronizar com o telefone (SUPOSIÇÃO). Só lido (aria-checked ou checked), nunca clicado. */
+  /** Relativo ao formulário: o seletor de país (sonda; confiança alta). Lido, nunca clicado: o texto mostra "BR +55". */
+  country: entry('[data-testid="phone-number-country-selector"]'),
+  /**
+   * Relativo ao seletor de país: o elemento com o rótulo "País: Brasil +55" (sonda; confiança alta). O código dele tem que ser o
+   * mesmo do texto do seletor.
+   */
+  countryLabel: entry('[aria-label^="País:"]', ['[aria-label^="Country:"]']),
+  /**
+   * Relativo ao formulário: a linha de baixo do telefone (sonda; confiança alta para o elemento). Na sonda mostrava um aviso
+   * informativo ("Esse número de telefone já está no WhatsApp.", lido ao vivo), que não é erro: veja NEW_CONTACT_INFO_TEXTS.
+   */
+  phoneNote: entry('#contact-phone-number-fields-error'),
+  /**
+   * Relativo ao formulário: o interruptor "Sincronizar contato com celular" (sonda: input#sync-contact-switch[type=checkbox]
+   * [role=switch] com aria-checked; confiança alta). Os dois seletores juntos (união, só os de fora) têm que achar exatamente um. O
+   * estado vem do aria-checked e, no checkbox, do checked (os dois têm que concordar).
+   */
   syncSwitch: entry('[role="switch"]', ['input[type="checkbox"]']),
-  /** Relativo ao formulário: o botão de salvar pelo rótulo (SUPOSIÇÃO); também vale um botão cujo texto é de NEW_CONTACT_SAVE_LABELS. */
-  save: entry('button[aria-label="Salvar"]', [
-    'button[aria-label="Save"]', '[role="button"][aria-label="Salvar"]', '[role="button"][aria-label="Save"]',
-  ]),
-  /** Relativo ao formulário: os botões (para achar o de salvar pelo texto). */
+  /**
+   * Relativo ao formulário: os rótulos ligados a um campo (sonda: label[for] do interruptor). O do interruptor é o label cujo for é o
+   * id dele; é onde a pessoa clica quando o checkbox não tem tamanho na tela, e na segunda tentativa.
+   */
+  switchLabel: entry('label[for]'),
+  /**
+   * O botão de salvar (lido ao vivo em 2026-12-22; confiança alta): div[role=button][data-testid=save-contact-btn][aria-label="Salvar
+   * contato"], flutuante. Só aparece depois de um nome digitado: antes, nenhum é o esperado. Contado na coluna da direita que contém o
+   * formulário (rightDrawer: o formulário e o que estiver em volta dele nela; sem ela, só no formulário), nunca no documento inteiro
+   * (se ele fica dentro do formulário ou só na coluna, a confirmar no teste ao vivo); exatamente um no total, com o aria-label de
+   * NEW_CONTACT_SAVE_LABELS.
+   */
+  save: entry('[data-testid="save-contact-btn"]'),
+  /** A coluna da direita, ancestral do formulário (sonda: drawer-right > span > div > save-contact-drawer). */
+  rightDrawer: entry('[data-testid="drawer-right"]'),
+  /** Relativo a um contêiner (o formulário, o diálogo de descartar): os botões. Sonda: button e o div[role=button] do país. */
   button: entry('button', ['[role="button"]']),
-  /** Relativo ao formulário: avisos (o de número já salvo, o de número sem WhatsApp, outros) (SUPOSIÇÃO). */
+  /**
+   * O diálogo "Deseja descartar as mudanças?" que o "Fechar" abre com um nome digitado (lido ao vivo; confiança alta para o role e os
+   * textos; onde ele é montado não foi visto, por isso procurado na página inteira). Nunca é aviso do formulário. Só é clicado o
+   * "Descartar" (NEW_CONTACT_DISCARD_LABELS), e só num diálogo com o texto conhecido (NEW_CONTACT_DISCARD_TEXTS).
+   */
+  discardDialog: entry('[role="alertdialog"]'),
+  /** Relativo ao formulário: avisos (sonda: nenhum no formulário; suposição). Qualquer um com texto não conhecido derruba a operação. */
   alert: entry('[role="alert"]', ['[aria-live="assertive"]']),
-  /** Relativo ao cabeçalho do formulário: o botão de voltar (fecha o formulário sem salvar) (SUPOSIÇÃO). */
-  back: entry('button[aria-label="Voltar"]', ['button[aria-label="Back"]', '[role="button"][aria-label="Voltar"]', '[role="button"][aria-label="Back"]']),
+  /**
+   * Relativo ao cabeçalho do formulário: o botão que fecha o formulário sem salvar (sonda: aria-label "Fechar"; confiança alta). As
+   * alternativas Voltar/Back/Close são suposição.
+   */
+  back: entry('button[aria-label="Fechar"]', ['button[aria-label="Close"]', 'button[aria-label="Voltar"]', 'button[aria-label="Back"]']),
 } as const;
 
-/** Título do painel do formulário (texto fixo da interface; comparado sem maiúsculas nem acentos). SUPOSIÇÃO. */
-export const NEW_CONTACT_TITLES: ReadonlySet<string> = new Set(['Novo contato', 'New contact']);
-/** Texto ou rótulo do botão de salvar (comparado sem maiúsculas nem acentos). SUPOSIÇÃO. */
-export const NEW_CONTACT_SAVE_LABELS: ReadonlySet<string> = new Set(['Salvar', 'Save']);
 /**
- * Trechos do aviso de que o número já está nos contatos (procurados no texto do formulário, sem maiúsculas nem acentos): CONTACT_EXISTS.
- * SUPOSIÇÃO: o texto real não foi visto.
+ * O aria-label do botão de salvar (save-contact-btn), comparado sem maiúsculas nem acentos, por igualdade. "Salvar contato" lido ao
+ * vivo em 2026-12-22; "Save contact" é suposição.
+ */
+export const NEW_CONTACT_SAVE_LABELS: ReadonlySet<string> = new Set(['Salvar contato', 'Save contact']);
+/**
+ * Botões conhecidos do formulário que NUNCA são clicados (rótulo ou texto; lidos ao vivo em 2026-12-22, o en é suposição). O
+ * "Adicionar nome de usuário" é o último button do formulário e abre um campo a mais; um deles com o testid do salvar derruba a
+ * operação.
+ */
+export const NEW_CONTACT_NEVER_CLICK_LABELS: ReadonlySet<string> = new Set([
+  'Adicionar nome de usuário', 'Add username', 'Remover número de telefone', 'Remove phone number',
+]);
+/** O texto do diálogo que o "Fechar" abre com um nome digitado (lido ao vivo; o en é suposição). Comparado inteiro. */
+export const NEW_CONTACT_DISCARD_TEXTS: readonly string[] = ['Deseja descartar as mudanças?', 'Discard changes?'];
+/** O botão do diálogo que descarta o que foi digitado e fecha o formulário sem salvar (lido ao vivo; o en é suposição). */
+export const NEW_CONTACT_DISCARD_LABELS: ReadonlySet<string> = new Set(['Descartar', 'Discard']);
+/**
+ * Avisos informativos da linha de baixo do telefone que NÃO são erro (comparados inteiros, sem maiúsculas nem acentos, por
+ * igualdade, nunca "contém"). "Esse número de telefone já está no WhatsApp." lido ao vivo em 2026-12-22 (confiança alta); a variante
+ * com "Este" e o en são suposição.
+ */
+export const NEW_CONTACT_INFO_TEXTS: readonly string[] = [
+  'Esse número de telefone já está no WhatsApp.', 'Este número de telefone já está no WhatsApp.', 'This phone number is on WhatsApp.',
+];
+/**
+ * Trechos do aviso de que o número já está nos contatos (procurados SÓ na linha de baixo do telefone e nos avisos, nunca no
+ * formulário inteiro, sem maiúsculas nem acentos): CONTACT_EXISTS. SUPOSIÇÃO: o texto real não foi visto.
  */
 export const NEW_CONTACT_EXISTS_TEXTS: readonly string[] = [
   'já está nos seus contatos', 'já está na sua lista de contatos', 'já está salvo', 'já é um contato', 'contato já existe',
   'already in your contacts', 'already a contact', 'already saved', 'contact already exists',
 ];
 /**
- * Trechos do aviso de que o número não tem WhatsApp (sem maiúsculas nem acentos): o número acabou de receber a mensagem, então esse
- * aviso quer dizer que o formulário não é o esperado. SUPOSIÇÃO.
+ * Trechos do aviso de que o número não tem WhatsApp (só na linha de baixo do telefone e nos avisos): o número acabou de receber a
+ * mensagem, então esse aviso quer dizer que o formulário não é o esperado. SUPOSIÇÃO.
  */
 export const NEW_CONTACT_NOT_ON_WHATSAPP_TEXTS: readonly string[] = [
   'não está no whatsapp', 'não tem whatsapp', 'não usa o whatsapp', 'not on whatsapp', "isn't on whatsapp", 'is not on whatsapp',
+];
+/** Trechos do aviso de número inválido (só na linha de baixo do telefone e nos avisos). SUPOSIÇÃO. */
+export const NEW_CONTACT_INVALID_TEXTS: readonly string[] = [
+  'número de telefone inválido', 'número inválido', 'número de telefone não é válido', 'invalid phone number', 'not a valid phone number',
+  'phone number is invalid',
 ];
 
 /**

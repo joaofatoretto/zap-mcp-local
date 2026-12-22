@@ -14,6 +14,7 @@ import {
 } from './fixtures/whatsapp-2026-12';
 import { CONTEXT_BUTTON_HTML, HEADER_MENU_BUTTON_HTML, ROW_MENU_LABELS, menuHtml } from './fixtures/chatmenu-2026-12';
 import { drawerHtml, newChatPageHtml } from './fixtures/newchat-2026-12';
+import { LIVE_SCENARIOS, liveDrawerHtml } from './fixtures/newchat-number-live-2026-12';
 import { MESSAGE_MENU_BUTTON_HTML, MESSAGE_MENU_LABELS, REACTION_BAR_HTML, REACTION_BUTTON_HTML, insertQuoteStrip, messageMenuHtml } from './fixtures/quote-2026-12';
 
 const text = (el: Element | null): string | undefined => el?.textContent?.trim();
@@ -794,12 +795,15 @@ describe('menu da mensagem e citação pendente (MESSAGE_MENU_SELECTORS)', () =>
 
 // Painel "Nova conversa" (sessões 2.1 e 4.2). Onde cada entrada é procurada: no documento, no painel aberto, na lista de
 // resultados ou num item dela. A tabela é tipada: uma entrada nova em NEW_CHAT_SELECTORS sem escopo aqui não compila.
-type NewChatScope = 'doc' | 'drawer' | 'list' | 'selfItem' | 'contactItem' | 'headerItem';
+// Sessão 4.9: 'picker' (o conteúdo do seletor) e 'looseItem' (a linha solta) são procurados na fixture da sonda de 2026-12-22.
+type NewChatScope = 'doc' | 'drawer' | 'list' | 'selfItem' | 'contactItem' | 'headerItem' | 'picker' | 'looseItem';
 const NEW_CHAT_SCOPES: Record<keyof typeof NEW_CHAT_SELECTORS, NewChatScope> = {
   button: 'doc', drawer: 'doc', host: 'doc', selfRow: 'drawer', youLabel: 'selfItem', entryName: 'selfItem', back: 'drawer',
   search: 'drawer', contactList: 'drawer', resultItem: 'list', sectionHeader: 'headerItem', resultTitle: 'contactItem', resultClickTarget: 'contactItem',
-  resultSubtitle: 'contactItem',
+  resultSubtitle: 'contactItem', pickerContents: 'drawer', looseRow: 'picker', looseHeading: 'picker', looseClickTarget: 'looseItem',
+  addContactButton: 'looseItem',
 };
+const LIVE_SCOPES: ReadonlySet<NewChatScope> = new Set(['picker', 'looseItem']);
 
 describe('painel "Nova conversa" (NEW_CHAT_SELECTORS)', () => {
   const load = () => {
@@ -814,7 +818,8 @@ describe('painel "Nova conversa" (NEW_CHAT_SELECTORS)', () => {
     const roots = load();
     const found = new Map<string, Element | null>();
     for (const [key, scope] of Object.entries(NEW_CHAT_SCOPES)) {
-      const root: ParentNode = scope === 'doc' ? document : roots[scope];
+      if (LIVE_SCOPES.has(scope) || (scope === 'drawer' && key === 'pickerContents')) continue;
+      const root: ParentNode = scope === 'doc' ? document : roots[scope as Exclude<NewChatScope, 'doc' | 'picker' | 'looseItem'>];
       found.set(key, queryFirst(root, NEW_CHAT_SELECTORS[key as keyof typeof NEW_CHAT_SELECTORS]));
     }
     expect([...found].filter(([, el]) => el === null).map(([k]) => k)).toEqual([]);
@@ -831,6 +836,35 @@ describe('painel "Nova conversa" (NEW_CHAT_SELECTORS)', () => {
     expect(queryFirst(roots.headerItem, NEW_CHAT_SELECTORS.resultTitle)).toBeNull();
     expect(queryFirst(roots.contactItem, NEW_CHAT_SELECTORS.sectionHeader)).toBeNull();
     expect(queryFirst(roots.contactItem, NEW_CHAT_SELECTORS.youLabel)).toBeNull();
+  });
+
+  it('sessão 4.9: as entradas do bloco solto na fixture da sonda de 2026-12-22 (número digitado), no escopo certo', () => {
+    document.body.innerHTML = newChatPageHtml({ drawer: liveDrawerHtml({ query: '+447700900123', results: LIVE_SCENARIOS.profile }) });
+    const drawer = document.querySelector('[data-testid="new-chat-drawer"]')!;
+    const picker = queryFirst(drawer, NEW_CHAT_SELECTORS.pickerContents)!;
+    expect(picker.getAttribute('data-testid')).toBe('new_chat_contact_picker_contents');
+    const rows = queryAllFirst(picker, NEW_CHAT_SELECTORS.looseRow);
+    expect(rows).toHaveLength(1);
+    const row = rows[0]!;
+    expect(row.getAttribute('data-tab')).toBe('4');
+    // O h2 do título do painel (no header) não é cabeçalho solto; o do bloco solto é.
+    expect(queryAllFirst(picker, NEW_CHAT_SELECTORS.looseHeading).map((h) => h.textContent)).toEqual(['Não está na sua lista de contatos']);
+    expect(queryFirst(row, NEW_CHAT_SELECTORS.looseClickTarget)?.getAttribute('aria-colindex')).toBe('2');
+    expect(queryFirst(row, NEW_CHAT_SELECTORS.addContactButton)?.getAttribute('aria-label')).toBe('Adicionar aos contatos');
+    expect(queryFirst(row, NEW_CHAT_SELECTORS.resultTitle)?.getAttribute('title')).toBe('+44 7700 900123');
+    expect(queryFirst(row, NEW_CHAT_SELECTORS.resultSubtitle)?.getAttribute('title')).toBe('+44 7700 900123');
+    expect(queryFirst(drawer, NEW_CHAT_SELECTORS.back)).not.toBeNull();
+    expect(queryFirst(drawer, NEW_CHAT_SELECTORS.contactList)).toBeNull();
+    // Uma linha de contato (list-item) e as células fixas do painel nunca são linhas soltas.
+    document.body.innerHTML = newChatPageHtml({ drawer: drawerHtml({ query: 'Bru', results: [{ header: 'Contatos' }, { contact: 'Bruno Teste' }], shape: '2026-12-20' }) });
+    const picker2 = document.querySelector('[data-testid="new_chat_contact_picker_contents"]')!;
+    expect(queryAllFirst(picker2, NEW_CHAT_SELECTORS.looseRow)).toEqual([]);
+    const cell = document.createElement('div');
+    cell.setAttribute('data-testid', 'new-chat-drawer-new-contact-cell');
+    cell.innerHTML = '<div data-testid="cell-frame-container"><h2>Novo contato</h2></div>';
+    picker2.appendChild(cell);
+    expect(queryAllFirst(picker2, NEW_CHAT_SELECTORS.looseRow)).toEqual([]);
+    expect(queryAllFirst(picker2, NEW_CHAT_SELECTORS.looseHeading)).toEqual([]);
   });
 
   it('a pesquisa do painel nunca é a da lista de conversas, e a da lista continua a mesma com o painel aberto', () => {

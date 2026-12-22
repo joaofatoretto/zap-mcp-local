@@ -31,14 +31,20 @@ export const CONTACT_OPEN_WAIT_MS = 8_000;
 export const CONTACT_TYPING_BUDGET_MS = 8_000;
 /**
  * Espera dos resultados da pesquisa: no mínimo minWaitMs depois do último caractere e, depois, até duas leituras seguidas (com
- * gapMs entre elas) darem a mesma lista; no máximo maxWaitMs (cortado ao prazo).
+ * gapMs entre elas) darem a mesma lista; no máximo maxWaitMs (cortado ao prazo). Resultados ainda pendentes (ContactResults.pending,
+ * sessão 4.9: só a página do número os marca) só assentam depois de pendingMinMs da primeira leitura (ou no fim da espera).
  */
-export const CONTACT_RESULTS_WAIT = { minWaitMs: 800, gapMs: 400, maxWaitMs: 5_000 } as const;
+export const CONTACT_RESULTS_WAIT = { minWaitMs: 800, gapMs: 400, maxWaitMs: 5_000, pendingMinMs: 2_500 } as const;
 const POLL_MS = 150;
 
 /** Um item da lista de resultados do painel, na ordem da tela: um cabeçalho de seção ou uma linha. */
 export type ContactItem<E> =
-  | { kind: 'header'; text: string }
+  | {
+    kind: 'header';
+    text: string;
+    /** Sessão 4.9: o cabeçalho do bloco solto, fora da lista de contatos (só a página do número o lê; o open_contact não o usa). */
+    loose?: boolean;
+  }
   | {
     kind: 'row';
     el: E;
@@ -51,6 +57,12 @@ export type ContactItem<E> =
      * páginas que não a leem: o open_contact não a usa.
      */
     subtitle?: string | null;
+    /**
+     * Sessão 4.9: a linha solta, fora da lista de contatos (a do número que não está nos contatos), e o botão "Adicionar aos
+     * contatos" dela (exatamente um, senão null). Só a página do número os lê; o open_contact não os usa.
+     */
+    loose?: boolean;
+    addContact?: E | null;
   };
 
 /**
@@ -60,6 +72,11 @@ export type ContactItem<E> =
 export interface ContactResults<E> {
   items: ContactItem<E>[];
   complete: boolean;
+  /**
+   * Sessão 4.9: os resultados ainda podem estar carregando (a página do número: nem linha nem bloco solto, ou o cabeçalho do bloco
+   * solto sem a linha). Não assentam antes de CONTACT_RESULTS_WAIT.pendingMinMs; depois, valem como estão.
+   */
+  pending?: boolean;
 }
 
 /**
@@ -367,6 +384,8 @@ export async function searchInPanel<E>(run: PanelRun<E>, query: string, opts: Pa
   // (4) Espera os resultados assentarem: um mínimo e depois duas leituras seguidas iguais.
   await pace.sleep(CONTACT_RESULTS_WAIT.minWaitMs);
   const settleUntil = Math.min(pace.now() + CONTACT_RESULTS_WAIT.maxWaitMs, deadline - MIN_WAIT_AFTER_CLICK_MS);
+  // Resultados pendentes (sessão 4.9) só assentam depois de pendingMinMs, ou na última leitura antes do fim da espera.
+  const pendingUntil = Math.min(pace.now() + CONTACT_RESULTS_WAIT.pendingMinMs, settleUntil - CONTACT_RESULTS_WAIT.gapMs);
   let previous = page.results();
   let settled: ContactResults<E> | null = null;
   while (previous !== null) {
@@ -377,7 +396,7 @@ export async function searchInPanel<E>(run: PanelRun<E>, query: string, opts: Pa
       previous = null;
       break;
     }
-    if (keyOf(current) === keyOf(previous)) {
+    if (keyOf(current) === keyOf(previous) && (current.pending !== true || pace.now() >= pendingUntil)) {
       settled = current;
       break;
     }
@@ -517,16 +536,21 @@ function orderedItems(list: Element): { items: Element[]; complete: boolean } {
   if (order.some((n) => n === undefined)) return { items, complete: false };
   const sorted = items.map((el, i) => ({ el, n: Number.parseInt(order[i]!, 10) })).sort((a, b) => a.n - b.n);
   const contiguous = sorted.every((x, i) => x.n === i);
-  let scrolls = false;
-  const start = items[0]?.parentElement ?? list;
-  const view = list.ownerDocument.defaultView;
-  // Sobe dos itens até o contêiner da coluna (drawer-left, exclusive; sem ele, até a raiz): qualquer elemento no caminho que role
-  // esconde resultados. Acima da coluna, a rolagem não é da lista.
+  const scrolls = scrollsUpToHost(items[0]?.parentElement ?? list);
+  return { items: sorted.map((x) => x.el), complete: contiguous && !scrolls };
+}
+
+/**
+ * Algum elemento de start até o contêiner da coluna (drawer-left, exclusive; sem ele, até a raiz) rola de verdade: esconde
+ * resultados. Acima da coluna, a rolagem não é da lista. Também usado no bloco solto do número (sessão 4.9, number.ts).
+ */
+export function scrollsUpToHost(start: Element): boolean {
+  const view = start.ownerDocument.defaultView;
   const isHost = (el: Element): boolean => [NEW_CHAT_SELECTORS.host.primary, ...(NEW_CHAT_SELECTORS.host.fallbacks ?? [])].some((s) => el.matches(s));
   for (let el: Element | null = start; el !== null && !isHost(el); el = el.parentElement) {
-    if (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + SCROLL_SLACK_PX && canScroll(el, view)) scrolls = true;
+    if (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + SCROLL_SLACK_PX && canScroll(el, view)) return true;
   }
-  return { items: sorted.map((x) => x.el), complete: contiguous && !scrolls };
+  return false;
 }
 
 /**

@@ -1,15 +1,18 @@
-// Número não salvo (sessão 4.3): o lookup_number e o open_number, pelo mesmo painel "Nova conversa" do open_contact (contact.ts).
+// Número não salvo (sessões 4.3 e 4.9): o lookup_number e o open_number, pelo mesmo painel "Nova conversa" do open_contact (contact.ts).
 // Clica no botão "Nova conversa", digita o número canônico (E.164, "+" e dígitos) na pesquisa do painel, um caractere por vez, sem
-// eventos de tecla e nunca a tecla de confirmar, confere que a pesquisa ficou com o número, espera os resultados assentarem e lê a
-// lista inteira (sem rolar). Candidata: a linha cujo título ou linha de baixo, reduzidos aos dígitos (phoneDigits), são exatamente os
-// dígitos do número; a linha "(você)" nunca.
-// - lookup_number: lê o que o WhatsApp mostra para o número (título e linha de baixo da linha candidata) e fecha o painel pelo
-//   Voltar, SEM clicar em nenhum resultado.
+// eventos de tecla e nunca a tecla de confirmar, confere que a pesquisa ficou com o número, espera os resultados assentarem e lê
+// tudo (sem rolar): a lista de contatos, se houver, e o bloco solto. A sonda ao vivo de 2026-12-22 (sessão 4.9) mostrou que um número
+// que não está nos contatos aparece FORA da lista de contatos: um cabeçalho "Não está na sua lista de contatos" e uma linha
+// cell-frame-container solta, com o botão "Adicionar aos contatos" (docs/dom-map.md, "Pesquisa por número"). Candidata: a linha cujo
+// título ou linha de baixo, reduzidos aos dígitos (phoneDigits), são exatamente os dígitos do número; a linha "(você)" nunca. Só passa
+// exatamente uma linha solta sob esse cabeçalho, sozinha (judgeNumber); uma candidata na lista de contatos é um contato salvo.
+// - lookup_number: lê o que o WhatsApp mostra para o número (título e linha de baixo da linha solta) e fecha o painel pelo Voltar,
+//   SEM clicar em nenhum resultado.
 // - open_number: relê a linha logo antes do clique e só clica com exatamente uma candidata cujo perfil é o que o usuário confirmou
-//   (pela chatNameKey); depois do clique, exige o painel fechado e o cabeçalho com o número ou com o título da linha, e anota a marca
-//   de abertura do envio aprovado (baseline.ts), como o open_contact.
+//   (pela chatNameKey), na coluna do título, nunca no botão "Adicionar aos contatos"; depois do clique, exige o painel fechado e o
+//   cabeçalho com o número ou com o título da linha, e anota a marca de abertura do envio aprovado (baseline.ts), como o open_contact.
 // O número vem só do usuário (validado em @zap/shared); o perfil é texto de terceiros. As mensagens de erro trazem só contagens:
-// nunca o número, títulos ou linhas lidos da tela. Não loga nada.
+// nunca o número, títulos, cabeçalhos ou linhas lidos da tela. Não loga nada.
 import {
   CONTACT_RESULTS_MAX, ErrorCode, LOOKUP_NUMBER_DEADLINE_MS, NUMBER_PROFILE_SUBTITLE_MAX, NUMBER_PROFILE_TITLE_MAX, OPEN_NUMBER_DEADLINE_MS,
   chatNameKey, lookupNumberParamsSchema, numberProfileSchema, openNumberParamsSchema, phoneDigits, samePhone,
@@ -18,12 +21,14 @@ import type { LookupNumberResult, NumberProfile, OpenNumberResult } from '@zap/s
 import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import { cleanText, isUnread, readChatRow, realPace } from './chatlist';
 import type { Pace } from './chatlist';
-import { MSG as CONTACT_MSG, clickResultAndWait, domContactPage, isContactSection, searchInPanel, startPanelRun } from './contact';
+import {
+  MSG as CONTACT_MSG, clickResultAndWait, domContactPage, isContactSection, scrollsUpToHost, searchInPanel, startPanelRun,
+} from './contact';
 import type { ContactItem, ContactPage, ContactResults, Failure, PanelOpenMessages, PanelSearchMessages } from './contact';
 import { domListPrepPage, prepareChatList } from './listprep';
 import { exclusive } from './lock';
-import { CLICK_PACE } from './openchat';
-import { CHAT_LIST_SELECTORS, queryAllFirst } from './selectors';
+import { CLICK_PACE, foldName } from './openchat';
+import { CHAT_LIST_SELECTORS, NEW_CHAT_SELECTORS, NOT_IN_CONTACTS_LABELS, plainText, queryAllFirst, queryFirst, selectorList } from './selectors';
 
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
 
@@ -34,52 +39,106 @@ export interface NumberPage<E = unknown> extends ContactPage<E> {
    * lidas? null se nenhuma está montada.
    */
   listedUnreadPhone(e164: string): boolean | null;
+  /**
+   * Sessão 4.9: el pode receber o clique do open_number: não é, não está dentro nem contém o botão "Adicionar aos contatos", e o
+   * retângulo dele não se sobrepõe ao do botão (o ponto do clique sai do retângulo do alvo).
+   */
+  isSafeTarget(el: E): boolean;
 }
 
 /** Uma linha candidata (título ou linha de baixo com os dígitos do número). */
 export interface NumberCandidate<E> {
+  /** Onde clicar (na linha solta, a coluna do título: nunca o botão "Adicionar aos contatos"). */
   el: E;
   title: string;
   subtitle: string | null;
-  /** Sob um cabeçalho da seção de contatos (isContactSection): é um contato salvo. */
+  /** Linha da lista de contatos sob um cabeçalho da seção de contatos, ou numa lista sem cabeçalho nenhum: é um contato salvo. */
   inContacts: boolean;
+  /** A linha solta, fora da lista de contatos (sessão 4.9): a forma em que o WhatsApp mostra um número que não está nos contatos. */
+  loose: boolean;
+  /** O botão "Adicionar aos contatos" da linha solta (exatamente um, senão null); null numa linha da lista. Usado pelo save_contact. */
+  addContact: E | null;
 }
 
 /** O que a lista de resultados diz sobre o número. */
 export interface NumberMatch<E> {
-  /** Linhas de resultado (fora a "(você)" e os cabeçalhos). */
+  /** Linhas de resultado, da lista e soltas (fora a "(você)" e os cabeçalhos). */
   rows: number;
   candidates: NumberCandidate<E>[];
   /** Linhas (fora a "(você)") sem título legível: podem ser o número. */
   unreadable: number;
+  /** Linhas da lista de contatos (fora a "(você)"), candidatas ou não. */
+  listRows: number;
   /**
    * Linhas na seção de contatos que não são candidatas (fora a "(você)"): com o número inteiro digitado, o WhatsApp só mostra ali
-   * um contato salvo com esse número, mesmo que a linha mostre só o nome dele (a confirmar ao vivo). Falha fechada.
+   * um contato salvo com esse número, mesmo que a linha mostre só o nome dele. Falha fechada.
    */
   contactRows: number;
+  /** Linhas soltas (fora a "(você)"), legíveis ou não. */
+  looseRows: number;
+  /** Linhas soltas sem cabeçalho antes delas ou sob um cabeçalho que não é de NOT_IN_CONTACTS_LABELS. */
+  looseStray: number;
+  /** Cabeçalhos soltos de NOT_IN_CONTACTS_LABELS. */
+  notInContactsHeadings: number;
 }
 
-/** Classifica os resultados para o número (canônico): a seção de cada linha é a do último cabeçalho antes dela. */
+const NOT_IN_CONTACTS_KEYS: ReadonlySet<string> = new Set([...NOT_IN_CONTACTS_LABELS].map(foldName));
+
+/** O cabeçalho do bloco solto é o de um número fora dos contatos (NOT_IN_CONTACTS_LABELS, sem maiúsculas nem acentos). */
+export function isNotInContactsHeading(text: string): boolean {
+  return NOT_IN_CONTACTS_KEYS.has(foldName(text));
+}
+
+/**
+ * Classifica os resultados para o número (canônico). Candidata: a linha cujo título ou linha de baixo, reduzidos aos dígitos
+ * (phoneDigits), são exatamente os dígitos do número; a "(você)" nunca conta.
+ * - Linhas da lista de contatos (list-item): a seção de cada uma é a do último cabeçalho da lista antes dela; numa lista sem
+ *   cabeçalho nenhum, todas contam como da seção de contatos (a regra do matchContacts do contact.ts).
+ * - Linhas soltas (sessão 4.9, a forma vista ao vivo em 2026-12-22): a seção é a do último cabeçalho solto antes delas; sem ele, ou
+ *   sob um que não é de NOT_IN_CONTACTS_LABELS, são linhas perdidas (looseStray).
+ */
 export function matchNumber<E>(items: readonly ContactItem<E>[], e164: string): NumberMatch<E> {
   const digits = e164.slice(1);
   const hit = (s: string | null | undefined): boolean => typeof s === 'string' && phoneDigits(s) === digits;
-  const out: NumberMatch<E> = { rows: 0, candidates: [], unreadable: 0, contactRows: 0 };
-  let inContacts = false;
+  const out: NumberMatch<E> = {
+    rows: 0, candidates: [], unreadable: 0, listRows: 0, contactRows: 0, looseRows: 0, looseStray: 0, notInContactsHeadings: 0,
+  };
+  // Sem cabeçalho nenhum na lista de contatos, as linhas dela são da seção de contatos; com algum, começa fora dela.
+  let inContacts = !items.some((item) => item.kind === 'header' && item.loose !== true);
+  // A seção das linhas soltas: nenhum cabeçalho ainda, o de número fora dos contatos, ou outro.
+  let looseSection: 'none' | 'notInContacts' | 'other' = 'none';
   for (const item of items) {
     if (item.kind === 'header') {
-      inContacts = isContactSection(item.text);
+      if (item.loose === true) {
+        looseSection = isNotInContactsHeading(item.text) ? 'notInContacts' : 'other';
+        if (looseSection === 'notInContacts') out.notInContactsHeadings++;
+      } else {
+        inContacts = isContactSection(item.text);
+      }
       continue;
     }
     // A linha "(você)" nunca conta (nem como candidata, nem como ilegível).
     if (item.self) continue;
+    const loose = item.loose === true;
     out.rows++;
+    if (loose) {
+      out.looseRows++;
+      if (looseSection !== 'notInContacts') out.looseStray++;
+    } else {
+      out.listRows++;
+    }
     if (item.title === null) {
       out.unreadable++;
       continue;
     }
     const subtitle = item.subtitle ?? null;
-    if (hit(item.title) || hit(subtitle)) out.candidates.push({ el: item.el, title: item.title, subtitle, inContacts });
-    else if (inContacts) out.contactRows++;
+    if (hit(item.title) || hit(subtitle)) {
+      out.candidates.push({
+        el: item.el, title: item.title, subtitle, inContacts: !loose && inContacts, loose, addContact: loose ? item.addContact ?? null : null,
+      });
+    } else if (!loose && inContacts) {
+      out.contactRows++;
+    }
   }
   return out;
 }
@@ -96,9 +155,17 @@ export function sameProfile(a: NumberProfile, b: NumberProfile): boolean {
   return chatNameKey(a.subtitle) === chatNameKey(b.subtitle);
 }
 
-/** Forma comparável dos resultados (para saber se pararam de mudar): com a linha de baixo. Fica só na memória. */
-function numberResultsKey<E>(r: ContactResults<E>): string {
-  return JSON.stringify([r.complete, r.items.map((i) => (i.kind === 'header' ? ['h', i.text] : ['r', i.title, i.subtitle ?? null, i.self]))]);
+/**
+ * Forma comparável dos resultados (para saber se pararam de mudar): com a linha de baixo, o que é solto e se a linha solta tem o
+ * botão "Adicionar aos contatos". Fica só na memória.
+ */
+export function numberResultsKey<E>(r: ContactResults<E>): string {
+  return JSON.stringify([
+    r.complete, r.pending === true,
+    r.items.map((i) => (i.kind === 'header'
+      ? ['h', i.text, i.loose === true]
+      : ['r', i.title, i.subtitle ?? null, i.self, i.loose === true, (i.addContact ?? null) !== null])),
+  ]);
 }
 
 const CLOSED = 'fechei o painel sem abrir nada.';
@@ -114,10 +181,18 @@ export const NUMBER_MSG = {
   isContact: (n: number): string =>
     'O número é de um contato salvo (' + n + ' linha(s) na seção de contatos da pesquisa): ' + CLOSED + ' Para escrever a ele, use o ' +
     'propose_draft com new_chat e o nome do contato como o usuário o diz.',
-  contactAndOther: (n: number): string =>
-    'A pesquisa do número mostrou uma linha com o número e ' + n + ' contato(s) salvo(s) que podem ser dele: não dá para saber quem é; ' +
-    CLOSED,
-  several: (n: number): string => n + ' linhas de resultado com esse número: não dá para saber qual é; ' + CLOSED,
+  listOutside: (n: number): string =>
+    n + ' linha(s) da lista de contatos com esse número fora da seção de contatos: não dá para saber o que são; ' + CLOSED,
+  headingAlone: 'A pesquisa do número mostrou o cabeçalho de número fora dos contatos sem a linha do número; ' + CLOSED,
+  looseAndList: (n: number): string =>
+    'A pesquisa do número mostrou a linha de número fora dos contatos e mais ' + n + ' linha(s) na lista de contatos (podem ser um ' +
+    'contato salvo com esse número): não dá para saber quem é; ' + CLOSED,
+  looseStray: (n: number): string =>
+    n + ' linha(s) fora da lista de contatos sem o cabeçalho de número fora dos contatos (ou sob outro cabeçalho): não dá para ' +
+    'saber o que são; ' + CLOSED,
+  looseSeveral: (n: number): string => n + ' linhas de número fora dos contatos: não dá para saber qual é; ' + CLOSED,
+  looseMismatch: 'A linha de número fora dos contatos não mostra esse número (outros dígitos): não dá para saber quem é; ' + CLOSED,
+  unsafeTarget: 'Na linha do número, não achei onde clicar longe do botão "Adicionar aos contatos": nada foi clicado (fechei o painel).',
   notFound: (rows: number): string =>
     'O WhatsApp não mostrou ninguém com esse número (' + rows + ' outro(s) resultado(s) na pesquisa); ' + CLOSED + ' Confira o número ' +
     'com o código do país (+ e o código, por exemplo +55 e o DDD no Brasil): ele pode estar errado ou não ter WhatsApp.',
@@ -136,8 +211,11 @@ export const NUMBER_MSG = {
     'Cliquei no resultado do número, mas a conversa não carregou em ' + s + ' s (ela pode ter aberto: confira a tela antes de repetir).',
 } as const;
 
-/** As falhas do painel antes da conferência: as do open_contact, com "número" no lugar de "nome" onde importa. */
-const PANEL_MSG: PanelSearchMessages = {
+/**
+ * As falhas do painel antes da conferência: as do open_contact, com "número" no lugar de "nome" onde importa. Exportadas para o
+ * save_contact (sessão 4.9), que pesquisa o número no mesmo painel.
+ */
+export const NUMBER_PANEL_MSG: PanelSearchMessages = {
   noButton: CONTACT_MSG.noButton, disabled: CONTACT_MSG.disabled, noSearch: CONTACT_MSG.noSearch, noFocus: CONTACT_MSG.noFocus,
   notCleared: CONTACT_MSG.notCleared, rejected: CONTACT_MSG.rejected, notTyped: NUMBER_MSG.notTyped, lateTyping: NUMBER_MSG.lateTyping, panelGone: CONTACT_MSG.panelGone,
   unstable: CONTACT_MSG.unstable,
@@ -149,10 +227,17 @@ const OPEN_MSG: PanelOpenMessages = {
 type Verdict<E> = { ok: true; candidate: NumberCandidate<E> } | { ok: false; code: string; message: string };
 
 /**
- * A conferência dos resultados assentados, na ordem: resultados demais, lista incompleta, linha ilegível (NUMBER_AMBIGUOUS); uma
- * candidata na seção de contatos, ou nenhuma candidata e linhas na seção de contatos (NUMBER_IS_CONTACT); uma candidata e linhas na
- * seção de contatos, ou mais de uma candidata (NUMBER_AMBIGUOUS); nenhuma (NUMBER_NOT_FOUND); perfil maior que os máximos do schema
- * (NUMBER_AMBIGUOUS: cortar mudaria a comparação do open_number).
+ * A conferência dos resultados assentados (falha fechada), na ordem:
+ * 1. resultados demais, lista incompleta, linha ilegível (lista ou solta): NUMBER_AMBIGUOUS;
+ * 2. sem linha solta (o caminho da lista de contatos): candidata da lista sob um cabeçalho que não é de contatos (NUMBER_AMBIGUOUS);
+ *    candidata da lista na seção de contatos ou numa lista sem cabeçalho, ou nenhuma candidata e linhas na seção de contatos
+ *    (NUMBER_IS_CONTACT: com o número inteiro digitado, a lista só mostra contatos salvos com esse número); o cabeçalho de número
+ *    fora dos contatos sem linha nenhuma (NUMBER_AMBIGUOUS); senão, NUMBER_NOT_FOUND;
+ * 3. com linha solta (a forma de um número que não está nos contatos, vista ao vivo em 2026-12-22): qualquer linha na lista de
+ *    contatos ao lado, uma linha solta sem o cabeçalho de NOT_IN_CONTACTS_LABELS antes dela, mais de uma linha solta, ou a linha
+ *    solta sem os dígitos do número: NUMBER_AMBIGUOUS (algo inesperado na tela; nunca NUMBER_NOT_FOUND). Só passa exatamente uma
+ *    linha solta, sob esse cabeçalho, com os dígitos do número, e nada mais que possa ser o número;
+ * 4. perfil maior que os máximos do schema (NUMBER_AMBIGUOUS: cortar mudaria a comparação do open_number).
  */
 export function judgeNumber<E>(results: ContactResults<E>, e164: string): Verdict<E> {
   const m = matchNumber(results.items, e164);
@@ -160,13 +245,20 @@ export function judgeNumber<E>(results: ContactResults<E>, e164: string): Verdic
   if (m.rows > CONTACT_RESULTS_MAX) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.tooMany(m.rows));
   if (!results.complete) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.incomplete);
   if (m.unreadable > 0) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.unreadable(m.unreadable));
-  const saved = m.candidates.filter((c) => c.inContacts).length;
-  if (saved > 0) return no(ErrorCode.NUMBER_IS_CONTACT, NUMBER_MSG.isContact(saved));
-  if (m.candidates.length === 0 && m.contactRows > 0) return no(ErrorCode.NUMBER_IS_CONTACT, NUMBER_MSG.isContact(m.contactRows));
-  if (m.candidates.length === 1 && m.contactRows > 0) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.contactAndOther(m.contactRows));
-  if (m.candidates.length > 1) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.several(m.candidates.length));
-  const candidate = m.candidates[0];
-  if (candidate === undefined) return no(ErrorCode.NUMBER_NOT_FOUND, NUMBER_MSG.notFound(m.rows));
+  const listCandidates = m.candidates.filter((c) => !c.loose);
+  if (m.looseRows === 0) {
+    const outside = listCandidates.filter((c) => !c.inContacts).length;
+    if (outside > 0) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.listOutside(outside));
+    if (listCandidates.length > 0) return no(ErrorCode.NUMBER_IS_CONTACT, NUMBER_MSG.isContact(listCandidates.length));
+    if (m.contactRows > 0) return no(ErrorCode.NUMBER_IS_CONTACT, NUMBER_MSG.isContact(m.contactRows));
+    if (m.notInContactsHeadings > 0) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.headingAlone);
+    return no(ErrorCode.NUMBER_NOT_FOUND, NUMBER_MSG.notFound(m.rows));
+  }
+  if (m.listRows > 0) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.looseAndList(m.listRows));
+  if (m.looseStray > 0) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.looseStray(m.looseStray));
+  if (m.looseRows > 1) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.looseSeveral(m.looseRows));
+  const candidate = m.candidates.find((c) => c.loose);
+  if (candidate === undefined) return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.looseMismatch);
   if (candidate.title.length > NUMBER_PROFILE_TITLE_MAX || (candidate.subtitle?.length ?? 0) > NUMBER_PROFILE_SUBTITLE_MAX ||
     !numberProfileSchema.safeParse(rowProfile(candidate)).success) {
     return no(ErrorCode.NUMBER_AMBIGUOUS, NUMBER_MSG.tooLong);
@@ -189,7 +281,7 @@ export interface NumberPanelOptions {
 export async function lookupNumber<E>(page: NumberPage<E>, pace: Pace, opts: NumberPanelOptions): Promise<LookupNumberResult | Failure> {
   const run = startPanelRun(page, pace, opts.deadlineMs ?? LOOKUP_NUMBER_DEADLINE_MS);
   const settled = await searchInPanel(run, opts.number, {
-    panelWaitMs: opts.panelWaitMs, typingBudgetMs: opts.typingBudgetMs, key: numberResultsKey, msg: PANEL_MSG,
+    panelWaitMs: opts.panelWaitMs, typingBudgetMs: opts.typingBudgetMs, key: numberResultsKey, msg: NUMBER_PANEL_MSG,
   });
   if ('ok' in settled) return settled;
   const verdict = judgeNumber(settled, opts.number);
@@ -214,7 +306,7 @@ export async function openNumber<E>(page: NumberPage<E>, pace: Pace, opts: OpenN
   const { closeAndFail, pause } = run;
   const number = opts.number;
   const settled = await searchInPanel(run, number, {
-    panelWaitMs: opts.panelWaitMs, typingBudgetMs: opts.typingBudgetMs, key: numberResultsKey, msg: PANEL_MSG,
+    panelWaitMs: opts.panelWaitMs, typingBudgetMs: opts.typingBudgetMs, key: numberResultsKey, msg: NUMBER_PANEL_MSG,
   });
   if ('ok' in settled) return settled;
 
@@ -231,21 +323,25 @@ export async function openNumber<E>(page: NumberPage<E>, pace: Pace, opts: OpenN
   if (unreadListed(candidate.title)) return closeAndFail(ErrorCode.CHAT_UNREAD, NUMBER_MSG.unread);
   await pause(CLICK_PACE.hoverMs);
 
-  // (7) Relê logo antes do clique: a mesma linha, sozinha, com o mesmo perfil e a mesma pesquisa.
+  // (7) Relê logo antes do clique: a mesma linha solta, sozinha, sob o cabeçalho de número fora dos contatos (o judgeNumber só passa
+  // assim), com o mesmo perfil e a mesma pesquisa.
   const fresh = page.results();
   const again = fresh === null ? null : judgeNumber(fresh, number);
   if (again !== null && again.ok && !sameProfile(rowProfile(again.candidate), opts.profile)) {
     return closeAndFail(ErrorCode.NUMBER_PROFILE_CHANGED, NUMBER_MSG.profileChanged);
   }
   if (
-    again === null || !again.ok || again.candidate.title !== candidate.title || again.candidate.subtitle !== candidate.subtitle ||
-    page.searchValue() !== number
+    again === null || !again.ok || !again.candidate.loose || again.candidate.title !== candidate.title ||
+    again.candidate.subtitle !== candidate.subtitle || page.searchValue() !== number
   ) {
     return closeAndFail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.changed);
   }
   const target = again.candidate;
   // Segunda conferência das não lidas (pode ter chegado mensagem durante a pausa).
   if (unreadListed(target.title)) return closeAndFail(ErrorCode.CHAT_UNREAD, NUMBER_MSG.unread);
+  // Sessão 4.9: o alvo do clique é a coluna do título da linha solta, nunca o botão "Adicionar aos contatos" (nem algo que o contenha
+  // ou que fique por cima dele na tela).
+  if (!page.isSafeTarget(target.el)) return closeAndFail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.unsafeTarget);
 
   // (8) Clica e espera a conversa abrir com o número (os mesmos dígitos) ou com o título da linha; se a conversa de antes já casava,
   // o cabeçalho tem que ser outro nó.
@@ -260,13 +356,106 @@ export async function openNumber<E>(page: NumberPage<E>, pace: Pace, opts: OpenN
 // Página de verdade e respostas do content script
 // ---------------------------------------------------------------------------------------------
 
-export function domNumberPage(doc: Document): NumberPage<Element> {
+/** Os botões "Adicionar aos contatos" dentro de el, pela união de todos os seletores da entrada (sem repetir). */
+function addContactButtons(el: Element): Element[] {
+  const found = new Set<Element>();
+  for (const s of selectorList(NEW_CHAT_SELECTORS.addContactButton)) for (const b of Array.from(el.querySelectorAll(s))) found.add(b);
+  return [...found];
+}
+
+/** Os retângulos se sobrepõem (com área: um retângulo vazio, como no jsdom, não se sobrepõe a nada). */
+function overlaps(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+/** O alvo não toca nenhum dos botões: não é, não está dentro, não contém e não se sobrepõe na tela. */
+function clearOf(target: Element, buttons: readonly Element[]): boolean {
+  const r = target.getBoundingClientRect();
+  return buttons.every((b) => b !== target && !b.contains(target) && !target.contains(b) && !overlaps(r, b.getBoundingClientRect()));
+}
+
+/**
+ * Lê uma linha solta (sessão 4.9): o título e a linha de baixo como nas linhas da lista (o atributo title e, sem ele, o texto com
+ * os emojis), o botão "Adicionar aos contatos" (exatamente um na linha, senão null) e onde clicar: a coluna do título
+ * (looseClickTarget) que não toca o botão. Sem esse alvo, a linha vale como ilegível (falha fechada).
+ */
+function readLooseRow(row: Element): ContactItem<Element> {
+  const titleEl = queryFirst(row, NEW_CHAT_SELECTORS.resultTitle);
+  const title = titleEl ? cleanText(titleEl.getAttribute('title') || plainText(titleEl)) : '';
+  const subEl = queryFirst(row, NEW_CHAT_SELECTORS.resultSubtitle);
+  const subtitle = subEl ? cleanText(subEl.getAttribute('title') || plainText(subEl)) : '';
+  const self = queryFirst(row, NEW_CHAT_SELECTORS.youLabel) !== null || queryFirst(row, NEW_CHAT_SELECTORS.selfRow) !== null;
+  const buttons = addContactButtons(row);
+  let target: Element | null = null;
+  for (const s of selectorList(NEW_CHAT_SELECTORS.looseClickTarget)) {
+    target = Array.from(row.querySelectorAll(s)).find((el) => buttons.every((b) => b !== el && !b.contains(el) && !el.contains(b))) ?? null;
+    if (target !== null) break;
+  }
   return {
-    ...domContactPage(doc),
+    kind: 'row', el: target ?? row, title: title === '' || target === null ? null : title, self, subtitle: subtitle === '' ? null : subtitle,
+    loose: true, addContact: buttons.length === 1 ? buttons[0]! : null,
+  };
+}
+
+/**
+ * O bloco solto do conteúdo do seletor (sessão 4.9): os cabeçalhos soltos e as linhas soltas, na ordem do documento, e se dá para
+ * conferir todos (nada entre eles e a coluna rola). null sem nenhum dos dois.
+ */
+function readLooseBlock(picker: Element): { items: ContactItem<Element>[]; complete: boolean } | null {
+  const heads = queryAllFirst(picker, NEW_CHAT_SELECTORS.looseHeading);
+  const rows = queryAllFirst(picker, NEW_CHAT_SELECTORS.looseRow);
+  if (heads.length === 0 && rows.length === 0) return null;
+  const all = [...heads.map((el) => ({ el, head: true })), ...rows.map((el) => ({ el, head: false }))];
+  const FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING
+  all.sort((a, b) => (a.el === b.el ? 0 : a.el.compareDocumentPosition(b.el) & FOLLOWING ? -1 : 1));
+  const items = all.map(({ el, head }): ContactItem<Element> =>
+    (head ? { kind: 'header', text: cleanText(el.textContent ?? ''), loose: true } : readLooseRow(el)));
+  const scrolls = all.some(({ el }) => el.parentElement !== null && scrollsUpToHost(el.parentElement));
+  return { items, complete: !scrolls };
+}
+
+/**
+ * A página do lookup_number e do open_number: a do open_contact, com os resultados da pesquisa acrescidos do bloco solto (sessão
+ * 4.9). A sonda ao vivo de 2026-12-22 mostrou que, com um número inteiro digitado que não está nos contatos, o WhatsApp não usa a
+ * lista de contatos (contact-list-key, ausente): mostra um bloco solto com o cabeçalho "Não está na sua lista de contatos" e uma
+ * linha cell-frame-container sem list-item (confirmado ao vivo pelo coordenador: dois h2 no conteúdo do seletor, o título do painel no
+ * header, que nunca conta, e o do bloco; 1 cell-frame-container; 0 list-item-N). Os itens são os da lista (se houver) seguidos dos soltos; complete só se os dois estão
+ * inteiros. Sem linha nenhuma (nem na lista nem solta: a resposta do WhatsApp ainda pode estar vindo), os resultados são pendentes
+ * (ContactResults.pending) e só assentam depois de CONTACT_RESULTS_WAIT.pendingMinMs. O open_contact não muda: ele usa a
+ * domContactPage.
+ */
+export function domNumberPage(doc: Document): NumberPage<Element> {
+  const base = domContactPage(doc);
+  return {
+    ...base,
+    results() {
+      const r = base.results();
+      if (r === null) return null;
+      const drawer = queryFirst(doc, NEW_CHAT_SELECTORS.drawer);
+      const picker = drawer ? queryFirst(drawer, NEW_CHAT_SELECTORS.pickerContents) : null;
+      const loose = picker ? readLooseBlock(picker) : null;
+      const items = [...r.items, ...(loose?.items ?? [])];
+      const pending = !items.some((i) => i.kind === 'row');
+      return { items, complete: r.complete && (loose?.complete ?? true), ...(pending ? { pending: true } : {}) };
+    },
     listedUnreadPhone(e164) {
       const rows = queryAllFirst(doc, CHAT_LIST_SELECTORS.row).map((el) => readChatRow(el)).filter((r) => r !== null);
       const hit = rows.filter((r) => samePhone(r.item.name, e164));
       return hit.length === 0 ? null : hit.some((r) => isUnread(r.item));
+    },
+    isSafeTarget(el) {
+      if (!el.isConnected) return false;
+      // Os botões da linha solta em que o alvo está (ou, fora de uma, os do painel inteiro) e os que o contêm.
+      const row = selectorList(NEW_CHAT_SELECTORS.looseRow).map((s) => el.closest(s)).find((x) => x !== null) ?? null;
+      const scope = row ?? queryFirst(doc, NEW_CHAT_SELECTORS.drawer) ?? doc.documentElement;
+      return clearOf(el, addContactButtons(scope)) && selectorList(NEW_CHAT_SELECTORS.addContactButton).every((s) => el.closest(s) === null);
+    },
+    // Defesa em profundidade: o clique nunca vai para um alvo que toque o botão "Adicionar aos contatos" (o open_number já conferiu).
+    async click(el, pace) {
+      const touches = selectorList(NEW_CHAT_SELECTORS.addContactButton).some((s) => el.closest(s) !== null) ||
+        queryFirst(el, NEW_CHAT_SELECTORS.addContactButton) !== null;
+      if (touches) return;
+      await base.click(el, pace);
     },
   };
 }
