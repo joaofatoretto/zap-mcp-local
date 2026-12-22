@@ -3,6 +3,7 @@ import {
   ErrorCode, FLOW_STEPS_BY_TOOL, KNOWN_METHODS, Method, REQUEST_TIMEOUT_MS, SAVE_CONTACT_CONFIRM_MS, SAVE_CONTACT_DEADLINE_MS, SAVE_CONTACT_PARAM_DESCRIPTION,
   SAVE_CONTACT_RPC_TIMEOUT_MS, SEND_TIMEOUT_MS,
   UNCOUNTED_METHODS, draftPayloadSchema, draftSummarySchema, isCountedAction, listDraftsResultSchema, listSendsResultSchema, proposeDraftParamsSchema,
+  proposeDraftResultSchema,
   proposeDraftToolInputSchema, saveContactContentParamsSchema, saveContactOutcomeSchema, saveContactParamsSchema, saveContactResultSchema, sendFlowOutcomeSchema,
   sendSummarySchema,
 } from '../src/index';
@@ -199,7 +200,7 @@ describe('salvar desmarcado no cartão (sessão 4.7, contrato)', () => {
     expect(Object.keys(proposeDraftToolInputSchema.shape).filter((k) => /declin|kept/i.test(k))).toEqual([]);
   });
 
-  it('list_drafts e list_sends mostram declinedContact', () => {
+  it('list_drafts e list_sends mostram declinedContact; o resultado do propose_draft traz keptContactOff (só true)', () => {
     const draft = { id: '3f2c9a1e-1b2c-4d5e-8f90-123456789abc', chat: UK, status: 'pending', length: 3, quoting: false, newNumber: true, createdAt: 1, updatedAt: 1 };
     expect(draftSummarySchema.parse({ ...draft, declinedContact: NAME })).toEqual({ ...draft, declinedContact: NAME });
     expect(draftSummarySchema.safeParse({ ...draft, declinedContact: 1 }).success).toBe(false);
@@ -208,5 +209,8 @@ describe('salvar desmarcado no cartão (sessão 4.7, contrato)', () => {
     const send = { ...rest, status: 'approved', notBefore: 2, approvedAt: 1 };
     expect(sendSummarySchema.parse({ ...send, declinedContact: NAME })).toEqual({ ...send, declinedContact: NAME });
     expect(sendSummarySchema.safeParse({ ...send, declinedContact: false }).success).toBe(false);
+    const result = { id: draft.id, chat: UK, queued: 1, replaced: true };
+    expect(proposeDraftResultSchema.parse({ ...result, keptContactOff: true })).toEqual({ ...result, keptContactOff: true });
+    for (const bad of [false, 'sim', 1]) expect(proposeDraftResultSchema.safeParse({ ...result, keptContactOff: bad }).success).toBe(false);
   });
 });

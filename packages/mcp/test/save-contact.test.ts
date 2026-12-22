@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
-  PROPOSE_NEW_NUMBER_NOTE, PROPOSE_NOTE, PROPOSE_SAVE_CONTACT_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, proposeDraftHandler,
+  PROPOSE_KEPT_CONTACT_OFF_NOTE, PROPOSE_NEW_NUMBER_NOTE, PROPOSE_NOTE, PROPOSE_REPLACED_NOTE, PROPOSE_SAVE_CONTACT_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE,
+  UNTRUSTED_OPEN, proposeDraftHandler,
 } from '../src/tools';
 
 // Sessão 4.4 (salvar contato novo) no MCP: o parâmetro save_contact do propose_draft. Números da faixa reservada para ficção (Reino
@@ -197,5 +198,54 @@ describe('save_contact na descrição da tool e nas instruções do servidor', (
       const src = readFileSync(join(dir, f), 'utf8');
       expect(src, f).not.toMatch(/rpc\(\s*['"]save_contact/);
     }
+  });
+});
+
+describe('propose_draft sem religar o salvar desmarcado (sessão 4.7)', () => {
+  it('keptContactOff: a nota diz que o usuário desmarcou e que só ele marca de novo, no lugar da nota de salvar; fora do delimitador e sem o nome', async () => {
+    const { client, seen } = await fakeBridge(() => ({ body: { ok: true, result: { id: DRAFT_ID, chat: NUMBER, queued: 1, replaced: true, keptContactOff: true } } }));
+    const r = await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Oi de novo.', new_number: true, save_contact: NAME });
+    expect(r.isError).toBeUndefined();
+    // O MCP manda o mesmo pedido de sempre: quem mantém desmarcado é a fila do service worker.
+    expect(seen[0]!.params).toEqual({ chat: NUMBER, text: 'Oi de novo.', newNumber: true, saveContact: NAME });
+    const { before, inner, after } = unwrap(textOf(r));
+    expect(inner).toEqual({ id: DRAFT_ID, chat: NUMBER, queued: 1, replaced: true, keptContactOff: true });
+    for (const note of [PROPOSE_NOTE, PROPOSE_REPLACED_NOTE, PROPOSE_NEW_NUMBER_NOTE, PROPOSE_KEPT_CONTACT_OFF_NOTE]) expect(before).toContain(note);
+    expect(before).not.toContain(PROPOSE_SAVE_CONTACT_NOTE);
+    expect(after).toBe('');
+    expect(before).not.toContain(NAME);
+    expect(PROPOSE_KEPT_CONTACT_OFF_NOTE.startsWith('ATENÇÃO: ')).toBe(true);
+    for (const s of [
+      'o usuário tinha desmarcado no painel o salvar contato', 'A proposta nova também não salva', 'só o usuário pode marcá-lo de novo, no painel',
+      'Não proponha de novo para religar', 'diga ao usuário que o salvar contato continua desmarcado',
+    ]) {
+      expect(PROPOSE_KEPT_CONTACT_OFF_NOTE, s).toContain(s);
+    }
+  });
+
+  it('sem keptContactOff, a nota de salvar de sempre (e ela diz que o usuário desmarca no cartão, não que rejeita)', async () => {
+    const { client } = await fakeBridge(() => queued());
+    const { before } = unwrap(textOf(await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Oi', new_number: true, save_contact: NAME })));
+    expect(before).toContain(PROPOSE_SAVE_CONTACT_NOTE);
+    expect(before).not.toContain(PROPOSE_KEPT_CONTACT_OFF_NOTE);
+    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('ele desmarca o "Salvar contato" no cartão do painel (a mensagem fica, e o envio sai sem salvar)');
+    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('não volta a marcar o que ele desmarcou');
+    expect(PROPOSE_SAVE_CONTACT_NOTE).not.toMatch(/rejeita|descart/);
+    expect(SAVE_CONTACT_PARAM_DESCRIPTION).toContain('desmarca o salvar contato no cartão do painel');
+    expect(SAVE_CONTACT_PARAM_DESCRIPTION).toContain('não volta a marcar o que ele desmarcou');
+    const rule = SERVER_INSTRUCTIONS.split('\n').find((l) => l.startsWith('2.'))!;
+    expect(rule).toContain('No cartão ele pode desmarcar o salvar; só ele marca de novo, e uma proposta sua nunca o religa.');
+    const tool = (createMcpServer(client) as any)._registeredTools['propose_draft'];
+    expect(tool.description).toContain('no cartão ele pode desmarcar o salvar, e uma proposta nova não o marca de novo');
+  });
+
+  it('nenhuma entrada do MCP muda a escolha: o propose_draft não tem campo para desmarcar, e o MCP nunca manda declinedContact', async () => {
+    const { client, seen } = await fakeBridge(() => queued());
+    const shape = (createMcpServer(client) as any)._registeredTools['propose_draft'].inputSchema.shape;
+    expect(Object.keys(shape).filter((k) => /declin|kept|off/i.test(k))).toEqual([]);
+    await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Oi', new_number: true, save_contact: NAME, declined_contact: NAME, declinedContact: NAME } as any);
+    expect(seen[0]!.params).toEqual({ chat: NUMBER, text: 'Oi', newNumber: true, saveContact: NAME });
+    // E o service worker recusaria (o schema do propose_draft é estrito).
+    expect(proposeDraftParamsSchema.safeParse({ chat: NUMBER, text: 'Oi', newNumber: true, declinedContact: NAME }).success).toBe(false);
   });
 });

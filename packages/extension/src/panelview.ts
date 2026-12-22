@@ -215,6 +215,12 @@ export function saveContactChoiceLabel(name: string): string {
 export const SAVE_CONTACT_SYNC_NOTE = 'Ao enviar, salva o contato, que sincroniza com a agenda do celular. Para não salvar, desmarque a caixa.';
 /** Sessão 4.7: a caixa desmarcada. */
 export const SAVE_CONTACT_OFF_NOTE = 'Ao enviar, não salva o contato.';
+/**
+ * Sessão 4.7: uma proposta nova do Claude substituiu um rascunho em que o usuário tinha desmarcado o salvar, e ficou desmarcada (o nome
+ * da caixa é o da proposta nova).
+ */
+export const SAVE_CONTACT_KEPT_OFF_NOTE =
+  'Proposta nova do Claude: o salvar contato continua desmarcado, como você deixou. Marque a caixa se quiser salvar com este nome.';
 /** Sessão 4.7: o item em "Envios aprovados" de um rascunho com o salvar desmarcado. */
 export const SEND_CONTACT_DECLINED_LINE = 'Não salva o contato (você desmarcou).';
 /** Sessão 4.4: o nome proposto repete o perfil que o WhatsApp mostrou para o número (texto de terceiros). */
@@ -335,7 +341,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
    * Sessão 4.4: o bloco do salvar contato de um número novo. Sessão 4.7: uma caixa de seleção de verdade, "Salvar contato como …" (o
    * nome, de quem propôs, só por textContent), marcada com saveContact e desmarcada com declinedContact; marcar ou desmarcar manda
    * PANEL_SET_SAVE_CONTACT ao service worker (setSaveContact), sem mexer no texto. Marcada: a nota da sincronização com o celular e, se
-   * o nome repete o perfil da consulta (texto de terceiros), o aviso; desmarcada: que o envio não salva.
+   * o nome repete o perfil da consulta (texto de terceiros), o aviso; desmarcada: que o envio não salva; com contactKeptOff, que é uma
+   * proposta nova mantida desmarcada.
    */
   const saveContactBox = (d: DraftEntry, name: string, accepting: boolean, cls: string): HTMLElement => {
     const on = d.saveContact !== undefined;
@@ -356,6 +363,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     label.append(check, el('span', 'save-contact-name', saveContactChoiceLabel(name)));
     box.append(label);
     if (focusNext?.id === d.id && focusNext.what === 'saveContact') focusEl = check;
+    if (d.contactKeptOff && !on) {
+      const kept = el('p', 'save-contact-kept-off', SAVE_CONTACT_KEPT_OFF_NOTE);
+      kept.setAttribute('role', 'note');
+      box.append(kept);
+    }
     if (on) {
       box.append(el('p', 'save-contact-sync', SAVE_CONTACT_SYNC_NOTE));
       if (nameRepeatsProfile(name, d.profile)) {

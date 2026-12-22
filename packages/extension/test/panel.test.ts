@@ -7,7 +7,7 @@ import {
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
 import {
-  SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_OFF_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE, SEND_CONTACT_DECLINED_LINE,
+  SAVE_CONTACT_ACCEPT_NOTE, SAVE_CONTACT_KEPT_OFF_NOTE, SAVE_CONTACT_OFF_NOTE, SAVE_CONTACT_PROFILE_WARNING, SAVE_CONTACT_SYNC_NOTE, SEND_CONTACT_DECLINED_LINE,
   nameRepeatsProfile, saveContactChoiceLabel, saveContactLine,
 } from '../src/panelview';
 import {
@@ -1327,6 +1327,21 @@ describe('painel: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
     expect(check(m.root).disabled).toBe(true);
   });
 
+  it('proposta nova mantida desmarcada (contactKeptOff): o cartão diz isso, com o nome da proposta nova', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [off({ declinedContact: 'Consultório Exemplo Oftalmologista', contactKeptOff: true })], sends: sendsView() });
+    await m.panel.refresh();
+    const note = m.root.querySelector('.save-contact-kept-off')!;
+    expect(note.textContent).toBe(SAVE_CONTACT_KEPT_OFF_NOTE);
+    expect(SAVE_CONTACT_KEPT_OFF_NOTE).toBe('Proposta nova do Claude: o salvar contato continua desmarcado, como você deixou. Marque a caixa se quiser salvar com este nome.');
+    expect(note.getAttribute('role')).toBe('note');
+    expect(check(m.root).checked).toBe(false);
+    expect(check(m.root).closest('label')!.textContent).toBe('Salvar contato como Consultório Exemplo Oftalmologista');
+    // A marca muda a linha (ela é refeita).
+    m.setSnap({ conn: conn('connected'), drafts: [off({ declinedContact: 'Consultório Exemplo Oftalmologista' })], sends: sendsView() });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.save-contact-kept-off')).toBeNull();
+  });
+
   it('o item em "Envios aprovados" de um desmarcado diz que não salva o contato (sem o nome)', async () => {
     const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ id: 's1', chat: UK, newNumber: true, profile: PROFILE, declinedContact: NAME })] }) });
     await m.panel.refresh();
@@ -1339,7 +1354,7 @@ describe('painel: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
 
   it('o nome desmarcado entra só como texto', async () => {
     const evil = 'Fulano <img src=x onerror="alert(1)"> Dentista';
-    const m = mount({ conn: conn('connected'), drafts: [off({ declinedContact: evil })], sends: sendsView() });
+    const m = mount({ conn: conn('connected'), drafts: [off({ declinedContact: evil, contactKeptOff: true })], sends: sendsView() });
     await m.panel.refresh();
     expect(m.root.querySelector('img, script')).toBeNull();
     expect(m.root.querySelector('.save-contact-name')!.textContent).toBe('Salvar contato como ' + evil);

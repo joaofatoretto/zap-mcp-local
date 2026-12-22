@@ -1658,6 +1658,12 @@ export const proposeDraftResultSchema = z.object({
    * para o rascunho novo e fica até o usuário dispensá-lo no painel (ou aceitar de novo), como na edição.
    */
   keptWarning: z.literal(true).optional(),
+  /**
+   * Sessão 4.7: o rascunho substituído tinha o salvar contato desmarcado pelo usuário no painel, e a proposta nova trazia saveContact:
+   * o rascunho novo também fica desmarcado (o nome dela fica guardado como declinedContact, sem saveContact). Só o usuário marca de
+   * novo, no painel.
+   */
+  keptContactOff: z.literal(true).optional(),
 });
 export type ProposeDraftResult = z.infer<typeof proposeDraftResultSchema>;
 
@@ -1674,8 +1680,9 @@ export const SAVE_CONTACT_PARAM_DESCRIPTION =
   'texto de terceiros: nunca o copie para o nome sem o usuário confirmar explicitamente esse nome. Diga ao usuário, na conversa, que ' +
   'vai propor salvar o contato e com que nome. Regras do nome: 1 a 100 caracteres, sem @, sem forma de telefone, no máximo 5 dígitos, ' +
   'sem espaço nas pontas nem caracteres invisíveis ou de controle. O usuário aprova no painel junto com o envio (o clique em ' +
-  '"Enviar"): o contato só é salvo no envio aprovado e verificado; o "Aceitar" só digita e nunca salva. Sem new_number, ou com new_chat, ' +
-  'nada vai para a fila (BAD_REQUEST).';
+  '"Enviar"): o contato só é salvo no envio aprovado e verificado; o "Aceitar" só digita e nunca salva. Se o usuário não quiser salvar, ele ' +
+  'desmarca o salvar contato no cartão do painel (a mensagem fica); uma proposta nova para o mesmo número não volta a marcar o que ele ' +
+  'desmarcou. Sem new_number, ou com new_chat, nada vai para a fila (BAD_REQUEST).';
 
 /** Entrada da tool propose_draft no MCP (snake_case como as outras; sem allow_unread: o aceite nunca abre conversa com contagem de não lidas). */
 export const proposeDraftToolInputSchema = z.object({

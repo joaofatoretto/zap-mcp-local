@@ -958,4 +958,47 @@ describe('fila de rascunhos: desmarcar o salvar contato no cartão (sessão 4.7)
     }
     expect((await queue.state()).drafts).toEqual([]);
   });
+
+  it('sem religar: a proposta nova com nome sobre um rascunho desmarcado fica desmarcada (keptContactOff, o nome novo, contactKeptOff)', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal());
+    await queue.setSaveContact('id-1', false);
+    expect(await queue.propose(proposal({ saveContact: OTHER, text: 'Versão nova.' }))).toEqual({
+      ok: true, value: { id: 'id-2', chat: UK, queued: 1, replaced: true, keptContactOff: true },
+    });
+    const [d] = (await queue.state()).drafts;
+    expect(d).toMatchObject({ id: 'id-2', text: 'Versão nova.', declinedContact: OTHER, contactKeptOff: true, status: 'pending' });
+    expect(d).not.toHaveProperty('saveContact');
+    expect((await queue.summaries()).drafts[0]).toMatchObject({ declinedContact: OTHER });
+    expect((await queue.summaries()).drafts[0]).not.toHaveProperty('saveContact');
+    // Outra proposta ainda: continua desmarcada.
+    expect(await queue.propose(proposal())).toMatchObject({ ok: true, value: { keptContactOff: true } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ id: 'id-3', declinedContact: NAME, contactKeptOff: true });
+    // Mexer na caixa tira a marca; marcar salva com o nome da proposta nova.
+    expect(await queue.setSaveContact('id-3', true)).toMatchObject({ ok: true });
+    const [on] = (await queue.state()).drafts;
+    expect(on).toMatchObject({ saveContact: NAME });
+    expect(on).not.toHaveProperty('contactKeptOff');
+    expect(on).not.toHaveProperty('declinedContact');
+  });
+
+  it('sem religar: a proposta nova sem nome não tem o que salvar nem marca; sobre um rascunho marcado, como na 4.4', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal());
+    await queue.setSaveContact('id-1', false);
+    const { saveContact: _omit, ...withoutSave } = proposal();
+    const r = await queue.propose(withoutSave);
+    expect(r).toEqual({ ok: true, value: { id: 'id-2', chat: UK, queued: 1, replaced: true } });
+    const [d] = (await queue.state()).drafts;
+    for (const k of ['saveContact', 'declinedContact', 'contactKeptOff']) expect(d).not.toHaveProperty(k);
+    // Daí em diante não há mais o que lembrar (fora do escopo: a escolha não sobrevive a uma proposta sem nome).
+    expect(await queue.propose(proposal())).toEqual({ ok: true, value: { id: 'id-3', chat: UK, queued: 1, replaced: true } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: NAME });
+    // Marcado: a proposta nova traz o nome dela, sem keptContactOff.
+    expect(await queue.propose(proposal({ saveContact: OTHER }))).toEqual({ ok: true, value: { id: 'id-4', chat: UK, queued: 1, replaced: true } });
+    const [on] = (await queue.state()).drafts;
+    expect(on).toMatchObject({ saveContact: OTHER });
+    expect(on).not.toHaveProperty('declinedContact');
+    expect(on).not.toHaveProperty('contactKeptOff');
+  });
 });
