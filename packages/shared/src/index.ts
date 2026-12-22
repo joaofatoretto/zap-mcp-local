@@ -1874,12 +1874,18 @@ export const saveContactContentParamsSchema = z.object({
   chat: z.string().min(1).max(CHAT_NAME_MAX),
   number: e164Schema,
   name: contactNameSchema,
+  /**
+   * Sessão 4.9: o interruptor "Sincronizar contato com celular" do formulário fica ligado (true, o padrão: o usuário decidiu que todo
+   * contato salvo sincroniza com o celular) ou desligado (false: só quando o rascunho traz o opt-out syncContact false, pedido do
+   * usuário para aquele contato). Sempre explícito: o service worker o tira da fila de envios, nunca do RPC.
+   */
+  sync: z.boolean(),
 }).strict();
 export type SaveContactContentParams = z.infer<typeof saveContactContentParamsSchema>;
 /**
  * Resultado do save_contact: salvo e confirmado (o formulário fechou e o cabeçalho passou a mostrar o nome). name: o título do
- * cabeçalho depois de salvar. synced: o estado do interruptor "sincronizar com o telefone" lido antes do clique, se havia um (o
- * save_contact nunca mexe nele).
+ * cabeçalho depois de salvar. synced: o estado do interruptor "Sincronizar contato com celular" conferido logo antes do clique em
+ * salvar (sessão 4.9: o save_contact o deixa como o envio pede, ligado por padrão, e só clica em salvar com ele assim).
  */
 export const saveContactResultSchema = z.object({
   saved: z.literal(true),
