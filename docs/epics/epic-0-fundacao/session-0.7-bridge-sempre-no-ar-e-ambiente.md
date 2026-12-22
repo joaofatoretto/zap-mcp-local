@@ -30,3 +30,7 @@ A bridge do Zap fica no ar sem ninguém lembrar de subir nem de reiniciar depois
 
 ## Registro da sessão
 <!-- Adicionado pelo Claude ao fim da sessão: data, o que foi feito, decisões, próximos passos. -->
+
+### 2026-12-22 — Claude
+
+**Pendência acrescentada (2026-12-22):** o teste `test/open-whatsapp.test.ts` > "reserva de abertura (open-whatsapp.lock) > processos ao mesmo tempo: só um ganha, sem reserva e com uma velha" falha de vez em quando com a máquina carregada (uma vez na sessão 4.8 e uma na 2.6; passou em 3 reexecuções seguidas). Deixar o teste estável (prazos maiores ou sincronização explícita), sem afrouxar a garantia de um só ganhar.
