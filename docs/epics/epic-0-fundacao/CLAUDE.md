@@ -16,6 +16,7 @@ Cobre a estrutura do repositório (pnpm workspace com extension, bridge, mcp e s
 3. [Sessão 0.3 — Pendências do mapa do DOM](./session-0.3-pendencias-do-mapa-do-dom.md)
 4. [Sessão 0.4 — Chrome separado para o Zap](./session-0.4-chrome-separado-para-o-zap.md)
 5. [Sessão 0.5 — Eventos mais parecidos com os de uma pessoa](./session-0.5-eventos-mais-parecidos-com-os-de.md)
+6. [Sessão 0.6 — Abrir o WhatsApp do Zap pelo MCP](./session-0.6-abrir-o-whatsapp-do-zap-pelo.md)
 
 ## Pronto quando
 - A tool `ping` do MCP faz a volta completa Claude Code → bridge → extensão no Chrome → bridge → Claude Code.
