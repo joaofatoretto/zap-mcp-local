@@ -7,7 +7,10 @@
 // é um beforeinput "deleteContentBackward" com todo o conteúdo selecionado. Os comandos insertLineBreak e delete do execCommand
 // NÃO servem: o primeiro corrompe o estado do Lexical, o segundo não apaga nada. Conferido com o lexical 0.54 no Chromium;
 // ainda não no WhatsApp real.
-import { DRAFT_TYPED_CLEARED, ErrorCode, draftMatches, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
+// Listas (sessão 2.6): o WhatsApp formata "1. ", "- " e "* " no começo de uma linha como item de lista e, na quebra de linha
+// num item, põe sozinho o próximo marcador. Depois de cada quebra, a digitação lê a linha nova: não repete o marcador que o
+// rascunho quer, ou sai da lista com mais uma quebra no item vazio (como uma pessoa); qualquer outra coisa para (afterLineBreak).
+import { DRAFT_TYPED_CLEARED, ErrorCode, autoListMarker, draftListPrefix, draftMatches, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
@@ -66,6 +69,8 @@ export const TYPING_PACE = {
   thinkMs: [600, 1500],
   /** Antes de cada quebra de linha. */
   lineBreakMs: [250, 700],
+  /** Depois de cada quebra de linha, olhar a linha nova (o WhatsApp pode ter posto o marcador da lista, sessão 2.6). */
+  markerLookMs: [60, 160],
   /** Espera curta antes de conferir a caixa de novo (o editor pode atualizar a tela um instante depois). */
   settleMs: [150, 350],
 } as const;
@@ -264,10 +269,15 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   let bursts = 0;
   let actions = 0;
   let rushing = false;
+  /**
+   * Sessão 2.6: o marcador de lista que o WhatsApp pôs sozinho na linha nova e que ainda não entrou em typed ('' quando não há).
+   * A caixa esperada é typed + pending (as conferências e a parada usam as duas).
+   */
+  let pending = '';
 
   /** Custo estimado de uma pausa entre caracteres: o pedido ou, se maior, a média do que as pausas levaram de verdade. */
   const sleepCost = (): number => Math.max(mean(TYPING_PACE.charMs), charSleeps > 0 ? charSleptMs / charSleeps : 0);
-  const breakCost = (): number => Math.max(mean(TYPING_PACE.lineBreakMs), sleepCost());
+  const breakCost = (): number => Math.max(mean(TYPING_PACE.lineBreakMs), sleepCost()) + Math.max(mean(TYPING_PACE.markerLookMs), sleepCost());
   /** Quantos grafemas na próxima rajada: o que falta dividido pelas pausas que ainda cabem no orçamento. */
   const burstSize = (): number => {
     const left = typingEnd - TYPING_RUSH_RESERVE_MS - pace.now() - remainingBreaks * breakCost();
@@ -282,7 +292,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   const changed = (): DraftStopReason | null => {
     if (!sameChat()) return 'chat';
     if (!sameQuote()) return 'quote';
-    if (!draftMatches(page.text(), typed)) return 'text';
+    if (!draftMatches(page.text(), typed + pending)) return 'text';
     return null;
   };
   /** (g) A conversa, a caixa e a citação continuam como deixamos? Uma segunda olhada depois de uma pausa curta antes de desistir. */
@@ -300,7 +310,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     const done = graphemes(typed).length;
     const head = 'Parei a digitação: ' + DRAFT_STOP_REASONS[reason] + ' (' + done + ' de ' + totalChars + ' caracteres digitados).';
     let tail: string;
-    const ours = (): boolean => sameChat() && draftMatches(page.text(), typed);
+    const ours = (): boolean => sameChat() && draftMatches(page.text(), typed + pending);
     if (typed === '') tail = ' Nada tinha sido digitado.';
     else if (ours()) {
       let cleared = false;
@@ -358,8 +368,72 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     return true;
   };
 
+  /**
+   * Sessão 2.6: depois de uma quebra de linha, a linha nova da caixa: '' (vazia), o marcador de lista que o WhatsApp pôs sozinho
+   * (autoListMarker: o número seguinte ao da linha de cima, ou "• " depois de "• "), ou null (outra coisa: o texto antes da quebra
+   * mudou, outra conversa ou citação, ou uma linha nova que não sabemos ler).
+   */
+  const newLineState = (): string | null => {
+    if (!sameChat() || !sameQuote()) return null;
+    const box = page.text();
+    const cut = box.lastIndexOf('\n');
+    if (cut < 0 || !draftMatches(box.slice(0, cut + 1), typed)) return null;
+    const last = box.slice(cut + 1);
+    if (last === '') return '';
+    const above = box.slice(0, cut);
+    return autoListMarker(above.slice(above.lastIndexOf('\n') + 1), last);
+  };
+  /**
+   * Sessão 2.6: logo depois da quebra de linha que abre a linha `line` do rascunho, olha a linha nova. Vazia: nada a fazer (0). Com
+   * o marcador automático: se a linha do rascunho começa com ele (o mesmo número; "- ", "* " ou "• " para o marcador), ele conta
+   * como digitado e devolve quantos grafemas do começo da linha pular; senão (linha vazia, texto comum, outro número), sai da lista
+   * como uma pessoa, com mais uma quebra de linha no item vazio, e confere que a linha ficou vazia. Qualquer outra coisa: para
+   * (DRAFT_INTERRUPTED, só com contagens). Nunca digita nem apaga o marcador: só insertText do rascunho e a quebra de linha.
+   */
+  const afterLineBreak = async (line: readonly string[]): Promise<number | Failure> => {
+    // Com o orçamento no fim (rushing), sem a olhada: a caixa é lida logo (o editor já tratou a quebra); só uma linha nova que não
+    // sabemos ler ganha uma segunda olhada depois de uma pausa curta.
+    if (!rushing) await pace.sleep(between(pace, TYPING_PACE.markerLookMs));
+    let marker = newLineState();
+    if (marker === null) {
+      await pace.sleep(between(pace, TYPING_PACE.settleMs));
+      marker = newLineState();
+    }
+    if (marker === null) return stop(changed() ?? 'text');
+    if (marker === '') return 0;
+    pending = marker;
+    const prefix = draftListPrefix(marker, line.join(''));
+    const n = prefix === null ? 0 : graphemes(prefix).length;
+    if (prefix !== null && line.slice(0, n).join('') === prefix) {
+      typed += prefix;
+      pending = '';
+      remainingChars -= n;
+      return n;
+    }
+    // Sair da lista: mais uma quebra de linha no item vazio (o WhatsApp tira o marcador e a linha fica vazia, sem linha nova).
+    rushing = shouldRush();
+    if (!rushing) await pace.sleep(between(pace, TYPING_PACE.lineBreakMs));
+    const why = await consistent();
+    if (why !== null) return stop(why);
+    const late = pastDeadline();
+    if (late) return late;
+    const failed = await insertOrStop(() => {
+      if (!page.insertLineBreak()) return false;
+      pending = '';
+      actions++;
+      return true;
+    });
+    if (failed) return failed;
+    if (!rushing) await pace.sleep(between(pace, TYPING_PACE.markerLookMs));
+    // A caixa esperada agora é typed, que termina na quebra: a linha nova tem que estar vazia.
+    const after = await consistent();
+    if (after !== null) return stop(after);
+    return 0;
+  };
+
   for (let li = 0; li < units.length; li++) {
     const line = units[li]!;
+    let pos = 0;
     if (li > 0) {
       rushing = shouldRush();
       if (!rushing) {
@@ -377,8 +451,10 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
         return true;
       });
       if (failed) return failed;
+      const skip = await afterLineBreak(line);
+      if (typeof skip !== 'number') return skip;
+      pos = skip;
     }
-    let pos = 0;
     while (pos < line.length) {
       const late = pastDeadline();
       if (late) return late;

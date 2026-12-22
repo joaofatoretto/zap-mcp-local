@@ -1848,6 +1848,7 @@ export * from './remarkflow';
 export * from './sendconfig';
 // Emoticons que o WhatsApp Web troca por emoji na caixa (sessão 4.5) e as comparações do texto da caixa.
 export * from './emoticons';
+export * from './lists';
 
 /** send_draft (bridge -> extensão; só do fluxo de envio da bridge): a conversa em que o texto foi digitado e o bilhete. */
 export const sendDraftParamsSchema = z.object({

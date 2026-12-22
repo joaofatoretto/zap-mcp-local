@@ -444,6 +444,18 @@ describe('isSentBubble', () => {
     expect(isSentBubble(out('2*3 = 6'), before, '2*3 = 6')).toBe(true);
   });
 
+  it('sessão 2.6: lista numerada no balão, com os números no texto ou desenhados sem eles; marcador "• " ou "* "', () => {
+    const out = (text: string) => raw('N', { dir: 'out', text });
+    const list = 'Falta:\n1. Abrir o portal\n2. Confirmar o cadastro\n\nDepois me avisa.';
+    expect(isSentBubble(out(list), before, list)).toBe(true);
+    expect(isSentBubble(out('Falta:\nAbrir o portal\nConfirmar o cadastro\n\nDepois me avisa.'), before, list)).toBe(true);
+    expect(isSentBubble(out('Falta:Abrir o portalConfirmar o cadastroDepois me avisa.'), before, list)).toBe(true);
+    expect(isSentBubble(out('Lista:\n\u{2022} pão\n\u{2022} café'), before, 'Lista:\n- pão\n* café')).toBe(true);
+    // Outro texto continua recusado; um número no meio da linha (sem espaço depois do ponto) fica como está.
+    expect(isSentBubble(out('Falta:\nAbrir o portal\nConfirmar outra coisa\n\nDepois me avisa.'), before, list)).toBe(false);
+    expect(isSentBubble(out('A 5 km'), before, 'A 2.5 km')).toBe(false);
+  });
+
   it('listas ("- ", "* ") e citação ("> ") no começo da linha: com ou sem as quebras de linha no balão', () => {
     const out = (text: string) => raw('N', { dir: 'out', text });
     const list = 'Levar:\n- documento\n- exame de 2025\n* receita';

@@ -7,6 +7,9 @@
 // trocados (ficam fora de propósito): ":p" ":*" "B)" "xD" "XD" ":|" "</3" ":o" ":-O" ":/" "8)" ":3" ">:(" ":S" ":$" ";P" ":d".
 // Não visto: se troca sem espaço antes ("oi:)"). Até medir, a troca só é aceita no começo do texto ou depois de espaço/quebra de
 // linha (atWordStart); colado numa palavra, o emoticon vale só literal. Cada ocorrência aceita pode vir trocada ou não (draftMatches).
+// Sessão 2.6: draftMatches aceita também o marcador de lista "• " da caixa no lugar de "- "/"* " do texto pedido (lists.ts).
+
+import { unbulletBox } from './lists';
 
 /** Emoticon digitado -> o emoji que o WhatsApp Web põe no lugar (sonda ao vivo de 2026-12-20). */
 export const WHATSAPP_EMOTICONS: Readonly<Record<string, string>> = {
@@ -112,11 +115,14 @@ const escapeRe = (s: string): string => s.replace(/[\^$\\.*+?()[\]{}|/]/g, '\\$&
  * A caixa (actual) tem o texto pedido (expected), na forma comparableDraft, aceitando só as trocas do WhatsApp: cada emoticon da
  * tabela no texto pedido pode estar na caixa como ele mesmo ou como o emoji dele, cada ocorrência por si (não se sabe se o
  * WhatsApp troca sem espaço antes). Só nessa direção: um emoji no texto pedido nunca casa com o emoticon na caixa, e nada fora da
- * tabela é aceito (outro emoji, ":p" trocado...). Usada em toda conferência do texto da caixa antes do envio.
+ * tabela é aceito (outro emoji, ":p" trocado...). Além disso, só o marcador de lista da sessão 2.6 (unbulletBox): "• " no começo de
+ * uma linha da caixa onde o texto pedido tem "- " ou "* " no começo da mesma linha. Usada em toda conferência do texto da caixa
+ * antes do envio.
  */
 export function draftMatches(actual: string, expected: string): boolean {
-  const got = comparableDraft(actual);
   const want = comparableDraft(expected);
+  // Sessão 2.6: "• " no começo de uma linha da caixa vale o "- " ou "* " do começo da mesma linha do texto pedido (lists.ts).
+  const got = unbulletBox(comparableDraft(actual), want);
   if (got === want) return true;
   let pattern = '';
   let swaps = false;
