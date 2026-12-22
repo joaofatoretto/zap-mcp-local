@@ -390,9 +390,9 @@ export interface DraftQueue {
    * o rascunho pendente, mas não um envio já aprovado.
    * Salvar contato (saveContact, sessão 4.4): só com newNumber (senão BAD_REQUEST, sem repetir o nome); a proposta nova do mesmo número
    * leva o saveContact dela (ou nenhum), nunca o do rascunho substituído.
-   * Sessão 4.7: se o rascunho substituído estava com o salvar desmarcado pelo usuário (declinedContact) e a proposta nova traz
-   * saveContact, o rascunho novo também fica desmarcado (declinedContact = o nome novo, sem saveContact, contactKeptOff) e o resultado
-   * traz keptContactOff: uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
+   * Sessão 4.7: se o rascunho substituído estava com o salvar desmarcado pelo usuário (declinedContact), o rascunho novo também fica
+   * desmarcado (declinedContact = o saveContact da proposta nova ou, sem ele, o nome desmarcado de antes; sem saveContact; com
+   * contactKeptOff) e o resultado traz keptContactOff: uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
    */
   propose(params: unknown): Promise<QueueResult<ProposeDraftResult>>;
   /** A fila e o último aceite (com o texto: só para o painel). */
@@ -577,13 +577,14 @@ export function createDraftQueue(opts: {
         // Uma proposta nova não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou passa para o rascunho novo e
         // fica até o usuário dispensá-lo ou aceitar de novo, como na edição (sessão 2.5).
         const warning = old?.status === 'failed' && boxWarning(old.error) ? old.error : undefined;
-        // Sessão 4.7: o usuário tinha desmarcado o salvar do rascunho que esta proposta substitui (mesmo número: a chave é o número) e
-        // ela traz um nome: fica desmarcada também, com o nome novo guardado como declinedContact, e o cartão diz que é uma proposta
-        // nova mantida desmarcada. Uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
-        const keptOff = old?.declinedContact !== undefined && p.saveContact !== undefined;
+        // Sessão 4.7: o usuário tinha desmarcado o salvar do rascunho que esta proposta substitui (mesmo número: a chave é o número):
+        // a proposta nova fica sempre desmarcada, com o nome dela como declinedContact ou, sem nome, o desmarcado de antes (levado
+        // adiante: uma proposta sem nome e depois outra com nome não religam o salvar), e o cartão diz que é uma proposta nova mantida
+        // desmarcada. Uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
+        const keptOff = old?.declinedContact !== undefined;
         if (keptOff) {
           const { saveContact: proposed, ...rest } = p;
-          p = { ...rest, declinedContact: proposed!, contactKeptOff: true };
+          p = { ...rest, declinedContact: proposed ?? old.declinedContact!, contactKeptOff: true };
         }
         const entry: DraftEntry = warning
           ? { id: newId(), ...p, status: 'failed', error: { ...warning }, createdAt: t, updatedAt: t }

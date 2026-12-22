@@ -147,7 +147,8 @@
     .save-contact-name { font-weight: 650; }
     .save-contact-choice { display: flex; align-items: flex-start; gap: 7px; cursor: pointer; }
     .save-contact-check { margin: 2px 0 0; flex: none; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
-    .save-contact-check:disabled, .save-contact-check:disabled + .save-contact-name { cursor: not-allowed; opacity: .6; }
+    .save-contact-check:disabled, .save-contact-check:disabled + .save-contact-name,
+    .save-contact-check[aria-disabled="true"], .save-contact-check[aria-disabled="true"] + .save-contact-name { cursor: not-allowed; opacity: .6; }
     .save-contact-box.is-off .save-contact-name { font-weight: 500; }
     .save-contact-off { color: var(--muted); }
     .save-contact-kept-off { font-weight: 650; }

@@ -1659,9 +1659,9 @@ export const proposeDraftResultSchema = z.object({
    */
   keptWarning: z.literal(true).optional(),
   /**
-   * Sessão 4.7: o rascunho substituído tinha o salvar contato desmarcado pelo usuário no painel, e a proposta nova trazia saveContact:
-   * o rascunho novo também fica desmarcado (o nome dela fica guardado como declinedContact, sem saveContact). Só o usuário marca de
-   * novo, no painel.
+   * Sessão 4.7: o rascunho substituído tinha o salvar contato desmarcado pelo usuário no painel: o rascunho novo também fica desmarcado
+   * (declinedContact = o saveContact da proposta nova ou, sem ele, o nome desmarcado de antes; nunca saveContact), com ou sem
+   * saveContact na proposta. Só o usuário marca de novo, no painel.
    */
   keptContactOff: z.literal(true).optional(),
 });

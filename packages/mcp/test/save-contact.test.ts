@@ -223,6 +223,19 @@ describe('propose_draft sem religar o salvar desmarcado (sessão 4.7)', () => {
     }
   });
 
+  it('keptContactOff numa chamada sem save_contact (o nome desmarcado de antes fica): o mesmo aviso, sem a nota de salvar', async () => {
+    const { client, seen } = await fakeBridge(() => ({ body: { ok: true, result: { id: DRAFT_ID, chat: NUMBER, queued: 1, replaced: true, keptContactOff: true } } }));
+    const r = await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Oi de novo.', new_number: true });
+    expect(r.isError).toBeUndefined();
+    expect(seen[0]!.params).toEqual({ chat: NUMBER, text: 'Oi de novo.', newNumber: true });
+    const { before, inner, after } = unwrap(textOf(r));
+    expect(inner).toEqual({ id: DRAFT_ID, chat: NUMBER, queued: 1, replaced: true, keptContactOff: true });
+    expect(before).toContain(PROPOSE_KEPT_CONTACT_OFF_NOTE);
+    expect(before).not.toContain(PROPOSE_SAVE_CONTACT_NOTE);
+    expect(after).toBe('');
+    expect(before).not.toContain(NAME);
+  });
+
   it('sem keptContactOff, a nota de salvar de sempre (e ela diz que o usuário desmarca no cartão, não que rejeita)', async () => {
     const { client } = await fakeBridge(() => queued());
     const { before } = unwrap(textOf(await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Oi', new_number: true, save_contact: NAME })));

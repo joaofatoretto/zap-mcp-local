@@ -1274,7 +1274,7 @@ describe('painel: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
     expect(onRow.querySelector('.save-contact-off')).toBeNull();
   });
 
-  it('desmarcar manda PANEL_SET_SAVE_CONTACT {id, save}; enquanto não responde, a caixa e o Enviar ficam desligados; depois o foco volta à caixa', async () => {
+  it('desmarcar manda PANEL_SET_SAVE_CONTACT {id, save}; enquanto não responde, a caixa mostra a escolha pedida e ignora cliques, o Enviar fica desligado e o foco fica na caixa', async () => {
     const gate = deferred();
     const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView() }, (msg) => (msg.type === PANEL_SET_SAVE_CONTACT ? gate.p : { ok: true }));
     await m.panel.refresh();
@@ -1284,8 +1284,21 @@ describe('painel: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
     await settle();
     expect(toggles(m)).toEqual([{ type: PANEL_SET_SAVE_CONTACT, id: 'p1', save: false }]);
     expect(PANEL_SET_SAVE_CONTACT).toBe('zap:panel:set_save_contact');
-    expect(check(m.root).disabled).toBe(true);
+    // Revisão da sessão 4.7: esperando, a caixa já mostra desmarcada (com a nota de desmarcada), não o estado antigo.
+    const waiting = check(m.root);
+    expect(waiting).not.toBe(before);
+    expect(waiting.checked).toBe(false);
+    expect(waiting.getAttribute('aria-disabled')).toBe('true');
+    expect(waiting.disabled).toBe(false);
+    expect(document.activeElement).toBe(waiting);
+    expect(m.root.querySelector('.draft .save-contact-off')!.textContent).toBe(SAVE_CONTACT_OFF_NOTE);
+    expect(m.root.querySelector('.draft .save-contact-sync')).toBeNull();
     expect(m.buttons('Enviar')[0]!.disabled).toBe(true);
+    // Outro clique enquanto espera é desfeito e não manda nada.
+    waiting.click();
+    await settle();
+    expect(waiting.checked).toBe(false);
+    expect(toggles(m)).toHaveLength(1);
     // O service worker trocou os campos: o painel lê a fila de novo.
     m.setSnap({ conn: conn('connected'), drafts: [off({ updatedAt: NOW })], sends: sendsView() });
     gate.resolve({ ok: true });
@@ -1294,6 +1307,7 @@ describe('painel: desmarcar o salvar contato no cartão (sessão 4.7)', () => {
     const after = check(m.root);
     expect(after.checked).toBe(false);
     expect(after.disabled).toBe(false);
+    expect(after.hasAttribute('aria-disabled')).toBe(false);
     expect(document.activeElement).toBe(after);
     expect(m.root.querySelector('.draft .save-contact-off')!.textContent).toBe(SAVE_CONTACT_OFF_NOTE);
     expect(m.root.querySelector('.draft .text')!.textContent).toBe(TEXT);

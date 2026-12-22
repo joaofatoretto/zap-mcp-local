@@ -882,7 +882,7 @@ export const PROPOSE_SAVE_CONTACT_NOTE =
 
 /**
  * Sessão 4.7: a proposta substituiu um rascunho em que o usuário tinha desmarcado o salvar contato no painel, e ficou desmarcada também
- * (keptContactOff). Troca a PROPOSE_SAVE_CONTACT_NOTE (o rascunho não vai salvar). Sem o nome.
+ * (keptContactOff), com ou sem save_contact na chamada. Troca a PROPOSE_SAVE_CONTACT_NOTE (o rascunho não vai salvar). Sem o nome.
  */
 export const PROPOSE_KEPT_CONTACT_OFF_NOTE =
   'ATENÇÃO: o usuário tinha desmarcado no painel o salvar contato deste número. A proposta nova também não salva: o salvar continua ' +
@@ -997,8 +997,8 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       ...(args.quote === undefined ? [] : [PROPOSE_QUOTE_NOTE]),
       ...(newChat ? [PROPOSE_NEW_CHAT_NOTE] : []),
       ...(newNumber ? [PROPOSE_NEW_NUMBER_NOTE] : []),
-      // Sessão 4.7: mantida desmarcada, a nota diz isso no lugar da do salvar.
-      ...(saveContact === undefined ? [] : [result.keptContactOff ? PROPOSE_KEPT_CONTACT_OFF_NOTE : PROPOSE_SAVE_CONTACT_NOTE]),
+      // Sessão 4.7: mantida desmarcada (com ou sem save_contact na chamada), a nota diz isso no lugar da do salvar.
+      ...(result.keptContactOff ? [PROPOSE_KEPT_CONTACT_OFF_NOTE] : saveContact === undefined ? [] : [PROPOSE_SAVE_CONTACT_NOTE]),
     ];
     // O nome da conversa veio da tela (list_chats; o de grupos é escolhido por terceiros): delimitado; as notas, nossas, ficam fora.
     return untrusted(result, notes);

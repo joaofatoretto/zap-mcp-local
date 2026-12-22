@@ -286,8 +286,11 @@ interface UiState {
   lostEdit: boolean;
   /** Clicou em "Enviar" e o service worker ainda não respondeu (outro clique em qualquer Enviar é ignorado). */
   approving: string | null;
-  /** Sessão 4.7: marcou ou desmarcou o salvar contato e o service worker ainda não respondeu (a caixa e o Enviar ficam desligados). */
-  savingContact: string | null;
+  /**
+   * Sessão 4.7: marcou (save true) ou desmarcou o salvar contato do rascunho id e o service worker ainda não respondeu: a caixa mostra a
+   * escolha pedida e ignora cliques, e o Enviar da linha fica desligado.
+   */
+  savingContact: { id: string; save: boolean } | null;
   /** Até quando os botões Enviar ignoram cliques depois de uma aprovação (SEND_CLICK_LOCK_MS, relógio do painel). */
   sendLockUntil: number;
   confirmDiscardSend: string | null;
@@ -345,13 +348,18 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
    * proposta nova mantida desmarcada.
    */
   const saveContactBox = (d: DraftEntry, name: string, accepting: boolean, cls: string): HTMLElement => {
-    const on = d.saveContact !== undefined;
+    // Revisão da sessão 4.7: com a escolha ainda sem resposta, a caixa (e as notas) mostram o que o usuário pediu, não o estado antigo.
+    const pending = ui.savingContact?.id === d.id ? ui.savingContact : null;
+    const on = pending ? pending.save : d.saveContact !== undefined;
     const box = el('div', cls + ' save-contact-box' + (on ? '' : ' is-off'));
     const label = el('label', 'save-contact-choice');
     const check = el('input', 'save-contact-check');
     check.type = 'checkbox';
     check.checked = on;
-    check.disabled = accepting || ui.savingContact === d.id || ui.approving === d.id;
+    check.disabled = accepting || ui.approving === d.id;
+    // Esperando a resposta, a caixa não é desligada de verdade (um elemento desligado perde o foco): aria-disabled, e o clique é desfeito
+    // abaixo.
+    if (pending) check.setAttribute('aria-disabled', 'true');
     check.addEventListener('change', () => {
       // Outra escolha ainda sem resposta: desfaz o clique (a caixa volta a mostrar o que está na fila).
       if (ui.savingContact !== null) {
@@ -363,7 +371,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     label.append(check, el('span', 'save-contact-name', saveContactChoiceLabel(name)));
     box.append(label);
     if (focusNext?.id === d.id && focusNext.what === 'saveContact') focusEl = check;
-    if (d.contactKeptOff && !on) {
+    if (d.contactKeptOff && !on && !pending) {
       const kept = el('p', 'save-contact-kept-off', SAVE_CONTACT_KEPT_OFF_NOTE);
       kept.setAttribute('role', 'note');
       box.append(kept);
@@ -562,13 +570,16 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   }
 
   /**
-   * Sessão 4.7: marcar (save true) ou desmarcar o salvar contato do rascunho. Enquanto o service worker não responde, a caixa e o Enviar
-   * da linha ficam desligados; recusado, a linha mostra o erro e volta ao estado da fila. O foco volta à caixa.
+   * Sessão 4.7: marcar (save true) ou desmarcar o salvar contato do rascunho. Enquanto o service worker não responde, a caixa mostra a
+   * escolha pedida e ignora cliques, e o Enviar da linha fica desligado; recusado, a linha mostra o erro e volta ao estado da fila. O
+   * foco fica na caixa.
    */
   async function setSaveContact(id: string, save: boolean): Promise<void> {
     if (ui.savingContact !== null) return;
-    ui.savingContact = id;
+    ui.savingContact = { id, save };
     ui.rowErrors.delete(id);
+    // A linha é refeita com a escolha pedida: o foco fica na caixa nova.
+    focusNext = { id, what: 'saveContact' };
     render();
     try {
       await act(id, { type: PANEL_SET_SAVE_CONTACT, id, save });
@@ -730,7 +741,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const sendBtn = button(approving ? 'Aprovando…' : 'Enviar', 'btn send', () => void approveSend(d));
       sendBtn.title = SEND_HINT;
       // Sessão 4.7: nem enquanto a escolha do salvar contato desta linha não foi gravada.
-      if (approving || ui.savingContact === d.id) sendBtn.disabled = true;
+      if (approving || ui.savingContact?.id === d.id) sendBtn.disabled = true;
       else if (sendsView().sends.length >= SEND_QUEUE_MAX) {
         sendBtn.disabled = true;
         sendBtn.title = SEND_QUEUE_FULL_REASON;
@@ -813,7 +824,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
         d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null,
-        d.declinedContact ?? null, d.contactKeptOff === true, ui.savingContact === d.id, d.text, d.error, d.createdAt, editing,
+        d.declinedContact ?? null, d.contactKeptOff === true,
+        ui.savingContact?.id === d.id ? ui.savingContact.save : null, d.text, d.error, d.createdAt, editing,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         editing ? null : d.newNumber ? [notesNumber, numbersToday] : notes, ui.approving === d.id, sendsFull,
       ]);
