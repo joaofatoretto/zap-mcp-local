@@ -338,7 +338,9 @@ describe('open_chat e read_messages', () => {
     let result: object = readResult;
     await probeExtension(port, bridge!.token, () => ({ ok: true, result }));
     const noteOf = async () => unwrap(textOf((await readMessagesHandler(client)) as any)).before;
-    expect(await noteOf()).not.toContain('Nota:');
+    // Sessão 5.2: a leitura tem uma mensagem de voz, então a única nota com limit é a delas.
+    expect((await noteOf()).match(/Nota:/g)).toHaveLength(1);
+    expect(await noteOf()).toContain('1 mensagem de áudio');
     for (const [stop, word] of [['top', 'começo do histórico'], ['time', 'before'], ['stalled', 'visível']]) {
       result = { ...readResult, stop };
       expect(await noteOf()).toContain(word);

@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { readMessagesResultSchema } from '@zap/shared';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SCHEMA_VERSION, StoreError, createStoreProvider, messageDateIso, norm, openStore, resolveDbPath, sentAt } from '../src/store';
@@ -249,6 +250,16 @@ describe('recordMessages', () => {
     const broken = { id: 'x2', text: 'quebra', media: { toJSON: () => { throw new Error('falha inventada'); } } } as unknown as ChatMessage;
     expect(() => s.recordMessages(read('Ana Exemplo', [bad, broken]))).toThrow();
     expect(s.counts()).toEqual({ chats: 0, contacts: 0, messages: 0 });
+  });
+});
+
+describe('recordMessages: authorInferred (sessão 5.2)', () => {
+  it('uma mensagem de voz com o autor deduzido é gravada como as outras (o marcador não vai para o banco) e passa pelo schema da gravação', async () => {
+    const s = await open();
+    const voice: ChatMessage = { id: 'false_1@c.us_VOZ1', fromMe: false, author: 'Ana Exemplo', authorInferred: true, media: { kind: 'audio', duration: '0:12' } };
+    expect(readMessagesResultSchema.safeParse(read('Ana Exemplo', [voice])).success).toBe(true);
+    s.recordMessages(read('Ana Exemplo', [voice]));
+    expect(row('SELECT author, media FROM messages WHERE id = ?', voice.id)).toEqual({ author: 'Ana Exemplo', media: JSON.stringify(voice.media) });
   });
 });
 

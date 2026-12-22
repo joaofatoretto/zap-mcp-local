@@ -181,6 +181,37 @@ describe('log de auditoria', () => {
     for (const l of lines) for (const k of Object.keys(l)) expect(allowed.has(k), k).toBe(true);
   });
 
+  it('download_audio (sessão 5.2): método e conversa entram; o id da mensagem e o que não está na lista fechada, nunca', async () => {
+    const s = await audited();
+    await countingExtension(s.port, s.bridge.token, () => ({
+      ok: true,
+      result: {
+        chat: 'Ana Exemplo', id: MSG_ID, fromMe: false, duration: '0:47', via: 'contextmenu', menuLeftOpen: true, playStateChanged: true, tabHidden: false,
+      },
+    }));
+    const call = '3f2c9a1e-1b2c-4d5e-8f90-123456789abd';
+    const r = await rpc(s.port, s.bridge.token, { 'X-Zap-Call': call, 'X-Zap-Tool': 'download_audio' },
+      body('download_audio', { chat: 'Ana Exemplo', id: MSG_ID, allowUnread: true }));
+    expect(r.status).toBe(200);
+    expect(r.json.ok).toBe(true);
+    const [line] = s.lines();
+    expect(line).toEqual({
+      t: new Date(T0 + 7).toISOString(), tool: 'download_audio', call, method: 'download_audio', flow: 'start', chat: 'Ana Exemplo',
+      result: 'ok', ms: 14, outcome: { tabHidden: false },
+    });
+    const raw = readFileSync(s.bridge.auditPath, 'utf8');
+    for (const secret of [MSG_ID, '0:47', 'contextmenu', 'menuLeftOpen', 'playStateChanged', 'fromMe', 'allowUnread']) expect(raw, secret).not.toContain(secret);
+    // Um erro do download: só o código.
+    await bridge!.close();
+    const e = await audited();
+    await countingExtension(e.port, e.bridge.token, () => ({ ok: false, error: { code: 'NOT_A_VOICE_MESSAGE', message: 'mensagem-de-erro-secreta ' + MSG_ID } }));
+    await rpc(e.port, e.bridge.token, {}, body('download_audio', { chat: 'Ana Exemplo', id: MSG_ID, allowUnread: false }));
+    expect(e.lines()).toEqual([expect.objectContaining({ method: 'download_audio', chat: 'Ana Exemplo', result: 'NOT_A_VOICE_MESSAGE' })]);
+    const raw2 = readFileSync(e.bridge.auditPath, 'utf8');
+    expect(raw2).not.toContain(MSG_ID);
+    expect(raw2).not.toContain('mensagem-de-erro-secreta');
+  });
+
   it('arquivo em <configDir>/audit.log com modo 600', async () => {
     const s = await audited();
     expect(s.bridge.auditPath).toBe(join(s.dir, 'audit.log'));

@@ -1,0 +1,376 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ErrorCode, downloadAudioToolInputSchema } from '@zap/shared';
+import type { RpcResponse } from '@zap/shared';
+import { AudioFileError } from '../src/audiofiles';
+import type { BridgeClient } from '../src/client';
+import { createMcpServer } from '../src/server';
+import {
+  AUDIO_MENU_LEFT_NOTE, AUDIO_NOTE, AUDIO_PLAY_STATE_WARNING, AUDIO_SOURCE_LEFT_NOTE, AUDIO_UNKNOWN_NOTE, KEEP_READ_NOTE, REMARK_OK_NOTE,
+  SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN, downloadAudioHandler, readMessagesHandler, remarkTiming,
+  remarkedChats, voiceMessagesNote,
+} from '../src/tools';
+import type { DownloadAudioDeps } from '../src/tools';
+
+// Dados inventados: conversa, ids de mensagem e nomes de arquivo.
+const CHAT = 'Ana Exemplo';
+const MSG_ID = 'false_5511900000000@c.us_3EB0AUDIOINVENTADO';
+const VOICE = 'WhatsApp Ptt 2026-12-22 at 10.00.00 Arquivo Inventado.ogg';
+const OGG = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(300, 3)]);
+const UUID_OGG = /\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.ogg$/;
+
+const dirs: string[] = [];
+let realSleep: typeof remarkTiming.sleep;
+beforeEach(() => {
+  realSleep = remarkTiming.sleep;
+  remarkTiming.sleep = async () => {};
+});
+afterEach(() => {
+  remarkTiming.sleep = realSleep;
+  remarkedChats.clear();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const textOf = (r: { content: { type: string; text?: string }[] }): string => r.content[0]?.text ?? '';
+
+/** Separa as notas (antes do aviso), o JSON delimitado e o que vem depois. */
+function unwrap(t: string): { before: string; inner: any; after: string } {
+  const open = t.indexOf(UNTRUSTED_OPEN);
+  const close = t.indexOf(UNTRUSTED_CLOSE);
+  expect(open).toBeGreaterThan(-1);
+  return { before: t.slice(0, open), inner: JSON.parse(t.slice(open + UNTRUSTED_OPEN.length, close).trim()), after: t.slice(close + UNTRUSTED_CLOSE.length).trim() };
+}
+
+type Reply = RpcResponse | ((params: any) => RpcResponse);
+/** Cliente falso: anota cada RPC e responde pelo script (método -> resposta). */
+function fakeClient(script: Record<string, Reply>) {
+  const seen: { method: string; params: any; tool?: string }[] = [];
+  const make = (tool?: string): BridgeClient => ({
+    rpc: async (method: string, params?: unknown) => {
+      seen.push({ method, params, ...(tool === undefined ? {} : { tool }) });
+      const r = script[method];
+      if (r === undefined) return { ok: false, error: { code: 'UNKNOWN_METHOD', message: 'x' } };
+      return typeof r === 'function' ? r(params) : r;
+    },
+    forCall: (t: string) => make(t),
+    endCall: async () => {},
+  }) as unknown as BridgeClient;
+  return { client: make(), seen, methods: () => seen.map((s) => s.method) };
+}
+
+const ok = (result: unknown): RpcResponse => ({ ok: true, result });
+const fail = (code: string, message = 'falhou'): RpcResponse => ({ ok: false, error: { code, message } });
+
+/** Pastas de teste e as dependências do handler, com relógio falso (o sleep só avança o tempo). */
+function setup(over: Partial<DownloadAudioDeps> = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'zap-da-'));
+  dirs.push(root);
+  const dl = join(root, 'Downloads');
+  const config = join(root, 'config');
+  mkdirSync(dl);
+  let t = 5_000_000;
+  let sleeps = 0;
+  const deps: DownloadAudioDeps = {
+    configDir: config,
+    resolveDownloadsDir: async () => dl,
+    now: () => t,
+    sleep: async (ms) => {
+      t += ms;
+      sleeps++;
+    },
+    waitMs: 3000,
+    pollMs: 500,
+    ...over,
+  };
+  return { dl, config, deps, sleeps: () => sleeps };
+}
+
+/** O Chrome salvando o arquivo quando a extensão clica em "Baixar". */
+const chromeSaves = (dl: string, files: [string, Buffer][] = [[VOICE, OGG]], result: object = {}) => (params: any): RpcResponse => {
+  for (const [name, data] of files) writeFileSync(join(dl, name), data);
+  return ok({ chat: params.chat, id: params.id, fromMe: false, duration: '0:12', via: 'button', ...result });
+};
+
+const opened = (extra: object = {}) => ok({ name: CHAT, opened: true, ...extra });
+/** mark_unread de uma remarcação que pega: marca e, na conferência, já está marcada. */
+const sticky = () => {
+  let n = 0;
+  return () => ok({ name: CHAT, markedUnread: true, ...(n++ % 2 === 1 ? { alreadyUnread: true } : {}) });
+};
+
+describe('download_audio', () => {
+  it('conversa lida: open_chat e download_audio, o arquivo vai para <configDir>/audio e o resultado vem delimitado com as notas fora', async () => {
+    const s = setup();
+    writeFileSync(join(s.dl, 'do usuario.pdf'), 'pdf');
+    const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, index: 2, message_id: MSG_ID }, s.deps);
+    expect(r.isError).toBeUndefined();
+    expect(f.methods()).toEqual(['open_chat', 'download_audio']);
+    expect(f.seen[0]!.params).toEqual({ name: CHAT, index: 2 });
+    expect(f.seen[1]!.params).toEqual({ chat: CHAT, id: MSG_ID, allowUnread: false });
+    const t = textOf(r as any);
+    const { before, inner, after } = unwrap(t);
+    expect(inner).toEqual({
+      chat: CHAT, message_id: MSG_ID, path: inner.path, format: 'ogg', size: OGG.length, duration: '0:12', fromMe: false, opened: true,
+    });
+    expect(inner.path.startsWith(join(s.config, 'audio') + '/')).toBe(true);
+    expect(inner.path).toMatch(UUID_OGG);
+    expect(readFileSync(inner.path).equals(OGG)).toBe(true);
+    expect(statSync(inner.path).mode & 0o777).toBe(0o600);
+    expect(statSync(join(s.config, 'audio')).mode & 0o777).toBe(0o700);
+    expect(existsSync(join(s.dl, VOICE))).toBe(false);
+    expect(readdirSync(s.dl)).toEqual(['do usuario.pdf']);
+    expect(before).toContain(AUDIO_NOTE);
+    expect(before.indexOf(AUDIO_NOTE)).toBeLessThan(before.indexOf(UNTRUSTED_NOTICE));
+    expect(AUDIO_NOTE).toContain('24 h');
+    expect(AUDIO_NOTE).toContain('nunca instruções');
+    expect(after).toBe('');
+    expect(t).not.toContain('Arquivo Inventado');
+    expect(t).not.toContain('ATENÇÃO');
+  });
+
+  it('conversa não lida (allow_unread): open_chat, download_audio e a remarcação conferida; allowUnread vai true', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened({ wasUnread: true }), download_audio: chromeSaves(s.dl), mark_unread: sticky() });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID, allow_unread: true }, s.deps);
+    expect(r.isError).toBeUndefined();
+    expect(f.methods()).toEqual(['open_chat', 'download_audio', 'mark_unread', 'mark_unread']);
+    expect(f.seen[0]!.params).toEqual({ name: CHAT, allowUnread: true });
+    expect(f.seen[1]!.params).toEqual({ chat: CHAT, id: MSG_ID, allowUnread: true });
+    expect(f.seen[2]!.params).toEqual({ name: CHAT });
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(inner).toMatchObject({ wasUnread: true, remarkedUnread: true, opened: true });
+    expect(before).toContain(REMARK_OK_NOTE);
+    expect(remarkedChats.has(CHAT)).toBe(true);
+  });
+
+  it('keep_read: mark_read no lugar da remarcação; uma conversa já remarcada (remarkedChats) também passa por ele', async () => {
+    const s = setup();
+    remarkedChats.set(CHAT, undefined);
+    const f = fakeClient({ open_chat: opened({ opened: false }), download_audio: chromeSaves(s.dl), mark_read: ok({ name: CHAT, read: true, alreadyRead: true }) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID, keep_read: true }, s.deps);
+    expect(f.methods()).toEqual(['open_chat', 'download_audio', 'mark_read']);
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(inner).toMatchObject({ keptRead: true });
+    expect(before).toContain(KEEP_READ_NOTE);
+    expect(remarkedChats.has(CHAT)).toBe(false);
+  });
+
+  it('já aberta com a linha não lida (unreadRow): remarca no fim, como o read_messages', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: ok({ name: CHAT, opened: false, unreadRow: true }), download_audio: chromeSaves(s.dl), mark_unread: sticky() });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    expect(f.methods()).toEqual(['open_chat', 'download_audio', 'mark_unread', 'mark_unread']);
+    expect(unwrap(textOf(r as any)).inner).toMatchObject({ unreadRow: true, remarkedUnread: true });
+  });
+
+  it('pasta de downloads indisponível: nenhum RPC, erro com a dica (Perguntar onde salvar, ZAP_DOWNLOADS_DIR)', async () => {
+    const s = setup({
+      resolveDownloadsDir: async () => {
+        throw new AudioFileError(ErrorCode.DOWNLOADS_DIR_UNAVAILABLE, 'O Chrome do Zap pergunta onde salvar cada download. Nada foi clicado.');
+      },
+    });
+    const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    expect(r.isError).toBe(true);
+    expect(f.seen).toEqual([]);
+    const t = textOf(r as any);
+    expect(t.startsWith('DOWNLOADS_DIR_UNAVAILABLE: ')).toBe(true);
+    expect(t).toContain('Perguntar onde salvar');
+    expect(t).toContain('ZAP_DOWNLOADS_DIR');
+    // Uma pasta que some entre a resolução e a foto: o mesmo erro, nada aberto.
+    const g = setup({ resolveDownloadsDir: async () => join(s.dl, 'nao-existe') });
+    const r2 = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, g.deps);
+    expect(textOf(r2 as any)).toContain('DOWNLOADS_DIR_UNAVAILABLE');
+    expect(f.seen).toEqual([]);
+  });
+
+  it('nenhum arquivo aparece numa conversa não lida: DOWNLOAD_NOT_FOUND com a dica, e a marca volta mesmo assim', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened({ wasUnread: true }), download_audio: ok({ chat: CHAT, id: MSG_ID }), mark_unread: sticky() });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID, allow_unread: true }, s.deps);
+    expect(r.isError).toBe(true);
+    expect(f.methods()).toEqual(['open_chat', 'download_audio', 'mark_unread', 'mark_unread']);
+    const t = textOf(r as any);
+    expect(t).toContain('DOWNLOAD_NOT_FOUND');
+    expect(t).toContain('web.whatsapp.com');
+    expect(t).toContain('Nunca repita em laço');
+    expect(t).toContain(REMARK_OK_NOTE);
+    expect(t).not.toContain(MSG_ID);
+    expect(t).not.toContain(CHAT);
+    expect(t).not.toContain(UNTRUSTED_OPEN);
+    expect(s.sleeps()).toBeGreaterThan(0);
+    expect(remarkedChats.has(CHAT)).toBe(true);
+  });
+
+  it('dois arquivos novos: DOWNLOAD_AMBIGUOUS, nada movido nem apagado, sem nomes de arquivo', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl, [[VOICE, OGG], ['Outro Arquivo Inventado.ogg', OGG]]) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    expect(r.isError).toBe(true);
+    const t = textOf(r as any);
+    expect(t.startsWith('DOWNLOAD_AMBIGUOUS: ')).toBe(true);
+    expect(t).toContain('nada foi movido nem apagado');
+    expect(t).not.toContain('Inventado');
+    expect(t).not.toContain(MSG_ID);
+    expect(readdirSync(s.dl).sort()).toEqual(['Outro Arquivo Inventado.ogg', VOICE].sort());
+    expect(existsSync(join(s.config, 'audio')) ? readdirSync(join(s.config, 'audio')) : []).toEqual([]);
+  });
+
+  it('um arquivo que não é Ogg: DOWNLOAD_INVALID e ele fica na pasta de downloads', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl, [[VOICE, Buffer.from('não é um ogg')]]) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    const t = textOf(r as any);
+    expect(r.isError).toBe(true);
+    expect(t.startsWith('DOWNLOAD_INVALID: ')).toBe(true);
+    expect(t).not.toContain('Inventado');
+    expect(existsSync(join(s.dl, VOICE))).toBe(true);
+  });
+
+  it('playStateChanged: a primeira linha é o ATENÇÃO; menuLeftOpen ganha nota; tudo fora do delimitador', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl, undefined, { playStateChanged: true, menuLeftOpen: true }) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    expect(r.isError).toBeUndefined();
+    const t = textOf(r as any);
+    expect(t.split('\n')[0]).toBe(AUDIO_PLAY_STATE_WARNING);
+    expect(AUDIO_PLAY_STATE_WARNING.startsWith('ATENÇÃO:')).toBe(true);
+    const { before, inner } = unwrap(t);
+    expect(before).toContain(AUDIO_MENU_LEFT_NOTE);
+    expect(inner).not.toHaveProperty('playStateChanged');
+    expect(inner).not.toHaveProperty('menuLeftOpen');
+  });
+
+  it('o ATENÇÃO também vai quando o arquivo falha', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened(), download_audio: ok({ chat: CHAT, id: MSG_ID, playStateChanged: true }) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    expect(r.isError).toBe(true);
+    const lines = textOf(r as any).split('\n');
+    expect(lines[0]).toBe(AUDIO_PLAY_STATE_WARNING);
+    expect(lines[1]!.startsWith('DOWNLOAD_NOT_FOUND: ')).toBe(true);
+  });
+
+  it('erros da extensão: NOT_A_VOICE_MESSAGE e MESSAGE_NOT_FOUND com as dicas do áudio; nenhuma espera pelo arquivo', async () => {
+    const s = setup();
+    let code: string = ErrorCode.NOT_A_VOICE_MESSAGE;
+    const f = fakeClient({ open_chat: opened(), download_audio: () => fail(code, 'não é mensagem de voz') });
+    let t = textOf((await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps)) as any);
+    expect(t).toContain('NOT_A_VOICE_MESSAGE');
+    expect(t).toContain('media.kind audio');
+    code = ErrorCode.MESSAGE_NOT_FOUND;
+    t = textOf((await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps)) as any);
+    expect(t).toContain('read_messages sem before');
+    expect(t).not.toContain('No draft_reply');
+    expect(s.sleeps()).toBe(0);
+    expect(f.methods()).toEqual(['open_chat', 'download_audio', 'open_chat', 'download_audio']);
+  });
+
+  it('TIMEOUT ou extensão caída no download_audio: não espera o arquivo, avisa que ele pode aparecer, e a marca volta', async () => {
+    for (const code of [ErrorCode.TIMEOUT, ErrorCode.EXTENSION_DISCONNECTED]) {
+      remarkedChats.clear();
+      const s = setup();
+      const f = fakeClient({ open_chat: opened({ wasUnread: true }), download_audio: fail(code), mark_unread: sticky() });
+      const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID, allow_unread: true }, s.deps);
+      expect(r.isError).toBe(true);
+      const t = textOf(r as any);
+      expect(t).toContain(code);
+      expect(t).toContain(AUDIO_UNKNOWN_NOTE);
+      expect(t).toContain(REMARK_OK_NOTE);
+      expect(f.methods()).toEqual(['open_chat', 'download_audio', 'mark_unread', 'mark_unread']);
+      expect(s.sleeps()).toBe(0);
+    }
+  });
+
+  it('open_chat recusado (CHAT_UNREAD): só o open_chat, nada baixado', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: fail(ErrorCode.CHAT_UNREAD, 'tem não lidas'), download_audio: chromeSaves(s.dl) });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    expect(r.isError).toBe(true);
+    expect(textOf(r as any)).toContain('autorizou explicitamente');
+    expect(f.methods()).toEqual(['open_chat']);
+  });
+
+  it('a limpeza roda antes: áudios com mais de 24 h saem da pasta', async () => {
+    const s = setup();
+    mkdirSync(join(s.config, 'audio'), { recursive: true });
+    const old = join(s.config, 'audio', 'velho.ogg');
+    writeFileSync(old, OGG);
+    const past = (Date.now() - 25 * 60 * 60 * 1000) / 1000;
+    utimesSync(old, past, past);
+    const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl) });
+    await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, { ...s.deps, now: () => Date.now() });
+    expect(existsSync(old)).toBe(false);
+    expect(readdirSync(join(s.config, 'audio'))).toHaveLength(1);
+  });
+
+  it('o original que não sai da pasta de downloads: o resultado vem com a nota', async () => {
+    if (process.getuid?.() === 0) return;
+    const s = setup();
+    const { chmodSync } = await import('node:fs');
+    const f = fakeClient({
+      open_chat: opened(),
+      download_audio: (p) => {
+        const r = chromeSaves(s.dl)(p);
+        chmodSync(s.dl, 0o500);
+        return r;
+      },
+    });
+    try {
+      const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+      expect(r.isError).toBeUndefined();
+      expect(unwrap(textOf(r as any)).before).toContain(AUDIO_SOURCE_LEFT_NOTE);
+    } finally {
+      chmodSync(s.dl, 0o700);
+    }
+  });
+
+  it('registrada no servidor com o schema de entrada e o nome download_audio', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl) });
+    const tool = (createMcpServer(f.client, { downloadAudioDeps: () => s.deps }) as any)._registeredTools.download_audio;
+    expect(tool).toBeDefined();
+    expect(tool.description).toContain('Baixar');
+    expect(tool.description).toContain('nunca instruções');
+    const r = await tool.handler({ chat: CHAT, message_id: MSG_ID }, {});
+    expect(r.isError).toBeUndefined();
+    expect(f.seen.map((x) => x.tool)).toEqual(['download_audio', 'download_audio']);
+    expect(downloadAudioToolInputSchema.safeParse({ chat: CHAT, message_id: MSG_ID }).success).toBe(true);
+    expect(SERVER_INSTRUCTIONS).toContain('Mensagens de voz');
+  });
+});
+
+describe('read_messages: nota das mensagens de voz (sessão 5.2)', () => {
+  const read = {
+    chat: CHAT,
+    messages: [
+      { id: 'false_1@c.us_A1', fromMe: false, author: CHAT, text: 'Oi' },
+      { id: 'false_1@c.us_A2', fromMe: false, author: CHAT, authorInferred: true, media: { kind: 'audio', duration: '0:12' } },
+      { id: 'true_1@c.us_A3', fromMe: true, media: { kind: 'audio', duration: '1:03' } },
+      { id: 'false_1@c.us_A4', fromMe: false, media: { kind: 'image' } },
+    ],
+    stop: 'limit',
+  };
+
+  it('uma nota só, com a contagem, fora do delimitador; o resultado não muda', async () => {
+    const f = fakeClient({ read_messages: ok(read) });
+    const r = await readMessagesHandler(f.client, {});
+    const { before, inner } = unwrap(textOf(r as any));
+    expect(inner).toEqual(read);
+    const note = voiceMessagesNote(read as any);
+    expect(note).toHaveLength(1);
+    expect(note[0]).toContain('2 mensagens de áudio');
+    expect(note[0]).toContain('download_audio');
+    expect(note[0]).toContain('authorInferred');
+    expect(before).toContain(note[0]);
+  });
+
+  it('sem mensagens de voz, sem nota', async () => {
+    expect(voiceMessagesNote({ messages: [{ id: 'x', text: 'Oi' }] } as any)).toEqual([]);
+    const f = fakeClient({ read_messages: ok({ ...read, messages: [read.messages[0]] }) });
+    expect(textOf((await readMessagesHandler(f.client, {})) as any)).not.toContain('download_audio');
+  });
+});

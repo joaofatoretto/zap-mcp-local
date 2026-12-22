@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBridge } from '@zap/bridge';
@@ -335,6 +335,47 @@ describe('FLOW_STEPS_BY_TOOL cobre os fluxos do MCP', () => {
     expect(calls.every((x) => x.tool === 'accept_draft')).toBe(true);
     expect(new Set(calls.map((x) => x.call)).size).toBe(1);
     expect(calls.length).toBeLessThanOrEqual(flowSteps('accept_draft'));
+  });
+});
+
+describe('download_audio no limite de ritmo (sessão 5.2)', () => {
+  /** Dependências do download_audio com pastas de teste e relógio falso: nenhum arquivo aparece (o pior caso espera o prazo todo). */
+  function audioDeps() {
+    const root = mkdtempSync(join(tmpdir(), 'zap-mcp-rl-audio-'));
+    mkdirSync(join(root, 'Downloads'));
+    let t = 0;
+    return () => ({
+      configDir: join(root, 'config'),
+      resolveDownloadsDir: async () => join(root, 'Downloads'),
+      now: () => t,
+      sleep: async (ms: number) => {
+        t += ms;
+      },
+      waitMs: 2000,
+    });
+  }
+
+  it('pior caso: open_chat + download_audio + a remarcação conferida = FLOW_STEPS_BY_TOOL.download_audio, mesmo id e X-Zap-Tool', async () => {
+    const remark = 1 + remarkTiming.extraAttempts + 1;
+    expect(2 + remark).toBe(FLOW_STEPS_BY_TOOL.download_audio);
+    expect(FLOW_STEPS_BY_TOOL.download_audio).toBeLessThanOrEqual(FLOW_RESERVE);
+    // A marca nunca fica (a conferência remarca até desistir) e o arquivo nunca aparece.
+    const { client, seen } = await fakeBridge((m) =>
+      m === 'mark_unread' ? ok({ name: 'Ana Exemplo', markedUnread: true })
+        : m === 'download_audio' ? ok({ chat: 'Ana Exemplo', id: 'MSG1' })
+          : happy()(m));
+    const tools = (createMcpServer(client, { downloadAudioDeps: audioDeps() }) as any)._registeredTools;
+    const r = await tools.download_audio.handler({ chat: 'Ana Exemplo', message_id: 'MSG1', allow_unread: true }, {});
+    expect(textOf(r)).toContain('DOWNLOAD_NOT_FOUND');
+    expect(seen.map((x) => x.method)).toEqual(['open_chat', 'download_audio', ...Array<string>(4).fill('mark_unread')]);
+    expect(seen).toHaveLength(FLOW_STEPS_BY_TOOL.download_audio!);
+    expect(seen.length).toBeLessThanOrEqual(flowSteps('download_audio'));
+    expect(new Set(seen.map((x) => x.call)).size).toBe(1);
+    expect(seen.every((x) => x.tool === 'download_audio')).toBe(true);
+    // Com keep_read: o mark_read no lugar da remarcação.
+    const before = seen.length;
+    await tools.download_audio.handler({ chat: 'Ana Exemplo', message_id: 'MSG1', allow_unread: true, keep_read: true }, {});
+    expect(seen.slice(before).map((x) => x.method)).toEqual(['open_chat', 'download_audio', 'mark_read']);
   });
 });
 
