@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
-  PROPOSE_KEPT_WARNING_NOTE, PROPOSE_NEW_CHAT_NOTE, PROPOSE_NOTE, PROPOSE_QUOTE_NOTE, PROPOSE_REPLACED_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN, escapeJsonForTags,
+  PROPOSE_KEPT_WARNING_NOTE, PROPOSE_NEW_CHAT_NOTE, PROPOSE_NOTE, PROPOSE_QUOTE_NOTE, PROPOSE_REPLACED_NOTE, PROPOSE_SEQUENCE_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN, escapeJsonForTags,
   proposeDraftHandler,
 } from '../src/tools';
 
@@ -94,6 +94,32 @@ describe('propose_draft', () => {
     const { before } = unwrap(textOf(await proposeDraftHandler(client, { chat: 'Ana Exemplo', text: 'Oi' })));
     expect(seen[0]!.params).toEqual({ chat: 'Ana Exemplo', text: 'Oi' });
     expect(before).not.toContain(PROPOSE_QUOTE_NOTE);
+  });
+
+  it('sessão 4.13: messages vira uma sequência (a primeira em text, as outras em more), com a nota; uma só é o mesmo que text', async () => {
+    const { client, seen } = await fakeBridge(() => queued({ messages: 3 }));
+    const { before, inner } = unwrap(textOf(await proposeDraftHandler(client, { chat: 'Ana Exemplo', messages: ['Oi, Ana!', 'Vi a proposta.', 'Fechamos quinta?'], quote: 'MSG1' })));
+    expect(seen[0]!.params).toEqual({ chat: 'Ana Exemplo', text: 'Oi, Ana!', more: ['Vi a proposta.', 'Fechamos quinta?'], quote: 'MSG1' });
+    expect(inner).toMatchObject({ messages: 3 });
+    expect(before).toContain(PROPOSE_SEQUENCE_NOTE);
+    const one = textOf(await proposeDraftHandler(client, { chat: 'Ana Exemplo', messages: ['Oi'] }));
+    expect(seen[1]!.params).toEqual({ chat: 'Ana Exemplo', text: 'Oi' });
+    expect(one).not.toContain(PROPOSE_SEQUENCE_NOTE);
+  });
+
+  it('sessão 4.13: nem text nem messages, os dois, mensagens demais, grandes demais, em branco ou com new_number: BAD_REQUEST sem RPC', async () => {
+    const { client, seen } = await fakeBridge(() => queued());
+    for (const args of [
+      { chat: 'Ana' }, { chat: 'Ana', text: 'segredo', messages: ['segredo'] }, { chat: 'Ana', messages: [] }, { chat: 'Ana', messages: Array(7).fill('segredo') },
+      { chat: 'Ana', messages: ['segredo', ' '] }, { chat: 'Ana', messages: ['segredo' + 'x'.repeat(2_500), 'x'.repeat(2_500)] },
+      { chat: '+44 7700 900123', new_number: true, messages: ['segredo', 'oi'] },
+    ]) {
+      const r = await proposeDraftHandler(client, args);
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toMatch(/BAD_REQUEST.*Nada foi posto na fila\./s);
+      expect(textOf(r)).not.toContain('segredo');
+    }
+    expect(seen).toEqual([]);
   });
 
   it('replaced: nota de que substituiu o rascunho pendente dessa conversa', async () => {
@@ -187,7 +213,10 @@ describe('propose_draft', () => {
     expect(tool.inputSchema.safeParse({ chat: 'Ana', text: 'Oi' }).success).toBe(true);
     expect(tool.inputSchema.safeParse({ chat: 'Ana', text: 'Oi', index: 1, quote: 'MSG1' }).success).toBe(true);
     expect(tool.inputSchema.safeParse({ chat: 'Ana', text: 'Oi', quote: '' }).success).toBe(false);
-    expect(tool.inputSchema.safeParse({ chat: 'Ana' }).success).toBe(false);
+    // Sessão 4.13: text ou messages (o handler confere que veio um dos dois).
+    expect(tool.inputSchema.safeParse({ chat: 'Ana', messages: ['Oi', 'Tudo bem?'] }).success).toBe(true);
+    expect(tool.inputSchema.safeParse({ chat: 'Ana', messages: Array(7).fill('Oi') }).success).toBe(false);
+    expect(tool.description).toContain('SEQUÊNCIA');
     expect(tool.inputSchema.shape.allow_unread).toBeUndefined();
     // O aceite, a lista e o descarte não são tools do MCP (só da bridge, para o teste manual).
     const tools = (createMcpServer(client) as any)._registeredTools;

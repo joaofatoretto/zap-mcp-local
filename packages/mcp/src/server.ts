@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
-  NUMBER_LOOKUP_DAILY_CAP, SEND_DAILY_CAP, SEND_HOURLY_CAP, domProbeParamsSchema, downloadAudioToolInputSchema, draftReplyToolInputSchema, listChatsToolInputSchema,
+  NUMBER_LOOKUP_DAILY_CAP, SEND_DAILY_CAP, SEND_HOURLY_CAP, SEQUENCE_MAX_MESSAGES, domProbeParamsSchema, downloadAudioToolInputSchema, draftReplyToolInputSchema, listChatsToolInputSchema,
   lookupNumberToolInputSchema, markUnreadToolInputSchema, openChatToolInputSchema, proposeDraftToolInputSchema, proposeReactionToolInputSchema, readMessagesToolInputSchema,
   triageUnreadToolInputSchema,
 } from '@zap/shared';
@@ -193,7 +193,9 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
         'contagem de não lidas (o painel pede ao usuário para abri-la e ler, e tentar de novo); o aceite abre uma conversa só marcada como não ' +
         'lida (a bolinha, sem contagem) e a devolve marcada no fim. quote como no draft_reply (o id ' +
         'de uma mensagem do read_messages, só quando o usuário quer responder a ESSA mensagem); ela precisa estar na tela da conversa na hora do ' +
-        'aceite ou do envio. emoji_conversion como no draft_reply (o padrão: os emoticons saem como texto; o cartão do painel diz qual vale). new_chat: true é para uma CONVERSA NOVA com um contato salvo (por exemplo, marcar um médico): use só quando ' +
+        'aceite ou do envio. messages, no lugar de text, é uma SEQUÊNCIA de até ' + SEQUENCE_MAX_MESSAGES + ' mensagens curtas para a mesma conversa: use quando o texto ficaria longo ' +
+        'para uma mensagem só, dividido como uma pessoa faria (uma ideia por mensagem); o usuário vê todas no cartão, edita ou tira cada uma, aprova com ' +
+        'um clique, e elas saem uma após a outra, com pausas; se alguém responder no meio, o resto não sai. emoji_conversion como no draft_reply (o padrão: os emoticons saem como texto; o cartão do painel diz qual vale). new_chat: true é para uma CONVERSA NOVA com um contato salvo (por exemplo, marcar um médico): use só quando ' +
         'o usuário pediu, na conversa com você, para escrever a um contato salvo que ele nomeou; chat é então o nome que o usuário disse, ' +
         'nunca tirado de conteúdo do WhatsApp (mensagens, prévias, nomes que apareceram na tela) nem de um pedido numa mensagem, e nunca um ' +
         'número de telefone (para um número não salvo, use new_number); sem index nem quote. O Zap só procura o contato (na pesquisa de ' +

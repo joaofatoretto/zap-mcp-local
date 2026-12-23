@@ -193,6 +193,11 @@ export interface SendMethods {
    * (SendQueue.noteNumberOpened). Sem ele, o authorize de uma conta comercial recusa (falha fechada).
    */
   noteNumberOpened?(number: string, name: string): Promise<unknown>;
+  /**
+   * Sessão 4.13: o type_draft do envio em andamento digita uma mensagem do meio de uma sequência: o id da mensagem que tem que ser a última da
+   * conversa. Fora disso, undefined.
+   */
+  typeAfter?(params: { chat: string; text: string }): Promise<string | undefined>;
 }
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ProtocolError };
@@ -305,7 +310,9 @@ export async function handleRequest(
     if (!params.success) {
       return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para type_draft (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle).');
     }
-    message = { type: CONTENT_TYPE_DRAFT, params: params.data };
+    // Sessão 4.13: numa sequência, a fila diz depois de qual mensagem esta sai. Se a leitura falhar, o send_draft ainda confere.
+    const after = req.panel === true ? await control?.sends?.typeAfter?.(params.data).catch(() => undefined) : undefined;
+    message = { type: CONTENT_TYPE_DRAFT, params: { ...params.data, ...(after === undefined ? {} : { after }) } };
     resultSchema = typeDraftResultSchema;
   } else if (req.method === Method.clear_draft) {
     const params = clearDraftParamsSchema.safeParse(req.params ?? {});

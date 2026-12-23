@@ -42,6 +42,7 @@ describe('sendconfig: as variáveis do envio', () => {
       ['GAP', cfg.SEND_GAP_MIN_MS, cfg.SEND_GAP_MAX_MS],
       ['SAME_CHAT_GAP', cfg.SEND_SAME_CHAT_GAP_MIN_MS, cfg.SEND_SAME_CHAT_GAP_MAX_MS],
       ['PAUSE', cfg.SEND_PAUSE_MIN_MS, cfg.SEND_PAUSE_MAX_MS],
+      ['SEQUENCE_PAUSE', cfg.SEQUENCE_PAUSE_MIN_MS, cfg.SEQUENCE_PAUSE_MAX_MS],
       ['POLL', cfg.SEND_POLL_MIN_MS, cfg.SEND_POLL_MAX_MS],
     ];
     for (const [name, min, max] of pairs) expect(min, name).toBeLessThanOrEqual(max);

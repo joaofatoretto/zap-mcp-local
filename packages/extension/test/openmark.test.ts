@@ -118,6 +118,15 @@ describe('open_chat, type_draft e a linha de base (fixture)', () => {
     clearOpenMark();
   });
 
+  it('sessão 4.13, no meio de uma sequência: com a mensagem esperada no fim, digita; com uma resposta depois dela, nada é digitado', async () => {
+    const { pace } = fakePace();
+    const after = readLastMessageId(document)!;
+    newMessage();
+    expect(await answerTypeDraft(document, { chat: CHAT, text: 'Segunda', after }, pace)).toMatchObject({ ok: false, error: { code: 'SEQUENCE_INTERRUPTED' } });
+    expect(readComposerText(box())).toBe('');
+    expect(await answerTypeDraft(document, { chat: CHAT, text: 'Segunda', after: readLastMessageId(document) }, pace)).toMatchObject({ verified: true });
+  });
+
   it('sessão 4.5: nome com emoji (FE0F no title da linha, <img> sem ele no cabeçalho): open_chat, type_draft e a linha de base casam', async () => {
     document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML = emojiHeaderTitle(CHAT);
     const title = document.querySelector('[data-chatlist-index="0"] [data-testid="cell-frame-title"] span[title]')!;

@@ -167,6 +167,20 @@
       background: var(--text-bg); border-radius: 6px;
       white-space: pre-wrap; overflow-wrap: anywhere;
     }
+    /* Sequência de mensagens (sessão 4.13): os balões um embaixo do outro, como na conversa */
+    .sequence { list-style: none; margin: 7px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+    .sequence-item .text { margin-top: 0; border-radius: 4px 10px 10px 10px; }
+    .sequence-item .reply-tag { margin: 0 0 3px; }
+    .sequence-item .editor { margin-top: 0; }
+    .sequence-tools { display: flex; align-items: baseline; gap: 12px; margin: 3px 2px 0; }
+    .sequence-tools .send-stats { margin: 0 auto 0 0; }
+    .sequence-tools .linklike { font-size: 12px; }
+    .sequence-tools .linklike:disabled { opacity: .45; cursor: not-allowed; }
+    .sequence-state { margin: 2px 2px 0; font-size: 11.5px; color: var(--muted); }
+    .sequence-item.is-sent .text { opacity: .7; }
+    .sequence-item.is-sent .sequence-state { color: var(--accent); font-weight: 600; }
+    .sequence-item.is-sending .sequence-state { color: var(--send-strong); font-weight: 600; }
+    .sequence-item.is-uncertain .sequence-state { color: var(--bad-ink); font-weight: 600; }
     /* Sessão 4.5 (um clique): o texto do cartão aparece inteiro (sem altura máxima) e, abaixo dele, caracteres e linhas. */
     .send-stats { margin: 4px 0 0; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
     .error {

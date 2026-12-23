@@ -185,6 +185,7 @@ const conn = new Connection({
         authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries(),
         // Sessão 4.9: o nome que o open_number conferiu nos dados do contato (conta comercial), só para o envio em andamento.
         noteNumberOpened: (number, name) => sends.noteNumberOpened(number, name),
+        typeAfter: (params) => sends.typeAfter(params),
       },
       numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
     }, limiter);

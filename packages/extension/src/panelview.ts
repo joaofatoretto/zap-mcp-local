@@ -5,13 +5,13 @@ import {
 } from '@zap/shared';
 import type { ReactionTarget } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
-import { acceptedNotice, draftTextProblem } from './drafts';
+import { acceptedNotice, draftTextProblem, textsOf } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
 import {
   PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_DISMISS_QUEUE_NOTICE, PANEL_EDIT, PANEL_GET,
-  PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
+  PANEL_REMOVE_PART, PANEL_RESOLVE_SENT, PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
 } from './panelapi';
-import { SEND_EXPIRED, SEND_RELOADED, gapUntil, sentNotice } from './sends';
+import { SEND_EXPIRED, SEND_RELOADED, SEND_STOPPED, gapUntil, progressOf, sentNotice } from './sends';
 import type { SendEntry, SendsView } from './sends';
 import { queueNoticeText } from './queuekeeper';
 import type { ConnStatusRecord, PanelReply, PanelSnapshot } from './panelapi';
@@ -142,6 +142,14 @@ const LINK_RE =
 /** Sessão 4.12: a dica do botão "Reagir". */
 export const REACTION_HINT = 'Põe esta reação na mensagem, como uma pessoa, em alguns segundos. Quem está na conversa a vê.';
 export const REACTION_REMOVE_HINT = 'Tira a sua reação dessa mensagem, como uma pessoa, em alguns segundos. As reações dos outros ficam.';
+/** Sessão 4.13: a linha do cartão de uma sequência. */
+export const sequenceLine = (n: number): string =>
+  n + ' mensagens em sequência: saem uma após a outra, nesta ordem, com pausas. Se alguém responder no meio, o resto não sai.';
+/** Sessão 4.13: a primeira mensagem do cartão pode já ter saído (a sequência parou sem dar para saber). */
+export const MAYBE_SENT_WARNING =
+  'A primeira mensagem daqui pode já ter saído: confira a conversa no WhatsApp e diga abaixo, para ela não sair duas vezes.';
+const MAYBE_SENT_REASON = 'Antes, diga se a primeira mensagem já tinha saído.';
+
 /** Os tipos de mídia de uma mensagem a que se reage (media.kind); os que faltam saem como "mídia". */
 const MEDIA_LABELS: Readonly<Record<string, string>> = {
   image: 'foto', video: 'vídeo', album: 'fotos ou vídeos', audio: 'mensagem de voz', document: 'documento', sticker: 'figurinha', link: 'link', poll: 'enquete',
@@ -299,7 +307,17 @@ const numberCapped = (view: SendsView): boolean => {
 
 /** O estado de um envio da fila, em poucas palavras (a contagem regressiva muda a cada segundo). */
 export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRecord | null, now: number): string {
-  if (e.status === 'sending') return e.reaction ? (e.reaction.remove ? 'Tirando a reação…' : 'Reagindo…') : 'Enviando…';
+  const progress = progressOf(e);
+  if (e.status === 'sending') {
+    if (progress) return 'Enviando a ' + (progress.sent + 1) + 'ª de ' + progress.of + (e.stopping ? '; para depois dela' : '') + '…';
+    return e.reaction ? (e.reaction.remove ? 'Tirando a reação…' : 'Reagindo…') : 'Enviando…';
+  }
+  const stopped = e.error?.code === SEND_STOPPED;
+  if (e.status === 'failed' && progress && (progress.sent > 0 || e.uncertain || stopped)) {
+    const gone = progress.sent === 0 ? (e.uncertain ? '' : 'nenhuma saiu') : (progress.sent === 1 ? 'saiu 1' : 'saíram ' + progress.sent) + ' de ' + progress.of;
+    const doubt = e.uncertain ? 'a ' + (progress.sent + 1) + 'ª pode ter saído' : '';
+    return (stopped ? 'Parada por você' : 'Parou no meio') + ': ' + [gone, doubt].filter((x) => x !== '').join('; ');
+  }
   if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
@@ -311,14 +329,20 @@ export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRe
   // Os que os tetos seguram (do dia, da hora e, sessão 4.3, o de números novos) não saem: o próximo é o primeiro dos outros.
   const free = (x: SendEntry): boolean =>
     !x.dayCapped && !(x.heldUntil !== undefined && x.heldUntil > now) && !(x.newNumber && numberCapped(view));
-  const first = view.sends.filter((x) => x.status === 'approved' && free(x)).sort((a, b) => a.approvedAt - b.approvedAt)[0];
+  // Sessão 4.13: uma sequência que já começou vai até o fim antes dos outros, com a pausa dela.
+  const waiting = view.sends.filter((x) => x.status === 'approved' && free(x)).sort((a, b) => a.approvedAt - b.approvedAt);
+  const first = waiting.find((x) => x.sent !== undefined) ?? waiting[0];
   if (first?.id !== e.id) return 'Aguardando a vez';
+  if (progress && e.sent) {
+    return (progress.sent === 1 ? 'Saiu 1' : 'Saíram ' + progress.sent) + ' de ' + progress.of + '; a próxima ' + (e.notBefore > now ? 'em ' + formatWait(e.notBefore - now) : 'está saindo…');
+  }
   const eta = Math.max(e.notBefore, gapUntil(view, e));
   return eta > now ? 'Sai em ' + formatWait(eta - now) : 'Saindo…';
 }
 
 interface UiState {
-  editing: { id: string; text: string; error?: string } | null;
+  /** part e was (sessão 4.13): a mensagem da sequência em edição e o texto dela quando a edição começou. */
+  editing: { id: string; text: string; part?: number; was?: string; error?: string } | null;
   confirmDiscard: string | null;
   /** Clicou em Aceitar e o service worker ainda não respondeu. */
   starting: string | null;
@@ -550,6 +574,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   let focusEl: HTMLElement | null = null;
   /** Uma aprovação em andamento (do clique até o redesenho com o resultado): outro clique em qualquer Enviar é ignorado. */
   let approveBusy = false;
+  /** Sessão 4.13: uma ação numa sequência em andamento: outro clique é ignorado. */
+  let sequenceBusy = false;
 
   function acceptBlock(): string | null {
     if (data.conn?.state !== 'connected') return NOT_CONNECTED_REASON;
@@ -615,13 +641,28 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       render();
       return;
     }
-    if (await act(id, { type: PANEL_EDIT, id, text: editing.text })) {
+    if (await act(id, { type: PANEL_EDIT, id, text: editing.text, ...(editing.part === undefined ? {} : { part: editing.part, was: editing.was }) })) {
       if (ui.editing?.id === id) ui.editing = null;
     } else if (ui.editing?.id === id) {
       ui.editing.error = ui.rowErrors.get(id);
       ui.rowErrors.delete(id);
     }
     await refresh();
+  }
+
+  /** Sessão 4.13: uma ação numa sequência (tirar uma mensagem, ou dizer se a primeira já tinha saído). */
+  async function changeSequence(d: DraftEntry, message: Record<string, unknown>): Promise<void> {
+    // A mesma trava do Enviar: a lista se redesenha, e o segundo clique de um duplo tiraria a mensagem seguinte.
+    if (sequenceBusy || now() < ui.sendLockUntil) return;
+    sequenceBusy = true;
+    ui.lostEdit = false;
+    try {
+      await act(d.id, { id: d.id, ...message });
+      await refreshAfter(d.id, chatLabel(d), ui.rowErrors);
+    } finally {
+      sequenceBusy = false;
+      ui.sendLockUntil = Math.max(ui.sendLockUntil, now() + SEND_CLICK_LOCK_MS);
+    }
   }
 
   async function discard(id: string): Promise<void> {
@@ -654,7 +695,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     try {
       // Sessão 4.7: num rascunho com nome proposto, também a escolha do salvar contato que o cartão mostra (outra na fila recusa).
       const named = d.newNumber === true && (d.saveContact !== undefined || d.declinedContact !== undefined);
-      const ok = await act(d.id, { type: PANEL_APPROVE_SEND, id: d.id, text: d.text, ...(named ? { save: d.saveContact !== undefined } : {}) });
+      const ok = await act(d.id, { type: PANEL_APPROVE_SEND, id: d.id, text: d.more ? textsOf(d) : d.text, ...(named ? { save: d.saveContact !== undefined } : {}) });
       ui.approving = null;
       // Recusada, a linha continua: o foco volta ao "Enviar" dela (aprovada, ela sai da lista).
       if (!ok) focusNext = { id: d.id, what: 'send' };
@@ -832,6 +873,56 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     return row;
   }
 
+  /**
+   * Sessão 4.13: as mensagens de uma sequência no cartão do rascunho, uma embaixo da outra como na conversa, cada uma com os avisos dela e os
+   * botões Editar e Tirar. A que está em edição vira o editor, no lugar dela.
+   */
+  function sequenceList(d: DraftEntry): HTMLElement {
+    const list = el('ol', 'sequence');
+    const approving = ui.approving === d.id;
+    textsOf(d).forEach((text, i, all) => {
+      const item = el('li', 'sequence-item');
+      if (i === 0 && d.quote !== undefined) item.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
+      if (ui.editing?.id === d.id && ui.editing.part === i) {
+        item.append(buildEditor(d));
+        list.append(item);
+        return;
+      }
+      item.append(el('div', 'text', text));
+      for (const w of sendTextWarnings(text, d.emojiConversion === true)) item.append(el('p', 'send-warn', 'Atenção: ' + w));
+      const tools = el('div', 'sequence-tools');
+      tools.append(el('span', 'send-stats', (i + 1) + ' de ' + all.length + ' · ' + sendTextStats(text)));
+      const editBtn = button('Editar', 'linklike', () => {
+        ui.editing = { id: d.id, text, part: i, was: text };
+        ui.rowErrors.delete(d.id);
+        ui.confirmDiscard = null;
+        ui.lostEdit = false;
+        render();
+      });
+      const removeBtn = button('Tirar', 'linklike', () => void changeSequence(d, { type: PANEL_REMOVE_PART, part: i, was: text }));
+      // Com outra mensagem em edição, mexer nesta perderia o que o usuário digitou.
+      editBtn.disabled = removeBtn.disabled = approving || ui.editing?.id === d.id;
+      tools.append(editBtn, removeBtn);
+      item.append(tools);
+      list.append(item);
+    });
+    return list;
+  }
+
+  /** Sessão 4.13: a pergunta sobre a primeira mensagem de uma sequência que parou sem dar para saber se ela saiu. */
+  function maybeSentBox(d: DraftEntry): HTMLElement {
+    const box = el('div', 'warning');
+    const line = el('p', 'error', MAYBE_SENT_WARNING);
+    line.setAttribute('role', 'alert');
+    const actions = el('div', 'actions');
+    actions.append(
+      button(d.more ? 'Já saiu: tirar daqui' : 'Já saiu: descartar', 'btn', () => void changeSequence(d, { type: PANEL_RESOLVE_SENT, gone: true })),
+      button('Não saiu: manter', 'btn', () => void changeSequence(d, { type: PANEL_RESOLVE_SENT, gone: false })),
+    );
+    box.append(line, actions);
+    return box;
+  }
+
   function buildRow(d: DraftEntry, block: string | null): HTMLElement {
     if (d.reaction) return buildReactionRow({ ...d, reaction: d.reaction });
     const accepting = d.status === 'accepting' || ui.starting === d.id;
@@ -857,24 +948,33 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const saveName = d.newNumber ? d.saveContact : undefined;
     const proposedName = d.newNumber ? d.saveContact ?? d.declinedContact : undefined;
     if (proposedName !== undefined) row.append(saveContactBox(d, proposedName, accepting, 'new-chat-line'));
-    if (d.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
+    if (d.quote !== undefined && !d.more) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
 
     const editing = ui.editing?.id === d.id;
+    if (d.more) row.append(el('p', 'send-note sequence-line', sequenceLine(d.more.length + 1)), sequenceList(d));
+    if (editing && d.more) {
+      // O editor está no lugar da mensagem; Enviar e os outros voltam quando ele fechar.
+      appendWarnings(row, d, accepting);
+      return row;
+    }
     if (editing) {
       // O aviso de um aceite que falhou continua aqui enquanto o usuário edita: a caixa do WhatsApp não mudou.
       appendWarnings(row, d, accepting);
       row.append(buildEditor(d));
       return row;
     }
-    row.append(el('div', 'text', d.text));
+    if (!d.more) row.append(el('div', 'text', d.text));
     appendWarnings(row, d, accepting);
+    if (d.maybeSent) row.append(maybeSentBox(d));
     if (!accepting) {
       // Sessão 4.5: o Enviar aprova com um clique, então os avisos que a confirmação mostrava ficam no cartão, antes do botão: o que
       // pode passar despercebido no texto (link, linhas em branco) e quando ela sairia (parada, tetos, sem conexão).
       // O tamanho do que vai sair (caracteres e linhas), logo abaixo do texto inteiro, como a confirmação mostrava.
-      row.append(el('p', 'send-stats', sendTextStats(d.text)));
-      for (const w of sendTextWarnings(d.text, d.emojiConversion === true)) row.append(el('p', 'send-warn', 'Atenção: ' + w));
-      const emoticonMode = emoticonModeNote(d.text, d.emojiConversion === true);
+      if (!d.more) {
+        row.append(el('p', 'send-stats', sendTextStats(d.text)));
+        for (const w of sendTextWarnings(d.text, d.emojiConversion === true)) row.append(el('p', 'send-warn', 'Atenção: ' + w));
+      }
+      const emoticonMode = emoticonModeNote(textsOf(d).join('\n'), d.emojiConversion === true);
       if (emoticonMode !== null) row.append(el('p', 'send-note emoticon-mode', emoticonMode));
       for (const n of sendNotes(sendsView(), data.conn, now(), d.newNumber === true)) row.append(el('p', 'send-note', n));
     }
@@ -885,7 +985,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       actions.append(typing);
     } else if (ui.confirmDiscard === d.id) {
       actions.append(
-        el('span', 'confirm', 'Descartar este rascunho?'),
+        el('span', 'confirm', d.more ? 'Descartar as ' + (d.more.length + 1) + ' mensagens?' : 'Descartar este rascunho?'),
         button('Descartar', 'btn danger', () => void discard(d.id)),
         button('Manter', 'btn', () => {
           ui.confirmDiscard = null;
@@ -897,7 +997,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       // sempre (desligado só com a fila de envios cheia), então o Aceitar nunca vira o principal; cada um desliga pela regra de antes.
       // Um clique aprova (o texto deste cartão); as travas contra clique duplo estão no approveSend.
       const approving = ui.approving === d.id;
-      const sendBtn = button(approving ? 'Aprovando…' : 'Enviar', 'btn send', () => void approveSend(d));
+      const sendBtn = button(approving ? 'Aprovando…' : d.more ? 'Enviar as ' + (d.more.length + 1) : 'Enviar', 'btn send', () => void approveSend(d));
       sendBtn.title = SEND_HINT;
       // Sessão 4.7: nem enquanto a escolha do salvar contato desta linha não foi gravada.
       if (approving || ui.savingContact?.id === d.id) sendBtn.disabled = true;
@@ -905,14 +1005,24 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         sendBtn.disabled = true;
         sendBtn.title = SEND_QUEUE_FULL_REASON;
       }
+      if (d.maybeSent) {
+        sendBtn.disabled = true;
+        sendBtn.title = MAYBE_SENT_REASON;
+      }
       if (focusNext?.id === d.id && focusNext.what === 'send') focusEl = sendBtn;
       const acceptBtn = button('Aceitar', 'btn', () => void accept(d));
       acceptBtn.title = ACCEPT_HINT + (saveName !== undefined ? ' ' + SAVE_CONTACT_ACCEPT_NOTE : '');
-      if (block !== null) {
+      if (block !== null || d.maybeSent) {
         acceptBtn.disabled = true;
-        acceptBtn.title = block;
+        acceptBtn.title = block ?? MAYBE_SENT_REASON;
       }
-      actions.append(
+      // Sessão 4.13: uma sequência não se aceita (a caixa guarda uma mensagem só), e cada mensagem tem o seu Editar.
+      if (d.more) {
+        actions.append(sendBtn, button('Descartar tudo', 'btn quiet', () => {
+          ui.confirmDiscard = d.id;
+          render();
+        }));
+      } else actions.append(
         sendBtn,
         acceptBtn,
         button('Editar', 'btn', () => {
@@ -984,6 +1094,12 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       }
       if (ui.confirmDiscard === id) ui.confirmDiscard = null;
     }
+    // Sessão 4.13: a mensagem em edição mudou ou saiu (outra aba do painel): a edição não vale mais.
+    const edited = ui.editing?.part === undefined ? undefined : data.drafts.find((d) => d.id === ui.editing!.id);
+    if (edited && (!edited.more || textsOf(edited)[ui.editing!.part!] !== ui.editing!.was)) {
+      ui.editing = null;
+      ui.lostEdit = true;
+    }
     const sendsFull = sendsView().sends.length >= SEND_QUEUE_MAX;
     const notes = sendNotes(sendsView(), data.conn, now());
     const notesNumber = sendNotes(sendsView(), data.conn, now(), true);
@@ -996,7 +1112,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const sig = JSON.stringify([
         d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.emojiConversion === true, d.reaction ?? null,
         d.declinedContact ?? null, d.contactKeptOff === true, d.syncContact === false,
-        ui.savingContact?.id === d.id ? ui.savingContact.save : null, d.text, d.error, d.createdAt, editing,
+        ui.savingContact?.id === d.id ? ui.savingContact.save : null, d.text, d.more ?? null, d.maybeSent === true, d.error, d.createdAt, editing, editing ? ui.editing!.part ?? null : null,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         editing ? null : d.newNumber ? [notesNumber, numbersToday] : notes, ui.approving === d.id, sendsFull,
       ]);
@@ -1021,7 +1137,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
 
   function renderSendNotice(): void {
     const last = sendsView().lastSend;
-    const show = !!last && last.ok && last.at > ui.sendDismissedAt && now() - last.at < NOTICE_TTL_MS;
+    // Sessão 4.13: no meio de uma sequência (ou parada), o cartão dela é que diz como está.
+    const midway = last?.sequence !== undefined && last.sequence.sent < last.sequence.of;
+    const show = !!last && last.ok && !midway && last.at > ui.sendDismissedAt && now() - last.at < NOTICE_TTL_MS;
     sendNotice.hidden = !show;
     sendNotice.className = 'notice' + (last?.verified === false || last?.contactSaved === false || last?.contactUnknown === true ? ' notice-warn' : '');
     sendNoticeText.textContent = show && last ? sentNotice(last) : '';
@@ -1049,13 +1167,15 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     }
     // Sessão 4.7: o usuário desmarcou o salvar no rascunho: o envio não salva.
     else if (e.newNumber && e.declinedContact !== undefined) row.append(el('p', 'new-chat-line save-contact-off', SEND_CONTACT_DECLINED_LINE));
+    const progress = progressOf(e);
     if (e.reaction) row.append(reactionBox(e.text, e.reaction));
+    else if (progress) row.append(sendSequence(e, progress));
     else {
       if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
       row.append(el('div', 'text', e.text));
     }
     // Sessão 2.7: o mesmo modo que o cartão do rascunho mostrou quando o usuário aprovou.
-    const emoticonMode = emoticonModeNote(e.text, e.emojiConversion === true);
+    const emoticonMode = emoticonModeNote(textsOf(e).join('\n'), e.emojiConversion === true);
     if (emoticonMode !== null) row.append(el('p', 'send-note emoticon-mode', emoticonMode));
     const state = el('p', 'send-state' + (e.status === 'sending' ? ' typing' : ''));
     state.setAttribute('aria-live', 'polite');
@@ -1071,11 +1191,19 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       box.setAttribute('role', 'alert');
       row.append(box);
     }
+    // Sessão 4.13: com uma mensagem da sequência saindo, dá para parar depois dela.
+    if (e.status === 'sending' && e.more && !e.stopping) {
+      const actions = el('div', 'actions');
+      const stop = button('Parar depois desta', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
+      stop.title = 'A mensagem que está saindo termina; as que faltam não saem.';
+      actions.append(stop);
+      row.append(actions);
+    }
     if (e.status !== 'sending') {
       const actions = el('div', 'actions');
       if (ui.confirmDiscardSend === e.id) {
         actions.append(
-          el('span', 'confirm', e.reaction ? 'Descartar este pedido? A reação fica como está e ele não volta aos rascunhos.' : 'Descartar este envio? A mensagem não sai e não volta aos rascunhos.'),
+          el('span', 'confirm', e.reaction ? 'Descartar este pedido? A reação fica como está e ele não volta aos rascunhos.' : e.sent ? 'Descartar o que falta? Não sai e não volta aos rascunhos; o que já saiu fica na conversa.' : 'Descartar este envio? A mensagem não sai e não volta aos rascunhos.'),
           button('Descartar', 'btn danger', () => void sendAction(e.id, PANEL_DISCARD_SEND)),
           button('Manter', 'btn', () => {
             ui.confirmDiscardSend = null;
@@ -1083,8 +1211,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
           }),
         );
       } else {
-        const cancel = button('Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
-        cancel.title = e.reaction ? 'Nada muda na mensagem: o pedido volta para os rascunhos.' : 'Não envia: a mensagem volta para os rascunhos.';
+        const cancel = button(e.sent ? (e.status === 'approved' ? 'Parar: voltar o resto aos rascunhos' : 'Voltar o resto aos rascunhos') : 'Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
+        cancel.title = e.sent ? 'As que já saíram ficam na conversa; as que faltam voltam para os rascunhos, para você aprovar de novo ou não.' : e.reaction ? 'Nada muda na mensagem: o pedido volta para os rascunhos.' : 'Não envia: a mensagem volta para os rascunhos.';
         actions.append(cancel, button('Descartar', 'btn quiet', () => {
           ui.confirmDiscardSend = e.id;
           render();
@@ -1093,6 +1221,20 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       row.append(actions);
     }
     return { node: row, state };
+  }
+
+  /** Sessão 4.13: as mensagens de uma sequência no cartão do envio, cada uma com o que aconteceu com ela. */
+  function sendSequence(e: SendEntry, progress: { sent: number; of: number }): HTMLElement {
+    const list = el('ol', 'sequence');
+    [...(e.sent ?? []), ...textsOf(e)].forEach((text, i) => {
+      const state = i < progress.sent ? 'sent' : i > progress.sent || e.status === 'approved' ? 'waiting' : e.status === 'sending' ? 'sending' : e.uncertain ? 'uncertain' : 'waiting';
+      const item = el('li', 'sequence-item is-' + state);
+      if (i === progress.sent && e.quote !== undefined) item.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
+      const label = { sent: '✓ Saiu', sending: 'Saindo…', uncertain: '? Pode ter saído: confira na conversa', waiting: e.status === 'failed' ? 'Não saiu' : 'Falta' }[state];
+      item.append(el('div', 'text', text), el('p', 'sequence-state', label));
+      list.append(item);
+    });
+    return list;
   }
 
   function updateSendStates(): void {
@@ -1142,7 +1284,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.emojiConversion === true, e.reaction ?? null, e.text, e.error, e.approvedAt,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.emojiConversion === true, e.reaction ?? null, e.text, e.more ?? null, e.sent ?? null, e.uncertain === true, e.stopping === true, e.error, e.approvedAt,
         ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);

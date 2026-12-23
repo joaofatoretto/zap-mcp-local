@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SEQUENCE_MAX_MESSAGES } from './sendconfig';
 
 // Constantes ---------------------------------------------------------------
 export const DEFAULT_PORT = 47821;
@@ -188,6 +189,16 @@ export const ErrorCode = {
   SEND_MISMATCH: 'SEND_MISMATCH',
   /** send_draft (sessão 4.11): o WhatsApp abriu sugestões para o fim do texto e elas não fecharam; o Enter não foi apertado. */
   SEND_SUGGESTIONS_OPEN: 'SEND_SUGGESTIONS_OPEN',
+  /**
+   * Sequência (sessão 4.13): a última mensagem da conversa já não é a que o Zap acabou de mandar (alguém respondeu, ou o usuário escreveu):
+   * a mensagem seguinte não saiu.
+   */
+  SEQUENCE_INTERRUPTED: 'SEQUENCE_INTERRUPTED',
+  /**
+   * propose_draft (sessão 4.13): o rascunho dessa conversa é o resto de uma sequência que parou sem dar para saber se a primeira mensagem dele
+   * já tinha saído; o usuário responde no painel antes de outra proposta tomar o lugar. Nada foi posto na fila.
+   */
+  DRAFT_MAYBE_SENT: 'DRAFT_MAYBE_SENT',
   /** Reação (sessão 4.12): a mensagem mudou, ou a barra de emojis não abriu ou não tinha o emoji. Nenhum emoji foi clicado. */
   REACTION_FAILED: 'REACTION_FAILED',
   /** Reação: o usuário já reagiu a essa mensagem com outro emoji, e o Zap não a troca. Nenhum emoji foi clicado. */
@@ -1319,6 +1330,11 @@ export const typeDraftParamsSchema = z.object({
    * fica (a tolerância da sessão 4.5).
    */
   emojiConversion: z.boolean().default(false),
+  /**
+   * Sessão 4.13, posto pelo service worker numa mensagem do meio de uma sequência: o id da última mensagem que tem que estar na conversa (a
+   * que o Zap acabou de mandar). Outra: nada é digitado (SEQUENCE_INTERRUPTED).
+   */
+  after: messageIdSchema.optional(),
 });
 export type TypeDraftParams = z.infer<typeof typeDraftParamsSchema>;
 
@@ -1887,6 +1903,14 @@ export const draftPayloadSchema = z.object({
 export type DraftPayload = z.infer<typeof draftPayloadSchema>;
 
 /**
+ * Sessão 4.13: as mensagens de uma sequência depois da primeira (text), na ordem. Fica fora do draftPayloadSchema de propósito: a bridge só
+ * recebe a mensagem da vez; as filas da extensão guardam as outras.
+ */
+export const sequenceMoreSchema = z.array(draftTextSchema).min(1).max(SEQUENCE_MAX_MESSAGES - 1);
+/** As mensagens de uma sequência, juntas, cabem no tamanho de um rascunho. */
+export const sequenceFits = (texts: readonly string[]): boolean => texts.reduce((n, t) => n + t.length, 0) <= DRAFT_TEXT_MAX;
+
+/**
  * propose_draft: põe um rascunho na fila do painel. Não abre, não digita, não envia nada. Os campos do payload menos o profile: com
  * newNumber, o service worker exige uma consulta recente desse número (NUMBER_NOT_CHECKED) e anexa o perfil dela; quem propõe nunca
  * manda um perfil (um profile aqui é recusado).
@@ -1900,8 +1924,14 @@ export const proposeDraftParamsSchema = z.object({
    * {chat, ticket}); as filas da extensão o guardam à parte e o authorizeSave o põe no sync do content script.
    */
   syncContact: z.literal(false).optional(),
+  /** Sessão 4.13: as outras mensagens de uma sequência (text é a primeira). Não vale com newNumber nem numa reação. */
+  more: sequenceMoreSchema.optional(),
 }).strict().superRefine((d, ctx) => {
   refineDraftTarget(d, ctx);
+  if (d.more !== undefined) {
+    if (d.newNumber !== undefined || d.reaction !== undefined) ctx.addIssue({ code: 'custom', path: ['more'], message: 'sequência só numa conversa da lista ou com um contato salvo' });
+    if (!sequenceFits([d.text, ...d.more])) ctx.addIssue({ code: 'custom', path: ['more'], message: 'sequência grande demais' });
+  }
   if (d.syncContact !== undefined && d.saveContact === undefined) {
     ctx.addIssue({ code: 'custom', path: ['syncContact'], message: 'syncContact só vale com saveContact' });
   }
@@ -1912,6 +1942,8 @@ export const proposeDraftResultSchema = z.object({
   chat: z.string(),
   /** Quantos rascunhos a fila tem agora (com este). */
   queued: z.number().int().nonnegative(),
+  /** Sessão 4.13: quantas mensagens a sequência tem (ausente: uma só). */
+  messages: z.number().int().min(2).optional(),
   /** Substituiu um rascunho pendente da mesma conversa. */
   replaced: z.literal(true).optional(),
   /**
@@ -1968,7 +2000,19 @@ export type ProposeReactionToolInput = z.infer<typeof proposeReactionToolInputSc
 export const proposeDraftToolInputSchema = z.object({
   chat: draftReplyToolInputSchema.shape.chat,
   index: draftReplyToolInputSchema.shape.index,
-  text: draftReplyToolInputSchema.shape.text,
+  text: draftReplyToolInputSchema.shape.text.optional().describe(
+    'O texto do rascunho, quando é uma mensagem só (até ' + DRAFT_TEXT_MAX + ' caracteres; quebras de linha valem; sem caracteres de controle). ' +
+    'Passe text ou messages, nunca os dois.',
+  ),
+  /** Sessão 4.13: uma sequência de mensagens curtas (o handler confere: text ou messages). */
+  messages: z.array(z.string().min(1).max(DRAFT_TEXT_MAX)).min(1).max(SEQUENCE_MAX_MESSAGES).optional().describe(
+    'No lugar de text: várias mensagens curtas para a mesma conversa, na ordem em que saem (até ' + SEQUENCE_MAX_MESSAGES + ', e no máximo ' + DRAFT_TEXT_MAX +
+    ' caracteres somadas). Prefira messages quando o texto ficaria longo para uma conversa: divida como uma pessoa faria no WhatsApp, uma ideia ' +
+    'por mensagem (o cumprimento, o assunto, a pergunta), cada uma fazendo sentido sozinha, sem numerar, sem cortar uma frase no meio e sem ' +
+    'partir o que já é curto. Uma lista, um endereço ou um texto que a pessoa vai copiar ficam inteiros numa mensagem. O usuário vê todas no ' +
+    'painel, pode editar ou tirar cada uma, e aprova com um clique; se alguém responder no meio, o resto não sai. quote vale só para a ' +
+    'primeira. Não vale com new_number; e se há outra conversa com o mesmo nome (index), prefira text: a sequência pararia depois da primeira.',
+  ),
   quote: draftReplyToolInputSchema.shape.quote,
   emoji_conversion: draftReplyToolInputSchema.shape.emoji_conversion,
   /** Sessão 4.2: chat é um contato salvo, pelo nome que o usuário disse; a conversa é aberta pela pesquisa de "Nova conversa". */
@@ -2012,8 +2056,10 @@ export const draftSummarySchema = z.object({
   chat: z.string(),
   index: z.number().int().nonnegative().optional(),
   status: z.enum(DRAFT_STATUSES),
-  /** Tamanho do texto (caracteres). */
+  /** Tamanho do texto (caracteres; numa sequência, de todas as mensagens). */
   length: z.number().int().nonnegative(),
+  /** Sessão 4.13: quantas mensagens a sequência tem (ausente: uma só). */
+  messages: z.number().int().min(2).optional(),
   quoting: z.boolean(),
   /** Sessão 4.12: uma reação a uma mensagem, e não uma mensagem. */
   reaction: z.literal(true).optional(),
@@ -2129,6 +2175,8 @@ export const sendDraftContentParamsSchema = z.object({
    * Enter (BAD_REQUEST) em vez de adivinhar o modo.
    */
   emojiConversion: z.boolean(),
+  /** Sessão 4.13: como no type_draft, da fila: com outra mensagem no fim da conversa, o Enter não é apertado (SEQUENCE_INTERRUPTED). */
+  after: messageIdSchema.optional(),
 }).strict().superRefine((d, ctx) => {
   if (d.quoting && d.quote === undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quoting sem o id da mensagem citada' });
   if (!d.quoting && d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote sem quoting' });
@@ -2155,6 +2203,8 @@ export const sendDraftResultSchema = z.object({
   verified: z.boolean(),
   durationMs: z.number().int().nonnegative(),
   tabHidden: z.literal(true).optional(),
+  /** Sessão 4.13, só com verified: o id da mensagem que saiu; a seguinte de uma sequência só sai se ela ainda for a última. */
+  lastId: messageIdSchema.optional(),
 });
 export type SendDraftResult = z.infer<typeof sendDraftResultSchema>;
 
@@ -2257,13 +2307,18 @@ export type SendFlowOutcome = z.infer<typeof sendFlowOutcomeSchema>;
 /** Estado de um envio da fila: aprovado esperando a vez, sendo enviado agora, ou falhou (a fila parou). */
 export const SEND_STATUSES = ['approved', 'sending', 'failed'] as const;
 export type SendStatus = (typeof SEND_STATUSES)[number];
+/** Sessão 4.13: quantas mensagens de uma sequência já saíram, de quantas. */
+const sequenceProgressSchema = z.object({ sent: z.number().int().nonnegative(), of: z.number().int().min(2) });
 /** Um envio da fila, sem o texto (list_sends): o texto é dado privado e só o painel o mostra. */
 export const sendSummarySchema = z.object({
   id: draftIdSchema,
   chat: z.string(),
   index: z.number().int().nonnegative().optional(),
   status: z.enum(SEND_STATUSES),
+  /** Tamanho do que ainda vai sair (numa sequência, das mensagens que faltam). */
   length: z.number().int().nonnegative(),
+  /** Sessão 4.13: uma sequência: quantas mensagens já saíram, de quantas. */
+  sequence: sequenceProgressSchema.optional(),
   quoting: z.boolean(),
   /** Sessão 4.12: uma reação a uma mensagem, e não uma mensagem. */
   reaction: z.literal(true).optional(),
@@ -2316,6 +2371,8 @@ export const listSendsResultSchema = z.object({
     reactionRemoved: z.literal(true).optional(),
     contactSaved: z.boolean().optional(),
     contactUnknown: z.literal(true).optional(),
+    /** Sessão 4.13: foi uma mensagem de uma sequência. */
+    sequence: sequenceProgressSchema.optional(),
   }).optional(),
 });
 export type ListSendsResult = z.infer<typeof listSendsResultSchema>;

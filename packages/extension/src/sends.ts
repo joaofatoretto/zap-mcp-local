@@ -1,4 +1,6 @@
 import {
+  SEQUENCE_MAX_MESSAGES, SEQUENCE_PAUSE_EXTRA_MAX_MS, SEQUENCE_PAUSE_MAX_MS, SEQUENCE_PAUSE_MIN_MS, SEQUENCE_PAUSE_PER_CHAR_MS, SEQUENCE_RATE_WAITS_MAX,
+  SEQUENCE_RATE_WAIT_MS, draftTextSchema, messageIdSchema,
   ErrorCode, NEW_NUMBER_DAILY_CAP, SYNC_CONTACT_WITH_PHONE_DEFAULT, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
   SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES,
   CHAT_NAME_MAX, REACTION_EMOJIS, chatNameKey, contactNameSchema, phoneDigits, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
@@ -12,7 +14,7 @@ import type { SendReply } from './connection';
 import type { TypingEnd } from './typingend';
 import {
   CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined, parseSyncContact,
-  emojiOf, reactionOf, syncOf,
+  emojiOf, moreOf, parseMore, reactionOf, syncOf, textsOf,
 } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
@@ -50,11 +52,29 @@ export const SEND_RELOADED = 'SEND_RELOADED';
 /** Código local: a mensagem saiu (o Enter foi apertado e a caixa esvaziou), mas não apareceu na conversa como esperado. */
 export const SEND_UNVERIFIED = 'SEND_UNVERIFIED';
 
+/** Código local (sessão 4.13): o usuário parou a sequência no meio. Não para a fila. */
+export const SEND_STOPPED = 'SEND_STOPPED';
+
 export interface SendEntry {
   id: string;
   chat: string;
   index?: number;
+  /** O texto da mensagem da vez: numa sequência, a que sai agora (ou a que falhou). */
   text: string;
+  /** Sessão 4.13: as mensagens da sequência depois da vez, na ordem. */
+  more?: string[];
+  /** Sessão 4.13: as que já saíram, na ordem. Só o painel as mostra; nada daqui sai de novo. */
+  sent?: string[];
+  /** Sessão 4.13, com sent: o id da última que saiu. A da vez só sai se essa ainda for a última mensagem da conversa. */
+  afterId?: string;
+  /** Sessão 4.13, com sent, numa conversa nova: o título da conversa aberta; as seguintes a abrem pela lista, e não por "Nova conversa". */
+  openedAs?: string;
+  /** Sessão 4.13, numa sequência que falhou: não dá para saber se a mensagem da vez saiu. */
+  uncertain?: true;
+  /** Sessão 4.13: o usuário pediu para parar depois da mensagem que está saindo. */
+  stopping?: true;
+  /** Sessão 4.13: quantas vezes seguidas a da vez já esperou pelo limite de ritmo. */
+  rateWaits?: number;
   quote?: string;
   /**
    * Sessão 2.7: os emoticons podem virar emoji (do rascunho aprovado, como o cartão mostrou). Ausente: literal. O authorize o manda
@@ -212,7 +232,10 @@ export interface SendQueue {
    * recusa (o take confere) e nada é aprovado.
    */
   approve(id: unknown, text: unknown, save?: unknown): Promise<QueueResult<{ approved: true; notBefore: number }>>;
-  /** Volta o envio (approved ou failed) à fila de rascunhos como pending. */
+  /**
+   * Volta o envio (approved ou failed) à fila de rascunhos como pending. Sessão 4.13: de uma sequência, só o que ainda não saiu (com a dúvida,
+   * maybeSent, se não dá para saber da primeira); com uma mensagem dela saindo agora, para depois dela.
+   */
   cancel(id: unknown): Promise<QueueResult<{ cancelled: true }>>;
   /** Tira o envio (approved ou failed) da fila. */
   discard(id: unknown): Promise<QueueResult<{ discarded: true }>>;
@@ -259,6 +282,8 @@ export interface SendQueue {
    * quando ele termina ou outro começa, nunca é guardado. Um segundo nome diferente para o mesmo envio derruba o registro (nenhum dos
    * dois vale). true se registrou.
    */
+  /** Sessão 4.13: o id depois do qual a mensagem da vez tem que sair, se esse type_draft é o do envio em andamento no meio de uma sequência. */
+  typeAfter(params: { chat: string; text: string }): Promise<string | undefined>;
   noteNumberOpened(number: unknown, name: unknown): Promise<boolean>;
 }
 
@@ -330,13 +355,48 @@ function parseEntry(raw: unknown): SendEntry | null {
   // silêncio um contato que o usuário pediu para não sincronizar).
   const sync = parseSyncContact(r, { ...payload.data, ...choice });
   if (sync === null) return null;
+  const sequence = parseSequence(r, payload.data);
+  if (sequence === null) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, ...choice, ...sync, status: r.status as SendStatus,
+    id: id.data, ...payload.data, ...sequence, ...choice, ...sync, status: r.status as SendStatus,
     createdAt: r.createdAt as number, approvedAt: r.approvedAt as number, notBefore: r.notBefore as number, updatedAt: r.updatedAt as number,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
     ...(typeof r.hourHeldUntil === 'number' && Number.isFinite(r.hourHeldUntil) ? { hourHeldUntil: r.hourHeldUntil } : {}),
   };
+}
+
+/** Sessão 4.13: os campos de uma sequência. Estragados: null, e a entrada sai (nunca repete uma que saiu, nem perde a conferência da resposta). */
+function parseSequence(r: Record<string, unknown>, payload: { text: string; newNumber?: true | undefined; reaction?: ReactionTarget | undefined }): Partial<SendEntry> | null {
+  const more = parseMore(r, payload);
+  if (more === null) return null;
+  const flags = {
+    ...(r.uncertain === true ? { uncertain: true as const } : {}), ...(r.stopping === true ? { stopping: true as const } : {}),
+    ...(typeof r.rateWaits === 'number' ? { rateWaits: r.rateWaits } : {}),
+  };
+  if (r.sent === undefined) return { ...more, ...(more.more ? flags : {}) };
+  const sent = Array.isArray(r.sent) ? r.sent.map((t) => draftTextSchema.safeParse(t)) : [];
+  if (sent.length === 0 || sent.some((t) => !t.success) || payload.newNumber || payload.reaction) return null;
+  if (sent.length + 1 + (more.more?.length ?? 0) > SEQUENCE_MAX_MESSAGES) return null;
+  const after = messageIdSchema.safeParse(r.afterId);
+  // Sem saber depois de qual mensagem, a da vez não pode sair (uma que falhou só mostra e volta aos rascunhos).
+  if (!after.success && r.status !== 'failed') return null;
+  return {
+    ...more, ...flags, sent: sent.map((t) => t.data!), ...(after.success ? { afterId: after.data } : {}),
+    ...(typeof r.openedAs === 'string' && r.openedAs !== '' && r.openedAs.length <= CHAT_NAME_MAX ? { openedAs: r.openedAs } : {}),
+  };
+}
+
+const parseProgress = (raw: unknown): { sequence?: { sent: number; of: number } } => {
+  const p = (typeof raw === 'object' && raw !== null ? raw : {}) as { sent?: unknown; of?: unknown };
+  return typeof p.sent === 'number' && typeof p.of === 'number' ? { sequence: { sent: p.sent, of: p.of } } : {};
+};
+
+/** Sessão 4.13: quantas mensagens da sequência já saíram, de quantas; undefined se a entrada não é uma sequência. */
+export function progressOf(e: Pick<SendEntry, 'text' | 'more' | 'sent'>): { sent: number; of: number } | undefined {
+  const sent = e.sent?.length ?? 0;
+  const of = sent + 1 + (e.more?.length ?? 0);
+  return of > 1 ? { sent, of } : undefined;
 }
 
 function parseHalt(raw: unknown): SendHalt | undefined {
@@ -356,6 +416,7 @@ function parseLastSend(raw: unknown): LastSend | undefined {
     ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
     ...(r.reaction === true ? { reaction: true as const, ...(r.reactionRemoved === true ? { reactionRemoved: true as const } : {}) } : {}),
     ...(typeof r.contactSaved === 'boolean' ? { contactSaved: r.contactSaved } : {}),
+    ...parseProgress(r.sequence),
     ...(r.contactUnknown === true && typeof r.contactSaved !== 'boolean' ? { contactUnknown: true as const } : {}),
     ...(r.contactSaved === true && contactNameSchema.safeParse(r.contactName).success ? { contactName: r.contactName as string } : {}),
   };
@@ -380,8 +441,10 @@ export function parseSendState(raw: unknown): SendState {
 }
 
 export function summarizeSend(e: SendEntry): SendSummary {
+  const sequence = progressOf(e);
   return {
-    id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
+    id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: textsOf(e).reduce((n, t) => n + t.length, 0),
+    ...(sequence ? { sequence } : {}),
     quoting: e.quote !== undefined, ...(e.reaction ? { reaction: true as const } : {}), ...emojiOf(e), ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
     // Sessão 4.7: o usuário desmarcou o salvar (o envio não salva).
@@ -394,11 +457,12 @@ export function summarizeSend(e: SendEntry): SendSummary {
   };
 }
 
+/** Só a mensagem da vez: as outras de uma sequência (sessão 4.13) nunca vão à bridge antes da hora. */
 function payloadOf(e: SendEntry): DraftPayload {
   return {
-    chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}),
+    chat: e.openedAs ?? e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}),
     ...emojiOf(e), ...reactionOf(e),
-    ...(e.newChat ? { newChat: true as const } : {}),
+    ...(e.newChat && e.openedAs === undefined ? { newChat: true as const } : {}),
     // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
     ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.profile ? { profile: { ...e.profile } } : {}),
@@ -441,6 +505,43 @@ const lastReaction = (e: { reaction?: ReactionTarget | undefined } | undefined):
 const NOTHING_SENT = 'Nada foi enviado.';
 const RELOADED_MESSAGE =
   'A extensão se recarregou antes de a mensagem sair: a aprovação não vale mais e nada foi enviado. Se ainda quiser, clique em "Cancelar envio" para voltá-la aos rascunhos e aprove de novo.';
+/**
+ * Sessão 4.13: não dá para saber se a mensagem deste envio saiu (as mesmas respostas que a sendFailure conta com UNKNOWN_SENT). typing: o
+ * content script disse como a digitação acabou, com o bilhete fechado sem uso: é certo que nada saiu.
+ */
+function maybeSent(reply: SendReply): boolean {
+  if (reply.typing !== undefined) return false;
+  if (!reply.ok) return reply.code !== 'NOT_CONNECTED';
+  return !reply.outcome.ok && reply.outcome.stage === 'send' && reply.outcome.unknown === true;
+}
+/** Sessão 4.13: o que já saiu de uma sequência que parou e o que falta (só contagens). */
+export function sequenceProgress(e: Pick<SendEntry, 'text' | 'more' | 'sent' | 'uncertain'>): string {
+  const p = progressOf(e);
+  if (!p) return '';
+  const left = p.of - p.sent - (e.uncertain ? 1 : 0);
+  const gone = p.sent === 0 ? '' : p.sent === 1 ? 'Já saiu 1 de ' + p.of : 'Já saíram ' + p.sent + ' de ' + p.of;
+  const parts = [
+    ...(gone === '' ? [] : [gone]), ...(e.uncertain ? ['a ' + (p.sent + 1) + 'ª pode ter saído'] : []),
+    ...(left === 0 ? [] : [left === 1 ? 'falta 1, que não saiu' : 'faltam ' + left + ', que não saíram']),
+  ].join('; ');
+  return parts.charAt(0).toUpperCase() + parts.slice(1) + '.';
+}
+const REPLIED = 'Chegou mensagem nova na conversa no meio da sequência, então o resto não saiu. Leia a conversa antes de mandar o que falta.';
+const RELOADED_MIDWAY =
+  'A extensão se recarregou no meio da sequência: a aprovação não vale mais e o resto não saiu. Se ainda quiser, volte o resto aos rascunhos e aprove de novo.';
+/**
+ * Sessão 4.13: a mensagem de uma falha no meio de uma sequência: "nada foi enviado" vale só para a mensagem da vez, e o fim diz o que já
+ * saiu e o que falta. Sem nenhuma que tenha saído (nem dúvida), a mensagem de sempre.
+ */
+function forSequence(e: SendEntry | undefined, error: ProtocolError): ProtocolError {
+  if (!e || !progressOf(e) || (!e.sent && !e.uncertain)) return error;
+  const text = !e.sent ? error.message
+    : error.code === ErrorCode.CHAT_UNREAD ? REPLIED
+      : error.code === SEND_RELOADED ? RELOADED_MIDWAY
+        : error.message.replace(/nada foi digitado nem enviado/gu, 'esta mensagem não foi digitada nem enviada').replace(/Nada foi digitado nem enviado/gu, 'Esta mensagem não foi digitada nem enviada')
+          .replace(/nada foi enviado/gu, 'esta mensagem não saiu').replace(/Nada foi enviado/gu, 'Esta mensagem não saiu');
+  return { code: error.code, message: text + ' ' + sequenceProgress(e) };
+}
 const TYPED_LEFT = 'O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo.';
 const BOX_CLEARED = 'O que o Zap tinha digitado foi apagado.';
 const QUOTE_MAYBE_LEFT = 'Se ficou uma citação na caixa, cancele-a no X da faixa acima da caixa de texto.';
@@ -513,6 +614,9 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
         break;
       case ErrorCode.SEND_MISMATCH:
         message = 'Antes do Enter, a conversa ou a caixa de texto não conferiam com a mensagem aprovada: o Enter não foi apertado (nada foi enviado).';
+        break;
+      case ErrorCode.SEQUENCE_INTERRUPTED:
+        message = REPLIED;
         break;
       // Sessão 4.12: frases fixas do content script (react.ts), sem conteúdo; nenhum emoji foi clicado.
       case ErrorCode.REACTION_FAILED:
@@ -614,7 +718,7 @@ export function sentNotice(last: LastSend): string {
   }
   const base = last.verified === false
     ? 'A mensagem para "' + last.chat + '" saiu, mas não apareceu na conversa como esperado: confira a conversa.'
-    : 'Mensagem enviada para "' + last.chat + '".';
+    : last.sequence ? 'As ' + last.sequence.of + ' mensagens saíram para "' + last.chat + '".' : 'Mensagem enviada para "' + last.chat + '".';
   if (last.contactSaved === true) return base + (last.contactName !== undefined ? ' Contato salvo como "' + last.contactName + '".' : ' Contato salvo.');
   if (last.contactSaved === false) return base + ' O contato não foi salvo: veja o aviso de envios parados.';
   if (last.contactUnknown === true) return base + ' Não dá para saber se o contato foi salvo: confira os contatos no WhatsApp antes de salvar à mão.';
@@ -746,7 +850,8 @@ export function createSendQueue(opts: {
   /** Um envio interrompido no meio: incerto, e a fila para. */
   function loseSend(s: SendState, e: SendEntry, t: number): void {
     e.status = 'failed';
-    e.error = forEntry(e, { code: SEND_LOST, message: 'O envio foi interrompido (a extensão reiniciou no meio). ' + UNKNOWN_SENT });
+    if (progressOf(e)) e.uncertain = true;
+    e.error = forSequence(e, forEntry(e, { code: SEND_LOST, message: 'O envio foi interrompido (a extensão reiniciou no meio). ' + UNKNOWN_SENT }));
     e.updatedAt = t;
     s.halted = { code: SEND_LOST, message: e.error.message, at: t };
     s.lastSend = { chat: e.chat, ok: false, code: SEND_LOST, at: t, ...lastReaction(e) };
@@ -975,16 +1080,79 @@ export function createSendQueue(opts: {
   const find = (s: SendState, id: unknown): SendEntry | undefined =>
     typeof id === 'string' ? s.sends.find((e) => e.id === id) : undefined;
 
+  /** Sessão 4.13: a pausa antes da mensagem seguinte de uma sequência: uma parte fixa e uma que cresce com o tamanho dela. */
+  function sequencePause(text: string): number {
+    const extra = Math.min(SEQUENCE_PAUSE_EXTRA_MAX_MS, text.length * SEQUENCE_PAUSE_PER_CHAR_MS);
+    return between(SEQUENCE_PAUSE_MIN_MS, SEQUENCE_PAUSE_MAX_MS) + between(Math.floor(extra / 2), extra);
+  }
+
+  /**
+   * Sessão 4.13: a mensagem da vez de uma sequência saiu, e há outras: ela passa para sent, e a seguinte fica aprovada para depois da pausa.
+   * A sequência para (failed) se não deu para conferir a que saiu, ou se o usuário pediu para parar.
+   */
+  function advance(s: SendState, e: SendEntry & { more: string[] }, sent: { verified: boolean; lastId?: string | undefined }, openedAs: string | undefined, t: number): void {
+    const [next, ...rest] = e.more;
+    e.sent = [...(e.sent ?? []), e.text];
+    e.text = next!;
+    delete (e as SendEntry).more;
+    Object.assign(e, moreOf(rest));
+    // A citação era da primeira. E a posição na lista (index, para homônimas) mudou com o envio: a seguinte usa a conversa já aberta, e com
+    // homônimas à vista o open_chat recusa (CHAT_AMBIGUOUS) em vez de abrir a errada.
+    delete e.quote;
+    delete e.index;
+    delete e.rateWaits;
+    delete e.hourHeldUntil;
+    delete e.afterId;
+    if (sent.verified && sent.lastId !== undefined) e.afterId = sent.lastId;
+    if (e.newChat && openedAs !== undefined) e.openedAs ??= openedAs;
+    e.updatedAt = t;
+    const progress = progressOf(e)!;
+    s.lastSend = { chat: e.chat, ok: true, verified: sent.verified, at: t, sequence: progress };
+    const stopped = e.stopping === true;
+    delete e.stopping;
+    if (e.afterId !== undefined && !stopped) {
+      e.status = 'approved';
+      e.notBefore = t + sequencePause(e.text);
+      return;
+    }
+    e.status = 'failed';
+    if (e.afterId !== undefined) {
+      e.error = { code: SEND_STOPPED, message: 'Você parou a sequência. ' + sequenceProgress(e) };
+      return;
+    }
+    e.error = {
+      code: SEND_UNVERIFIED,
+      message: 'A ' + progress.sent + 'ª mensagem para "' + e.chat + '" saiu, mas não deu para conferi-la na conversa (ela não apareceu como esperado, ou alguém ' +
+        'respondeu logo depois); confira a conversa. ' + sequenceProgress(e),
+    };
+    s.halted = { ...e.error, at: t };
+  }
+
+  /** Sessão 4.13: no meio de uma sequência, sem vaga no limite de ritmo (nada foi aberto): a da vez espera e tenta de novo. */
+  function waitsForRate(e: SendEntry | undefined, reply: SendReply): boolean {
+    return e?.sent !== undefined && reply.ok && !reply.outcome.ok && reply.outcome.stage === 'open' && reply.outcome.unknown !== true &&
+      reply.outcome.error.code === ErrorCode.RATE_LIMITED && !e.stopping && (e.rateWaits ?? 0) < SEQUENCE_RATE_WAITS_MAX;
+  }
+
   function finish(id: string, reply: SendReply): Promise<void> {
     return serial(async (s) => {
+      const openedAs = active?.id === id ? active.sentChat : undefined;
       if (active?.id === id) active = undefined;
       const t = now();
       const e = find(s, id);
       const chat = e?.chat ?? '';
       s.nextSendAt = t + between(SEND_GAP_MIN_MS, SEND_GAP_MAX_MS);
       s.nextSameChatAt = t + between(SEND_SAME_CHAT_GAP_MIN_MS, SEND_SAME_CHAT_GAP_MAX_MS);
-      if (reply.ok && reply.outcome.ok) {
+      if (e && waitsForRate(e, reply)) {
+        e.status = 'approved';
+        e.rateWaits = (e.rateWaits ?? 0) + 1;
+        e.notBefore = t + SEQUENCE_RATE_WAIT_MS;
+        e.updatedAt = t;
+      } else if (reply.ok && reply.outcome.ok && e?.more) {
+        advance(s, e as SendEntry & { more: string[] }, reply.outcome.sent, openedAs, t);
+      } else if (reply.ok && reply.outcome.ok) {
         const verified = reply.outcome.sent.verified;
+        const progress = e ? progressOf(e) : undefined;
         s.sends = s.sends.filter((x) => x.id !== id);
         // Sessão 4.4: só um envio com saveContact tem o resultado do salvar. Sem contact na resposta (uma bridge que não fez o passo),
         // vale como não salvo (CONTACT_SAVE_SKIPPED): o painel nunca diz que salvou sem a bridge dizer.
@@ -996,7 +1164,7 @@ export function createSendQueue(opts: {
         // Sem resposta do salvar (unknown), não dá para dizer que salvou nem que não: contactSaved fica ausente e vale contactUnknown.
         const contactUnknown = contact !== undefined && !contact.ok && contact.unknown === true;
         s.lastSend = {
-          chat, ok: true, verified, at: t, ...lastReaction(e),
+          chat, ok: true, verified, at: t, ...lastReaction(e), ...(progress ? { sequence: { sent: progress.of, of: progress.of } } : {}),
           ...(contact && !contactUnknown ? { contactSaved: contact.ok } : {}),
           ...(contactUnknown ? { contactUnknown: true as const } : {}),
           ...(contact?.ok && e?.saveContact !== undefined ? { contactName: e.saveContact } : {}),
@@ -1017,8 +1185,10 @@ export function createSendQueue(opts: {
           s.halted = { code: contactError.code, message: contactError.message, at: t };
         }
       } else {
-        const error = forEntry(e, sendFailure(reply, e?.quote !== undefined && !e.reaction, e?.newChat === true, e?.newNumber === true));
+        if (e && progressOf(e) && maybeSent(reply)) e.uncertain = true;
+        const error = forSequence(e, forEntry(e, sendFailure(reply, e?.quote !== undefined && !e.reaction, e?.newChat === true && e.openedAs === undefined, e?.newNumber === true)));
         if (e) {
+          delete e.stopping;
           e.status = 'failed';
           e.error = error;
           e.updatedAt = t;
@@ -1032,7 +1202,8 @@ export function createSendQueue(opts: {
 
   return {
     approve: (id, text, choice) => serial(async (s) => {
-      if (!draftIdSchema.safeParse(id).success || typeof text !== 'string' || (choice !== undefined && typeof choice !== 'boolean')) {
+      // Sessão 4.13: numa sequência, a lista das mensagens (o take confere uma por uma).
+      if (!draftIdSchema.safeParse(id).success || (typeof text !== 'string' && !Array.isArray(text)) || (choice !== undefined && typeof choice !== 'boolean')) {
         return fail(ErrorCode.BAD_REQUEST, 'Aprovação inválida (id do rascunho e o texto mostrado no painel).');
       }
       if (find(s, id)) return fail(ErrorCode.BAD_REQUEST, 'Esse rascunho já está na fila de envios.');
@@ -1052,7 +1223,7 @@ export function createSendQueue(opts: {
       const d: DraftEntry = taken.value;
       const t = now();
       const entry: SendEntry = {
-        id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text,
+        id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...moreOf(d.more),
         ...(d.quote !== undefined ? { quote: d.quote } : {}), ...emojiOf(d), ...reactionOf(d), ...targetOf(d), status: 'approved',
         createdAt: d.createdAt, approvedAt: t, notBefore: t + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS), updatedAt: t,
       };
@@ -1064,13 +1235,29 @@ export function createSendQueue(opts: {
     cancel: (id) => serial(async (s) => {
       const e = find(s, id);
       if (!e) return notFound();
+      if (e.status === 'sending' && e.more) {
+        e.stopping = true;
+        await save(s);
+        return { ok: true, value: { cancelled: true as const } };
+      }
       if (e.status === 'sending') return sendingNow();
       const r = await opts.drafts.restore({
         id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text,
+        ...moreOf(e.more), ...(e.uncertain ? { maybeSent: true as const } : {}),
         ...(e.quote !== undefined ? { quote: e.quote } : {}), ...emojiOf(e), ...reactionOf(e), ...targetOf(e), status: 'pending',
         createdAt: e.createdAt, updatedAt: e.updatedAt,
       });
-      if (!r.ok) return r;
+      if (!r.ok) {
+        // Sessão 4.13: sem lugar nos rascunhos (já há um dessa conversa, ou a fila está cheia), a sequência para do mesmo jeito.
+        if (e.status === 'approved' && progressOf(e)) {
+          e.status = 'failed';
+          e.error = { code: SEND_STOPPED, message: 'Você parou a sequência. ' + sequenceProgress(e) };
+          e.updatedAt = now();
+          await save(s);
+          return { ok: false, error: { code: r.error.code, message: 'A sequência parou e o resto não vai sair, mas não voltou aos rascunhos. ' + r.error.message } };
+        }
+        return r;
+      }
       s.sends = s.sends.filter((x) => x !== e);
       await save(s);
       return { ok: true, value: { cancelled: true as const } };
@@ -1116,7 +1303,7 @@ export function createSendQueue(opts: {
         if (e.status === 'sending') loseSend(s, e, t);
         else if (e.status === 'approved') {
           e.status = 'failed';
-          e.error = { code: SEND_RELOADED, message: RELOADED_MESSAGE };
+          e.error = forSequence(e, { code: SEND_RELOADED, message: RELOADED_MESSAGE });
           e.updatedAt = t;
         }
         s.sends.push(e);
@@ -1222,6 +1409,7 @@ export function createSendQueue(opts: {
           ...(e.newNumber ? { number: e.chat } : {}),
           // Sessão 2.7: o modo dos emoticons também só vem da fila, e sempre explícito.
           emojiConversion: e.emojiConversion === true,
+          ...(e.afterId !== undefined ? { after: e.afterId } : {}),
         },
       };
     }),
@@ -1279,7 +1467,7 @@ export function createSendQueue(opts: {
       for (const e of s.sends) {
         if (e.status === 'approved' && (ttlOver(e) || sendDay(e.approvedAt) !== sendDay(t0))) {
           e.status = 'failed';
-          e.error = { code: SEND_EXPIRED, message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' };
+          e.error = forSequence(e, { code: SEND_EXPIRED, message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' });
           e.updatedAt = t0;
           expired = true;
         }
@@ -1308,10 +1496,13 @@ export function createSendQueue(opts: {
       t = now();
       const freeAt = (e: SendEntry): number => (hold(e) === 'hour' ? plan.holds.get(e.id)?.heldUntil ?? t + SEND_HOUR_WINDOW_MS : 0);
       const ready = eligible.filter((e) => e.notBefore <= t && hold(e) === null).sort((a, b) => a.approvedAt - b.approvedAt);
-      const next = ready[0];
+      // Sessão 4.13: uma sequência que já começou vai até o fim antes de qualquer outro envio, com a pausa dela (não os intervalos da fila).
+      const running = eligible.find((e) => e.sent !== undefined && hold(e) === null);
+      if (running && running.notBefore > t) return { wakeAt: running.notBefore };
+      const next = running ?? ready[0];
       if (!next) return { wakeAt: Math.min(...eligible.map((e) => Math.max(e.notBefore, freeAt(e), gapUntil(s, e)))) };
       // Na ordem de aprovação: o intervalo depois do último envio (mais curto se for a mesma conversa, sessão 4.5).
-      const gap = gapUntil(s, next);
+      const gap = running ? 0 : gapUntil(s, next);
       if (t < gap) return { wakeAt: gap };
       // Daqui até marcar o envio não há await: o aceite confere busy() do mesmo jeito.
       if (ctx.acceptBusy()) return {};
@@ -1347,6 +1538,11 @@ export function createSendQueue(opts: {
     busy: () => active !== undefined,
 
     newNumbers: () => serial((s) => s.sends.filter((e) => e.newNumber).map((e) => e.chat)),
+
+    typeAfter: ({ chat, text }) => serial((s) => {
+      const e = active && !active.used ? find(s, active.id) : undefined;
+      return e?.status === 'sending' && e.text === text && foldName(chat) === foldName(e.chat) ? e.afterId : undefined;
+    }),
 
     noteNumberOpened: (number, name) => serial((s) => {
       const a = active;

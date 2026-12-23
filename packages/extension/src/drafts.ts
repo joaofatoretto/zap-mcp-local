@@ -1,4 +1,5 @@
 import {
+  SEQUENCE_MAX_MESSAGES, sequenceFits, sequenceMoreSchema,
   DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, NUMBER_CHECK_TTL_MS, chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, draftTextSchema, proposeDraftParamsSchema,
   typedCleared,
 } from '@zap/shared';
@@ -32,6 +33,16 @@ export interface DraftEntry {
   chat: string;
   index?: number;
   text: string;
+  /**
+   * Sessão 4.13: uma sequência: as mensagens depois da primeira (text), na ordem. Só se aprova (não se aceita: a caixa guarda uma mensagem
+   * só), e nunca com newNumber nem numa reação. A citação (quote) é da primeira.
+   */
+  more?: string[];
+  /**
+   * Sessão 4.13: voltou de uma sequência que parou sem dar para saber se a primeira mensagem daqui já tinha saído. Não se aprova nem se
+   * aceita até o usuário dizer (resolveSent): uma que saiu nunca se repete.
+   */
+  maybeSent?: true;
   quote?: string;
   /**
    * Sessão 2.7: os emoticons do texto podem virar emoji (a opção de quem propôs). Ausente: o texto sai literal, também num rascunho que
@@ -193,6 +204,25 @@ export function emojiOf(e: { emojiConversion?: true | undefined }): { emojiConve
 export function reactionOf(e: { reaction?: ReactionTarget | undefined }): { reaction?: ReactionTarget } {
   return e.reaction ? { reaction: { ...e.reaction } } : {};
 }
+/** Sessão 4.13: todas as mensagens de uma entrada, na ordem (uma só, sem sequência). */
+export const textsOf = (e: { text: string; more?: string[] | undefined }): string[] => [e.text, ...(e.more ?? [])];
+/** Sessão 4.13: as mensagens de uma sequência depois da primeira, para uma entrada nova: nenhuma vira ausente. */
+export const moreOf = (more: readonly string[] | undefined): { more?: string[] } => (more && more.length > 0 ? { more: [...more] } : {});
+
+/**
+ * Sessão 4.13: o more de uma entrada lida do storage (rascunho ou envio; sends.ts usa o mesmo). Estragado, com newNumber ou numa reação:
+ * null, e a entrada inteira sai (nunca sai só a primeira mensagem de uma sequência como se fosse tudo).
+ */
+export function parseMore(
+  r: Record<string, unknown>, payload: { text: string; newNumber?: true | undefined; reaction?: ReactionTarget | undefined },
+): { more?: string[] } | null {
+  if (r.more === undefined) return {};
+  const more = sequenceMoreSchema.safeParse(r.more);
+  if (!more.success || payload.newNumber || payload.reaction || !sequenceFits([payload.text, ...more.data])) return null;
+  return { more: more.data };
+}
+const draftChanged = () => fail(ErrorCode.BAD_REQUEST, 'O rascunho mudou; confira e tente de novo.');
+const resolveFirst = () => fail(ErrorCode.BAD_REQUEST, 'Antes, diga no cartão se a primeira mensagem já tinha saído.');
 const notReaction = () => fail(ErrorCode.BAD_REQUEST, 'Uma reação não se aceita nem se edita: use "Reagir" ou "Descartar".');
 
 /** Confere uma entrada lida do storage (pode ser de uma versão antiga ou estar estragada: descarta o que não serve). */
@@ -226,9 +256,11 @@ function parseEntry(raw: unknown): DraftEntry | null {
   if (r.contactKeptOff !== undefined && (r.contactKeptOff !== true || choice.declinedContact === undefined)) return null;
   const sync = parseSyncContact(r, { ...payload.data, ...choice });
   if (sync === null) return null;
+  const more = parseMore(r, payload.data);
+  if (more === null || (r.maybeSent !== undefined && r.maybeSent !== true)) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}), ...sync,
+    id: id.data, ...payload.data, ...more, ...(r.maybeSent === true ? { maybeSent: true as const } : {}), ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}), ...sync,
     status: r.status as DraftStatus, createdAt: r.createdAt, updatedAt: r.updatedAt,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
   };
@@ -255,7 +287,8 @@ export function parseDraftState(raw: { drafts?: unknown; lastAccept?: unknown })
 
 export function summarize(d: DraftEntry): DraftSummary {
   return {
-    id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: d.text.length,
+    id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: textsOf(d).reduce((n, t) => n + t.length, 0),
+    ...(d.more ? { messages: d.more.length + 1 } : {}),
     quoting: d.quote !== undefined, ...(d.reaction ? { reaction: true as const } : {}), ...emojiOf(d), ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
     // Sessão 4.4: o nome veio de quem propôs (do usuário), não da tela.
     ...(d.newNumber && d.saveContact !== undefined ? { saveContact: d.saveContact } : {}),
@@ -489,7 +522,18 @@ export interface DraftQueue {
   state(): Promise<DraftState>;
   /** Sem o texto (list_drafts). */
   summaries(): Promise<{ drafts: DraftSummary[]; lastAccept?: LastAccept }>;
-  edit(id: unknown, text: unknown): Promise<QueueResult<{ edited: true }>>;
+  /**
+   * part (sessão 4.13): qual mensagem da sequência (a primeira é 0), e was o texto dela que o painel mostrou: se a fila mudou (outra aba do
+   * painel tirou uma), nada muda. Sem part, a única mensagem; numa sequência, part e was são obrigatórios.
+   */
+  edit(id: unknown, text: unknown, part?: unknown, was?: unknown): Promise<QueueResult<{ edited: true }>>;
+  /** Sessão 4.13: tira uma mensagem da sequência (was: o texto que o painel mostrou). A última que sobra não se tira: descarta-se. */
+  removePart(id: unknown, part: unknown, was: unknown): Promise<QueueResult<{ removed: true }>>;
+  /**
+   * Sessão 4.13: o usuário conferiu na conversa se a primeira mensagem (maybeSent) já tinha saído. gone true: ela sai do rascunho (era a
+   * única: o rascunho sai da fila); false: fica, e o rascunho volta a poder ser aprovado. Só o painel chama.
+   */
+  resolveSent(id: unknown, gone: unknown): Promise<QueueResult<{ resolved: true }>>;
   discard(id: unknown): Promise<QueueResult<{ discarded: true }>>;
   /**
    * Dispensa o aviso de um aceite que falhou (o usuário conferiu a caixa do WhatsApp): o rascunho 'failed' volta a 'pending' e perde o
@@ -516,7 +560,7 @@ export interface DraftQueue {
    * mostrou (expectedText). check (sessão 4.3), se vier, olha a entrada antes de tirá-la: um erro recusa e a entrada fica. Devolve a
    * entrada tirada.
    * expectedSave (sessão 4.7): a escolha do salvar contato que o cartão mostrou (true marcado, false desmarcado), só num rascunho com
-   * nome proposto; num sem nome, undefined. Outra escolha na fila (outra aba do painel mudou) recusa como o texto diferente.
+   * nome proposto; num sem nome, undefined. Sessão 4.13: numa sequência, expectedText é a lista das mensagens, na ordem. Outra escolha na fila (outra aba do painel mudou) recusa como o texto diferente.
    */
   take(
     id: unknown, expectedText: unknown, check?: (d: DraftEntry) => ProtocolError | null, expectedSave?: unknown,
@@ -597,6 +641,19 @@ export function createDraftQueue(opts: {
     }
   }
 
+  /** Sessão 4.13: põe as mensagens de volta na entrada (a primeira em text, as outras em more). */
+  function setTexts(d: DraftEntry, texts: string[]): void {
+    d.text = texts[0]!;
+    delete d.more;
+    Object.assign(d, moreOf(texts.slice(1)));
+  }
+  /** Sessão 4.13: tira a primeira mensagem de uma sequência, com a citação (que era dela) e a dúvida se ela saiu. */
+  function dropFirst(d: DraftEntry): void {
+    setTexts(d, d.more!);
+    delete d.quote;
+    delete d.maybeSent;
+  }
+
   const find = (s: DraftState, id: unknown): DraftEntry | undefined =>
     typeof id === 'string' ? s.drafts.find((d) => d.id === id) : undefined;
 
@@ -640,7 +697,7 @@ export function createDraftQueue(opts: {
         const parsed = proposeDraftParamsSchema.safeParse(params ?? {});
         if (!parsed.success) {
           // O texto e o número nunca vão para a mensagem de erro.
-          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só false e só com saveContact; emojiConversion só true).');
+          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só false e só com saveContact; emojiConversion só true; more, as outras mensagens de uma sequência: no máximo ' + SEQUENCE_MAX_MESSAGES + ' ao todo e ' + DRAFT_TEXT_MAX + ' caracteres somadas, sem newNumber).');
         }
         let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = parsed.data;
         if (p.newNumber) {
@@ -664,6 +721,11 @@ export function createDraftQueue(opts: {
         const key = chatKey(p);
         const old = s.drafts.find((d) => chatKey(d) === key);
         if (old?.status === 'accepting') return fail(ErrorCode.BUSY, 'O rascunho dessa conversa está sendo digitado agora; proponha de novo depois que o aceite terminar.');
+        // Sessão 4.13: a dúvida se uma mensagem já saiu não some com uma proposta nova (que poderia repeti-la). O index não conta: o resto de
+        // uma sequência volta sem ele.
+        if (!p.reaction && s.drafts.some((d) => d.maybeSent && chatNameKey(d.chat) === chatNameKey(p.chat))) {
+          return fail(ErrorCode.DRAFT_MAYBE_SENT, 'O rascunho dessa conversa no painel espera o usuário dizer se uma mensagem já tinha saído: nada foi posto na fila.');
+        }
         if (!old && s.drafts.length >= DRAFT_QUEUE_MAX) {
           return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila do painel está cheia (' + DRAFT_QUEUE_MAX + ' rascunhos); peça ao usuário para aceitar ou descartar alguns.');
         }
@@ -693,7 +755,7 @@ export function createDraftQueue(opts: {
         return {
           ok: true,
           value: {
-            id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(old ? { replaced: true as const } : {}),
+            id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(entry.more ? { messages: entry.more.length + 1 } : {}), ...(old ? { replaced: true as const } : {}),
             ...(warning ? { keptWarning: true as const } : {}), ...(keptOff ? { keptContactOff: true as const } : {}),
           },
         };
@@ -704,14 +766,19 @@ export function createDraftQueue(opts: {
 
     summaries: () => serial((s) => ({ drafts: s.drafts.map(summarize), ...(s.lastAccept ? { lastAccept: { ...s.lastAccept } } : {}) })),
 
-    edit: (id, text) => serial(async (s) => {
+    edit: (id, text, part, was) => serial(async (s) => {
       const d = find(s, id);
       if (!d) return notFound();
       if (d.status === 'accepting') return busyEntry();
       if (d.reaction) return notReaction();
       const parsed = draftTextSchema.safeParse(text);
       if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, draftTextProblem(typeof text === 'string' ? text : '') ?? 'Texto inválido.');
-      d.text = parsed.data;
+      const texts = textsOf(d);
+      const at = d.more ? part : 0;
+      if (typeof at !== 'number' || texts[at] === undefined || (d.more && was !== texts[at])) return draftChanged();
+      texts[at] = parsed.data;
+      if (!sequenceFits(texts)) return fail(ErrorCode.BAD_REQUEST, 'As mensagens da sequência, somadas, passam de ' + DRAFT_TEXT_MAX + ' caracteres.');
+      setTexts(d, texts);
       // Mexer no texto não muda o que ficou na caixa do WhatsApp: o aviso de um aceite que falhou que pede para conferir a caixa
       // (texto ou citação que pode ter sobrado) fica até o usuário dispensá-lo (dismiss) ou aceitar de novo; os outros saem.
       if (!(d.status === 'failed' && boxWarning(d.error))) {
@@ -721,6 +788,31 @@ export function createDraftQueue(opts: {
       d.updatedAt = now();
       await save(s);
       return { ok: true, value: { edited: true as const } };
+    }),
+
+    removePart: (id, part, was) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (d.status === 'accepting') return busyEntry();
+      const texts = textsOf(d);
+      if (!d.more || typeof part !== 'number' || texts[part] === undefined || was !== texts[part]) return draftChanged();
+      if (part === 0) dropFirst(d);
+      else setTexts(d, texts.filter((_t, i) => i !== part));
+      d.updatedAt = now();
+      await save(s);
+      return { ok: true, value: { removed: true as const } };
+    }),
+
+    resolveSent: (id, gone) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return notFound();
+      if (typeof gone !== 'boolean' || !d.maybeSent) return draftChanged();
+      if (!gone) delete d.maybeSent;
+      else if (d.more) dropFirst(d);
+      else s.drafts = s.drafts.filter((x) => x !== d);
+      d.updatedAt = now();
+      await save(s);
+      return { ok: true, value: { resolved: true as const } };
     }),
 
     dismiss: (id) => serial(async (s) => {
@@ -773,6 +865,8 @@ export function createDraftQueue(opts: {
       const d = find(s, id);
       if (!d) return notFound();
       if (d.reaction) return notReaction();
+      if (d.maybeSent) return resolveFirst();
+      if (d.more) return fail(ErrorCode.BAD_REQUEST, 'Uma sequência de mensagens não se aceita: a caixa guarda uma mensagem só. Use "Enviar" ou deixe uma só.');
       if (activeId !== undefined || s.drafts.some((x) => x.status === 'accepting')) {
         return fail(ErrorCode.BUSY, 'Outro rascunho está sendo digitado agora; espere ele terminar.');
       }
@@ -808,9 +902,13 @@ export function createDraftQueue(opts: {
       if (!d) return notFound();
       if (d.status === 'accepting') return busyEntry();
       // Só o texto exato que o painel mostrou: se mudou (edição, outra aba do painel), o usuário confere de novo.
-      if (typeof expectedText !== 'string' || expectedText !== d.text) {
+      // Sessão 4.13: numa sequência, todas as mensagens, na ordem.
+      const shown: unknown[] = d.more ? (Array.isArray(expectedText) ? expectedText : []) : [expectedText];
+      const texts = textsOf(d);
+      if (shown.length !== texts.length || texts.some((t, i) => shown[i] !== t)) {
         return fail(ErrorCode.BAD_REQUEST, 'O rascunho mudou; confira e aprove de novo.');
       }
+      if (d.maybeSent) return resolveFirst();
       // Sessão 4.7: e só com a escolha do salvar contato que o cartão mostrou (marcado ou desmarcado; nada, num rascunho sem nome).
       const choice = d.newNumber && (d.saveContact !== undefined || d.declinedContact !== undefined) ? d.saveContact !== undefined : undefined;
       if (expectedSave !== choice) return fail(ErrorCode.BAD_REQUEST, 'O rascunho mudou; confira e aprove de novo.');
@@ -850,6 +948,7 @@ export function createDraftQueue(opts: {
       const t = now();
       s.drafts = [...s.drafts, {
         id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
+        ...moreOf(entry.more), ...(entry.maybeSent ? { maybeSent: true as const } : {}),
         ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...emojiOf(entry), ...reactionOf(entry), ...(entry.newChat ? { newChat: true as const } : {}),
         ...(entry.newNumber ? { newNumber: true as const } : {}), ...(entry.newNumber && entry.profile ? { profile: { ...entry.profile } } : {}),
         ...(entry.newNumber && entry.saveContact !== undefined && entry.declinedContact === undefined ? { saveContact: entry.saveContact } : {}),

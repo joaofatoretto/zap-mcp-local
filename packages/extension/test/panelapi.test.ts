@@ -164,6 +164,8 @@ describe('service worker: só o painel aprova, cancela, descarta ou retoma envio
       '        authorize: (params) => sends.authorize(params), authorizeSave: (params) => sends.authorizeSave(params), list: () => sends.summaries(),',
       '        // Sessão 4.9: o nome que o open_number conferiu nos dados do contato (conta comercial), só para o envio em andamento.',
       '        noteNumberOpened: (number, name) => sends.noteNumberOpened(number, name),',
+      // Sessão 4.13: só leitura (depois de qual mensagem a da vez sai).
+      '        typeAfter: (params) => sends.typeAfter(params),',
       '      },',
     ].join('\n'));
   });

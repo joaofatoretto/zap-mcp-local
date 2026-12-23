@@ -886,3 +886,23 @@ describe('sessão 4.5: type_draft e clear_draft com emoji no nome (o FE0F só no
     expect(g.box).toBe('Oi');
   });
 });
+
+describe('typeDraft no meio de uma sequência (sessão 4.13)', () => {
+  it('alguém respondeu antes de começar: nada é tocado', async () => {
+    const f = fakeComposer();
+    expect(await typeDraft(f.page, fakePace().pace, opts('Oi', { moved: () => true }))).toMatchObject({ ok: false, error: { code: 'SEQUENCE_INTERRUPTED' } });
+    expect(f.actions).toEqual([]);
+  });
+
+  it('alguém respondeu nas pausas antes do primeiro caractere: nada é digitado', async () => {
+    const f = fakeComposer();
+    const moved = () => f.actions.length > 0;
+    expect(await typeDraft(f.page, fakePace().pace, opts('Oi', { moved }))).toMatchObject({ ok: false, error: { code: 'SEQUENCE_INTERRUPTED' } });
+    expect(f.inserts()).toEqual([]);
+  });
+
+  it('ninguém respondeu: digita', async () => {
+    const f = fakeComposer();
+    expect(await typeDraft(f.page, fakePace().pace, opts('Oi', { moved: () => false }))).toMatchObject({ verified: true });
+  });
+});

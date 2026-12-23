@@ -62,6 +62,28 @@ export const SEND_GAP_MAX_MS = 90_000;
 export const SEND_SAME_CHAT_GAP_MIN_MS = 3_000;
 export const SEND_SAME_CHAT_GAP_MAX_MS = 8_000;
 /**
+ * Sessão 4.13: quantas mensagens uma sequência tem no máximo (várias mensagens curtas para a mesma conversa, aprovadas com um clique). Os
+ * textos juntos continuam limitados pelo tamanho de um rascunho só. Aumentar deixa mais mensagens saírem com um clique.
+ */
+export const SEQUENCE_MAX_MESSAGES = 6;
+/**
+ * Pausa entre uma mensagem de uma sequência e a seguinte, em ms: a parte fixa, sorteada entre o mínimo e o máximo. A digitação da seguinte
+ * vem depois dela, no ritmo de sempre.
+ */
+export const SEQUENCE_PAUSE_MIN_MS = 1_500;
+export const SEQUENCE_PAUSE_MAX_MS = 3_500;
+/** A parte da pausa que cresce com a mensagem seguinte (quem escreve mais pensa mais), em ms por caractere: sai de metade a tudo isto. */
+export const SEQUENCE_PAUSE_PER_CHAR_MS = 25;
+/** O máximo da parte que cresce com o tamanho, em ms. */
+export const SEQUENCE_PAUSE_EXTRA_MAX_MS = 5_000;
+/**
+ * No meio de uma sequência, sem vaga no limite de ritmo da bridge (nada foi aberto), a mensagem seguinte espera isto, em ms, e tenta de
+ * novo, em vez de parar a sequência.
+ */
+export const SEQUENCE_RATE_WAIT_MS = 15_000;
+/** Quantas vezes seguidas ela espera pelo limite de ritmo antes de a sequência parar. */
+export const SEQUENCE_RATE_WAITS_MAX = 8;
+/**
  * Validade de uma aprovação, em ms: passou disto (ou virou o dia do envio, às SEND_DAY_START_HOUR) sem a mensagem sair, o envio vence (SEND_EXPIRED) e não sai
  * mais; o usuário aprova de novo. Aumentar deixa aprovações antigas saírem mais tarde. Decisão do usuário (sessão 4.5, (2), ajustada na
  * revisão de segurança): a espera pelo teto por hora não gasta a validade: o prazo é max(aprovação, fim da última espera pela hora)

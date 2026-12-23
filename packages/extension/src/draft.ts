@@ -162,6 +162,8 @@ export interface TypeDraftOptions {
    * do envio aprovado, baseline.ts); não muda nada da digitação.
    */
   onStart?: (chat: string) => void;
+  /** Sessão 4.13, no meio de uma sequência: a última mensagem da conversa já não é a que o Zap acabou de mandar. Conferido até o primeiro caractere. */
+  moved?: () => boolean;
   /** Sessão 4.10: a extensão se recarregou e este content script ficou sem ela: ninguém mais vai ler a resposta. */
   orphaned?: () => boolean;
 }
@@ -190,6 +192,7 @@ const MSG = {
     'A caixa de texto desta conversa já tem texto (provavelmente um rascunho do usuário): nada foi digitado nem tocado. Peça ao usuário para enviar ou apagar esse texto antes.',
   existsAfterFocus:
     'A caixa de texto ganhou texto logo depois do clique (o usuário começou a escrever?): nada foi digitado. Peça ao usuário para enviar ou apagar esse texto antes.',
+  moved: 'A última mensagem da conversa não é mais a que o Zap acabou de mandar (alguém respondeu?): nada foi digitado.',
   noFocus: 'Não consegui pôr o foco na caixa de texto: nada foi digitado.',
   rejected: 'A caixa de texto não aceitou o texto: nada foi digitado.',
   lateStart:
@@ -250,6 +253,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   if (!emojiConversion && tooManyLiteralEmoticons(text)) return fail(ErrorCode.BAD_REQUEST, MSG.tooManyEmoticons);
   // (a)-(d): conferências, sem tocar em nada.
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, MSG.mismatch);
+  if (opts.moved?.()) return fail(ErrorCode.SEQUENCE_INTERRUPTED, MSG.moved);
   const below = page.unreadBelow();
   if (below !== null && below > 0 && !opts.allowUnread) return fail(ErrorCode.CHAT_UNREAD, MSG.unread);
   if (!page.hasComposer()) return fail(ErrorCode.COMPOSER_NOT_FOUND, MSG.noComposer);
@@ -288,6 +292,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   // bridge desistir de esperar.
   if (deadline - pace.now() < TYPING_FINISH_RESERVE_MS + TYPING_RUSH_RESERVE_MS) return fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart);
 
+  if (opts.moved?.()) return fail(ErrorCode.SEQUENCE_INTERRUPTED, MSG.moved);
   opts.onStart?.(target);
 
   // (f) Digitação.
@@ -760,7 +765,9 @@ export async function answerTypeDraft(
       const now = { chat, lastId: readLastMessageId(doc), at: pace.now() };
       if (openMarkAllows(mark, now)) noteBaseline({ ...now, ...(mark?.origin === undefined ? {} : { origin: mark.origin }) });
     };
-    return typeDraft(page, pace, { ...parsed.data, onStart, ...(orphaned ? { orphaned } : {}) });
+    const { after, ...params } = parsed.data;
+    const moved = after === undefined ? {} : { moved: () => readLastMessageId(doc) !== after };
+    return typeDraft(page, pace, { ...params, ...moved, onStart, ...(orphaned ? { orphaned } : {}) });
   });
 }
 

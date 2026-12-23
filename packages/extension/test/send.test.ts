@@ -164,7 +164,8 @@ describe('sendDraft (página falsa)', () => {
     const f = fakeSendPage();
     const { pace, sleeps } = fakePace({ fake: f });
     const r = await sendDraft(f.page, pace, opts());
-    expect(r).toEqual({ chat: CHAT, sent: true, verified: true, durationMs: expect.any(Number) });
+    // Sessão 4.13: com o id da mensagem que saiu (a seguinte de uma sequência só sai se ela ainda for a última).
+    expect(r).toEqual({ chat: CHAT, sent: true, verified: true, durationMs: expect.any(Number), lastId: 'NEW1' });
     expect(f.enters).toBe(1);
     expect(f.focusClicks).toBe(0);
     // A pausa de conferir, entre 0,6 e 1,6 s; depois do Enter a caixa já estava vazia: nenhuma outra pausa.
@@ -1149,5 +1150,27 @@ describe('sessão 4.5: sendDraft com emoji no nome (o FE0F só no title da lista
     const f = fakeSendPage({ header: HEAD, rows: [row(LIST, { markedUnread: true })] });
     expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ chat: HEAD, baseline: { ...BASE, chat: HEAD } }))).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     expect(f.enters).toBe(0);
+  });
+});
+
+describe('sendDraft no meio de uma sequência (sessão 4.13)', () => {
+  it('a última mensagem ainda é a que o Zap mandou: envia; sem conferir a que saiu, sem lastId', async () => {
+    const f = fakeSendPage();
+    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ after: 'M2' }))).toMatchObject({ verified: true, lastId: 'NEW1' });
+    const g = fakeSendPage({ appends: null });
+    const r = await sendDraft(g.page, fakePace({ fake: g }).pace, opts({ after: 'M2' }));
+    expect(r).toMatchObject({ sent: true, verified: false });
+    expect(r).not.toHaveProperty('lastId');
+  });
+
+  it('outra mensagem no fim (alguém respondeu), antes ou durante a pausa: SEQUENCE_INTERRUPTED, sem Enter', async () => {
+    const f = fakeSendPage();
+    const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ after: 'M1' }));
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEQUENCE_INTERRUPTED' } });
+    noContent(r);
+    const g = fakeSendPage();
+    const { pace } = fakePace({ fake: g, onSleep: () => { g.messages.push(raw('M3')); } });
+    expect(await sendDraft(g.page, pace, opts({ after: 'M2' }))).toMatchObject({ ok: false, error: { code: 'SEQUENCE_INTERRUPTED' } });
+    expect([f.enters, g.enters]).toEqual([0, 0]);
   });
 });

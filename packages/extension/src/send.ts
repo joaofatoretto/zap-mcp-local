@@ -16,7 +16,7 @@
 // legenda, e o Enter daqui vai só para a caixa de texto da conversa. A confirmar num teste ao vivo.
 import {
   ErrorCode, SEND_DRAFT_DEADLINE_MS, SEND_EMPTY_WAIT_MS, SEND_PAUSE_MAX_MS, SEND_PAUSE_MIN_MS, SEND_POLL_MAX_MS, SEND_POLL_MIN_MS,
-  SEND_VERIFY_WAIT_MS, sameChatName, sendDraftContentParamsSchema,
+  SEND_VERIFY_WAIT_MS, messageIdSchema, sameChatName, sendDraftContentParamsSchema,
 } from '@zap/shared';
 import type { ChatListItem, ProtocolError, SendDraftResult } from '@zap/shared';
 import { BASELINE_MAX_AGE_MS, lastMessageId, takeBaseline } from './baseline';
@@ -107,6 +107,7 @@ const MSG = {
   baseline:
     'Chegou mensagem nova na conversa desde o começo do envio, ou não deu para conferir: o Enter não foi apertado, nada foi enviado. ' +
     'Leia a conversa antes de aprovar de novo.',
+  moved: 'A última mensagem da conversa não é mais a que o Zap acabou de mandar (alguém respondeu?): o Enter não foi apertado, nada foi enviado.',
   numberOrigin:
     'A conversa aberta não foi aberta pelo passo da conversa nova com esse número (open_number): o Enter não foi apertado, nada foi ' +
     'enviado.',
@@ -201,6 +202,11 @@ export interface SendDraftOptions {
    * número: SEND_MISMATCH. Sem number, nada muda.
    */
   number?: string | undefined;
+  /**
+   * Sessão 4.13, no meio de uma sequência (da fila da extensão): o id da mensagem que o Zap acabou de mandar. Se ela não for mais a última da
+   * conversa, SEQUENCE_INTERRUPTED e o Enter não é apertado.
+   */
+  after?: string | undefined;
   /** Prazo do send_draft inteiro, contado do começo (padrão SEND_DRAFT_DEADLINE_MS). */
   deadlineMs?: number;
 }
@@ -244,6 +250,7 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
         );
       }
     }
+    if (opts.after !== undefined && lastMessageId(page.messages()) !== opts.after) return fail(ErrorCode.SEQUENCE_INTERRUPTED, MSG.moved);
     const below = page.unreadBelow();
     if (below !== null && below > 0) return fail(ErrorCode.SEND_MISMATCH, MSG.unread);
     // (e) A linha da conversa na lista (as montadas com o mesmo nome; homônimas também contam) não pode ter não lidas: com a janela
@@ -305,17 +312,21 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
       await pace.sleep(between(pace, SEND_PACE.pollMs));
     }
     const verifyUntil = Math.min(pace.now() + SEND_PACE.verifyWaitMs, deadline);
-    let verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text, emojiConversion);
+    let newest = page.messages().at(-1);
+    let verified = isSentBubble(newest, beforeIds, opts.text, emojiConversion);
     while (!verified && pace.now() < verifyUntil) {
       await pace.sleep(between(pace, SEND_PACE.pollMs));
-      verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text, emojiConversion);
+      newest = page.messages().at(-1);
+      verified = isSentBubble(newest, beforeIds, opts.text, emojiConversion);
     }
+    const lastId = verified ? messageIdSchema.safeParse(newest?.id) : undefined;
     return {
       chat: target,
       sent: true,
       verified,
       durationMs: Math.max(0, Math.round(pace.now() - t0)),
       ...(hidden0 || page.isHidden() ? { tabHidden: true as const } : {}),
+      ...(lastId?.success ? { lastId: lastId.data } : {}),
     };
   } catch {
     return fail(ErrorCode.SEND_NOT_CONFIRMED, MSG.notConfirmed);

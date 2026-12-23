@@ -33,6 +33,13 @@ export const PANEL_RESUME_SENDS = 'zap:panel:resume_sends';
  */
 export const PANEL_SET_SAVE_CONTACT = 'zap:panel:set_save_contact';
 
+/**
+ * Sessão 4.13, numa sequência: tira uma mensagem ({id, part, was}); e a resposta do usuário sobre a primeira que pode já ter saído ({id, gone}).
+ * Editar uma é o PANEL_EDIT com part e was (o texto que o cartão mostrava).
+ */
+export const PANEL_REMOVE_PART = 'zap:panel:remove_part';
+export const PANEL_RESOLVE_SENT = 'zap:panel:resolve_sent';
+
 /** Sessão 4.10: dispensa o aviso do que se perdeu ou voltou numa recarga da extensão. */
 export const PANEL_DISMISS_QUEUE_NOTICE = 'zap:panel:dismiss_queue_notice';
 
@@ -95,7 +102,7 @@ function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: Pro
 /** Atende uma mensagem do painel (o remetente já foi conferido). undefined: não é mensagem do painel. */
 export async function handlePanelMessage(message: unknown, deps: PanelDeps): Promise<PanelReply | undefined> {
   if (typeof message !== 'object' || message === null) return undefined;
-  const m = message as { type?: unknown; id?: unknown; text?: unknown; save?: unknown };
+  const m = message as { type?: unknown; id?: unknown; text?: unknown; save?: unknown; part?: unknown; was?: unknown; gone?: unknown };
   if (m.type !== PANEL_GET && deps.keeper?.closing()) {
     // A cópia da fila já saiu: uma mudança agora se perderia.
     return { ok: false, error: { code: ErrorCode.BUSY, message: 'A extensão está se recarregando; tente de novo em alguns segundos. Nada mudou.' } };
@@ -125,7 +132,15 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
     case PANEL_ACCEPT:
       return deps.accept(m.id);
     case PANEL_EDIT: {
-      const r = await deps.queue.edit(m.id, m.text);
+      const r = await deps.queue.edit(m.id, m.text, m.part, m.was);
+      return r.ok ? { ok: true } : r;
+    }
+    case PANEL_REMOVE_PART: {
+      const r = await deps.queue.removePart(m.id, m.part, m.was);
+      return r.ok ? { ok: true } : r;
+    }
+    case PANEL_RESOLVE_SENT: {
+      const r = await deps.queue.resolveSent(m.id, m.gone);
       return r.ok ? { ok: true } : r;
     }
     case PANEL_DISCARD: {

@@ -209,8 +209,8 @@ describe('runSendFlow', () => {
     }
   });
 
-  it('send_draft recusado antes do Enter (SEND_MISMATCH, SEND_NOT_AUTHORIZED, SEND_DAILY_CAP, RATE_LIMITED): stage send, sem unknown', async () => {
-    for (const code of ['SEND_MISMATCH', 'SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'RATE_LIMITED']) {
+  it('send_draft recusado antes do Enter (SEND_MISMATCH, SEND_NOT_AUTHORIZED, SEND_DAILY_CAP, RATE_LIMITED, SEQUENCE_INTERRUPTED): stage send, sem unknown', async () => {
+    for (const code of ['SEND_MISMATCH', 'SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'RATE_LIMITED', 'SEQUENCE_INTERRUPTED']) {
       const f = fakeRpc({ send_draft: err(code) });
       const o = await runSendFlow(f.rpc, withQuote);
       expect(o).toEqual({ ok: false, stage: 'send', error: { code, message: 'x' }, quote: 'kept', typedLeft: true });
