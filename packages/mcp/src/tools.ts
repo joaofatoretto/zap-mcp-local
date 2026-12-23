@@ -947,7 +947,7 @@ export async function downloadAudioHandler(
         if (same === false) flags.push(TRANSCRIPT_MISMATCH_WARNING);
         else if (t.text === '') transcriptNotes.push(TRANSCRIPT_EMPTY_NOTE);
         else transcript = rest;
-        // Só guarda com a prova de que o arquivo é o da mensagem: um erro no banco voltaria em todo pedido seguinte.
+        // Só guarda quando a duração confere: o arquivo de outra mensagem, no banco, voltaria em todo pedido seguinte.
         if (transcript && same === true) await saveTranscript(deps, args, opened.name, transcript);
       } catch (err) {
         transcriptNotes.push(transcribeFailedNote(err instanceof TranscribeError ? err : new TranscribeError('TRANSCRIBE_FAILED')));

@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 for model in ${models[@]+"${models[@]}"}; do
-  grep -q "^    \"$model\": " "$here/packages/mcp/whisper/transcribe.py" || { echo "Modelo desconhecido: $model (veja REPOS em packages/mcp/whisper/transcribe.py)." >&2; exit 2; }
+  grep -qF "    \"$model\": " "$here/packages/mcp/whisper/transcribe.py" || { echo "Modelo desconhecido: $model (veja REPOS em packages/mcp/whisper/transcribe.py)." >&2; exit 2; }
 done
 case "$dir" in /*) ;; *) echo "ZAP_WHISPER_DIR precisa ser um caminho absoluto." >&2; exit 2 ;; esac
 command -v uv >/dev/null || { echo "Falta o uv (https://docs.astral.sh/uv/)." >&2; exit 1; }
