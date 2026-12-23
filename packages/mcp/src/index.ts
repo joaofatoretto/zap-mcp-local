@@ -21,8 +21,12 @@ process.on('exit', () => store.close());
 const port = resolvePort();
 const supervisor = new BridgeSupervisor({ port, configDir, root: zapRepoRoot(), autostart: autostartEnabled() });
 const client = new RecordingBridgeClient({ port, configDir, supervisor }, store);
-// O download_audio guarda as transcrições no mesmo banco (sessão 5.1).
-const server = createMcpServer(client, { chromeDebugPort, downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }) });
+// O download_audio guarda as transcrições no mesmo banco (sessão 5.1). Prazo curto na conferência da porta de depuração: com o Windows sem
+// responder, o bridge_status diz que não sabe em vez de segurar a resposta.
+const server = createMcpServer(client, {
+  chromeDebugPort: () => chromeDebugPort({ timeoutMs: 5_000 }),
+  downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }),
+});
 registerSearchTool(server, store);
 registerOrganizeTools(server, store);
 await server.connect(new StdioServerTransport());

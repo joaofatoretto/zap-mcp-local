@@ -1443,7 +1443,7 @@ export async function bridgeStatusHandler(client: BridgeClient, debugPort?: () =
   try {
     const health = await client.health();
     if (!debugPort) return text(health);
-    const open = await debugPort().catch(() => null);
+    const open = await debugPort().catch(() => null); // null: sem dar para saber
     const r = text({ ...health, chromeDebugPort: open === null ? 'unknown' : open });
     return open === true ? { ...r, content: [...r.content, { type: 'text', text: DEBUG_PORT_WARNING }] } : r;
   } catch (err) {

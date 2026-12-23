@@ -16,6 +16,12 @@ export const MAX_CALL_IDS = 1_000;
  */
 export const FLOW_IDLE_MS = 60_000;
 
+/**
+ * Para parar a bridge (sessão 0.7), uma chamada sem fim avisado conta como aberta por este tempo desde o começo do último RPC. Mais que o
+ * FLOW_IDLE_MS, com folga: o maior intervalo dentro de uma tool (o download_audio espera o arquivo) passa de 50 s.
+ */
+export const OPEN_CALL_MS = 3 * 60_000;
+
 export type AdmissionKind = 'start' | 'continuation';
 export type Admission =
   | { ok: true; counted: false }
@@ -166,13 +172,13 @@ export class BridgeRateLimiter {
   }
 
   /**
-   * Chamadas de tool que começaram e não avisaram o fim, com um RPC há menos de FLOW_IDLE_MS: podem mandar mais passos (também as que
+   * Chamadas de tool que começaram e não avisaram o fim, com um RPC há menos de OPEN_CALL_MS: podem mandar mais passos (também as que
    * já fizeram todos os reservados, como o triage_unread em várias passagens). A bridge não para com uma delas aberta (sessão 0.7).
    */
   openCalls(): number {
     const t = this.now();
     let open = 0;
-    for (const c of this.calls.values()) if (!c.ended && t - c.lastAt < FLOW_IDLE_MS) open++;
+    for (const c of this.calls.values()) if (!c.ended && t - c.lastAt < OPEN_CALL_MS) open++;
     return open;
   }
 

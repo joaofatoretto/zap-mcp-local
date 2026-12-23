@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -13,7 +14,7 @@ import WebSocket from 'ws';
 import { BRIDGE_CLI, BRIDGE_LOG_FILE, BridgeSupervisor, autostartEnabled, bridgeEnv } from '../src/bridgeup';
 import type { BridgeUpOptions } from '../src/bridgeup';
 import { BridgeClient } from '../src/client';
-import { BRIDGE_CLAIM_FILE, freshClaimSince } from '../src/launchclaim';
+import { BRIDGE_CLAIM_FILE, claimLaunch, freshClaimSince, releaseLaunch } from '../src/launchclaim';
 import { runToolCall } from '../src/server';
 import { bridgeStatusHandler } from '../src/tools';
 
@@ -26,9 +27,23 @@ const OLD = 'a'.repeat(16);
 const NEW = 'b'.repeat(16);
 let bundle = '';
 let upModule = '';
+let watchdog: ChildProcess | undefined;
 
 const esbuildOptions = { bundle: true, platform: 'node', format: 'esm', target: 'node24', logLevel: 'silent' } as const;
+// Se a suíte for interrompida (Ctrl+C), o afterEach não roda: este vigia limpa as bridges dela quando o processo do teste some.
+const WATCH = `const fs = require('fs'); const [parent, base] = process.argv.slice(1);
+setInterval(() => {
+  try { process.kill(Number(parent), 0); return; } catch {}
+  for (const p of fs.readdirSync('/proc')) {
+    if (!/^\\d+$/.test(p) || p === String(process.pid)) continue;
+    try { if (fs.readFileSync('/proc/' + p + '/cmdline', 'utf8').includes(base + '/')) process.kill(Number(p), 'SIGKILL'); } catch {}
+  }
+  fs.rmSync(base, { recursive: true, force: true });
+  process.exit(0);
+}, 500);`;
 beforeAll(async () => {
+  watchdog = spawn(process.execPath, ['-e', WATCH, String(process.pid), base], { detached: true, stdio: 'ignore' });
+  watchdog.unref();
   const r = await build({
     ...esbuildOptions, entryPoints: [join(repo, 'packages/bridge/src/cli.ts')], external: ['ws'], write: false, define: { __ZAP_BUILD__: JSON.stringify(MARK) },
   });
@@ -56,7 +71,10 @@ afterEach(async () => {
   for (let i = 0; i < 100 && alive('cli.js').length > 0; i++) await settle(20);
   expect(alive('cli.js')).toEqual([]);
 });
-afterAll(() => rmSync(base, { recursive: true, force: true }));
+afterAll(() => {
+  watchdog?.kill();
+  rmSync(base, { recursive: true, force: true });
+});
 
 /** Um checkout de mentira com o dist da bridge do build dado. */
 function checkout(id: string): { root: string; cli: string; build(id: string): void } {
@@ -182,6 +200,27 @@ describe('sobe a bridge quando nada responde', () => {
     expect(await s.more({ env: {}, timing: { retryMs: 1 } }).ensure()).toBe('started');
   });
 
+  it('quem espera a subida de outra sessão nunca diz que falhou com a bridge no ar', async () => {
+    const s = await setup();
+    const at = Date.now();
+    claimLaunch(s.configDir, at, 60_000, BRIDGE_CLAIM_FILE);
+    // A pergunta à porta de quem espera volta "ninguém" só depois de a outra sessão terminar tudo: subir, ver a bridge e soltar a reserva.
+    const waiting = s.more({ timing: { pollMs: 5 } });
+    const inner = waiting as unknown as { probe(): Promise<{ kind: string }> };
+    const probe = inner.probe.bind(waiting);
+    let calls = 0;
+    inner.probe = async () => {
+      const p = await probe();
+      if (++calls === 2) {
+        spawn(process.execPath, [s.cli, '--managed'], { stdio: 'ignore', env: { ZAP_PORT: String(s.port), ZAP_CONFIG_DIR: s.configDir } });
+        while (typeof (await running(s)) === 'string') await settle(10);
+        releaseLaunch(s.configDir, at, BRIDGE_CLAIM_FILE);
+      }
+      return p;
+    };
+    expect(await waiting.ensure()).toBe('current');
+  });
+
   it('dist ausente: manda compilar', async () => {
     const s = await setup();
     rmSync(s.cli);
@@ -246,16 +285,29 @@ describe('quem está na porta não é a nossa bridge: nunca tocado, nunca recebe
     expect(await running(s)).toMatchObject({ build: OLD });
   });
 
-  it('uma bridge anterior à sessão 0.7: segue usando, com o aviso uma vez só', async () => {
+  it('o que se parece com uma bridge anterior à sessão 0.7: não prova quem é, não recebe o token; o erro diz para pará-la', async () => {
     const o = await other((req, res) => {
       const health = req.url === '/health';
       res.statusCode = health ? 200 : 404;
       res.end(JSON.stringify(health ? { ok: true, extensionConnected: false } : { ok: false, error: { code: 'NOT_FOUND', message: '' } }));
     });
-    expect(await o.up.ensure()).toBe('legacy');
-    const call = () => runToolCall(o.client, 'ping', async (c) => ({ content: [{ type: 'text' as const, text: String((await c.health()).ok) }] }));
-    expect((await call()).content).toHaveLength(2);
-    expect((await call()).content).toHaveLength(1);
+    expect(await failure(o.client.rpc('ping'))).toMatchObject({ code: 'BRIDGE_TOO_OLD', message: expect.stringContaining('parar o processo') });
+    noToken(o.seen);
+    expect(alive('cli.js')).toEqual([]);
+  });
+
+  it('o pnpm chrome compilado também não manda o token a outro programa', async () => {
+    const o = await other((_req, res) => res.end('oi'));
+    const out = join(base, 'chrome.mjs');
+    await build({ ...esbuildOptions, entryPoints: [join(repo, 'packages/mcp/src/chrome-main.ts')], outfile: out });
+    // PATH vazio: o PowerShell não é achado, e nada é aberto.
+    const p = spawn(process.execPath, [out], { env: { PATH: '/nada', ZAP_PORT: String(o.port), ZAP_CONFIG_DIR: o.configDir }, stdio: ['ignore', 'pipe', 'inherit'] });
+    let said = '';
+    p.stdout.on('data', (d) => (said += d));
+    expect(await new Promise((r) => p.on('close', r))).toBe(1);
+    expect(said).toContain('PORT_IN_USE');
+    expect(o.seen.length).toBeGreaterThan(0);
+    noToken(o.seen);
   });
 });
 
@@ -348,10 +400,16 @@ describe('build novo no disco', () => {
     await s.up.ensure();
     writeFileSync(s.cli, '// zap-build:' + NEW + '\nthrow new Error("quebrado");\n');
     expect(await s.up.ensure()).toBe('staleNewBuildFails');
-    expect(await s.up.ensure()).toBe('staleNewBuildFails');
     expect(await running(s)).toMatchObject({ build: OLD });
-    s.build('c'.repeat(16));
-    expect(await s.up.ensure()).toBe('restarted');
+    // Consertado com o mesmo hash (a falha era de fora do bundle): vale de novo depois do intervalo.
+    s.build(NEW);
+    expect(await s.up.ensure()).toBe('staleNewBuildFails');
+    const patient = s.more({ timing: { retryMs: 300, reconnectMs: 300 } });
+    writeFileSync(s.cli, '// zap-build:' + NEW + '\nthrow new Error("quebrado");\n');
+    expect(await patient.ensure()).toBe('staleNewBuildFails');
+    s.build(NEW);
+    await settle(350);
+    expect(await patient.ensure()).toBe('restarted');
   }, 30_000);
 
   it('a bridge sai entre a conferência e o primeiro pedido: sobe outra e manda uma vez; no meio de uma chamada, não', async () => {

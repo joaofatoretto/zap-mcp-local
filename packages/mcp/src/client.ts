@@ -5,7 +5,7 @@ import { readToken } from '@zap/shared/node';
 
 export class BridgeError extends Error {
   constructor(
-    public readonly code: 'BRIDGE_DOWN' | 'NO_TOKEN' | 'BAD_REPLY' | 'BRIDGE_START_FAILED' | 'PORT_IN_USE' | 'OTHER_TOKEN',
+    public readonly code: 'BRIDGE_DOWN' | 'NO_TOKEN' | 'BAD_REPLY' | 'BRIDGE_START_FAILED' | 'PORT_IN_USE' | 'OTHER_TOKEN' | 'BRIDGE_TOO_OLD',
     message: string,
     /** A conexão foi recusada: o pedido nem saiu daqui. */
     public readonly refused = false,

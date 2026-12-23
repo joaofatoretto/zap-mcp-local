@@ -4,8 +4,10 @@
 //
 // Só um ganha, sem depender de tempo (sessão 0.7): a reserva é um arquivo criado de forma atômica (um temporário já escrito e um link
 // exclusivo), e uma velha nunca é tirada do lugar para ser tomada: quem a toma cria a geração seguinte (open-whatsapp.lock, depois
-// open-whatsapp.lock.1, .2...). Depois de criar, confere de novo a pasta: se há qualquer outra reserva recente, desfaz a sua e
-// recomeça. Assim, de dois que criassem ao mesmo tempo, o que confere por último vê o outro e desiste.
+// open-whatsapp.lock.1, .2...). Depois de criar, confere de novo a pasta: se há qualquer outra reserva recente, ou se a sua sumiu,
+// desfaz a sua e recomeça. Por que dois nunca ganham: dos dois, o que cria por último lista a pasta depois de o outro ter criado, e o vê
+// (a não ser que o outro já a tenha soltado). A faxina de um ganhador só pode levar uma reserva recente criada depois da conferência dele,
+// e o dono dessa, ao conferir, vê o ganhador ou não acha a própria.
 import { randomBytes } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -132,8 +134,8 @@ export function claimLaunch(configDir: string, nowMs: number, cooldownMs: number
       const n = before[0] === undefined ? 0 : before[0].n + 1;
       if (!createGeneration(configDir, file, n, nowMs)) continue; // outro criou esta geração antes: olha de novo
       const after = generations(configDir, file);
-      if (freshTime(after, nowMs, cooldownMs, n) !== null) {
-        // Outro também reservou (partindo de uma leitura antiga da pasta): desfaz a nossa e olha de novo.
+      if (!after.some((g) => g.n === n) || freshTime(after, nowMs, cooldownMs, n) !== null) {
+        // Outro também reservou (partindo de uma leitura antiga da pasta), ou a faxina dele levou a nossa: desfaz a nossa e olha de novo.
         remove(generationPath(configDir, file, n));
         continue;
       }

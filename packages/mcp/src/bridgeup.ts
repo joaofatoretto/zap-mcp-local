@@ -61,7 +61,7 @@ export interface BridgeUpOptions {
 
 export type BridgeState =
   | 'current' | 'unbuilt' | 'started' | 'restarted'
-  | 'staleBusy' | 'staleManual' | 'staleOtherCheckout' | 'staleAutostartOff' | 'staleNewBuildFails' | 'legacy';
+  | 'staleBusy' | 'staleManual' | 'staleOtherCheckout' | 'staleAutostartOff' | 'staleNewBuildFails';
 
 /** Os avisos de cada estado (nota do Zap, sem caminhos nem nada do WhatsApp). */
 const WARNINGS: Partial<Record<BridgeState, string>> = {
@@ -79,9 +79,6 @@ const WARNINGS: Partial<Record<BridgeState, string>> = {
   staleNewBuildFails:
     'ATENÇÃO: a bridge do Zap no ar é de um build anterior ao do disco, mas o build novo não passa na conferência; a antiga continua no ar. ' +
     'Avise o usuário para rodar pnpm build na raiz do projeto Zap.',
-  legacy:
-    'ATENÇÃO: a bridge do Zap no ar é de uma versão antiga, que não sabe dizer o próprio build nem reiniciar sozinha. Avise o usuário para parar o processo dela ' +
-    'uma vez; depois o Zap sobe a nova e cuida dela.',
 };
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -91,8 +88,8 @@ export class BridgeSupervisor {
   private readonly cli: string;
   private inFlight: Promise<BridgeState> | undefined;
   private failure: { at: number; error: BridgeError } | undefined;
-  /** Build do disco que não passou no --check (não se repete a conferência a cada chamada). */
-  private badBuild: string | undefined;
+  /** Build do disco que não passou no --check, e quando: a conferência só se repete depois de retryMs (a falha pode ter sido passageira). */
+  private badBuild: { id: string; at: number } | undefined;
   private readonly shown = new Map<BridgeState, number>();
   private last: BridgeState | undefined;
 
@@ -161,7 +158,9 @@ export class BridgeSupervisor {
           : 'A bridge do Zap na porta ' + this.o.port + ' não conhece o token do arquivo deste MCP (outra pasta de configuração, ou o token mudou depois de ela subir). ' +
             'Avise o usuário para reiniciá-la.');
       case 'legacy':
-        return 'legacy';
+        // Não tem como provar quem é: nem ela recebe o token.
+        throw new BridgeError('BRIDGE_TOO_OLD', 'A bridge no ar na porta ' + this.o.port + ' é de uma versão antiga do Zap, que não sabe provar quem é nem reiniciar sozinha: ' +
+          'nada foi mandado a ela. Avise o usuário para parar o processo dela, uma vez só; na próxima chamada o Zap sobe a nova e cuida dela.');
       case 'zap': {
         const disk = readBuildId(this.cli);
         if (disk === null) return 'unbuilt';
@@ -211,12 +210,14 @@ export class BridgeSupervisor {
     const until = Date.now() + this.t.startMs - sinceMs;
     while (Date.now() < until) {
       await wait(this.t.pollMs);
+      // A reserva antes da porta: quem sobe só a solta depois de a bridge responder, então "sem reserva" e depois "ninguém na porta"
+      // quer dizer que aquela subida acabou (a bridge subiu e caiu, ou o dono desistiu).
+      const over = freshClaimSince(this.o.configDir, Date.now(), this.t.retryMs, BRIDGE_CLAIM_FILE) === null;
       const p = await this.probe();
       if (p.kind !== 'none' && p.kind !== 'silent') return this.judge(p);
-      // Ninguém no ar e a reserva já saiu: aquela subida acabou (a bridge subiu e caiu, ou o dono desistiu).
-      if (freshClaimSince(this.o.configDir, Date.now(), this.t.retryMs, BRIDGE_CLAIM_FILE) === null) break;
+      if (over) break;
     }
-    throw new BridgeError('BRIDGE_START_FAILED', 'A bridge não está no ar: outra sessão tentou subi-la há pouco e ela não respondeu' + this.why(0) +
+    throw new BridgeError('BRIDGE_START_FAILED', 'A bridge não está no ar: outra sessão tentou subi-la há pouco e ela não respondeu.' +
       ' O Zap só tenta de novo cerca de ' + Math.round(this.t.retryMs / 1000) + ' s depois daquela tentativa; se continuar, avise o usuário (pnpm bridge na raiz do projeto Zap mostra o erro).');
   }
 
@@ -268,7 +269,7 @@ export class BridgeSupervisor {
 
   /** Troca a bridge (nossa, do mesmo checkout, de um build anterior) pela do disco. */
   private async restart(running: string, disk: string): Promise<BridgeState> {
-    if (this.badBuild === disk) return 'staleNewBuildFails';
+    if (this.badBuild?.id === disk && Date.now() - this.badBuild.at < this.t.retryMs) return 'staleNewBuildFails';
     const at = Date.now();
     const claim = this.claim(at);
     if (!claim.ok) return claim.fresh ? this.waitForSwap(claim.sinceMs, disk) : 'staleBusy';
@@ -279,8 +280,8 @@ export class BridgeSupervisor {
         if (again.kind !== 'none') return again.kind === 'zap' && again.identity.build === disk ? 'current' : 'staleBusy';
       } else {
         if ((await checkBuild(this.cli, this.o)) !== disk) {
-          // Um build no meio (o disco mudou agora) só vale para esta chamada; um que não roda, para todas.
-          if (readBuildId(this.cli) === disk) this.badBuild = disk;
+          // Um build no meio (o disco mudou agora) só vale para esta chamada.
+          if (readBuildId(this.cli) === disk) this.badBuild = { id: disk, at: Date.now() };
           return 'staleNewBuildFails';
         }
         const connected = await this.extensionConnected();

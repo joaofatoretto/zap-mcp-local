@@ -1,6 +1,6 @@
 import { FLOW_RESERVE, RATE_MINUTE_MS, flowSteps } from '@zap/shared';
 import { describe, expect, it } from 'vitest';
-import { BridgeRateLimiter, CALL_TTL_MS, FLOW_IDLE_MS, MAX_CALL_IDS, normalizeLimits } from '../src/ratelimit';
+import { BridgeRateLimiter, CALL_TTL_MS, FLOW_IDLE_MS, MAX_CALL_IDS, OPEN_CALL_MS, normalizeLimits } from '../src/ratelimit';
 
 function clock(start = 1_000_000) {
   const c = { t: start, now: () => c.t };
@@ -17,6 +17,22 @@ describe('BridgeRateLimiter', () => {
     expect(normalizeLimits({ perMinute: 60, perHour: 1800 })).toEqual({ perMinute: 60, perHour: 1800 });
     expect(() => new BridgeRateLimiter({ perMinute: 61 })).toThrow(/perMinute.*8 a 60/);
     expect(() => new BridgeRateLimiter({ perHour: 1801 })).toThrow(/perHour.*8 a 1800/);
+  });
+
+  it('chamadas abertas (sessão 0.7): até o fim avisado, ou OPEN_CALL_MS depois do último RPC, também sem passos reservados', () => {
+    const c = clock();
+    const l = new BridgeRateLimiter({}, c.now);
+    l.admit('list_chats', 'a', 'list_chats');
+    l.admit('download_audio', 'b', 'download_audio');
+    expect([l.reserved(), l.openCalls()]).toEqual([5, 2]);
+    c.t += FLOW_IDLE_MS;
+    expect([l.reserved(), l.openCalls()]).toEqual([0, 2]);
+    l.end('a');
+    expect(l.openCalls()).toBe(1);
+    c.t += OPEN_CALL_MS - FLOW_IDLE_MS - 1;
+    expect(l.openCalls()).toBe(1);
+    c.t += 1;
+    expect(l.openCalls()).toBe(0);
   });
 
   it('métodos não contados passam sempre e não gastam nada', () => {
