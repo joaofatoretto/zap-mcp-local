@@ -202,6 +202,27 @@ describe('typeInSearch', () => {
     expect(f.log.filter((l) => l.startsWith('insert:'))).toEqual(['insert:A']);
   });
 
+  it('nome longo (40 grafemas) numa página lenta: acelera e cabe no prazo; com folga, mantém o ritmo e as pausas', async () => {
+    const run = async (deadlineAt: number, costMs: number, seed: number) => {
+      const pace = fakePace(seed);
+      const f = fakeSearch({}, pace);
+      const insert = f.page.insertText;
+      let extra = 0;
+      const now = pace.now;
+      pace.now = () => now() + extra;
+      f.page.insertText = (t) => { extra += costMs; return insert(t); };
+      const r = await typeInSearch(f.page, pace, 'Nome Inventado Bem Comprido Para a Busca', { deadlineAt });
+      return { r, gaps: f.inserts.slice(1).map((x, i) => x.at - f.inserts[i]!.at - costMs) };
+    };
+    for (let seed = 1; seed <= 200; seed++) {
+      const { r, gaps } = await run(8_000, 90, seed);
+      expect(r, 'seed ' + seed).toMatchObject({ ok: true, graphemes: 40 });
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(SEARCH_TYPE_PACE.graphemeMs[0]);
+    }
+    const slow = await run(60_000, 0, 5);
+    expect(Math.max(...slow.gaps)).toBeGreaterThan(SEARCH_TYPE_PACE.hurryMs[1]);
+  });
+
   it('prazo: nenhum grafema começa depois dele; para e limpa', async () => {
     const pace = fakePace();
     const f = fakeSearch({}, pace);

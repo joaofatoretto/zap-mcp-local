@@ -24,6 +24,12 @@ export const SEARCH_TYPE_PACE = {
   /** De vez em quando (esta chance), uma pausa mais longa, como quem confere o que digitou. */
   longPauseChance: 0.08,
   longPauseMs: [300, 700],
+  /**
+   * Com menos que isto (ms) de prazo por grafema que falta, digita sem pausa longa e no lado rápido do ritmo (hurryMs). Visto ao vivo em
+   * 2026-12-23: com 40 grafemas, as pausas e o tempo da própria página às vezes estouravam os 8 s com o nome quase inteiro digitado.
+   */
+  hurryBelowMs: 230,
+  hurryMs: [60, 90],
 } as const;
 
 /** Espera provisória dos resultados (até a sonda mostrar o que muda na tela). */
@@ -170,8 +176,13 @@ export async function typeInSearch(page: SearchPage, pace: Pace, query: string, 
     typed += g;
     count++;
     if (count < graphemes.length) {
-      let wait = between(pace, SEARCH_TYPE_PACE.graphemeMs);
-      if (pace.random() < SEARCH_TYPE_PACE.longPauseChance) wait += between(pace, SEARCH_TYPE_PACE.longPauseMs);
+      const left = graphemes.length - count;
+      const roomAfter = (ms: number): boolean => (opts.deadlineAt - pace.now() - ms) / left >= SEARCH_TYPE_PACE.hurryBelowMs;
+      let wait = between(pace, roomAfter(0) ? SEARCH_TYPE_PACE.graphemeMs : SEARCH_TYPE_PACE.hurryMs);
+      if (pace.random() < SEARCH_TYPE_PACE.longPauseChance) {
+        const long = between(pace, SEARCH_TYPE_PACE.longPauseMs);
+        if (roomAfter(wait + long)) wait += long;
+      }
       await pace.sleep(Math.max(0, Math.min(wait, opts.deadlineAt - pace.now())));
     }
   }
