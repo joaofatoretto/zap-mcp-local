@@ -114,3 +114,7 @@ Branch worktree-session-5-1, 5 commits sobre a main d25624d (rebase limpo, já c
 ### 2026-12-23 — Claude
 
 **Qualidade em fala real (2026-12-23):** a transcrição do áudio de 8 s foi mostrada ao usuário, para ele comparar com o áudio. Falta a resposta dele.
+
+### 2026-12-23 — Claude
+
+**Qualidade confirmada pelo usuário (2026-12-23):** a transcrição do áudio real de 8 s está certa. Nada pendente nesta sessão.
