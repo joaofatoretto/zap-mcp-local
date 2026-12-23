@@ -818,6 +818,43 @@ describe('fila de envios: um clique, espera e cancelar na espera (sessão 4.5)',
 });
 
 describe('fila de envios: parada no primeiro erro', () => {
+  it.each(['cancel', 'discard'] as const)('resolver o cartão que falhou (%s) libera a fila se não há mais nada esperando', async (action) => {
+    const s = setup();
+    const first = await started(s);
+    s.reply({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'CHAT_OPEN_FAILED', message: 'x' }, quote: 'none' } });
+    await first.done;
+    expect((await s.sends.state()).halted).toMatchObject({ code: 'CHAT_OPEN_FAILED' });
+    expect(await s.sends[action]('d1')).toMatchObject({ ok: true });
+    expect((await s.sends.state()).halted).toBeUndefined();
+    if (action === 'discard') return;
+    // Um clique em Enviar basta: sai sem passar por "Retomar envios".
+    expect(await s.sends.approve('d1', SECRET)).toMatchObject({ ok: true });
+    s.advance(SEND_GAP_MAX_MS);
+    expect((await s.sends.tick(s.ctx())).started?.id).toBe('d1');
+  });
+
+  it('resolver o cartão não libera a fila com outro esperando, nem sem saber se a mensagem saiu, nem um cartão que não a parou', async () => {
+    const s = setup();
+    const first = await started(s);
+    await approved(s, 'Beltrano Silva');
+    s.reply({ ok: true, outcome: { ok: false, stage: 'open', error: { code: 'CHAT_OPEN_FAILED', message: 'x' }, quote: 'none' } });
+    await first.done;
+    expect(await s.sends.cancel('d1')).toMatchObject({ ok: true });
+    expect((await s.sends.state()).halted).toMatchObject({ code: 'CHAT_OPEN_FAILED' });
+
+    const w = setup();
+    const lost = await started(w);
+    w.reply({ ok: false, code: 'TIMEOUT' });
+    await lost.done;
+    expect(await w.sends.cancel('d1')).toMatchObject({ ok: true });
+    expect((await w.sends.state()).halted).toBeDefined();
+
+    const old = { chat: 'Fulana Teste', text: SECRET, createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0 };
+    const o = setup({ sends: { sends: [{ ...old, id: 'a1', status: 'failed', error: { code: SEND_EXPIRED, message: 'x' } }], halted: { code: SEND_UNVERIFIED, message: 'y', at: T0 } } });
+    expect(await o.sends.discard('a1')).toMatchObject({ ok: true });
+    expect((await o.sends.state()).halted).toMatchObject({ code: SEND_UNVERIFIED });
+  });
+
   it('falha: item failed, fila parada; os aprovados esperam; retomar volta a enviar', async () => {
     const s = setup();
     const first = await started(s);

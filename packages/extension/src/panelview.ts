@@ -77,7 +77,7 @@ export const NOTICE_TTL_MS = 15 * 60_000;
 
 const NOT_CONNECTED_REASON = 'Sem conexão com a bridge: aceitar fica desligado até conectar.';
 const BUSY_REASON = 'Outro rascunho está sendo digitado; espere ele terminar.';
-const SEND_QUEUE_FULL_REASON = 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou cancele algum.';
+const SEND_QUEUE_FULL_REASON = 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou volte algum aos rascunhos.';
 /**
  * Dicas dos dois botões de cada rascunho (sessão 4.5): "Enviar" é o principal e "Aceitar" o secundário, porque o usuário clicou em
  * "Aceitar" achando que enviava. O rótulo "Aceitar" fica (é a palavra das mensagens de erro, das tools e da documentação); a dica diz
@@ -91,7 +91,7 @@ export { SEND_CLICK_LOCK_MS };
 export const SEND_HINT =
   'Envia sem outra confirmação: a mensagem sai sozinha daqui a alguns segundos (' + SEND_FIRST_DELAY_MIN_MS / 1000 + ' a ' +
   SEND_FIRST_DELAY_MAX_MS / 1000 + ' s), com intervalo entre envios. ' +
-  'Até sair, dá para cancelar em "Envios aprovados".';
+  'Até sair, dá para parar em "Envios aprovados".';
 const ACCEPT_HINT = 'Só põe o texto na caixa da conversa no WhatsApp, sem enviar: você revisa e envia lá.';
 
 const EMPTY_SENDS: SendsView = { sends: [], today: { day: '', count: 0, cap: SEND_DAILY_CAP, hour: { count: 0, cap: SEND_HOURLY_CAP } } };
@@ -318,7 +318,7 @@ export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRe
     const doubt = e.uncertain ? 'a ' + (progress.sent + 1) + 'ª pode ter saído' : '';
     return (stopped ? 'Parada por você' : 'Parou no meio') + ': ' + [gone, doubt].filter((x) => x !== '').join('; ');
   }
-  if (e.status === 'failed') return stopped ? 'Cancelado: não sai' : e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
+  if (e.status === 'failed') return stopped ? 'Parado por você: não sai' : e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
   if (e.newNumber && numberCapped(view)) return 'Teto de números novos atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
@@ -551,7 +551,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   listHead.append(listTitle, listHint, blockLine);
   const list = el('div', 'list');
   const empty = el('p', 'empty', 'Nenhum rascunho na fila. Peça ao Claude para propor respostas.');
-  const footer = el('footer', 'foot', 'Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos (dá para cancelar até ela sair), ' +
+  const footer = el('footer', 'foot', 'Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos (dá para parar até ela sair), ' +
     'com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' conversas por dia (o dia vira às ' + SEND_DAY_START_HOUR + 'h) e ' +
     SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
     'da conversa, para você revisar e enviar no WhatsApp.');
@@ -614,7 +614,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         text = 'o rascunho foi aprovado (em outra aba do painel?) antes de a sua escolha chegar. ' + (wantedSave ? 'Se a mensagem sair, o contato não vai ser salvo.'
           : sent.status === 'sending' ? 'A mensagem está saindo agora e o contato vai ser salvo: se não quiser, apague-o depois nos contatos.'
             : 'Se a mensagem sair, o contato vai ser salvo.') +
-          (sent.status === 'sending' ? '' : ' Para mudar, clique em "Cancelar envio", em "Envios aprovados", e escolha de novo no rascunho.');
+          (sent.status === 'sending' ? '' : ' Para mudar, volte-o aos rascunhos, em "Envios aprovados", e escolha de novo.');
       } else if (!sent && !wantedSave) text += ' Se a mensagem já saiu, o contato pode ter sido salvo: confira os contatos no WhatsApp.';
     }
     ui.goneError = label + ': ' + text;
@@ -1211,9 +1211,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
           }),
         );
       } else {
-        // Sessão 4.14: já cancelado, mas sem lugar nos rascunhos naquela hora: o botão só tenta voltá-lo.
-        const stopped = e.error?.code === SEND_STOPPED;
-        const cancel = button(e.sent ? (e.status === 'approved' ? 'Parar: voltar o resto aos rascunhos' : 'Voltar o resto aos rascunhos') : stopped ? 'Voltar aos rascunhos' : 'Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
+        const cancel = button(e.sent ? (e.status === 'approved' ? 'Parar: voltar o resto aos rascunhos' : 'Voltar o resto aos rascunhos') : e.status === 'approved' ? 'Parar: voltar aos rascunhos' : 'Voltar aos rascunhos', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
         cancel.title = e.sent ? 'As que já saíram ficam na conversa; as que faltam voltam para os rascunhos, para você aprovar de novo ou não.' : e.reaction ? 'Nada muda na mensagem: o pedido volta para os rascunhos.' : 'Não envia: a mensagem volta para os rascunhos.';
         actions.append(cancel, button('Descartar', 'btn quiet', () => {
           ui.confirmDiscardSend = e.id;
@@ -1253,7 +1251,10 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const items = view.sends;
     // Faixa de parada: nada sai até o usuário retomar.
     halt.hidden = !view.halted;
-    haltText.textContent = view.halted ? view.halted.message + ' Nada mais sai até você retomar.' : '';
+    // Sem nada esperando, não há o que retomar: o botão só dispensa o aviso.
+    const waiting = items.some((e) => e.status === 'approved');
+    haltText.textContent = view.halted ? view.halted.message + (waiting ? ' Nada mais sai até você retomar.' : '') : '';
+    resumeBtn.textContent = waiting ? 'Retomar envios' : 'Entendi';
     if (!view.halted) ui.resumeError = null;
     haltError.textContent = ui.resumeError ?? '';
     haltError.hidden = ui.resumeError === null;

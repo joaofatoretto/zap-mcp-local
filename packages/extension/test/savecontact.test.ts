@@ -237,15 +237,7 @@ function mount(o: MountOptions = {}): void {
       updateValidity();
       return true;
     }
-    if (c === 'delete' && el && el.getAttribute('contenteditable') === 'true') {
-      if (field === o.clearFails) return true;
-      el.innerHTML = lexicalHtml('');
-      if (field === 'paísPesquisa') renderOptions();
-      if (!o.saveStaysAfterClear && (editorText('first') ?? '') === '' && (editorText('last') ?? '') === '') {
-        document.querySelectorAll('[data-testid="save-contact-btn"]').forEach((b) => b.remove());
-      }
-      return true;
-    }
+    // Num editor Lexical, o delete do execCommand não apaga nada (visto ao vivo em 2026-12-23).
     if (c !== 'insertText' || !el || field === o.reject) return false;
     if (el.localName === 'input') {
       (el as HTMLInputElement).value += v ?? '';
@@ -271,6 +263,25 @@ function mount(o: MountOptions = {}): void {
     }
     return false;
   });
+  // O Lexical apaga a seleção com o beforeinput deleteContentBackward, um pouco depois (aqui, na próxima microtarefa).
+  const onBeforeInput = (e: Event): void => {
+    const el = (e.target as Element).closest<HTMLElement>('[contenteditable="true"]');
+    if ((e as InputEvent).inputType !== 'deleteContentBackward' || !el || document.activeElement !== el) return;
+    e.preventDefault();
+    const field = describeTarget(el);
+    execCalls.push('delete');
+    typed.push({ field, s: '' });
+    if (field === o.clearFails) return;
+    queueMicrotask(() => {
+      el.innerHTML = lexicalHtml('');
+      if (field === 'paísPesquisa') renderOptions();
+      if (!o.saveStaysAfterClear && (editorText('first') ?? '') === '' && (editorText('last') ?? '') === '') {
+        document.querySelectorAll('[data-testid="save-contact-btn"]').forEach((b) => b.remove());
+      }
+    });
+  };
+  document.addEventListener('beforeinput', onBeforeInput);
+  cleanup.push(() => document.removeEventListener('beforeinput', onBeforeInput));
   const onClick = (e: Event): void => {
     const where = describeTarget(e.target);
     if (where === 'botão') slot('drawer').innerHTML = liveDrawerHtml({ results: o.results ?? LIVE_SCENARIOS.profile });
@@ -390,7 +401,7 @@ const pickersOpen = (): number => document.querySelectorAll('[data-testid="popov
  * usuário", no "Cancelar", na linha do número nem fora do mapeado; teclas só o Escape (keydown/keyup) dentro da lista, se escape.
  */
 function countryKeys(o: { escape?: boolean | undefined } = {}): void {
-  const keys = recorded.filter((r) => r.type !== 'click' && !(r.type === 'change' && r.target === 'sync'));
+  const keys = recorded.filter((r) => r.type !== 'click' && r.type !== 'beforeinput' && !(r.type === 'change' && r.target === 'sync'));
   expect(keys.every((r) => o.escape === true && (r.type === 'keydown' || r.type === 'keyup') && r.target === 'paísPesquisa'), JSON.stringify(keys)).toBe(true);
   expect(execCalls.every((c) => c === 'insertText' || c === 'delete')).toBe(true);
   const inserted = typed.filter((t) => t.s !== '');
@@ -846,7 +857,7 @@ describe('answerSaveContact (fixture de ponta a ponta)', () => {
       expect(r).toMatchObject({ ok: false, error: { code: 'CONTACT_FORM_UNEXPECTED', message: SAVE_MSG.notCleared } });
       expect(formOpen() || drawerOpen() || dialogOpen()).toBe(false);
       expect(execCalls.every((x) => x === 'insertText' || x === 'delete')).toBe(true);
-      expect(recorded.filter((x) => x.type !== 'click')).toEqual([]);
+      expect(recorded.filter((x) => x.type !== 'click' && x.type !== 'beforeinput')).toEqual([]);
       expectCleanMessage(r);
       expect(typedInto('first')).toBe('');
       expect(clicked()).not.toContain('save');
@@ -1898,9 +1909,10 @@ describe('código-fonte do savecontact.ts', () => {
     expect(code).not.toMatch(/__lexical|window\.Store|webpack|wa-js/i);
     expect(code).not.toMatch(/console\./);
     const exec = code.match(/execCommand\([^)]*\)/g) ?? [];
-    // Sessão 4.9: e o delete, só no clearField (o nome e o sobrenome que o WhatsApp preencheu, e a pesquisa da lista de países) e, sessão
-    // 4.8, no clearPhone (o telefone com o número inteiro depois da troca de país).
-    expect(exec).toEqual(["execCommand('insertText', false, s)", "execCommand('delete')", "execCommand('delete')"]);
+    // Sessão 4.8: e o delete, só no clearPhone (o telefone com o número inteiro depois da troca de país).
+    expect(exec).toEqual(["execCommand('insertText', false, s)", "execCommand('delete')"]);
+    // Num editor, o apagar é o do clear_draft (dispatchEditInput só aceita quebra de linha e apagar).
+    expect(code.match(/dispatchEditInput\([^)]*\)/g)).toEqual(["dispatchEditInput(el, 'deleteContentBackward')"]);
     // A única tecla é o Escape do pressEscape (do chatmenu.ts), só no escapePicker.
     expect(code.match(/pressEscape\(/g)).toHaveLength(1);
   });

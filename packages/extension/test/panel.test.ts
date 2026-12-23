@@ -79,7 +79,7 @@ describe('painel: duas abas (sessão 4.10)', () => {
     expect(alert(m).hidden).toBe(false);
     expect(alert(m).getAttribute('role')).toBe('alert');
     expect(alert(m).textContent).toContain('o contato vai ser salvo');
-    expect(alert(m).textContent).toContain('Cancelar envio');
+    expect(alert(m).textContent).toContain('volte-o aos rascunhos');
     // Fica até o usuário fechar, mesmo com outros redesenhos.
     await m.panel.refresh();
     expect(alert(m).hidden).toBe(false);
@@ -120,7 +120,7 @@ describe('painel: duas abas (sessão 4.10)', () => {
       return { ok: false, error: { code: 'SEND_NOT_FOUND', message: 'Esse envio não está mais na fila (já saiu, foi cancelado ou descartado).' } };
     });
     await m.panel.refresh();
-    m.buttons('Cancelar envio')[0]!.click();
+    m.buttons('Parar: voltar aos rascunhos')[0]!.click();
     await settle();
     expect(alert(m).textContent).toContain('não está mais na fila');
   });
@@ -507,7 +507,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     m.advance(SEND_CLICK_LOCK_MS);
     const send = m.buttons('Enviar')[0]!;
     expect(send.title).toBe(SEND_HINT);
-    expect(SEND_HINT).toMatch(/sem outra confirmação.*daqui a alguns segundos \(6 a 8 s\).*cancelar em "Envios aprovados"/);
+    expect(SEND_HINT).toMatch(/sem outra confirmação.*daqui a alguns segundos \(6 a 8 s\).*parar em "Envios aprovados"/);
     expect(m.root.querySelector('.draft .text')!.textContent).toBe('Oi, tudo bem?\nAté quinta.');
     send.click();
     await settle();
@@ -681,7 +681,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     expect(m.root.querySelectorAll('.draft .btn.primary')).toHaveLength(0);
     expect(accept!.title).toContain('sem enviar');
     expect(m.root.querySelector('.foot')!.textContent).toMatch(
-      /^Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos \(dá para cancelar até ela sair\), com intervalo entre envios e no máximo 50 conversas por dia \(o dia vira às 8h\) e 10 por hora\. Aceitar só põe o texto na caixa/,
+      /^Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos \(dá para parar até ela sair\), com intervalo entre envios e no máximo 50 conversas por dia \(o dia vira às 8h\) e 10 por hora\. Aceitar só põe o texto na caixa/,
     );
   });
 
@@ -788,7 +788,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
 });
 
 describe('painel: envios aprovados', () => {
-  it('lista com estado, contagem regressiva, linha de hoje, Cancelar envio e Descartar', async () => {
+  it('lista com estado, contagem regressiva, linha de hoje, parar e Descartar', async () => {
     let now = NOW;
     document.body.replaceChildren();
     const root = document.createElement('div');
@@ -876,6 +876,20 @@ describe('painel: envios aprovados', () => {
     await settle();
     expect(m.sent.some((s) => s.type === PANEL_RESUME_SENDS)).toBe(true);
     expect(halt.hidden).toBe(true);
+  });
+
+  it('parada sem nada esperando: não há o que retomar, e o botão só dispensa o aviso', async () => {
+    const m = mount({
+      conn: conn('connected'), drafts: [],
+      sends: sendsView({ halted: { code: 'CONTACT_EXISTS', message: 'A mensagem saiu; o contato não foi salvo.', at: NOW }, sends: [] }),
+    });
+    await m.panel.refresh();
+    const halt = m.root.querySelector('.halt') as HTMLElement;
+    expect(halt.hidden).toBe(false);
+    expect(halt.textContent).not.toContain('retomar');
+    m.buttons('Entendi')[0]!.click();
+    await settle();
+    expect(m.sent.some((s) => s.type === PANEL_RESUME_SENDS)).toBe(true);
   });
 
   it('teto do dia atingido (conversas): faixa; o estado vem de cada envio (conversa nova não sai; a que já recebeu sai)', async () => {
@@ -1013,29 +1027,29 @@ describe('painel: avisos do texto que vai sair (revisão de segurança)', () => 
     expect(sendTextStats('ab\r\ncd')).toBe('5 caracteres, 2 linhas');
   });
 
-  it('envio vencido aparece como Venceu, com Cancelar envio e Descartar', async () => {
+  it('envio vencido aparece como Venceu, com Voltar aos rascunhos e Descartar', async () => {
     const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ status: 'failed', error: { code: 'SEND_EXPIRED', message: 'A aprovação venceu sem a mensagem sair; aprove de novo se ainda quiser.' } })] }) });
     await m.panel.refresh();
     const row = m.root.querySelector('.send-item')!;
     expect(row.querySelector('.send-state')!.textContent).toBe('Venceu');
     expect(row.querySelector('.error')!.textContent).toContain('venceu');
-    expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Cancelar envio', 'Descartar']);
+    expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Voltar aos rascunhos', 'Descartar']);
     expect((m.root.querySelector('.halt') as HTMLElement).hidden).toBe(true);
   });
 
-  it('cancelado sem lugar nos rascunhos (sessão 4.14): diz que não sai e por quê, e o botão passa a "Voltar aos rascunhos"', async () => {
+  it('parado sem lugar nos rascunhos (sessão 4.14): diz que não sai e por quê, e o botão passa a "Voltar aos rascunhos"', async () => {
     const why = 'O envio parou: a mensagem não vai sair, mas não voltou aos rascunhos. Já há um rascunho dessa conversa no painel.';
     const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem()] }) }, (msg) => {
       if (msg.type !== PANEL_CANCEL_SEND) return { ok: true };
-      m.setSnap({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ status: 'failed', error: { code: 'SEND_STOPPED', message: 'Você cancelou este envio: a mensagem não saiu.' } })] }) });
+      m.setSnap({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ status: 'failed', error: { code: 'SEND_STOPPED', message: 'Você parou este envio: a mensagem não saiu.' } })] }) });
       return { ok: false, error: { code: 'BUSY', message: why } };
     });
     await m.panel.refresh();
-    m.buttons('Cancelar envio')[0]!.click();
+    m.buttons('Parar: voltar aos rascunhos')[0]!.click();
     await settle();
     const row = m.root.querySelector('.send-item')!;
-    expect(row.querySelector('.send-state')!.textContent).toBe('Cancelado: não sai');
-    expect([...row.querySelectorAll('.error')].map((x) => x.textContent)).toEqual(['Você cancelou este envio: a mensagem não saiu.', why]);
+    expect(row.querySelector('.send-state')!.textContent).toBe('Parado por você: não sai');
+    expect([...row.querySelectorAll('.error')].map((x) => x.textContent)).toEqual(['Você parou este envio: a mensagem não saiu.', why]);
     expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Voltar aos rascunhos', 'Descartar']);
   });
 });

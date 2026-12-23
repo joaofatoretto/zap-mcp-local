@@ -616,6 +616,29 @@ describe('openNumber (página falsa)', () => {
     expect(await openNumber(g.page, fakePace(), { number: NUMBER, profile: PROFILE })).toEqual({ name: SHOWN, opened: true });
   });
 
+  it('a conversa do número já estava aberta e o cabeçalho não muda: vale, depois de esperar e reler o cabeçalho', async () => {
+    const pace = fakePace();
+    const f = fakePage({ before: SHOWN, sameNode: true });
+    expect(await openNumber(f.page, pace, { number: NUMBER, profile: PROFILE })).toEqual({ name: SHOWN, opened: true });
+    // Nada além da linha é clicado (nem os dados do contato).
+    expect(f.clicks()).toEqual(['button', 'loose:1']);
+    expectNoEnter(f.events);
+    // O cabeçalho virou outro (ou sumiu) durante a espera: nada feito.
+    for (const later of [{ node: 'h9', title: 'Outra Pessoa' }, { node: 'h9', title: '+44 7700 900456' }, null]) {
+      const g = fakePage({ before: SHOWN, sameNode: true });
+      const slow = fakePace();
+      const conversation = g.page.conversation;
+      let closedAt: number | null = null;
+      g.page.conversation = () => {
+        if (g.clicks().includes('loose:1')) closedAt ??= slow.now();
+        return closedAt !== null && slow.now() - closedAt >= 1_000 ? later : conversation();
+      };
+      const r = await openNumber(g.page, slow, { number: NUMBER, profile: PROFILE });
+      expect(r, JSON.stringify(later)).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+      expectCleanMessage(r);
+    }
+  });
+
   it('a linha não abre a conversa (o painel fecha, o cabeçalho não muda): CHAT_OPEN_FAILED, mensagem limpa', async () => {
     const f = fakePage({ before: 'Outra Pessoa', header: 'Outra Pessoa', sameNode: true });
     const r = await openNumber(f.page, fakePace(), { number: NUMBER, profile: PROFILE });

@@ -505,7 +505,7 @@ const lastReaction = (e: { reaction?: ReactionTarget | undefined } | undefined):
   e?.reaction ? { reaction: true, ...(e.reaction.remove ? { reactionRemoved: true as const } : {}) } : {};
 const NOTHING_SENT = 'Nada foi enviado.';
 const RELOADED_MESSAGE =
-  'A extensão se recarregou antes de a mensagem sair: a aprovação não vale mais e nada foi enviado. Se ainda quiser, clique em "Cancelar envio" para voltá-la aos rascunhos e aprove de novo.';
+  'A extensão se recarregou antes de a mensagem sair: a aprovação não vale mais e nada foi enviado. Se ainda quiser, clique em "Voltar aos rascunhos" e aprove de novo.';
 /**
  * Sessão 4.13: não dá para saber se a mensagem deste envio saiu (as mesmas respostas que a sendFailure conta com UNKNOWN_SENT). typing: o
  * content script disse como a digitação acabou, com o bilhete fechado sem uso: é certo que nada saiu.
@@ -1208,6 +1208,25 @@ export function createSendQueue(opts: {
     });
   }
 
+  function clearHalt(s: SendState): void {
+    delete s.halted;
+    // O primeiro depois de retomar também espera um pouco (dá tempo de parar), como depois de uma aprovação.
+    const wait = now() + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS);
+    s.nextSendAt = Math.max(s.nextSendAt ?? 0, wait);
+    s.nextSameChatAt = Math.max(s.nextSameChatAt ?? 0, wait);
+  }
+
+  /**
+   * O usuário resolveu o cartão que parou a fila (voltou aos rascunhos ou descartou): sem mais nada aprovado, não há o que retomar, e a
+   * parada sai junto. Com outros esperando, ou sem saber se a mensagem saiu, ela fica até ele retomar.
+   */
+  function settleHalt(s: SendState, e: SendEntry): void {
+    const h = s.halted;
+    if (!h || e.status !== 'failed' || h.code !== e.error?.code || h.at !== e.updatedAt) return;
+    if (s.sends.some((x) => x.status !== 'failed') || e.uncertain || [UNKNOWN_SENT, UNKNOWN_REACTED].some((u) => h.message.includes(u))) return;
+    clearHalt(s);
+  }
+
   return {
     approve: (id, text, choice) => serial(async (s) => {
       // Sessão 4.13: numa sequência, a lista das mensagens (o take confere uma por uma).
@@ -1216,7 +1235,7 @@ export function createSendQueue(opts: {
       }
       if (find(s, id)) return fail(ErrorCode.BAD_REQUEST, 'Esse rascunho já está na fila de envios.');
       if (s.sends.length >= SEND_QUEUE_MAX) {
-        return fail(ErrorCode.SEND_QUEUE_FULL, 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou cancele algum. Nada foi aprovado.');
+        return fail(ErrorCode.SEND_QUEUE_FULL, 'A fila de envios está cheia (' + SEND_QUEUE_MAX + '); espere sair ou volte algum aos rascunhos. Nada foi aprovado.');
       }
       // Sessão 4.3: uma conversa nova com número de cada vez. Conferido dentro do take (antes de tirar o rascunho), com esta fila
       // parada (estamos na fila de operações daqui): qualquer outro item com número aqui, em qualquer estado, recusa.
@@ -1263,7 +1282,7 @@ export function createSendQueue(opts: {
           e.error = {
             code: SEND_STOPPED,
             message: progressOf(e) ? 'Você parou a sequência. ' + sequenceProgress(e)
-              : e.reaction ? 'Você cancelou este pedido: nada mudou na mensagem.' : 'Você cancelou este envio: a mensagem não saiu.',
+              : e.reaction ? 'Você parou este pedido: nada mudou na mensagem.' : 'Você parou este envio: a mensagem não saiu.',
           };
           e.updatedAt = now();
           await save(s);
@@ -1271,6 +1290,7 @@ export function createSendQueue(opts: {
         return fail(r.error.code, notRestored(e) + ' ' + r.error.message);
       }
       s.sends = s.sends.filter((x) => x !== e);
+      settleHalt(s, e);
       await save(s);
       return { ok: true, value: { cancelled: true as const } };
     }),
@@ -1280,17 +1300,14 @@ export function createSendQueue(opts: {
       if (!e) return notFound();
       if (e.status === 'sending') return sendingNow();
       s.sends = s.sends.filter((x) => x !== e);
+      settleHalt(s, e);
       await save(s);
       return { ok: true, value: { discarded: true as const } };
     }),
 
     resume: () => serial(async (s) => {
       if (s.halted) {
-        delete s.halted;
-        // O primeiro depois de retomar também espera um pouco (dá tempo de cancelar), como depois de uma aprovação.
-        const wait = now() + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS);
-        s.nextSendAt = Math.max(s.nextSendAt ?? 0, wait);
-        s.nextSameChatAt = Math.max(s.nextSameChatAt ?? 0, wait);
+        clearHalt(s);
         await save(s);
       }
       return { ok: true, value: { resumed: true as const } };

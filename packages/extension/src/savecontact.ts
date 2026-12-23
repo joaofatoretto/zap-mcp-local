@@ -36,7 +36,7 @@ import { cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { isContactSection, searchInPanel, startPanelRun, typeLikePerson } from './contact';
 import type { ContactResults, Failure, PanelRun } from './contact';
-import { TYPING_PACE } from './draft';
+import { TYPING_PACE, dispatchEditInput } from './draft';
 import { exclusive } from './lock';
 import { NUMBER_PANEL_MSG, domNumberPage, judgeNumber, numberResultsKey } from './number';
 import type { NumberPage } from './number';
@@ -63,6 +63,10 @@ export const NEW_CONTACT_SETTLE = { minWaitMs: 1_000, gapMs: 400, maxWaitMs: 4_0
 export const NEW_CONTACT_CLOSE_WAIT_MS = 2_000;
 /** Sessão 4.9: quanto esperar o formulário mostrar o nome e o sobrenome vazios (e sem botão de salvar) depois de apagá-los. */
 export const NEW_CONTACT_CLEAR_WAIT_MS = 2_000;
+/** Depois de apagar um editor, quanto esperar o Lexical tirar o texto da tela. */
+const CLEAR_FIELD_WAIT_MS = 600;
+/** Depois do foco e depois de selecionar tudo, antes de apagar um editor. */
+const CLEAR_FIELD_SETTLE_MS = 150;
 /**
  * Quanto o fechamento sem salvar pode passar do prazo do save_contact (SAVE_CONTACT_DEADLINE_MS, 40 s): a bridge espera 45 s
  * (SAVE_CONTACT_RPC_TIMEOUT_MS); sobra folga para a resposta chegar antes dela desistir.
@@ -188,7 +192,7 @@ export interface SaveContactPage<E = unknown> extends NumberPage<E> {
   insertInto(el: E, s: string): boolean;
   /**
    * Sessão 4.9: apaga um editor (nome ou sobrenome) que o WhatsApp preencheu, como uma pessoa: clique de pessoa, foco, selecionar tudo
-   * dentro dele, execCommand delete. true só se ele ficou vazio.
+   * dentro dele, um beforeinput deleteContentBackward (o do clear_draft). true só se ele ficou vazio.
    */
   clearField(el: E, pace: Pace): Promise<boolean>;
   /** O botão que fecha o formulário sem salvar ("Fechar", no cabeçalho dele), ou null. */
@@ -1342,11 +1346,16 @@ export function domSaveContactPage(doc: Document): SaveContactPage<Element> {
       await humanClick(el, pace);
       if (!el.isConnected) return false;
       (el as HTMLElement).focus();
+      // O Lexical acompanha o foco e a seleção com atraso: sem estas pausas, apagava só parte do texto (ao vivo em 2026-12-23).
+      await pace.sleep(CLEAR_FIELD_SETTLE_MS);
       const selection = doc.getSelection();
       if (!selection || !focused(el)) return false;
       selection.selectAllChildren(el);
-      if (!caretInside(el)) return false;
-      doc.execCommand('delete');
+      await pace.sleep(CLEAR_FIELD_SETTLE_MS);
+      if (!focused(el) || !caretInside(el)) return false;
+      // Como o clear_draft: num editor Lexical o delete do execCommand não apaga nada (visto ao vivo também aqui, em 2026-12-23).
+      dispatchEditInput(el, 'deleteContentBackward');
+      for (let waited = 0; waited < CLEAR_FIELD_WAIT_MS && el.isConnected && readComposerText(el) !== ''; waited += 50) await pace.sleep(50);
       return el.isConnected && readComposerText(el) === '';
     },
     async clickAddContact(el, rowTarget, pace) {

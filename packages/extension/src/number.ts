@@ -354,8 +354,18 @@ export async function openNumber<E>(page: NumberPage<E>, pace: Pace, opts: OpenN
   // o cabeçalho tem que ser outro nó. Sessão 4.9: um cabeçalho num nó novo com outro título também encerra a espera (passo 9).
   const rowKey = chatNameKey(target.title);
   const matches = (t: string): boolean => samePhone(t, number) || chatNameKey(t) === rowKey;
-  const opened = await clickNumberAndWait(run, target.el, matches, opts.openWaitMs);
+  const opened = await clickNumberAndWait(run, target.el, matches, (t) => samePhone(t, number), opts.openWaitMs);
   if ('ok' in opened) return opened;
+  if (opened.wasOpen) {
+    // Ao vivo em 2026-12-23: a conversa do número já estava aberta, e o clique nela fecha o painel sem trocar o cabeçalho. O painel
+    // fechado mostra que o clique pegou; a espera dá tempo de uma conversa diferente (um grupo com esse número no nome) dar lugar à do
+    // número. Os "Dados do contato" não servem aqui: os de uma pessoa comum fora dos contatos não passaram na conferência ao vivo.
+    await pace.sleep(ALREADY_OPEN_SETTLE_MS);
+    const now = page.conversation();
+    if (page.panelOpen() || now === null || now.title === null || !samePhone(now.title, number)) {
+      return fail(ErrorCode.CHAT_OPEN_FAILED, NUMBER_MSG.sameBefore);
+    }
+  }
   const hidden = run.hidden || page.isHidden() ? { tabHidden: true as const } : {};
   if (opened.matched) return { name: cleanText(opened.title), opened: true, ...hidden };
 
@@ -371,11 +381,16 @@ export async function openNumber<E>(page: NumberPage<E>, pace: Pace, opts: OpenN
   };
 }
 
+/** Com a conversa do número já aberta antes do clique: quanto esperar, com o painel fechado, antes de reler o cabeçalho. */
+const ALREADY_OPEN_SETTLE_MS = 1_500;
+
 /** A conversa que abriu depois do clique: o título, se ele casa com o número ou com a linha, e o nó do cabeçalho (null sem ele). */
 interface NumberOpened<E> {
   title: string;
   matched: boolean;
   node: E | null;
+  /** A conversa de antes do clique já mostrava o número, e o cabeçalho é o mesmo nó: falta esperar e reler. */
+  wasOpen: boolean;
 }
 
 /**
@@ -383,11 +398,11 @@ interface NumberOpened<E> {
  * mais um caso): com tempo para a conversa carregar, clica na linha el e espera o painel fechado, a área de mensagens e um cabeçalho
  * que (a) casa (matches) e, se a conversa de antes já casava, é outro nó; ou (b) não casa, mas é um nó NOVO (outro nó que o de antes;
  * sem conversa antes, qualquer nó, mas um nó) ou tem um título diferente do de antes do clique. No caso (b), quem chama confere o
- * número nos dados do contato. Devolve a conversa ou a
- * falha (com o painel fechado).
+ * número nos dados do contato; ou (c) já mostrava o número (isNumber) antes do clique e continua no mesmo nó (wasOpen): quem chama espera
+ * e relê o cabeçalho. Devolve a conversa ou a falha (com o painel fechado).
  */
 async function clickNumberAndWait<E>(
-  run: PanelRun<E>, el: E, matches: (title: string) => boolean, openWaitMs: number | undefined,
+  run: PanelRun<E>, el: E, matches: (title: string) => boolean, isNumber: (title: string) => boolean, openWaitMs: number | undefined,
 ): Promise<NumberOpened<E> | Failure> {
   const { page, pace, deadline, closePanel, closeAndFail } = run;
   // Aba escondida, timers lentos: sem tempo para a conversa carregar antes do timeout da bridge, não clica.
@@ -405,12 +420,16 @@ async function clickNumberAndWait<E>(
   // também se mudou em relação ao de antes do clique (sem maiúsculas nem acentos). O número é conferido nos dados do contato de
   // qualquer jeito; um cabeçalho igual ao de antes (mesmo nó, mesmo título) continua esperando.
   const changedFrom = (t: string): boolean => before !== null && before.title !== null && chatNameKey(t) !== chatNameKey(before.title);
-  const accepts = (t: string): boolean => (matches(t) ? !sameTitleBefore || newNode() : newNode() || changedFrom(t));
+  const numberBefore = before !== null && before.title !== null && isNumber(before.title);
+  const accepts = (t: string): boolean =>
+    (matches(t) ? !sameTitleBefore || newNode() || (numberBefore && isNumber(t)) : newNode() || changedFrom(t));
   await page.click(el, pace);
 
   const waitMs = Math.max(0, Math.min(openWaitMs ?? CONTACT_OPEN_WAIT_MS, deadline - pace.now()));
   const title = await page.waitOpen(accepts, () => !page.panelOpen(), waitMs, pace);
-  if (title !== null) return { title, matched: matches(title), node: page.conversation()?.node ?? null };
+  if (title !== null) {
+    return { title, matched: matches(title), node: page.conversation()?.node ?? null, wasOpen: matches(title) && sameTitleBefore && !newNode() };
+  }
   const seconds = (waitMs / 1000).toFixed(1);
   const stillOpen = page.panelOpen();
   await closePanel();
