@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { REACTION_EMOJIS } from '@zap/shared';
+import { REACTION_EMOJIS, reactionText } from '@zap/shared';
 import type { ReactContentParams } from '@zap/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Pace } from '../src/chatlist';
@@ -98,6 +98,15 @@ describe('reação aprovada', () => {
     expect(log.some((l) => l.startsWith('emoji'))).toBe(false);
     expect(bar()).toBeNull();
     expect(JSON.stringify(r)).not.toContain(p.target.text);
+  });
+
+  it('um texto que ganhou algo no fim (editado) não é mais o do cartão; um longo confere pelo começo', async () => {
+    const p = params();
+    const el = [...row(p.id).querySelectorAll('[data-testid="selectable-text"] *')].find((e) => e.children.length === 0 && e.textContent!.trim() !== '') ?? row(p.id).querySelector('[data-testid="selectable-text"]')!;
+    el.append(' Não, cancelado');
+    expect(await run(p)).toMatchObject({ ok: false, error: { code: 'REACTION_FAILED' } });
+    el.append(' x'.repeat(200));
+    expect(await run({ ...params(), target: { ...p.target, text: reactionText(messages().find((m) => m.id === p.id)!.text) } })).toMatchObject({ sent: true });
   });
 
   it('outra conversa, mensagem fora da tela, não lidas abaixo, direção trocada: nada é tocado', async () => {

@@ -785,7 +785,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
    */
   function reactionBox(emoji: string, t: ReactionTarget): HTMLElement {
     const box = el('div', 'reaction');
-    box.append(el('p', 'reply-tag', 'Reagir com ' + emoji + ' a esta mensagem:'), el('p', 'reaction-who', t.fromMe ? 'Você' : t.author ?? 'Quem mandou não foi lido'));
+    box.append(el('p', 'reply-tag', 'Reagir com ' + emoji + ' a esta mensagem:'), el('p', 'reaction-who',
+      [t.fromMe ? 'Você' : t.author ?? 'Quem mandou não foi lido', [t.date?.split('-').reverse().join('/'), t.time].filter((x) => x !== undefined).join(' ')].filter((x) => x !== '').join(' · ')));
     const what = [t.media !== undefined ? '[' + (MEDIA_LABELS[t.media] ?? 'mídia') + ']' : '', t.text === '' ? '' : t.text + (t.text.length >= REACTION_EXCERPT_MAX ? '…' : '')];
     box.append(el('div', 'text', what.filter((x) => x !== '').join(' ')));
     return box;

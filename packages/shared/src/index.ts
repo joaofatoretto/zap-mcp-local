@@ -1786,10 +1786,17 @@ export const reactionTargetSchema = z.object({
   text: z.string().max(REACTION_EXCERPT_MAX),
   /** O tipo da mídia (media.kind), numa mensagem com mídia. */
   media: z.string().min(1).max(40).optional(),
+  /** Quando ela foi mandada (AAAA-MM-DD e HH:MM), para o cartão distinguir duas iguais. */
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  time: z.string().regex(/^\d{2}:\d{2}$/).optional(),
 }).strict();
 export type ReactionTarget = z.infer<typeof reactionTargetSchema>;
-/** O texto de uma mensagem na forma em que o alvo da reação é guardado e comparado. */
-export const reactionText = (s: string | null | undefined): string => (s ?? '').normalize('NFC').replace(/\s+/gu, ' ').trim();
+/**
+ * O texto de uma mensagem na forma em que o alvo da reação é guardado e comparado: espaços juntados e só o começo. Os dois lados usam esta
+ * função, então um texto curto que ganhou algo no fim (editado) não confere.
+ */
+export const reactionText = (s: string | null | undefined): string =>
+  (s ?? '').normalize('NFC').replace(/\s+/gu, ' ').trim().slice(0, REACTION_EXCERPT_MAX).replace(/[\u{D800}-\u{DBFF}]$/u, '').trimEnd();
 
 /**
  * O rascunho que o aceite digita: a conversa (o nome como o list_chats mostra, e o index para homônimas), o texto (as mesmas regras
@@ -2301,6 +2308,8 @@ export const listSendsResultSchema = z.object({
    */
   lastSend: z.object({
     chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number(),
+    /** Sessão 4.12: foi uma reação, e não uma mensagem. */
+    reaction: z.literal(true).optional(),
     contactSaved: z.boolean().optional(),
     contactUnknown: z.literal(true).optional(),
   }).optional(),

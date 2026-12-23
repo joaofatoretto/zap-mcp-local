@@ -57,13 +57,13 @@ const MSG = {
   unsure: 'O emoji foi clicado, mas algo falhou depois: não dá para saber se a reação ficou. Confira a mensagem na conversa.',
 } as const;
 
-/** A mensagem montada ainda é a do cartão? A mesma direção, o mesmo tipo de mídia e o texto começando pelo trecho guardado. */
+/** A mensagem montada ainda é a do cartão? A mesma direção, o mesmo tipo de mídia e o mesmo texto (até REACTION_EXCERPT_MAX). */
 export function matchesTarget(read: RawMessage, t: ReactionTarget): boolean {
   const text = reactionText(read.text);
   // A prévia de um link pode carregar depois da leitura: com texto, ela não diz se a mensagem mudou.
   const kind = (k: string | undefined): string | undefined => (k === 'link' && t.text !== '' ? undefined : k);
   if (read.dir !== (t.fromMe ? 'out' : 'in') || kind(read.media?.kind) !== kind(t.media)) return false;
-  return t.text === '' ? text === '' : text.startsWith(t.text);
+  return text === t.text;
 }
 
 /**

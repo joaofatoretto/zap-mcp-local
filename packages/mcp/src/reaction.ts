@@ -1,7 +1,7 @@
 // Tool propose_reaction (sessão 4.12): põe uma reação na fila do painel. Não abre, não clica, não reage: só o usuário aprova, no painel.
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
-  ErrorCode, REACTION_EMOJIS, REACTION_EXCERPT_MAX, SEND_DAILY_CAP, SEND_HOURLY_CAP, chatNameKey, messageIdSchema, reactionEmoji, reactionText,
+  ErrorCode, REACTION_EMOJIS, SEND_DAILY_CAP, SEND_HOURLY_CAP, chatNameKey, messageIdSchema, reactionEmoji, reactionText,
 } from '@zap/shared';
 import type { ProposeDraftResult, ProposeReactionToolInput, ReactionTarget } from '@zap/shared';
 import type { BridgeClient } from './client';
@@ -42,12 +42,13 @@ export async function proposeReactionHandler(client: BridgeClient, args: Propose
   }
   if (chatNameKey(hit.chat) !== chatNameKey(args.chat)) return refuse(ErrorCode.CHAT_MISMATCH, 'essa mensagem foi lida em outra conversa: confira chat e message_id.');
   const media = (hit.media as { kind?: unknown } | undefined)?.kind;
-  const body = reactionText(hit.text).slice(0, REACTION_EXCERPT_MAX).replace(/[\u{D800}-\u{DBFF}]$/u, '').trimEnd();
+  const body = reactionText(hit.text);
   if (hit.fromMe === undefined || (body === '' && typeof media !== 'string')) {
     return refuse(ErrorCode.BAD_REQUEST, 'essa mensagem não tem texto nem mídia que o painel possa mostrar (apagada, chamada ou aviso?).');
   }
   const target: ReactionTarget = {
     fromMe: hit.fromMe, ...(hit.fromMe || !hit.author ? {} : { author: hit.author }), text: body, ...(typeof media === 'string' ? { media } : {}),
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(hit.date ?? '') ? { date: hit.date } : {}), ...(/^\d{2}:\d{2}$/.test(hit.time ?? '') ? { time: hit.time } : {}),
   };
   try {
     const r = await client.rpc('propose_draft', {

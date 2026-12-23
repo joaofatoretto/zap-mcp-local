@@ -1566,14 +1566,15 @@ describe('painel: sem sincronizar com o celular (syncContact false, sessão 4.9)
 });
 
 describe('painel: reações (sessão 4.12)', () => {
-  const target = { fromMe: false, author: 'Fulana', text: '<b>Oi</b> ❤️' };
+  const target = { fromMe: false, author: 'Fulana', text: '<b>Oi</b> ❤️', date: '2026-03-12', time: '14:54' };
   const reactionDraft = draft({ id: 'r1', text: '❤️', quote: 'MSG1', reaction: target });
   it('mostra o emoji e a mensagem (como texto) e só "Reagir" e "Descartar"; o clique aprova com o emoji mostrado', async () => {
     const m = mount({ conn: conn('connected'), drafts: [reactionDraft] });
     await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
     const row = m.root.querySelector('.draft')!;
     expect(row.textContent).toContain('Reagir com ❤️ a esta mensagem:');
-    expect(row.querySelector('.reaction-who')!.textContent).toBe('Fulana');
+    expect(row.querySelector('.reaction-who')!.textContent).toBe('Fulana · 12/03/2026 14:54');
     expect(row.querySelector('.text')!.textContent).toBe('<b>Oi</b> ❤️');
     expect(row.querySelector('b')).toBeNull();
     const buttons = [...row.querySelectorAll('button')];

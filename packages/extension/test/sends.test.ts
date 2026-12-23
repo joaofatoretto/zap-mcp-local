@@ -2041,6 +2041,13 @@ describe('reações aprovadas (sessão 4.12)', () => {
     await done;
     const failed = (await s.sends.state()).sends[0]!;
     expect(failed.error).toEqual({ code: 'REACTION_EXISTS', message: 'Você já reagiu.' });
+    expect(sentNotice({ chat: 'Fulana Teste', ok: true, verified: true, at: T0, reaction: true })).toBe('Reação feita em "Fulana Teste".');
+    const w = setup();
+    const x = await reacting(w);
+    w.reply({ ok: false, code: 'TIMEOUT' });
+    await x.done;
+    expect((await w.sends.state()).halted!.message).toContain('se a reação ficou');
+    expect((await w.sends.state()).halted!.message).not.toContain('se a mensagem saiu');
     const u = setup();
     const v = await reacting(u);
     u.reply({ ok: true, outcome: okOutcome(false) });

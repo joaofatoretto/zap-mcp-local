@@ -354,6 +354,7 @@ function parseLastSend(raw: unknown): LastSend | undefined {
     chat: r.chat, ok: r.ok, at: r.at,
     ...(typeof r.code === 'string' ? { code: r.code } : {}),
     ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
+    ...(r.reaction === true ? { reaction: true as const } : {}),
     ...(typeof r.contactSaved === 'boolean' ? { contactSaved: r.contactSaved } : {}),
     ...(r.contactUnknown === true && typeof r.contactSaved !== 'boolean' ? { contactUnknown: true as const } : {}),
     ...(r.contactSaved === true && contactNameSchema.safeParse(r.contactName).success ? { contactName: r.contactName as string } : {}),
@@ -430,6 +431,10 @@ function targetOf(e: {
 
 const CHECK_CHAT = 'Confira a conversa no WhatsApp antes de retomar.';
 const UNKNOWN_SENT = 'Não dá para saber se a mensagem saiu; confira a conversa antes de retomar.';
+const UNKNOWN_REACTED = 'Não dá para saber se a reação ficou; confira a mensagem na conversa antes de retomar.';
+/** Sessão 4.12: a mesma mensagem de falha, dizendo reação no lugar de mensagem quando não dá para saber como terminou. */
+const forEntry = (e: { reaction?: ReactionTarget | undefined } | undefined, error: ProtocolError): ProtocolError =>
+  e?.reaction ? { ...error, message: error.message.replace(UNKNOWN_SENT, UNKNOWN_REACTED) } : error;
 const NOTHING_SENT = 'Nada foi enviado.';
 const RELOADED_MESSAGE =
   'A extensão se recarregou antes de a mensagem sair: a aprovação não vale mais e nada foi enviado. Se ainda quiser, clique em "Cancelar envio" para voltá-la aos rascunhos e aprove de novo.';
@@ -601,6 +606,9 @@ export function contactFailure(contact: Extract<SaveContactOutcome, { ok: false 
 
 /** O aviso do painel depois de um envio que deu certo (com o salvar contato da sessão 4.4, se houve). */
 export function sentNotice(last: LastSend): string {
+  if (last.reaction) {
+    return last.verified === false ? 'A reação em "' + last.chat + '" foi clicada, mas não apareceu na mensagem como esperado: confira a conversa.' : 'Reação feita em "' + last.chat + '".';
+  }
   const base = last.verified === false
     ? 'A mensagem para "' + last.chat + '" saiu, mas não apareceu na conversa como esperado: confira a conversa.'
     : 'Mensagem enviada para "' + last.chat + '".';
@@ -735,10 +743,10 @@ export function createSendQueue(opts: {
   /** Um envio interrompido no meio: incerto, e a fila para. */
   function loseSend(s: SendState, e: SendEntry, t: number): void {
     e.status = 'failed';
-    e.error = { code: SEND_LOST, message: 'O envio foi interrompido (a extensão reiniciou no meio). ' + UNKNOWN_SENT };
+    e.error = forEntry(e, { code: SEND_LOST, message: 'O envio foi interrompido (a extensão reiniciou no meio). ' + UNKNOWN_SENT });
     e.updatedAt = t;
     s.halted = { code: SEND_LOST, message: e.error.message, at: t };
-    s.lastSend = { chat: e.chat, ok: false, code: SEND_LOST, at: t };
+    s.lastSend = { chat: e.chat, ok: false, code: SEND_LOST, at: t, ...(e.reaction ? { reaction: true as const } : {}) };
   }
 
   async function save(s: SendState): Promise<void> {
@@ -985,7 +993,7 @@ export function createSendQueue(opts: {
         // Sem resposta do salvar (unknown), não dá para dizer que salvou nem que não: contactSaved fica ausente e vale contactUnknown.
         const contactUnknown = contact !== undefined && !contact.ok && contact.unknown === true;
         s.lastSend = {
-          chat, ok: true, verified, at: t,
+          chat, ok: true, verified, at: t, ...(e?.reaction ? { reaction: true as const } : {}),
           ...(contact && !contactUnknown ? { contactSaved: contact.ok } : {}),
           ...(contactUnknown ? { contactUnknown: true as const } : {}),
           ...(contact?.ok && e?.saveContact !== undefined ? { contactName: e.saveContact } : {}),
@@ -996,7 +1004,8 @@ export function createSendQueue(opts: {
           // (CONTACT_SAVE_SKIPPED), entra como uma frase a mais.
           s.halted = {
             code: SEND_UNVERIFIED,
-            message: (e?.reaction ? 'A reação em "' : 'A mensagem para "') + chat + '" saiu, mas não apareceu na conversa como esperado; confira a conversa.' +
+            message: (e?.reaction ? 'A reação em "' + chat + '" foi clicada, mas não apareceu na mensagem como esperado; confira a conversa.'
+              : 'A mensagem para "' + chat + '" saiu, mas não apareceu na conversa como esperado; confira a conversa.') +
               (contactError ? ' O contato não foi salvo.' : ''),
             at: t,
           };
@@ -1005,14 +1014,14 @@ export function createSendQueue(opts: {
           s.halted = { code: contactError.code, message: contactError.message, at: t };
         }
       } else {
-        const error = sendFailure(reply, e?.quote !== undefined && !e.reaction, e?.newChat === true, e?.newNumber === true);
+        const error = forEntry(e, sendFailure(reply, e?.quote !== undefined && !e.reaction, e?.newChat === true, e?.newNumber === true));
         if (e) {
           e.status = 'failed';
           e.error = error;
           e.updatedAt = t;
         }
         s.halted = { code: error.code, message: error.message, at: t };
-        s.lastSend = { chat, ok: false, code: error.code, at: t };
+        s.lastSend = { chat, ok: false, code: error.code, at: t, ...(e?.reaction ? { reaction: true as const } : {}) };
       }
       await save(s);
     });
