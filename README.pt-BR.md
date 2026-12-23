@@ -149,6 +149,8 @@ curl -s http://127.0.0.1:47821/health
 ```
 
 Na primeira subida, a bridge cria o token em `~/.config/zap/token` (modo 600).
+
+Depois do passo 3 você não precisa mais subi-la: o servidor MCP a sobe quando ela não está no ar (ela continua rodando quando o Claude Code fecha) e a reinicia quando você compila uma versão nova, nunca no meio de uma ação. Uma bridge que você subiu à mão ele não reinicia, só avisa. `pnpm bridge:status` diz o que está no ar, `pnpm bridge:stop` a para, e `ZAP_BRIDGE_AUTOSTART=off` no ambiente do servidor MCP desliga isso.
 </details>
 
 <details open>
@@ -162,7 +164,7 @@ pnpm chrome                               # abre o WhatsApp Web no Chrome do Zap
 pnpm chrome -Shortcut                     # opcional: atalho "Zap (WhatsApp)" na área de trabalho
 ```
 
-O `pnpm chrome` roda o `scripts/zap-chrome.ps1` no Windows (dá para rodar esse script direto lá também). Ele não abre uma segunda aba quando o WhatsApp já responde à bridge, nem quando o Chrome do Zap foi aberto há menos de 3 min (pelo `open_whatsapp` ou por outro `pnpm chrome`): uma segunda aba toma a sessão; `--force` abre mesmo assim.
+O `pnpm chrome` roda o `scripts/zap-chrome.ps1` no Windows (dá para rodar esse script direto lá também). Ele não abre uma segunda aba quando o WhatsApp já responde à bridge, quando não dá para falar com ele mas o Chrome do Zap está aberto, nem quando o Chrome do Zap foi aberto há menos de 3 min (pelo `open_whatsapp` ou por outro `pnpm chrome`): uma segunda aba toma a sessão; `--force` abre mesmo assim.
 
 Com tudo instalado, você quase não precisa dele: quando o WhatsApp Web não está aberto, o Claude abre sozinho, sem perguntar, com a tool `open_whatsapp` do MCP. Ela roda o mesmo script, nunca abre uma janela quando o WhatsApp pode já estar aberto (confere antes a bridge e, com a extensão desconectada, se o Chrome do Zap está rodando) e espera até ~1,5 min o WhatsApp Web carregar. O `pnpm chrome` fica para abrir à mão.
 
@@ -195,7 +197,7 @@ O servidor MCP guarda o que lê (`list_chats`, `triage_unread`, `read_messages`)
 | Ferramenta | O que faz |
 |---|---|
 | `ping` | Testa a ponte inteira (MCP → bridge → extensão → aba do WhatsApp) e mede o tempo de ida e volta |
-| `bridge_status` | Diz se a bridge está no ar e se a extensão está conectada |
+| `bridge_status` | Diz se a bridge está no ar, se a extensão está conectada e se o Chrome do Zap está com a porta de depuração aberta (só no desenvolvimento) |
 | `open_whatsapp` | Abre o WhatsApp Web no Chrome do Zap quando ele não está aberto (o Claude chama sozinho, sem perguntar); nunca quando o WhatsApp pode já estar aberto |
 | `dom_probe` | Devolve a **estrutura** da página com todo texto mascarado, para manter os seletores atualizados |
 | `list_chats` | Lista as conversas como a barra lateral mostra (nome, posição `index` na lista, hora, prévia, não lidas), rolando em ritmo humano; nunca abre uma conversa. Nomes e prévias voltam delimitados e marcados como não confiáveis. Parâmetros: `unread_only`, `limit` |
@@ -258,7 +260,7 @@ packages/
 ├── mcp/         servidor MCP stdio para o Claude Code
 └── extension/   Chrome MV3: service worker, content script, sonda e seletores
 docs/            arquitetura, mapa do DOM e o plano (épicos e sessões)
-scripts/         abertura do Chrome do Zap (zap-chrome.ps1, pnpm chrome) e checagem de alcance a partir do Windows
+scripts/         abertura do Chrome do Zap (zap-chrome.ps1, pnpm chrome), checagem de alcance a partir do Windows e ferramentas de desenvolvimento (dev/)
 ```
 
 Os seletores do WhatsApp Web vivem **num único módulo** ([`selectors.ts`](packages/extension/src/selectors.ts)), com alternativas e testes contra fixtures. Quando o WhatsApp muda o layout, o passo a passo está em [`docs/dom-map.md`](docs/dom-map.md#quando-o-whatsapp-mudar-o-layout).
