@@ -104,3 +104,33 @@ Evidência: pnpm -r build ok; pnpm -r typecheck ok; pnpm -r test: shared 210, br
 
 **Conferência das tarefas abertas (2026-12-23), a pedido do usuário; continua em review com a T4 aberta**
 - Os testes automáticos passam (extension 1760). No log de auditoria, o único `save_contact` ao vivo é o que parou com `CONTACT_FORM_UNEXPECTED`, antes da correção: o salvar corrigido ainda não rodou ao vivo. Falta um número não salvo, dado pelo usuário, e a aprovação dele no painel. Com um número estrangeiro, o mesmo teste cobre também a T4 da 4.8.
+
+### 2026-12-23 — Claude
+
+**T4 em andamento (2026-12-23): teste ao vivo com o número de uma pessoa de confiança, tirada dos contatos e dada pelo usuário**
+- `lookup_number`: `NUMBER_IS_CONTACT` com o contato ainda salvo; depois de apagado, ok (perfil só com o número), confirmado pelo usuário.
+- **1ª tentativa:** `check_new_chat` ok e `open_number` com `CHAT_OPEN_FAILED`; nada digitado, enviado nem salvo. A conversa desse número estava na tela logo depois; causa provável: ela já estava aberta antes do clique, o cabeçalho não troca, e o código exigia um cabeçalho novo.
+- **Correção** (`openNumber`, em `packages/extension/src/number.ts`): se a conversa aberta já mostrava o próprio número, segue só com o telefone conferido em "Dados do contato". Um grupo com esse número no nome, outro telefone ou o painel que não abre continuam falhando fechado. Extension 1762 de 1762, typecheck limpo, `deploy:win` feito.
+- O mesmo pode acontecer no `open_contact` (contato salvo com a conversa já aberta), que segue recusando; a 4.16 deve cobrir.
+
+**Falta:** repetir o envio com o salvar (espera o clique do usuário no painel) e o commit da correção.
+
+### 2026-12-23 — Claude
+
+**T4 (2026-12-23), continuação: a mensagem saiu, o contato não foi salvo**
+- **2ª tentativa:** a conferência pelos "Dados do contato" não passou numa pessoa comum fora dos contatos (`CHAT_OPEN_FAILED`, nada enviado). Trocada: com a conversa do número já aberta, o painel fechado mostra que o clique pegou, e o cabeçalho é relido 1,5 s depois. Vale no lugar da correção descrita na entrada anterior.
+- **3ª tentativa:** `check_new_chat`, `open_number`, `type_draft` e `send_draft` ok (`sent`, `verified`), 1 mensagem. O `save_contact` parou com `CONTACT_FORM_UNEXPECTED` em 9,5 s, sem salvar. O motivo exato não fica registrado (o painel mostra só o texto geral): falta olhar o formulário aberto com o `dom_probe`.
+- **Painel, a pedido do usuário:** "Cancelar envio" virou "Parar: voltar aos rascunhos" (esperando) e "Voltar aos rascunhos" (falhou). Resolver o cartão que parou a fila já a libera, se não há outro esperando e se é certo que a mensagem não saiu; sem nada esperando, "Retomar envios" vira "Entendi".
+- Extension 1766 de 1766, typecheck limpo, `deploy:win` feito.
+
+**Falta:** achar por que o formulário não passou, salvar pelo Zap ao vivo, e o commit.
+
+### 2026-12-23 — Claude
+
+**T4 (2026-12-23), continuação: por que o contato não foi salvo, e a correção**
+- **Causa** (vista pelo DevTools, rodando o `saveContact` do produto na página, parado antes do salvar): o WhatsApp abriu o formulário com nome e sobrenome preenchidos, e o `clearField` não os apagava. Ele usava o `delete` do `execCommand`, que num editor Lexical não apaga nada; o `draft.ts` já dizia isso. O teste não pegava porque a página falsa aceitava o comando.
+- **Correção:** o mesmo apagar do `clear_draft` (beforeinput `deleteContentBackward`), com 150 ms depois do foco e depois da seleção, e uma espera curta até ficar vazio. A página falsa agora se comporta como a de verdade. Vale também para a pesquisa da lista de países.
+- **Ao vivo:** o ensaio chegou ao botão de salvar; depois, com o salvar já aprovado pelo usuário no painel, o mesmo código salvou o contato (`saved`, `synced`), e o `lookup_number` confirmou `NUMBER_IS_CONTACT`. Nenhuma mensagem a mais foi enviada.
+- **A T4 fica aberta por um detalhe:** o salvar rodou pelo DevTools, não pela extensão depois de um envio. Fecha no próximo envio a um número novo.
+
+**Evidência:** shared 229, bridge 179, extension 1766, mcp 644 (17 pulados), typecheck limpo; versão instalada.

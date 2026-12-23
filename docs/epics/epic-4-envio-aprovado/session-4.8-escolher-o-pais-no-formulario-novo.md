@@ -79,3 +79,10 @@ Branch worktree-session-4-8, commits 8d662ac (troca de país), 98e84d0 (ajustes 
 
 **Conferência das tarefas abertas (2026-12-23), a pedido do usuário; continua em review com a T4 aberta**
 - Os testes automáticos passam (extension 1760). No log de auditoria não há nenhum salvar com número de outro país. Falta um número estrangeiro de alguém de confiança, dado pelo usuário, e a aprovação dele no painel.
+
+### 2026-12-23 — Claude
+
+**Ensaio ao vivo (2026-12-23) com um número de outro país, dado pelo usuário, parado antes do salvar**
+- Para um número do Uruguai, o formulário aberto pela linha do número já veio com o país certo e a parte nacional preenchida: a troca de país nem foi preciso. O ensaio chegou ao botão de salvar com tudo conferido, e o formulário foi fechado sem salvar.
+- O apagar da pesquisa da lista de países tinha o mesmo defeito corrigido na 4.9 (`clearField`): só aparecia quando o primeiro termo não achava o país.
+- **T4 continua aberta:** falta um salvar de verdade com um número estrangeiro.
