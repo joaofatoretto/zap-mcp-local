@@ -112,6 +112,9 @@ describe('sessão 2.7: o modo literal (o padrão)', () => {
   it('onlyKnownSwaps (só para apagar o que é nosso): as trocas da tabela em qualquer lugar, nada além', () => {
     expect(onlyKnownSwaps('oi\u{2764} e \u{1F642}', 'oi<3 e :)')).toBe(true);
     expect(onlyKnownSwaps('oi<3 e :)', 'oi<3 e :)')).toBe(true);
+    // Sobrepostos: a troca do "(y)" de ":(y)" também é nossa.
+    expect(onlyKnownSwaps(':\u{1F44D}', ':(y)')).toBe(true);
+    expect(onlyKnownSwaps(':\u{1F44D}x', ':(y)')).toBe(false);
     expect(onlyKnownSwaps('oi\u{1F60D} e :)', 'oi<3 e :)')).toBe(false);
     expect(onlyKnownSwaps('oi\u{2764} e :) x', 'oi<3 e :)')).toBe(false);
   });

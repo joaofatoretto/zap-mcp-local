@@ -7,6 +7,7 @@ import { pressBackspace } from '../src/backspace';
 import type { Pace } from '../src/chatlist';
 import { answerTypeDraft, typeDraft } from '../src/draft';
 import type { ComposerPage } from '../src/draft';
+import type { Quoted } from '../src/messages';
 import { COMPOSER_SELECTORS, queryFirst, readComposerText } from '../src/selectors';
 import { EmoticonEditor, SWAPS_AFTER_DIGIT, SWAPS_AFTER_LETTER, swapFor } from './fixtures/emoticon-editor';
 import type { EditorOptions } from './fixtures/emoticon-editor';
@@ -24,17 +25,19 @@ interface PageOptions extends EditorOptions {
 
 function editorPage(o: PageOptions = {}) {
   const ed = new EmoticonEditor(o);
+  /** O cabeçalho e a citação pendente, para um teste mudar no meio. */
+  const screen: { header: string; quote: Quoted | null } = { header: 'Ana Exemplo', quote: null };
   const inserts: string[] = [];
   let clears = 0;
   /** O que a caixa tinha a cada Backspace. */
   const atBackspace: string[] = [];
   const page: ComposerPage = {
-    headerTitle: () => 'Ana Exemplo',
+    headerTitle: () => screen.header,
     isHidden: () => o.hidden ?? false,
     unreadBelow: () => null,
     hasComposer: () => true,
     text: () => ed.text,
-    pendingQuote: () => null,
+    pendingQuote: () => screen.quote,
     message: () => null,
     focus: async () => true,
     insertText(s) {
@@ -59,7 +62,7 @@ function editorPage(o: PageOptions = {}) {
       return true;
     },
   };
-  return { page, ed, inserts, atBackspace, clears: () => clears };
+  return { page, ed, screen, inserts, atBackspace, clears: () => clears };
 }
 
 function fakePace(o: { seed?: number; cost?: (ms: number) => number; onSleep?: () => void } = {}) {
@@ -176,6 +179,23 @@ describe('sessão 2.7: type_draft literal', () => {
     }
   });
 
+  it('prazo com a página lenta: a reta final guarda tempo para cada emoticon que falta (sem isso, eles passariam do prazo)', async () => {
+    for (const floor of [150, 200, 250]) {
+      const f = editorPage();
+      const text = 'Começo comum da mensagem. ' + ':) '.repeat(floor === 250 ? 30 : LITERAL_EMOTICONS_MAX) + 'fim';
+      const r = await typeDraft(f.page, fakePace({ cost: (ms) => Math.max(floor, ms) }), opts(text));
+      expect(r, String(floor)).toMatchObject({ verified: true });
+      expect(f.ed.text).toBe(text);
+    }
+  });
+
+  it('o ritmo volta ao normal depois dos emoticons: o texto comum que sobra não vai em rajadas', async () => {
+    const f = editorPage();
+    const tail = 'e agora um resto de mensagem comum, sem nada para desfazer';
+    expect(await typeDraft(f.page, fakePace(), opts(':) '.repeat(12) + tail))).toMatchObject({ verified: true, swapsReverted: 12 });
+    expect(f.inserts.slice(-tail.length).join('')).toBe(tail);
+  });
+
   it('aba em segundo plano (pausas de 1 s): poucos emoticons cabem; com muitos, para pelo prazo e apaga o que digitou', async () => {
     const slow = { cost: (ms: number) => Math.max(1000, ms) };
     const f = editorPage({ hidden: true });
@@ -256,12 +276,53 @@ describe('sessão 2.7: o que não é a troca conhecida para do lado seguro, com 
     }
   });
 
-  it('a caixa sem o foco (ou o cursor fora do fim) na hora da tecla: para pelo foco e apaga o que era nosso', async () => {
+  it('a caixa sem o foco (ou o cursor fora do fim) na hora da tecla: para dizendo isso e apaga o que era nosso', async () => {
     const f = editorPage({ allowBackspace: () => false });
     const r = await typeDraft(f.page, fakePace(), opts('Oi :) tudo'));
-    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('perdeu o foco') } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('saiu do fim da caixa') } });
     expect(f.ed.backspaces).toBe(0);
     expect(f.ed.text).toBe('');
+  });
+
+  it('a conversa ou a citação muda na pausa antes do Backspace: a tecla não sai', async () => {
+    const changes: [(s: { header: string; quote: Quoted | null }) => void, string][] = [
+      [(s) => { s.header = 'Bruno Teste'; }, 'a conversa aberta mudou'],
+      [(s) => { s.quote = { fromMe: true, text: 'Outra mensagem' }; }, 'citação'],
+    ];
+    for (const [change, why] of changes) {
+      const f = editorPage();
+      let seen = 0;
+      // A 1ª pausa com o emoji na caixa é a de entre caracteres; a 2ª, a de antes do Backspace.
+      const pace = fakePace({ onSleep: () => { if (f.ed.text === 'Oi \u{1F642}' && ++seen === 2) change(f.screen); } });
+      const r = await typeDraft(f.page, pace, opts('Oi :) tudo'));
+      expect(r, why).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining(why) } });
+      expect(f.ed.backspaces, why).toBe(0);
+    }
+  });
+
+  it('a pausa antes do Backspace estoura o prazo: a tecla não sai', async () => {
+    const f = editorPage();
+    let seen = 0;
+    const pace = fakePace({ cost: (ms) => (f.ed.text === 'Oi \u{1F642}' && ++seen === 2 ? 60_000 : ms) });
+    const r = await typeDraft(f.page, pace, opts('Oi :) tudo'));
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('prazo') } });
+    expect(f.ed.backspaces).toBe(0);
+    expect(f.ed.text).toBe('');
+  });
+
+  it('o editor só mostra o emoticon de volta um pouco depois do Backspace: a segunda olhada confere, sem outra tecla', async () => {
+    const f = editorPage();
+    const late: { text: string | null; pauses: number } = { text: null, pauses: 0 };
+    f.page.pressBackspace = () => {
+      const before = f.ed.text;
+      f.ed.backspace();
+      late.text = f.ed.text;
+      f.ed.text = before;
+      return true;
+    };
+    const pace = fakePace({ onSleep: () => { if (late.text !== null && ++late.pauses === 2) { f.ed.text = late.text; late.text = null; } } });
+    expect(await typeDraft(f.page, pace, opts('Oi :)'))).toMatchObject({ verified: true, swapsReverted: 1 });
+    expect(f.ed.backspaces).toBe(1);
   });
 
   it('uma troca que só aparece no fim de tudo: verified false (o envio não aperta Enter)', async () => {
@@ -400,7 +461,7 @@ describe('sessão 2.7: domComposerPage e pressBackspace (fixture)', () => {
     expect(pressBackspace(el)).toBe(false);
   });
 
-  it('o usuário seleciona o texto antes da tecla: nada é apagado por ela; para pelo foco', async () => {
+  it('o usuário seleciona o texto antes da tecla: nada é apagado por ela; para', async () => {
     const pace = fakePace({
       onSleep: () => {
         const node = box().querySelector('span')?.firstChild;
@@ -408,7 +469,7 @@ describe('sessão 2.7: domComposerPage e pressBackspace (fixture)', () => {
       },
     });
     const r = await answerTypeDraft(document, { chat: 'Ana Exemplo', text: 'Oi :) tudo' }, pace);
-    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('perdeu o foco') } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('saiu do fim da caixa') } });
     expect(events).toEqual([]);
   });
 });

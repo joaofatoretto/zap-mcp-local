@@ -1307,7 +1307,8 @@ export type OpenSelfChatResult = z.infer<typeof openSelfChatResultSchema>;
 export const EMOJI_CONVERSION_PARAM_DESCRIPTION =
   'O que fazer com os emoticons do texto (":)", "<3", ":("). Padrão false: saem como texto, exatamente como estão (o WhatsApp Web os troca por ' +
   'emoji ao digitar e o Zap desfaz a troca, como uma pessoa com o Backspace). true: a troca do WhatsApp fica, e a mensagem sai com o ' +
-  'emoji; use só quando o usuário quer emoji no lugar do emoticon. Um emoji de verdade no texto sai igual nos dois casos.';
+  'emoji (só num emoticon no começo de uma palavra; colado numa palavra, como "oi:-)", a digitação pode parar); use só quando o usuário ' +
+  'quer emoji no lugar do emoticon. Um emoji de verdade no texto sai igual nos dois casos.';
 
 /** Entrada da tool draft_reply no MCP (nomes em snake_case). */
 export const draftReplyToolInputSchema = z.object({

@@ -1104,7 +1104,7 @@ export const PROPOSE_QUOTE_NOTE =
 
 /** Sessão 2.7: com emoji_conversion. */
 export const PROPOSE_EMOJI_NOTE =
-  'Nota: emoji_conversion: true: se o texto tem emoticons, a mensagem sai com o emoji no lugar deles, e o cartão do painel diz isso ao usuário.';
+  'Nota: emoji_conversion: true: os emoticons no começo de uma palavra saem com o emoji no lugar deles, e o cartão do painel diz isso ao usuário.';
 
 /** Com new_chat (sessão 4.2): conversa nova com um contato salvo, procurada só no aceite ou na aprovação do usuário. */
 export const PROPOSE_NEW_CHAT_NOTE =

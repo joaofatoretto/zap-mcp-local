@@ -177,7 +177,10 @@ export function boxMatches(actual: string, expected: string, emojiConversion: bo
  * para decidir se o que está na caixa é nosso e pode ser apagado quando a digitação para; nunca para liberar um envio.
  */
 export function onlyKnownSwaps(actual: string, expected: string): boolean {
-  return matchesWithSwaps(actual, expected, true);
+  if (matchesWithSwaps(actual, expected, true)) return true;
+  // Emoticons sobrepostos (":(y)"): a divisão acima vê ":(" e perde o "(y)" que acabou de ser trocado.
+  const last = swappedAtEnd(expected);
+  return last !== null && literalMatches(actual, last);
 }
 
 /** Sessão 2.7: o emoticon da tabela com que o texto termina (em qualquer lugar, também colado), ou null. */

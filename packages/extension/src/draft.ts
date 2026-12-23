@@ -165,7 +165,7 @@ export interface TypeDraftOptions {
 }
 
 /** Por que a digitação parou (DRAFT_INTERRUPTED): vai na mensagem, sem conteúdo nenhum. */
-export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline' | 'emoji';
+export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline' | 'emoji' | 'caret';
 export const DRAFT_STOP_REASONS: Readonly<Record<DraftStopReason, string>> = {
   chat: 'a conversa aberta mudou (o cabeçalho mostra outro nome)',
   text: 'o texto da caixa mudou (não é mais o que eu tinha digitado)',
@@ -173,6 +173,7 @@ export const DRAFT_STOP_REASONS: Readonly<Record<DraftStopReason, string>> = {
   focus: 'a caixa de texto perdeu o foco e não o recuperou (ou parou de aceitar o texto)',
   deadline: 'o prazo do type_draft acabou (a página ficou lenta, aba em segundo plano?)',
   emoji: 'o WhatsApp trocou um emoticon por emoji e não deu para voltar ao texto',
+  caret: 'o WhatsApp trocou um emoticon por emoji, e o foco ou o cursor saiu do fim da caixa antes de eu desfazer a troca',
 };
 /** Quantas vezes o foco é posto de volta na caixa quando sai dela no meio da digitação (com o texto intacto). */
 export const DRAFT_REFOCUS_MAX = 2;
@@ -199,7 +200,7 @@ const MSG = {
     'acaba a lista nessa linha e a caixa não ficaria igual ao texto. Nada foi digitado: escreva algo nessa linha ou tire-a.',
   tooManyEmoticons:
     'O rascunho tem mais de ' + LITERAL_EMOTICONS_MAX + ' emoticons: não dá tempo de desfazer a troca de cada um por emoji. Nada foi ' +
-    'digitado: use menos emoticons, ou proponha com emoji_conversion para eles virarem emoji.',
+    'digitado: use menos emoticons.',
 } as const;
 
 /**
@@ -502,7 +503,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     if (seen === 'other') return stop(changed() ?? 'text');
     const late = pastDeadline();
     if (late) return late;
-    if (!page.pressBackspace()) return stop('focus');
+    // Sem refocar: um clique na caixa poderia fazer o editor esquecer a troca, e o Backspace apagaria o emoji.
+    if (!page.pressBackspace()) return stop('caret');
     actions++;
     await pace.sleep(between(pace, TYPING_PACE.swapLookMs));
     if (see() !== 'literal') {
