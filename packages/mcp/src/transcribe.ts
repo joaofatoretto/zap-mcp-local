@@ -46,17 +46,22 @@ export interface Transcript {
   model: string;
 }
 
+/** O que o Whisper devolveu: a transcrição e a duração do áudio que ele leu. */
+export interface Transcription extends Transcript {
+  seconds: number;
+}
+
 export interface Transcriber {
   /** O modelo que o usuário escolheu, ou null no automático. */
   readonly model: string | null;
   /** Por que não dá para transcrever agora (desligada, não instalada, mal configurada); null quando dá. Não roda nada. */
   unavailable(): TranscribeError | null;
   /** Transcreve um arquivo de áudio local. Rejeita só com TranscribeError. */
-  transcribe(path: string): Promise<Transcript>;
+  transcribe(path: string): Promise<Transcription>;
 }
 
 const outputSchema = z.union([
-  z.object({ ok: z.literal(true), text: z.string(), language: z.string().regex(/^[a-z]{2,3}$/), model: z.string().regex(/^[a-z0-9.-]{1,40}$/) }),
+  z.object({ ok: z.literal(true), text: z.string(), language: z.string().regex(/^[a-z]{2,3}$/), model: z.string().regex(/^[a-z0-9.-]{1,40}$/), seconds: z.number().nonnegative() }),
   z.object({ ok: z.literal(false), code: z.string().regex(/^[A-Z_]{1,40}$/) }),
 ]);
 
@@ -82,7 +87,7 @@ function readConfig(env: NodeJS.ProcessEnv, home: string): Config | TranscribeEr
 const PASSED_ENV = ['PATH', 'HOME', 'HF_HOME', 'HF_HUB_CACHE', 'XDG_CACHE_HOME', 'LD_LIBRARY_PATH', 'CUDA_VISIBLE_DEVICES'];
 
 /** Roda o Python uma vez. null: ele morreu sem responder (o ctranslate2 aborta o processo com algumas falhas da GPU). */
-function runPython(cfg: Config, device: Device, audio: Buffer, env: NodeJS.ProcessEnv, script: string, timeoutMs: number): Promise<Transcript | null> {
+function runPython(cfg: Config, device: Device, audio: Buffer, env: NodeJS.ProcessEnv, script: string, timeoutMs: number): Promise<Transcription | null> {
   return new Promise((resolve, reject) => {
     const child = spawn(cfg.python, ['-I', '-B', script, '--device', device, '--model', cfg.model], {
       cwd: '/',
@@ -118,7 +123,7 @@ function runPython(cfg: Config, device: Device, audio: Buffer, env: NodeJS.Proce
         return reject(new TranscribeError('TRANSCRIBE_FAILED'));
       }
       if (!out.ok) return reject(new TranscribeError(out.code));
-      resolve({ text: out.text, language: out.language, model: out.model });
+      resolve({ text: out.text, language: out.language, model: out.model, seconds: out.seconds });
     });
     // O Python pode sair antes de ler tudo (EPIPE): o fim dele é que diz o que houve.
     child.stdin.on('error', () => {});
@@ -142,7 +147,7 @@ export function createTranscriber(options: TranscriberOptions = {}): Transcriber
     if (cfg instanceof TranscribeError) return cfg;
     return existsSync(cfg.python) ? null : new TranscribeError('TRANSCRIBE_NOT_INSTALLED');
   };
-  const run = async (path: string): Promise<Transcript> => {
+  const run = async (path: string): Promise<Transcription> => {
     const why = unavailable();
     if (why) throw why;
     const { device } = cfg as Config;
@@ -150,7 +155,7 @@ export function createTranscriber(options: TranscriberOptions = {}): Transcriber
     const audio = await readFile(path).catch(() => {
       throw new TranscribeError('BAD_AUDIO');
     });
-    const attempt = (d: Device): Promise<Transcript | null> => runPython(cfg as Config, d, audio, env, script, Math.max(1, deadline - Date.now()));
+    const attempt = (d: Device): Promise<Transcription | null> => runPython(cfg as Config, d, audio, env, script, Math.max(1, deadline - Date.now()));
     const out = (await attempt(device)) ?? (device === 'auto' ? await attempt('cpu') : null);
     if (!out) throw new TranscribeError(device === 'cuda' ? 'CUDA_FAILED' : 'TRANSCRIBE_FAILED');
     return out;

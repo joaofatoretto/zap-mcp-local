@@ -65,7 +65,7 @@ describe('transcrever', () => {
   it('o áudio vai pelo stdin, nunca o caminho; só as variáveis necessárias passam; o texto volta', async () => {
     install('cat > "$ROOT/stdin"; echo "$@" > "$ROOT/args"; env > "$ROOT/env"; ' + OK);
     const out = await make({ ZAP_WHISPER_MODEL: 'small', ZAP_TRANSCRIBE: 'cpu', TOKEN_INVENTADO: 'segredo' }).transcribe(audio);
-    expect(out).toEqual({ text: 'Olá, tudo bem?', language: 'pt', model: 'small' });
+    expect(out).toEqual({ text: 'Olá, tudo bem?', language: 'pt', model: 'small', seconds: 3 });
     expect(readFileSync(join(root, 'stdin'), 'utf8')).toBe('OggS audio inventado');
     const args = readFileSync(join(root, 'args'), 'utf8');
     expect(args).toContain('--device cpu --model small');

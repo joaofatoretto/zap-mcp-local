@@ -378,7 +378,7 @@ describe('duração das mensagens de voz recém-abertas (sessão 5.1)', () => {
     else bar().setAttribute('aria-valuetext', valueText);
   };
   /** Lê a última mensagem; loaded: em que espera a barra ganha a duração. */
-  const read = async (loaded: number) => {
+  const read = async (loaded: number, hidden = false) => {
     let sleeps = 0;
     let t = 0;
     const pace = {
@@ -388,7 +388,8 @@ describe('duração das mensagens de voz recém-abertas (sessão 5.1)', () => {
         if (++sleeps === loaded) bar().setAttribute('aria-valuetext', '0:00/0:08');
       },
     };
-    const r = await collectMessages(domMessagesView(document, NOW)!, pace, { limit: 1, allowUnread: false });
+    const view = { ...domMessagesView(document, NOW)!, isHidden: () => hidden };
+    const r = await collectMessages(view, pace, { limit: 1, allowUnread: false });
     if ('ok' in r) throw new Error('a leitura falhou');
     return { media: r.messages[0]!.media, sleeps };
   };
@@ -408,6 +409,8 @@ describe('duração das mensagens de voz recém-abertas (sessão 5.1)', () => {
   it('a duração que nunca vem: a espera tem fim e a mensagem sai sem ela', async () => {
     open(null);
     expect(await read(0)).toEqual({ media: { kind: 'audio' }, sleeps: 4 });
+    // Aba escondida: nenhuma espera.
+    expect(await read(0, true)).toEqual({ media: { kind: 'audio' }, sleeps: 0 });
   });
 });
 

@@ -782,13 +782,29 @@ export const TRANSCRIPT_FILE_LEFT_NOTE =
 export const transcribeFailedNote = (err: TranscribeError): string =>
   'Nota: a mensagem foi baixada, mas não transcrita (' + err.code + '): ' + err.message + ' O arquivo está em path.';
 
-/** Uma transcrição guardada serve se o usuário não escolheu um modelo ou se foi feita com o escolhido. */
+/** O áudio transcrito não tem a duração da mensagem pedida. */
+export const TRANSCRIPT_MISMATCH_WARNING =
+  'ATENÇÃO: o arquivo baixado não tem a duração da mensagem pedida: pode ser o de outra mensagem de voz, que chegou atrasado à pasta de downloads. ' +
+  'Por isso o texto não veio e o arquivo ficou em path, sem garantia de ser o certo. Avise o usuário e tente de novo uma vez.';
+
+/** Diferença aceita (segundos) entre a duração do balão, arredondada, e a do arquivo. */
+const DURATION_TOLERANCE_S = 1.5;
+
+/** O arquivo tem a duração que o balão mostra ("0:12", "1:02:03")? null sem a duração do balão. */
+function sameDuration(shown: string | undefined, seconds: number): boolean | null {
+  if (shown === undefined) return null;
+  const expected = shown.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+  return Math.abs(expected - seconds) <= DURATION_TOLERANCE_S;
+}
+
+/** Uma transcrição guardada serve se o usuário não escolheu um modelo ou se foi feita com o escolhido (duas pastas de modelo não se distinguem). */
 async function cachedTranscript(deps: DownloadAudioDeps, args: DownloadAudioToolInput): Promise<Transcript | null> {
   // Com index há conversas homônimas, que o banco guarda como uma só: sem chave segura, sem banco.
   if (!deps.store || args.index !== undefined) return null;
   try {
     const hit = (await deps.store.get())?.transcript(args.chat, args.message_id) ?? null;
-    return hit && (deps.transcriber.model === null || deps.transcriber.model === hit.model) ? hit : null;
+    const { model } = deps.transcriber;
+    return hit && (model === null || (model === hit.model && model !== 'custom')) ? hit : null;
   } catch (err) {
     deps.store.warn('ler a transcrição', err);
     return null;
@@ -926,13 +942,17 @@ export async function downloadAudioHandler(
       await client.endCall();
       try {
         const t = await deps.transcriber.transcribe(file.path);
-        if (t.text === '') transcriptNotes.push(TRANSCRIPT_EMPTY_NOTE);
-        else transcript = t;
+        const { seconds, ...rest } = t;
+        const same = sameDuration(result?.duration, seconds);
+        if (same === false) flags.push(TRANSCRIPT_MISMATCH_WARNING);
+        else if (t.text === '') transcriptNotes.push(TRANSCRIPT_EMPTY_NOTE);
+        else transcript = rest;
+        // Só guarda com a prova de que o arquivo é o da mensagem: um erro no banco voltaria em todo pedido seguinte.
+        if (transcript && same === true) await saveTranscript(deps, args, opened.name, transcript);
       } catch (err) {
         transcriptNotes.push(transcribeFailedNote(err instanceof TranscribeError ? err : new TranscribeError('TRANSCRIBE_FAILED')));
       }
       if (transcript) {
-        await saveTranscript(deps, args, opened.name, transcript);
         transcriptNotes.push(TRANSCRIPT_NOTE);
         await unlink(file.path).catch(() => transcriptNotes.push(TRANSCRIPT_FILE_LEFT_NOTE));
       }

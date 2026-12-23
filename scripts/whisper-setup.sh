@@ -18,6 +18,9 @@ while [ $# -gt 0 ]; do
     *) echo "Opção desconhecida: $1" >&2; exit 2 ;;
   esac
 done
+for model in ${models[@]+"${models[@]}"}; do
+  grep -q "^    \"$model\": " "$here/packages/mcp/whisper/transcribe.py" || { echo "Modelo desconhecido: $model (veja REPOS em packages/mcp/whisper/transcribe.py)." >&2; exit 2; }
+done
 case "$dir" in /*) ;; *) echo "ZAP_WHISPER_DIR precisa ser um caminho absoluto." >&2; exit 2 ;; esac
 command -v uv >/dev/null || { echo "Falta o uv (https://docs.astral.sh/uv/)." >&2; exit 1; }
 
@@ -34,8 +37,6 @@ from transcribe import MODEL_FILES, REPOS  # deixa o huggingface_hub offline: re
 import os
 
 os.environ["HF_HUB_OFFLINE"] = "0"
-if sys.argv[2] not in REPOS:
-    sys.exit("Modelo desconhecido. Use um destes: " + ", ".join(REPOS))
 from huggingface_hub import snapshot_download
 
 snapshot_download(REPOS[sys.argv[2]], allow_patterns=MODEL_FILES)

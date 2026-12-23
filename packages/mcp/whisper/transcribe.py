@@ -8,9 +8,11 @@ Instalação: scripts/whisper-setup.sh. O Python é o do virtualenv que ele cria
 """
 
 import argparse
+import ctypes
 import io
 import json
 import os
+import signal
 import sys
 
 # Antes de importar o huggingface_hub, que lê estas variáveis no import.
@@ -51,6 +53,12 @@ def block_network():
     sys.addaudithook(hook)
 
 
+def die_with_parent():
+    """Se o MCP morrer, o núcleo do Linux encerra este processo: sozinho ele seguiria usando a GPU, sem prazo."""
+    PR_SET_PDEATHSIG = 1
+    ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+
+
 def model_dir(name):
     """A pasta local do modelo, ou MODEL_MISSING. Nunca baixa."""
     if os.path.isabs(name):
@@ -72,7 +80,6 @@ def model_dir(name):
 
 def preload_cuda_libraries():
     """O ctranslate2 abre o cuBLAS e o cuDNN pelo nome; os do virtualenv não estão no caminho de busca do sistema."""
-    import ctypes
     import glob
     import sysconfig
 
@@ -123,6 +130,7 @@ def main():
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--model", default="auto")
     args = parser.parse_args()
+    die_with_parent()
     block_network()
 
     import av
