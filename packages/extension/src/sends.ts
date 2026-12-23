@@ -9,6 +9,7 @@ import type {
   SendStatus, SendSummary,
 } from '@zap/shared';
 import type { SendReply } from './connection';
+import type { TypingEnd } from './typingend';
 import {
   CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined, parseSyncContact,
   emojiOf, syncOf,
@@ -237,6 +238,11 @@ export interface SendQueue {
    * Qualquer chamada queima a vez (falha fechada). Senão CONTACT_SAVE_NOT_AUTHORIZED.
    */
   authorizeSave(params: unknown): Promise<QueueResult<SaveContactContentParams>>;
+  /**
+   * Sessão 4.10: fecha o bilhete do envio em andamento: nenhum send_draft nem save_contact dele passa mais. true: ele ainda não tinha sido
+   * usado, então o Enter não foi apertado.
+   */
+  closeTicket(ticket: string): Promise<boolean>;
   /** Decide se um envio começa agora e o começa; diz quando olhar de novo. */
   tick(ctx: TickContext): Promise<TickResult>;
   /** Há um envio deste service worker em andamento. */
@@ -433,6 +439,7 @@ const QUOTE_CANCELLED = 'A resposta (citação) que o Zap tinha posto na caixa f
  * conversa nova com um contato salvo (sessão 4.2); newNumber: com um número não salvo (sessão 4.3; nunca repete o número).
  */
 export function sendFailure(reply: SendReply, quoting: boolean, newChat = false, newNumber = false): ProtocolError {
+  if (reply.typing !== undefined) return droppedSend(reply, reply.typing, quoting);
   if (!reply.ok) {
     switch (reply.code) {
       case 'NOT_CONNECTED':
@@ -524,6 +531,21 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
   // Sessão 4.5: a digitação parou, o texto foi apagado e a citação que o Zap tinha posto foi cancelada: a caixa ficou como antes.
   else if (outcome.quote === 'cancelled' && typedCleared(error)) message += ' ' + QUOTE_CANCELLED;
   return { code: error.code, message };
+}
+
+/**
+ * Sessão 4.10: a bridge sumiu ou desistiu no meio do envio, antes do Enter (o bilhete foi fechado sem uso), e o content script disse como a
+ * digitação acabou (typingend.ts): é certo que nada saiu.
+ */
+function droppedSend(reply: SendReply, typing: TypingEnd, quoting: boolean): ProtocolError {
+  const code = reply.ok ? (reply.outcome.ok ? ErrorCode.INTERNAL : reply.outcome.error.code)
+    : reply.code === 'TIMEOUT' ? ErrorCode.TIMEOUT : ErrorCode.EXTENSION_DISCONNECTED;
+  const what = code === ErrorCode.TIMEOUT ? 'A bridge não respondeu a tempo no meio do envio. ' : 'A conexão com a bridge caiu no meio do envio. ';
+  const box = {
+    none: 'Nada tinha sido digitado.', cleared: 'O que o Zap tinha digitado foi apagado.',
+    complete: 'O texto inteiro ficou na caixa: apague-o ou envie você mesmo.', maybe: TYPED_LEFT,
+  }[typing];
+  return { code, message: what + NOTHING_SENT + ' ' + box + (quoting ? ' Se ficou uma citação na caixa, cancele-a no X da faixa acima da caixa de texto.' : '') };
 }
 
 /** O começo da mensagem de um salvar contato que não deu certo (a mensagem já saiu). */
@@ -1192,6 +1214,14 @@ export function createSendQueue(opts: {
       const value = saveContactContentParamsSchema.safeParse({ chat: parsed.data.chat, number: e.chat, name: e.saveContact, sync });
       if (!value.success) return saveNotAuthorized();
       return { ok: true, value: value.data };
+    }),
+
+    closeTicket: (ticket) => serial(() => {
+      if (!active || active.ticket !== ticket) return false;
+      const unused = !active.used;
+      active.used = true;
+      active.saveUsed = true;
+      return unused;
     }),
 
     tick: (ctx) => serial(async (s): Promise<TickResult> => {

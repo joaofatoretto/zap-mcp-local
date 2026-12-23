@@ -18,12 +18,21 @@ import { answerSaveContact } from './savecontact';
 import { answerOpenSelfChat } from './selfchat';
 import { answerSendDraft } from './send';
 
+/** A extensão se recarregou e deixou este content script para trás (sessão 4.10): o chrome.runtime dele perde o id. */
+const orphaned = (): boolean => {
+  try {
+    return chrome.runtime?.id === undefined;
+  } catch {
+    return true;
+  }
+};
+
 /** Respostas que rolam e esperam: assíncronas (return true mantém o canal aberto). Nunca loga conteúdo. */
 const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>; failure: string }> = {
   [CONTENT_LIST_CHATS]: { run: (p) => answerListChatsWithFilter(document, p), failure: 'Falha ao ler a lista de conversas.' },
   [CONTENT_OPEN_CHAT]: { run: (p) => answerOpenChat(document, p), failure: 'Falha ao abrir a conversa.' },
   [CONTENT_READ_MESSAGES]: { run: (p) => answerReadMessages(document, p), failure: 'Falha ao ler as mensagens.' },
-  [CONTENT_TYPE_DRAFT]: { run: (p) => answerTypeDraft(document, p), failure: 'Falha ao digitar o rascunho (nada foi enviado).' },
+  [CONTENT_TYPE_DRAFT]: { run: (p) => answerTypeDraft(document, p, undefined, orphaned), failure: 'Falha ao digitar o rascunho (nada foi enviado).' },
   [CONTENT_CLEAR_DRAFT]: { run: (p) => answerClearDraft(document, p), failure: 'Falha ao apagar o rascunho.' },
   [CONTENT_OPEN_SELF_CHAT]: { run: (p) => answerOpenSelfChat(document, p), failure: 'Falha ao abrir a conversa consigo mesmo.' },
   [CONTENT_OPEN_CONTACT]: { run: (p) => answerOpenContact(document, p), failure: 'Falha ao abrir a conversa com o contato (nada foi digitado na conversa).' },

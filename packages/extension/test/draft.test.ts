@@ -124,6 +124,45 @@ const replay = (actions: Action[]): string =>
 
 const opts = (text: string, extra: object = {}) => ({ chat: 'Ana Exemplo', text, allowUnread: false, ...extra });
 
+describe('parar no meio (sessão 4.10)', () => {
+  it('a extensão se recarregou: o content script que ficou para trás para e apaga só o que digitou', async () => {
+    const f = fakeComposer();
+    const r = await typeDraft(f.page, fakePace().pace, opts('Oi, Ana!', { orphaned: () => f.box.length >= 4 }));
+    expect(r).toMatchObject({ error: { code: 'DRAFT_INTERRUPTED', message: expect.stringMatching(/se recarregou no meio.*4 de 8.*foi apagado/) } });
+    expect(f.box).toBe('');
+    expect(replay(f.actions)).toBe('Oi, ');
+  });
+
+  it('... e com a caixa diferente do que digitou (o usuário escreveu junto), não toca nela', async () => {
+    const f = fakeComposer({ after: (a, x) => { if (a.kind === 'insertText' && x.box === 'Oi, ') x.box += 'meu'; } });
+    const r = await typeDraft(f.page, fakePace().pace, opts('Oi, Ana!', { orphaned: () => f.box.endsWith('meu') }));
+    expect(r).toMatchObject({ error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('não mexi nele') } });
+    expect(f.box).toBe('Oi, meu');
+  });
+
+  it('... antes do primeiro caractere: nada é digitado', async () => {
+    const f = fakeComposer();
+    expect(await typeDraft(f.page, fakePace().pace, opts('Oi', { orphaned: () => true }))).toMatchObject({ error: { code: 'DRAFT_NOT_STARTED' } });
+    expect(f.box).toBe('');
+  });
+
+  it('o apagar recusado uma vez é tentado de novo, só com a caixa ainda igual ao digitado', async () => {
+    for (const [between, box, says] of [['Oi, ', '', 'foi apagado'], ['Oi, e', 'Oi, e', 'não consegui']] as const) {
+      const f = fakeComposer();
+      const clear = f.page.clear;
+      let refused = 0;
+      f.page.clear = () => {
+        if (refused++ > 0) return clear();
+        f.box = between;
+        return false;
+      };
+      const r = await typeDraft(f.page, fakePace().pace, opts('Oi, Ana!', { orphaned: () => f.box.length >= 4 }));
+      expect(r).toMatchObject({ error: { message: expect.stringContaining(says) } });
+      expect(f.box).toBe(box);
+    }
+  });
+});
+
 describe('typeDraft', () => {
   it('texto de várias linhas: um caractere por inserção, quebras com insertLineBreak, na ordem; a caixa fica igual ao pedido', async () => {
     const text = 'Oi, Ana!\nTudo certo para amanhã?\n\nAbraço';
@@ -726,9 +765,9 @@ describe('domComposerPage (fixture)', () => {
     expect(r).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED' } });
     expect(commands).toEqual(['insertText', 'insertText']);
     // A quebra sem tratamento é tentada de novo com o foco de volta (no máximo 2 vezes) e nada mais é digitado; o editor também não
-    // trata o apagar, então o que era nosso fica e a mensagem diz isso.
+    // trata o apagar (tentado duas vezes, sessão 4.10), então o que era nosso fica e a mensagem diz isso.
     expect(events.filter((e) => e.type === 'beforeinput').map((e) => e.inputType))
-      .toEqual(['insertLineBreak', 'insertLineBreak', 'insertLineBreak', 'deleteContentBackward']);
+      .toEqual(['insertLineBreak', 'insertLineBreak', 'insertLineBreak', 'deleteContentBackward', 'deleteContentBackward']);
     expect(readComposerText(box())).toBe('Oi');
     expect(r).toMatchObject({ error: { message: expect.stringContaining('Tentei apagar') } });
     neverSends();

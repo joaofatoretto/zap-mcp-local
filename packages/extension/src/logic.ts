@@ -228,6 +228,8 @@ async function handleDraftRequest(req: RequestMessage, drafts: DraftMethods): Pr
 const NOT_AUTHORIZED_MESSAGE = 'Envio sem autorização do painel: nada foi enviado.';
 /** Sessão 4.4: nunca repete o número, o nome nem o bilhete. */
 const SAVE_NOT_AUTHORIZED_MESSAGE = 'Salvar contato sem um envio aprovado com esse pedido em andamento: nada foi salvo.';
+/** Sessão 4.10: a digitação ficou sem resposta (a aba fechou ou recarregou no meio, ou o content script falhou). */
+const TYPING_LOST = 'A aba do WhatsApp parou de responder no meio da digitação: parte do rascunho pode ter ficado na caixa da conversa. Nada foi enviado.';
 const NO_NUMBERS_MESSAGE = 'A extensão não tem o registro das consultas de número: nada foi consultado.';
 
 /** O chrome.tabs.sendMessage rejeitou porque ninguém na aba recebeu a mensagem (nada chegou ao content script). */
@@ -478,6 +480,10 @@ export async function handleRequest(
       if (sendAuthorize && !isNoReceiverError(e)) {
         return err(req.id, ErrorCode.CONTENT_SCRIPT_UNAVAILABLE, 'A aba do WhatsApp parou de responder no meio do envio: não dá para saber se a mensagem saiu; confira a conversa.');
       }
+      // Sessão 4.10: o mesmo para a digitação: nunca digita de novo em outra aba, e o fluxo sabe que pode ter sobrado texto.
+      if (req.method === Method.type_draft && !isNoReceiverError(e)) {
+        return err(req.id, ErrorCode.DRAFT_INTERRUPTED, TYPING_LOST);
+      }
       // Sessão 4.4: o save_contact também vai para UMA aba só (a do envio); uma falha que não é "ninguém recebeu" pode ter vindo depois
       // do clique em salvar.
       if (saveAuthorize && !isNoReceiverError(e)) {
@@ -489,8 +495,13 @@ export async function handleRequest(
     return err(req.id, ErrorCode.CONTENT_SCRIPT_UNAVAILABLE, 'Nenhuma das ' + tabIds.length + ' aba(s) do WhatsApp respondeu; recarregue a página.');
   }
   const contentError = contentErrorSchema.safeParse(raw);
-  if (contentError.success) return err(req.id, contentError.data.error.code, contentError.data.error.message);
+  if (contentError.success) {
+    // Um erro inesperado do content script pode ter vindo no meio da digitação (sessão 4.10).
+    if (req.method === Method.type_draft && contentError.data.error.code === ErrorCode.INTERNAL) return err(req.id, ErrorCode.DRAFT_INTERRUPTED, TYPING_LOST);
+    return err(req.id, contentError.data.error.code, contentError.data.error.message);
+  }
   const parsed = resultSchema.safeParse(raw);
+  if (!parsed.success && req.method === Method.type_draft) return err(req.id, ErrorCode.DRAFT_INTERRUPTED, TYPING_LOST);
   if (!parsed.success) return err(req.id, ErrorCode.INVALID_RESPONSE, 'Resposta inválida do content script.');
   if (lookup) {
     // Só uma resposta do número pedido vale (e só ela é guardada para o propose_draft com newNumber).

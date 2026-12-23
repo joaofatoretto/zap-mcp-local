@@ -162,16 +162,19 @@ export interface TypeDraftOptions {
    * do envio aprovado, baseline.ts); não muda nada da digitação.
    */
   onStart?: (chat: string) => void;
+  /** Sessão 4.10: a extensão se recarregou e este content script ficou sem ela: ninguém mais vai ler a resposta. */
+  orphaned?: () => boolean;
 }
 
 /** Por que a digitação parou (DRAFT_INTERRUPTED): vai na mensagem, sem conteúdo nenhum. */
-export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline' | 'emoji' | 'caret';
+export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline' | 'emoji' | 'caret' | 'reloaded';
 export const DRAFT_STOP_REASONS: Readonly<Record<DraftStopReason, string>> = {
   chat: 'a conversa aberta mudou (o cabeçalho mostra outro nome)',
   text: 'o texto da caixa mudou (não é mais o que eu tinha digitado)',
   quote: 'a resposta (citação) pendente acima da caixa mudou',
   focus: 'a caixa de texto perdeu o foco e não o recuperou (ou parou de aceitar o texto)',
   deadline: 'o prazo do type_draft acabou (a página ficou lenta, aba em segundo plano?)',
+  reloaded: 'a extensão se recarregou no meio',
   emoji: 'o WhatsApp trocou um emoticon por emoji e não deu para voltar ao texto',
   caret: 'o WhatsApp trocou um emoticon por emoji, e o foco ou o cursor saiu do fim da caixa antes de eu desfazer a troca',
 };
@@ -357,9 +360,11 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     if (typed === '') tail = ' Nada tinha sido digitado.';
     else if (ours()) {
       let cleared = false;
-      if (await page.focus(pace) && ours() && page.clear()) {
+      // Sessão 4.10: recusado, tenta mais uma vez, com a mesma conferência: só com a caixa ainda igual ao que digitamos.
+      for (let i = 0; i < 2 && !cleared && ours(); i++) {
+        if (await page.focus(pace) && ours()) page.clear();
         await pace.sleep(between(pace, TYPING_PACE.settleMs));
-        cleared = page.text() === '';
+        cleared = sameChat() && page.text() === '';
       }
       tail = cleared ? ' ' + DRAFT_TYPED_CLEARED
         : ' Tentei apagar o que eu tinha digitado e não consegui: parte do rascunho pode ter ficado na caixa.';
@@ -394,11 +399,13 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   };
   /**
    * Prazo duro, conferido antes de TODA inserção e quebra de linha (também na reta final): uma pausa que demorou demais (aba
-   * congelada, timers de 1 min) não pode fazer o resto do texto ser digitado depois de a bridge desistir.
+   * congelada, timers de 1 min) não pode fazer o resto do texto ser digitado depois de a bridge desistir. Também para se a extensão se
+   * recarregou (sessão 4.10).
    */
   const pastDeadline = (): Promise<Failure> | null => {
-    if (pace.now() <= deadline - TYPING_FINISH_RESERVE_MS) return null;
-    return actions === 0 ? Promise.resolve(fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart)) : stop('deadline');
+    const why = opts.orphaned?.() ? 'reloaded' : pace.now() > deadline - TYPING_FINISH_RESERVE_MS ? 'deadline' : null;
+    if (why === null) return null;
+    return actions === 0 ? Promise.resolve(fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart)) : stop(why);
   };
   const insert = (chunk: string, count: number): boolean => {
     // Só o execCommand: o Chrome gera o input dele (isTrusted). Sem keydown/keyup sintéticos em volta (sessão 0.5): um input do
@@ -731,7 +738,9 @@ export function domComposerPage(doc: Document): ComposerPage | null {
 const NO_CHAT = 'Nenhuma conversa aberta: abra a conversa (open_chat) antes de escrever o rascunho.';
 
 /** Resposta do content script ao type_draft. Uma operação por aba de cada vez (BUSY). */
-export async function answerTypeDraft(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<TypeDraftResult | Failure> {
+export async function answerTypeDraft(
+  doc: Document, rawParams: unknown, pace: Pace = realPace, orphaned?: () => boolean,
+): Promise<TypeDraftResult | Failure> {
   const parsed = typeDraftParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) {
     return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para type_draft (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle; quote opcional, um id de mensagem).');
@@ -750,7 +759,7 @@ export async function answerTypeDraft(doc: Document, rawParams: unknown, pace: P
       const now = { chat, lastId: readLastMessageId(doc), at: pace.now() };
       if (openMarkAllows(mark, now)) noteBaseline({ ...now, ...(mark?.origin === undefined ? {} : { origin: mark.origin }) });
     };
-    return typeDraft(page, pace, { ...parsed.data, onStart });
+    return typeDraft(page, pace, { ...parsed.data, onStart, ...(orphaned ? { orphaned } : {}) });
   });
 }
 

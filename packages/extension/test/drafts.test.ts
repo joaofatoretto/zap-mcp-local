@@ -568,7 +568,7 @@ describe('fila de rascunhos: número novo (newNumber, sessão 4.3)', () => {
     expect(r).toMatchObject({ ok: false, error: { code: 'NUMBER_NOT_CHECKED' } });
     expect(JSON.stringify(r)).not.toMatch(/7700|900123/);
     expect((await queue.state()).drafts).toEqual([]);
-    const bare = createDraftQueue({ store: { load: async () => ({}), save: () => {} } });
+    const bare = createDraftQueue({ store: { load: async () => ({}), save: () => {} }, sendNumbers: async () => [] });
     expect(await bare.propose(proposal())).toMatchObject({ ok: false, error: { code: 'NUMBER_NOT_CHECKED' } });
     const broken = createDraftQueue({ store: { load: async () => ({}), save: () => {} }, numbers: { find: async () => { throw new Error('disco'); } }, sendNumbers: async () => [] });
     expect(await broken.propose(proposal())).toMatchObject({ ok: false, error: { code: 'NUMBER_NOT_CHECKED' } });
@@ -609,6 +609,10 @@ describe('fila de rascunhos: número novo (newNumber, sessão 4.3)', () => {
     expect(await queue.propose(proposal({ chat: UK2 }))).toMatchObject({ ok: true });
   });
 
+  it('ocupada e sem consulta (sessão 4.10): diz que está ocupada, para o MCP não gastar uma consulta à toa', async () => {
+    const busy = createDraftQueue({ store: { load: async () => ({}), save: () => {} }, sendNumbers: async () => ['+5511900000009'], numbers: { find: async () => undefined } });
+    expect(await busy.propose({ chat: '+5511900000001', text: 'oi', newNumber: true })).toMatchObject({ ok: false, error: { code: 'NEW_NUMBER_BUSY' } });
+  });
   it('um item com número na fila de envios (mesmo número ou outro) é NEW_NUMBER_BUSY; sem a fila de envios ou se ela falhar, também', async () => {
     for (const sendNumbers of [async () => [UK2], async () => [UK], async () => { throw new Error('x'); }]) {
       const { queue } = setupN({ sendNumbers });

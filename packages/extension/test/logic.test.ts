@@ -368,8 +368,26 @@ describe('handleRequest: type_draft e clear_draft', () => {
     expect(res).toEqual({ type: 'response', id: 'd1', ok: true, result: okResult });
     for (const bad of [{ ...okResult, verified: 'sim' }, { ...okResult, tabHidden: false }, { cleared: true }]) {
       expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => bad })))
-        .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+        .toMatchObject({ error: { code: 'DRAFT_INTERRUPTED' } });
     }
+  });
+
+  it('type_draft sem resposta (sessão 4.10): a aba que recarregou ou falhou no meio pode ter ficado com texto; nunca digita em outra aba', async () => {
+    const tried: number[] = [];
+    const two = { query: async () => [{ id: 1, active: true }, { id: 2 }] };
+    const lost = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'segredo' }), tabs({
+      ...two, sendMessage: async (id) => { tried.push(id); throw new Error('The message port closed before a response was received.'); },
+    }));
+    expect(lost).toMatchObject({ error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('pode ter ficado') } });
+    expect(JSON.stringify(lost)).not.toContain('segredo');
+    expect(tried).toEqual([1]);
+    const broke = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'INTERNAL', message: 'x' } }) }));
+    expect(broke).toMatchObject({ error: { code: 'DRAFT_INTERRUPTED' } });
+    // Ninguém recebeu na primeira aba (sem content script): a próxima ainda vale.
+    const next = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({
+      ...two, sendMessage: async (id) => { if (id === 1) throw new Error('Could not establish connection. Receiving end does not exist.'); return okResult; },
+    }));
+    expect(next).toMatchObject({ ok: true });
   });
 
   it('type_draft: texto longo demais, em branco ou com caractere de controle é BAD_REQUEST sem tocar nas abas (e sem o texto na mensagem)', async () => {
@@ -397,7 +415,7 @@ describe('handleRequest: type_draft e clear_draft', () => {
     expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi', quote: 'a b' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
     const { quoting: _q, ...noQuoting } = okResult;
     expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => noQuoting })))
-      .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
+      .toMatchObject({ error: { code: 'DRAFT_INTERRUPTED' } });
   });
 
   it('erros do content script passam adiante (DRAFT_EXISTS)', async () => {

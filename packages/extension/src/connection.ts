@@ -4,6 +4,7 @@ import {
 } from '@zap/shared';
 import type { AcceptRemark, DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage, SendFlowOutcome } from '@zap/shared';
 import { backoffDelay } from './logic';
+import type { TypingEnd } from './typingend';
 
 export type ConnectionState =
   | 'idle' | 'no_token' | 'connecting' | 'authenticating' | 'connected' | 'disconnected' | 'auth_failed' | 'replaced';
@@ -26,16 +27,17 @@ export const ACCEPT_TIMEOUT_MS = 270_000;
  * formato): nos três últimos não dá para saber como o fluxo terminou.
  */
 export type AcceptReply =
-  | { ok: true; outcome: DraftFlowOutcome; remark?: AcceptRemark }
-  | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE' };
+  | { ok: true; outcome: DraftFlowOutcome; remark?: AcceptRemark; typing?: TypingEnd }
+  | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE'; typing?: TypingEnd };
 
 /**
  * Como terminou um send_approved mandado à bridge (sessão 4.1), com os mesmos códigos locais do AcceptReply. Só NOT_CONNECTED
- * garante que nada foi mandado; nos outros, não dá para saber se a mensagem saiu.
+ * garante que nada foi mandado; nos outros, não dá para saber se a mensagem saiu, a não ser com typing (typingend.ts, sessão 4.10): o
+ * bilhete foi fechado sem uso, então o Enter não foi apertado, e typing diz o que sobrou na caixa.
  */
 export type SendReply =
-  | { ok: true; outcome: SendFlowOutcome }
-  | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE' };
+  | { ok: true; outcome: SendFlowOutcome; typing?: TypingEnd }
+  | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE'; typing?: TypingEnd };
 
 /** Sessão 4.10: a bridge guardou (keep_queue) ou devolveu (take_queue; sem blob, ela não o tem mais) a fila selada do painel. */
 export type QueueReply = { ok: true; blob?: string } | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' };

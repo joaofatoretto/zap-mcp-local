@@ -6,6 +6,7 @@ import type {
   AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError,
 } from '@zap/shared';
 import type { AcceptReply } from './connection';
+import type { TypingEnd } from './typingend';
 
 /**
  * Fila de rascunhos do painel (sessão 2.3). Mora no service worker, guardada no chrome.storage.session (só memória: some quando o
@@ -341,6 +342,7 @@ export function boxWarning(error: ProtocolError | undefined): boolean {
  * remarcação no fim (reply.remark, sessão 2.5), acrescenta a frase sobre a marca de não lida.
  */
 export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = false, newNumber = false): ProtocolError {
+  if (reply.typing !== undefined) return droppedAccept(reply, reply.typing, quoting, newChat || newNumber);
   if (!reply.ok) {
     switch (reply.code) {
       case 'NOT_CONNECTED':
@@ -419,6 +421,20 @@ export function acceptFailure(reply: AcceptReply, quoting: boolean, newChat = fa
   const remark = remarkState(reply.remark);
   if (remark) message += ' ' + REMARK_SENTENCES[remark];
   return { code: error.code, message };
+}
+
+/** Sessão 4.10: a bridge sumiu ou desistiu no meio do aceite, mas o content script disse como a digitação acabou (typingend.ts). */
+function droppedAccept(reply: AcceptReply, typing: TypingEnd, quoting: boolean, fresh: boolean): ProtocolError {
+  const code = reply.ok ? (reply.outcome.ok ? ErrorCode.INTERNAL : reply.outcome.error.code)
+    : reply.code === 'TIMEOUT' ? ErrorCode.TIMEOUT : ErrorCode.EXTENSION_DISCONNECTED;
+  const what = code === ErrorCode.TIMEOUT ? 'A bridge não respondeu a tempo no meio do aceite. ' : 'A conexão com a bridge caiu no meio do aceite. ';
+  const box = {
+    none: 'Nada foi digitado nem enviado.' + (quoting ? ' ' + CHECK_BOX : ''),
+    cleared: 'O que o Zap tinha digitado foi apagado, e nada foi enviado.' + (quoting ? ' ' + CHECK_BOX : ''),
+    complete: 'O texto inteiro ficou na caixa e nada foi enviado: revise e envie lá, ou apague-o. ' + CHECK_BOX,
+    maybe: 'Pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX,
+  }[typing];
+  return { code, message: what + box + (fresh ? '' : ' ' + OPEN_UNKNOWN_MARK) };
 }
 
 /** O aviso do painel depois de um aceite que deu certo. */
@@ -616,6 +632,11 @@ export function createDraftQueue(opts: {
         let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = parsed.data;
         if (p.newNumber) {
           const number = p.chat;
+          // Uma conversa nova com número de cada vez: outro número na fila de rascunhos, ou qualquer item com número (este também, já
+          // aprovado e congelado) na fila de envios. Antes da consulta (sessão 4.10): o MCP refaz uma vencida, e não a gasta à toa.
+          if (sendNumbers === null || sendNumbers.length > 0 || s.drafts.some((d) => d.newNumber && d.chat !== number)) {
+            return fail(ErrorCode.NEW_NUMBER_BUSY, 'Já há uma conversa nova com número na fila de rascunhos ou de envios (uma de cada vez): nada foi posto na fila. Peça ao usuário para enviar, cancelar ou descartar aquela no painel antes.');
+          }
           let profile: NumberProfile | undefined;
           try {
             profile = await opts.numbers?.find(number);
@@ -624,11 +645,6 @@ export function createDraftQueue(opts: {
           }
           if (!profile) {
             return fail(ErrorCode.NUMBER_NOT_CHECKED, 'Esse número não foi consultado com o lookup_number nos últimos ' + NUMBER_CHECK_TTL_MS / 60_000 + ' minutos: nada foi posto na fila. Consulte o número, mostre ao usuário o que o WhatsApp exibe e espere a confirmação dele.');
-          }
-          // Uma conversa nova com número de cada vez: outro número na fila de rascunhos, ou qualquer item com número (este também, já
-          // aprovado e congelado) na fila de envios.
-          if (sendNumbers === null || sendNumbers.length > 0 || s.drafts.some((d) => d.newNumber && d.chat !== number)) {
-            return fail(ErrorCode.NEW_NUMBER_BUSY, 'Já há uma conversa nova com número na fila de rascunhos ou de envios (uma de cada vez): nada foi posto na fila. Peça ao usuário para enviar, cancelar ou descartar aquela no painel antes.');
           }
           p = { ...p, profile };
         }

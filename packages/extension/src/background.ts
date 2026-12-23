@@ -8,6 +8,7 @@ import { CONN_STATUS_KEY, handlePanelMessage, isPanelSender } from './panelapi';
 import { NUMBER_CHECKS_KEY, NUMBER_LOOKUP_COUNT_KEY, createNumberChecks } from './numberchecks';
 import { NEW_NUMBER_COUNT_KEY, SEND_COUNT_KEY, SEND_QUEUE_KEY, createSendQueue } from './sends';
 import type { ConnStatusRecord, PanelDeps } from './panelapi';
+import { afterAccept, afterSend, createTypingWatch } from './typingend';
 import { createQueueKeeper } from './queuekeeper';
 import type { KeyValueStore } from './queuekeeper';
 import { createExtensionLimiter } from './ratelimit';
@@ -147,6 +148,9 @@ const sends = createSendQueue({
   drafts: queue,
 });
 
+/** Como a digitação do aceite ou do envio em andamento acabou, mesmo que a bridge suma no meio (sessão 4.10). */
+const typing = createTypingWatch();
+
 const conn = new Connection({
   async getConfig() {
     const { token, port } = await chrome.storage.local.get(['token', 'port']);
@@ -166,7 +170,7 @@ const conn = new Connection({
         error: { code: ErrorCode.BUSY, message: 'A extensão está se recarregando; tente de novo em alguns segundos. Nada foi feito.' },
       };
     }
-    return handleRequest(req, tabsApi, {
+    const response = handleRequest(req, tabsApi, {
       reload: (force) => keeper.reload(force),
       drafts: draftMethods,
       // Sessão 4.4: o save_contact passa pela mesma fila (authorizeSave), com o bilhete do envio em andamento.
@@ -177,6 +181,8 @@ const conn = new Connection({
       },
       numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
     }, limiter);
+    if (req.method === Method.type_draft) typing.observe(req.params, response);
+    return response;
   },
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -204,7 +210,13 @@ const scheduler = createSendScheduler({
   // Com uma recarga decidida, nenhum envio começa.
   getStatus: () => (keeper.closing() ? { state: 'idle' } : conn.getStatus()),
   acceptBusy: () => queue.busy(),
-  sendApproved: (ticket, draft) => conn.sendApproved(ticket, draft),
+  async sendApproved(ticket, draft) {
+    typing.begin(draft.text);
+    return afterSend(await conn.sendApproved(ticket, draft), typing, () => sends.closeTicket(ticket), async (chat) => {
+      const r = await handleRequest({ type: 'request', id: 'clear', method: Method.clear_draft, params: { chat, text: draft.text } }, tabsApi, undefined, limiter);
+      return r.ok;
+    });
+  },
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as number),
@@ -218,7 +230,10 @@ async function startAccept(id: unknown): Promise<{ ok: true; value: { started: t
     return { ok: false, error: { code: ErrorCode.EXTENSION_NOT_CONNECTED, message: 'A extensão não está conectada à bridge; aceite quando ela conectar.' } };
   }
   if (keeper.closing()) return { ok: false, error: { code: ErrorCode.BUSY, message: 'A extensão está se recarregando; aceite de novo em alguns segundos.' } };
-  const r = await queue.accept(id, (draft) => conn.sendAcceptDraft(draft));
+  const r = await queue.accept(id, async (draft) => {
+    typing.begin(draft.text);
+    return afterAccept(await conn.sendAcceptDraft(draft), typing);
+  });
   if (!r.ok) return r;
   // Terminado o aceite, um envio que esperava pode começar.
   void r.value.done.then(kickSends, () => {});
