@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: L
 depends_on: [session-1.2]
 assignee: claude
+done_at: 2026-12-20T00:51:21-03:00
 ---
 # Sessão 1.6 — Alcançar qualquer conversa e datas na leitura
 

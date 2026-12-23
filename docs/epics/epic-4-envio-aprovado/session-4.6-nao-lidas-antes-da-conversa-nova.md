@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 depends_on: [session-4.2, session-1.6]
 assignee: claude
+done_at: 2026-12-20T00:51:23-03:00
 ---
 # Sessão 4.6 — Não lidas antes da conversa nova
 

@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: M
 assignee: claude
+done_at: 2026-12-20T00:51:10-03:00
 ---
 # Sessão 0.5 — Eventos mais parecidos com os de uma pessoa
 

@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: M
 depends_on: [session-1.2]
 assignee: claude
+done_at: 2026-12-20T00:51:22-03:00
 ---
 # Sessão 3.1 — Banco local
 

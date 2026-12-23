@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: S
 depends_on: [session-3.2]
 assignee: claude
+done_at: 2026-12-20T00:51:23-03:00
 ---
 # Sessão 3.3 — Relatório
 

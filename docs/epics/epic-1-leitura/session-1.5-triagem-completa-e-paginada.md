@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 depends_on: [session-1.3]
 assignee: claude
+done_at: 2026-12-20T00:51:20-03:00
 ---
 # Sessão 1.5 — Triagem completa e paginada
 

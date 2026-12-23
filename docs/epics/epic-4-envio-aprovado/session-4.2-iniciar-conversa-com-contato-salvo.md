@@ -1,9 +1,11 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: S
 depends_on: [session-4.1]
 assignee: claude
+order: 26
+done_at: 2026-12-20T00:51:24-03:00
 ---
 # Sessão 4.2 — Iniciar conversa com contato salvo
 

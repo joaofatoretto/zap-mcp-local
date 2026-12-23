@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 depends_on: [session-2.2, session-2.3]
 assignee: claude
+done_at: 2026-12-20T00:51:21-03:00
 ---
 # Sessão 2.5 — Rascunho e ritmo
 

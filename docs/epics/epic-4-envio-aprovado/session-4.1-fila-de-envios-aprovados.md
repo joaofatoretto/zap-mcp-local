@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: M
 depends_on: [session-2.2, session-2.3]
 assignee: claude
+done_at: 2026-12-20T00:51:23-03:00
 ---
 # Sessão 4.1 — Fila de envios aprovados
 
@@ -17,7 +18,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano, só par
 - [x] **T1 — Fila e aprovação.** Cada envio precisa de aprovação explícita no painel.
 - [x] **T2 — Envio com intervalo.** Enter simulado só para itens aprovados, com intervalos aleatórios.
 - [x] **T3 — Tetos e regras.** Teto diário, só conversas existentes, parar ao primeiro erro.
-- [ ] **T4 — Testes.** Fixtures e teste manual com um contato de confiança.
+- [x] **T4 — Testes.** Fixtures e teste manual com um contato de confiança.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
