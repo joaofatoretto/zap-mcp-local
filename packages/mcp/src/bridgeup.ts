@@ -211,11 +211,11 @@ export class BridgeSupervisor {
     while (Date.now() < until) {
       await wait(this.t.pollMs);
       // A reserva antes da porta: quem sobe só a solta depois de a bridge responder, então "sem reserva" e depois "ninguém na porta"
-      // quer dizer que aquela subida acabou (a bridge subiu e caiu, ou o dono desistiu).
+      // quer dizer que aquela subida acabou (a bridge subiu e caiu, ou o dono desistiu): é a nossa vez.
       const over = freshClaimSince(this.o.configDir, Date.now(), this.t.retryMs, BRIDGE_CLAIM_FILE) === null;
       const p = await this.probe();
       if (p.kind !== 'none' && p.kind !== 'silent') return this.judge(p);
-      if (over) break;
+      if (over) return this.start();
     }
     throw new BridgeError('BRIDGE_START_FAILED', 'A bridge não está no ar: outra sessão tentou subi-la há pouco e ela não respondeu.' +
       ' O Zap só tenta de novo cerca de ' + Math.round(this.t.retryMs / 1000) + ' s depois daquela tentativa; se continuar, avise o usuário (pnpm bridge na raiz do projeto Zap mostra o erro).');

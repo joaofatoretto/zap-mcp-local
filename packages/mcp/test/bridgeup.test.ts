@@ -221,6 +221,17 @@ describe('sobe a bridge quando nada responde', () => {
     expect(await waiting.ensure()).toBe('current');
   });
 
+  it('a reserva que ele esperava sai sem bridge no ar: sobe ele mesmo', async () => {
+    const s = await setup();
+    const at = Date.now();
+    claimLaunch(s.configDir, at, 60_000, BRIDGE_CLAIM_FILE);
+    const waiting = s.up.ensure();
+    await settle(250);
+    expect(alive('cli.js')).toEqual([]);
+    releaseLaunch(s.configDir, at, BRIDGE_CLAIM_FILE);
+    expect(await waiting).toBe('started');
+  });
+
   it('dist ausente: manda compilar', async () => {
     const s = await setup();
     rmSync(s.cli);
