@@ -10,12 +10,15 @@ import type { ResponseMessage } from '@zap/shared';
 /** none: nada foi digitado; cleared: a caixa ficou vazia; complete: o texto inteiro está na caixa; maybe: não dá para saber. */
 export type TypingEnd = 'none' | 'cleared' | 'complete' | 'maybe';
 
+/** Quanto esperar o clear_draft: a aba pode ter parado de responder, e o envio não pode ficar preso nela. */
+export const CLEAR_WAIT_MS = 15_000;
 /** Quanto esperar a digitação acabar: o prazo dela (TYPE_DRAFT_DEADLINE_MS) cabe com folga. */
 export const TYPING_END_WAIT_MS = 35_000;
 
 /** Como a digitação acabou, pela resposta do type_draft (logic.ts já dá DRAFT_INTERRUPTED quando pode ter sobrado texto). */
 export function typingEndOf(r: ResponseMessage): TypingEnd {
-  if (r.ok) return 'complete';
+  // verified false: a caixa não ficou igual ao texto (ou a conversa mudou no fim): não é "o texto inteiro".
+  if (r.ok) return (r.result as { verified?: unknown } | undefined)?.verified === true ? 'complete' : 'maybe';
   if (typedCleared(r.error)) return 'cleared';
   return r.error.code === ErrorCode.DRAFT_INTERRUPTED ? 'maybe' : 'none';
 }
@@ -23,26 +26,35 @@ export function typingEndOf(r: ResponseMessage): TypingEnd {
 export interface TypingWatch {
   /** Um aceite ou envio começa: só a digitação deste texto interessa. */
   begin(text: string): void;
-  /** Um type_draft chegou da bridge; done é a resposta dele. */
-  observe(params: unknown, done: Promise<ResponseMessage>): void;
+  /**
+   * Um type_draft chegou da bridge; done é a resposta dele. panel: a bridge diz que é um passo do aceite ou envio em andamento. Um sem essa
+   * marca e com o mesmo texto (um draft_reply do MCP, ou uma bridge antiga) nunca é tomado por ele: só tira a certeza.
+   */
+  observe(req: { params?: unknown; panel?: true | undefined }, done: Promise<ResponseMessage>): void;
   /** Como acabou a digitação do fluxo atual (espera ela acabar), e em que conversa. */
   end(): Promise<{ end: TypingEnd; chat?: string }>;
 }
 
-export function createTypingWatch(wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): TypingWatch {
-  let flow: { text: string; chat?: string; done?: Promise<ResponseMessage> } | undefined;
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+export function createTypingWatch(wait: (ms: number) => Promise<void> = sleep): TypingWatch {
+  let flow: { text: string; chat?: string; done?: Promise<ResponseMessage>; unsure?: true } | undefined;
   return {
     begin(text) {
       flow = { text };
     },
-    observe(params, done) {
-      const p = (params ?? {}) as { chat?: unknown; text?: unknown };
+    observe(req, done) {
+      const p = (req.params ?? {}) as { chat?: unknown; text?: unknown };
       if (!flow || p.text !== flow.text || typeof p.chat !== 'string') return;
+      if (req.panel !== true) {
+        flow.unsure = true;
+        return;
+      }
       flow.chat = p.chat;
       flow.done = done;
     },
     async end() {
-      if (!flow?.done) return { end: 'none' };
+      if (!flow?.done) return { end: flow?.unsure ? 'maybe' : 'none' };
       const end = await Promise.race([flow.done.then(typingEndOf, () => 'maybe' as const), wait(TYPING_END_WAIT_MS).then(() => 'maybe' as const)]);
       return { end, ...(flow.chat === undefined ? {} : { chat: flow.chat }) };
     },
@@ -75,9 +87,12 @@ export async function afterAccept<R extends Reply>(reply: R, watch: Pick<TypingW
  */
 export async function afterSend<R extends Reply>(
   reply: R, watch: Pick<TypingWatch, 'end'>, closeTicket: () => Promise<boolean>, clear: (chat: string) => Promise<boolean>,
+  wait: (ms: number) => Promise<void> = sleep,
 ): Promise<R & { typing?: TypingEnd }> {
   if (!typingUnknown(reply) || !(await closeTicket())) return reply;
   const { end, chat } = await watch.end();
-  const cleared = end === 'complete' && chat !== undefined && (await clear(chat).catch(() => false));
-  return { ...reply, typing: cleared ? 'cleared' : settled(reply, end) };
+  const cleared = end === 'complete' && chat !== undefined &&
+    (await Promise.race([clear(chat).catch(() => false), wait(CLEAR_WAIT_MS).then(() => false)]));
+  // Recusado, a caixa já não tem exatamente o texto (ou não dá para saber): nunca dizer que ele está lá inteiro.
+  return { ...reply, typing: cleared ? 'cleared' : end === 'complete' ? 'maybe' : settled(reply, end) };
 }

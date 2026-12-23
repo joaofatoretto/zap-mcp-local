@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CALL_END_PATH, ErrorCode, FLOW_STEPS_BY_TOOL, NEW_NUMBER_DAILY_CAP, NUMBER_LOOKUP_DAILY_CAP, NUMBER_RECHECK_MS, flowSteps, runDraftFlow, runSendFlow } from '@zap/shared';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { BridgeClient } from '../src/client';
+import { MCP_OUTDATED_NOTICE } from '../src/ownbuild';
 import { createMcpServer } from '../src/server';
 import {
   LOOKUP_NUMBER_NOTE, PROPOSE_NEW_CHAT_NOTE, PROPOSE_NEW_NUMBER_NOTE, PROPOSE_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN,
@@ -80,6 +83,20 @@ describe('consulta vencida (sessão 4.10)', () => {
       propose: () => proposeDraftHandler(b.client, { chat: NUMBER_INPUT, text: 'texto-secreto', new_number: true }, shown),
     };
   }
+
+  it('pelo servidor MCP de verdade: a consulta de uma chamada vale para a proposta da outra, e o aviso de MCP desatualizado vai junto', async () => {
+    const e = await expired([profile]);
+    const server = createMcpServer(e.client, { outdatedNotice: () => MCP_OUTDATED_NOTICE });
+    const mcp = new Client({ name: 'teste', version: '1' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), mcp.connect(b)]);
+    closers.push(() => mcp.close());
+    await mcp.callTool({ name: 'lookup_number', arguments: { number: NUMBER_INPUT } });
+    const r = (await mcp.callTool({ name: 'propose_draft', arguments: { chat: NUMBER_INPUT, text: 'Oi', new_number: true } })) as { content: { text: string }[] };
+    expect(r.content[0]!.text).toContain(PROPOSE_RECHECKED_NOTE);
+    expect(r.content.at(-1)!.text).toBe(MCP_OUTDATED_NOTICE);
+    expect(e.methods()).toEqual(['lookup_number', 'propose_draft', 'lookup_number', 'propose_draft']);
+  });
 
   it('o mesmo perfil: refaz a consulta uma vez e propõe, dizendo isso', async () => {
     const e = await expired([profile]);

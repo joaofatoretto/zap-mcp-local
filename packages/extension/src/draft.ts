@@ -361,7 +361,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     else if (ours()) {
       let cleared = false;
       // Sessão 4.10: recusado, tenta mais uma vez, com a mesma conferência: só com a caixa ainda igual ao que digitamos.
-      for (let i = 0; i < 2 && !cleared && ours(); i++) {
+      // Perto do prazo, não: numa aba lenta, ela passaria do tempo que a bridge espera, com a página ainda ocupada.
+      for (let i = 0; i < 2 && !cleared && ours() && (i === 0 || pace.now() < deadline - TYPING_FINISH_RESERVE_MS); i++) {
         if (await page.focus(pace) && ours()) page.clear();
         await pace.sleep(between(pace, TYPING_PACE.settleMs));
         cleared = sameChat() && page.text() === '';

@@ -434,7 +434,9 @@ function droppedAccept(reply: AcceptReply, typing: TypingEnd, quoting: boolean, 
     complete: 'O texto inteiro ficou na caixa e nada foi enviado: revise e envie lá, ou apague-o. ' + CHECK_BOX,
     maybe: 'Pode ter ficado parte do texto na caixa (nada foi enviado). ' + CHECK_BOX,
   }[typing];
-  return { code, message: what + box + (fresh ? '' : ' ' + OPEN_UNKNOWN_MARK) };
+  // A bridge que ainda respondeu diz como ficou a marca de não lida; sem ela, o usuário confere.
+  const remark = reply.ok ? remarkState(reply.remark) : undefined;
+  return { code, message: what + box + (remark ? ' ' + REMARK_SENTENCES[remark] : fresh ? '' : ' ' + OPEN_UNKNOWN_MARK) };
 }
 
 /** O aviso do painel depois de um aceite que deu certo. */

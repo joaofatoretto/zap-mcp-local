@@ -14,16 +14,22 @@ import type { KeyValueStore } from './queuekeeper';
 import { createExtensionLimiter } from './ratelimit';
 import { createSendScheduler } from './scheduler';
 
-/** Ações em andamento nas abas do WhatsApp (sessão 4.10): com alguma, a extensão não se recarrega. */
-let tabActions = 0;
+/**
+ * Quando começou cada ação em andamento nas abas do WhatsApp (sessão 4.10): com alguma, a extensão não se recarrega. Uma aba que parou de
+ * responder conta só por TAB_ACTION_MAX_MS (toda ação do content script tem um prazo bem menor).
+ */
+const tabActions = new Set<{ at: number }>();
+const TAB_ACTION_MAX_MS = 2 * 60_000;
+const tabBusy = (): boolean => [...tabActions].some((a) => Date.now() - a.at < TAB_ACTION_MAX_MS);
 const tabsApi: TabsApi = {
   query: (url) => chrome.tabs.query({ url }),
   async sendMessage(tabId, message) {
-    tabActions++;
+    const action = { at: Date.now() };
+    tabActions.add(action);
     try {
       return await chrome.tabs.sendMessage(tabId, message);
     } finally {
-      tabActions--;
+      tabActions.delete(action);
     }
   },
   async wake(tabId) {
@@ -64,7 +70,7 @@ const keeper = createQueueKeeper({
     await numbers.adopt(raw.checks);
     return { sends: await sends.adopt(raw.sends), drafts: await queue.adopt(raw.drafts) };
   },
-  busy: () => tabActions > 0 || sends.busy() || queue.busy(),
+  busy: () => tabBusy() || sends.busy() || queue.busy(),
   link: () => (conn.getStatus().state !== 'connected' ? 'offline' : conn.canKeepQueue() ? 'ready' : 'unable'),
   keep: (ref, blob) => conn.keepQueue(ref, blob),
   take: (ref) => conn.takeQueue(ref),
@@ -99,7 +105,8 @@ const numbers = createNumberChecks({
 /** Fila de rascunhos do painel (sessão 2.3), no storage.session: só memória, some quando o Chrome fecha. */
 const queue = createDraftQueue({
   // Aceite e envio nunca correm juntos (a bridge também recusa um segundo fluxo do painel).
-  sendBusy: () => sends.busy(),
+  // Sessão 4.10: nem com uma recarga decidida (conferido sem await antes de começar, como o busy).
+  sendBusy: () => sends.busy() || keeper.closing(),
   // Sessão 4.3: o propose_draft com newNumber só passa com uma consulta recente (e leva o perfil dela), e uma conversa nova com
   // número de cada vez, somando a fila de envios.
   numbers,
@@ -181,7 +188,7 @@ const conn = new Connection({
       },
       numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
     }, limiter);
-    if (req.method === Method.type_draft) typing.observe(req.params, response);
+    if (req.method === Method.type_draft) typing.observe(req, response);
     return response;
   },
   now: () => Date.now(),
@@ -209,7 +216,7 @@ const scheduler = createSendScheduler({
   sends,
   // Com uma recarga decidida, nenhum envio começa.
   getStatus: () => (keeper.closing() ? { state: 'idle' } : conn.getStatus()),
-  acceptBusy: () => queue.busy(),
+  acceptBusy: () => queue.busy() || keeper.closing(),
   async sendApproved(ticket, draft) {
     typing.begin(draft.text);
     return afterSend(await conn.sendApproved(ticket, draft), typing, () => sends.closeTicket(ticket), async (chat) => {

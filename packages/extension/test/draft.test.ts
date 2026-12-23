@@ -146,6 +146,17 @@ describe('parar no meio (sessão 4.10)', () => {
     expect(f.box).toBe('');
   });
 
+  it('perto do prazo (aba lenta), o apagar recusado não é tentado de novo: não segura a página depois de a bridge desistir', async () => {
+    const f = fakeComposer();
+    let tries = 0;
+    f.page.clear = () => { tries++; return false; };
+    // A pausa depois da primeira tentativa leva até o fim do prazo.
+    const { pace } = fakePace({ cost: (ms) => (tries > 0 ? TYPE_DRAFT_DEADLINE_MS : ms) });
+    const r = await typeDraft(f.page, pace, opts('Oi, Ana!', { orphaned: () => f.box.length >= 4 }));
+    expect(r).toMatchObject({ error: { message: expect.stringContaining('não consegui') } });
+    expect(tries).toBe(1);
+  });
+
   it('o apagar recusado uma vez é tentado de novo, só com a caixa ainda igual ao digitado', async () => {
     for (const [between, box, says] of [['Oi, ', '', 'foi apagado'], ['Oi, e', 'Oi, e', 'não consegui']] as const) {
       const f = fakeComposer();

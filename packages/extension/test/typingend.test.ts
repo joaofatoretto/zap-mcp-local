@@ -10,7 +10,7 @@ import type { TypingEnd } from '../src/typingend';
 // Dados inventados.
 const CHAT = 'Fulana Inventada';
 const TEXT = 'texto-secreto';
-const ok: ResponseMessage = { type: 'response', id: '1', ok: true, result: {} };
+const ok: ResponseMessage = { type: 'response', id: '1', ok: true, result: { verified: true } };
 const failed = (code: string, message = 'x'): ResponseMessage => ({ type: 'response', id: '1', ok: false, error: { code, message } });
 const dropped = { ok: false as const, code: 'DISCONNECTED' as const };
 const late = { ok: false as const, code: 'TIMEOUT' as const };
@@ -21,20 +21,20 @@ const unknownType: SendReply & AcceptReply = {
 function watching(response?: ResponseMessage | 'never', params: unknown = { chat: CHAT, text: TEXT }) {
   const w = createTypingWatch(async () => {});
   w.begin(TEXT);
-  if (response === 'never') w.observe(params, new Promise(() => {}));
-  else if (response) w.observe(params, new Promise((r) => setTimeout(() => r(response), 1)));
+  if (response === 'never') w.observe({ params, panel: true }, new Promise(() => {}));
+  else if (response) w.observe({ params, panel: true }, new Promise((r) => setTimeout(() => r(response), 1)));
   return w;
 }
 const slow = (response: ResponseMessage) => {
   const w = createTypingWatch(() => new Promise(() => {}));
   w.begin(TEXT);
-  w.observe({ chat: CHAT, text: TEXT }, new Promise((r) => setTimeout(() => r(response), 5)));
+  w.observe({ params: { chat: CHAT, text: TEXT }, panel: true }, new Promise((r) => setTimeout(() => r(response), 5)));
   return w;
 };
 
 describe('como a digitação acabou quando a bridge some', () => {
   it.each<[string, ResponseMessage, TypingEnd]>([
-    ['terminou', ok, 'complete'], ['parou e apagou', failed('DRAFT_INTERRUPTED', 'Parei. ' + DRAFT_TYPED_CLEARED), 'cleared'],
+    ['terminou', ok, 'complete'], ['terminou com a caixa diferente', { type: 'response', id: '1', ok: true, result: { verified: false } }, 'maybe'], ['parou e apagou', failed('DRAFT_INTERRUPTED', 'Parei. ' + DRAFT_TYPED_CLEARED), 'cleared'],
     ['parou e pode ter sobrado', failed('DRAFT_INTERRUPTED'), 'maybe'], ['recusou antes de digitar', failed('DRAFT_EXISTS'), 'none'],
   ])('%s', async (_n, r, end) => {
     expect(await slow(r).end()).toEqual({ end, chat: CHAT });
@@ -44,6 +44,31 @@ describe('como a digitação acabou quando a bridge some', () => {
     expect(await watching().end()).toEqual({ end: 'none' });
     expect(await watching(ok, { chat: CHAT, text: 'outro texto' }).end()).toEqual({ end: 'none' });
     expect((await watching('never').end()).end).toBe('maybe');
+  });
+
+  it('um type_draft com o mesmo texto que não é do painel (draft_reply do MCP, bridge antiga) nunca é tomado pelo do envio', async () => {
+    const w = createTypingWatch(async () => {});
+    w.begin(TEXT);
+    w.observe({ params: { chat: 'Beltrano Inventado', text: TEXT } }, Promise.resolve(ok));
+    expect(await w.end()).toEqual({ end: 'maybe' });
+    // Os dois juntos: vale só o do painel, com a conversa dele.
+    const both = createTypingWatch(() => new Promise(() => {}));
+    both.begin(TEXT);
+    both.observe({ params: { chat: CHAT, text: TEXT }, panel: true }, Promise.resolve(ok));
+    both.observe({ params: { chat: 'Beltrano Inventado', text: TEXT } }, Promise.resolve(failed('BUSY')));
+    expect(await both.end()).toEqual({ end: 'complete', chat: CHAT });
+  });
+
+  it('a aba que não responde ao apagar não prende o envio', async () => {
+    const r = await afterSend(dropped as SendReply, slow(ok), async () => true, () => new Promise(() => {}), async () => {});
+    expect(r.typing).toBe('maybe');
+  });
+
+  it('aceite em que a bridge ainda respondeu: diz como ficou a marca de não lida', async () => {
+    const r = await afterAccept({ ...unknownType, remark: { remarkedUnread: false, code: 'BUSY' } } as AcceptReply, slow(ok));
+    expect(acceptFailure(r, false).message).toContain('não consegui devolver a marca');
+    expect(acceptFailure({ ...dropped, typing: 'cleared' }, false).message).toContain('confira se a marca continua');
+    expect(acceptFailure({ ...dropped, typing: 'cleared' }, false, true).message).not.toContain('marca');
   });
 
   it('aceite: o texto inteiro fica na caixa, e o cartão diz isso; uma resposta normal da bridge não muda', async () => {
@@ -120,7 +145,9 @@ describe('envio: a bridge some no meio', () => {
 
   it('a caixa não tinha mais exatamente o texto: não apaga, e diz que ele pode estar lá; parte do texto: também', async () => {
     const kept = await sending(slow(ok), false);
-    expect((await kept.drop(dropped)).error!.message).toContain('O texto inteiro ficou na caixa');
+    const message = (await kept.drop(dropped)).error!.message;
+    expect(message).toContain('pode ter ficado na caixa');
+    expect(message).not.toContain('inteiro');
     const half = await sending(slow(failed('DRAFT_INTERRUPTED')));
     expect((await half.drop(dropped)).error!.message).toContain('pode ter ficado na caixa');
     expect(half.cleared).toEqual([]);

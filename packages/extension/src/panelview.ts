@@ -576,9 +576,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     if (wantedSave !== undefined) {
       const sent = sendsView().sends.find((e) => e.id === id);
       if (sent && (sent.saveContact !== undefined) !== wantedSave) {
-        text = 'o rascunho foi aprovado (em outra aba do painel?) antes de a sua escolha chegar. ' + (wantedSave ? 'A mensagem sai e o contato não vai ser salvo.'
+        text = 'o rascunho foi aprovado (em outra aba do painel?) antes de a sua escolha chegar. ' + (wantedSave ? 'Se a mensagem sair, o contato não vai ser salvo.'
           : sent.status === 'sending' ? 'A mensagem está saindo agora e o contato vai ser salvo: se não quiser, apague-o depois nos contatos.'
-            : 'A mensagem sai e o contato vai ser salvo.') +
+            : 'Se a mensagem sair, o contato vai ser salvo.') +
           (sent.status === 'sending' ? '' : ' Para mudar, clique em "Cancelar envio", em "Envios aprovados", e escolha de novo no rascunho.');
       } else if (!sent && !wantedSave) text += ' Se a mensagem já saiu, o contato pode ter sido salvo: confira os contatos no WhatsApp.';
     }

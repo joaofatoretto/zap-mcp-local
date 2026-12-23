@@ -172,7 +172,7 @@ export function createBridge(options: BridgeOptions): Bridge {
   /** Nome do método para o log: só os conhecidos (o corpo vem de fora). */
   const methodForLog = (m: string): string => (KNOWN_METHODS.has(m) ? m : 'método desconhecido');
 
-  function forward(method: string, params: unknown): Promise<RpcResponse> {
+  function forward(method: string, params: unknown, panel: boolean): Promise<RpcResponse> {
     const ws = current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return Promise.resolve(fail(ErrorCode.EXTENSION_NOT_CONNECTED, 'A extensão não está conectada à bridge.'));
@@ -187,7 +187,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         resolve(fail(ErrorCode.TIMEOUT, 'A extensão não respondeu a tempo.'));
       }, timeoutMs);
       pending.set(id, { ws, timer, settle: resolve });
-      const msg: BridgeMessage = { type: 'request', id, method, ...(params === undefined ? {} : { params }) };
+      const msg: BridgeMessage = { type: 'request', id, method, ...(params === undefined ? {} : { params }), ...(panel ? { panel: true as const } : {}) };
       ws.send(JSON.stringify(msg));
     });
   }
@@ -313,9 +313,9 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   /**
    * Um pedido já lido e conferido, do /rpc ou de um passo de um fluxo do painel (aceite ou envio aprovado): extensão conectada? → limite de ritmo → extensão.
-   * Anota em ctx o que o log de auditoria precisa. O status HTTP só importa para o /rpc.
+   * panel (sessão 4.10): é um passo de um fluxo do painel, e a extensão fica sabendo. Anota em ctx o que o log de auditoria precisa. O status HTTP só importa para o /rpc.
    */
-  async function dispatch(method: string, params: unknown, callId: string | undefined, tool: string | undefined, ctx: RpcContext): Promise<RpcReply> {
+  async function dispatch(method: string, params: unknown, callId: string | undefined, tool: string | undefined, ctx: RpcContext, panel = false): Promise<RpcReply> {
     ctx.method = method;
     ctx.params = params;
     // Só conta o que vai mesmo para a extensão: sem ela conectada, nada é contado.
@@ -332,7 +332,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         extra: { 'Retry-After': String(retryAfterSeconds(admission.refusal)) },
       };
     }
-    const out = await forward(method, params);
+    const out = await forward(method, params, panel);
     const status = out.ok
       ? 200
       : out.error.code === ErrorCode.EXTENSION_NOT_CONNECTED || out.error.code === ErrorCode.EXTENSION_DISCONNECTED
@@ -512,7 +512,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     const step: DraftRpc = async (method, params) => {
       const startedAt = clock();
       const ctx: RpcContext = { tool: ACCEPT_TOOL, call: callId };
-      const r = await dispatch(method, params, callId, ACCEPT_TOOL, ctx);
+      const r = await dispatch(method, params, callId, ACCEPT_TOOL, ctx, true);
       audit.record({ startedAt, endedAt: clock(), ...ctx, response: r.body });
       return r.body;
     };
@@ -584,7 +584,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         const startedAt = clock();
         const ctx: RpcContext = { tool: SEND_TOOL, call: callId, method, params };
         const r: RpcReply = current === ws
-          ? await dispatch(method, params, callId, SEND_TOOL, ctx)
+          ? await dispatch(method, params, callId, SEND_TOOL, ctx, true)
           : { status: 503, body: fail(ErrorCode.EXTENSION_DISCONNECTED, 'A conexão com a extensão mudou no meio do envio; o resto do fluxo não foi feito.') };
         audit.record({ startedAt, endedAt: clock(), ...ctx, response: r.body });
         return r.body;

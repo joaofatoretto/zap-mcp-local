@@ -33,8 +33,8 @@ export interface Counts {
   sends: number;
 }
 type Busy = { busy?: 'send' | 'accept' };
-/** O que havia no painel. busy: um envio ou um aceite estava em andamento. */
-type Ledger = Counts & Busy;
+/** O que havia no painel (busy: um envio ou um aceite em andamento) e unread: o que já se perdeu e o usuário ainda não dispensou. */
+type Ledger = Counts & Busy & { unread?: Counts & Busy };
 interface HandoffRecord extends Counts {
   ref: string;
   key: string;
@@ -166,6 +166,8 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
   let ledger: Counts = NONE;
   let draftsBusy = false;
   let sendsBusy = false;
+  /** O que se perdeu e o usuário ainda não dispensou: também no disco, para o aviso sobreviver a outra recarga ou ao Chrome fechado. */
+  let unread: Counts & Busy = NONE;
   let pending: HandoffRecord | undefined;
   let taking: Promise<void> | undefined;
   let closing = false;
@@ -176,14 +178,17 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
   });
 
   async function start(): Promise<void> {
+    const before = asRecord(await deps.local.get(QUEUE_LEDGER_KEY));
+    unread = { ...parseCounts(before.unread), ...parseBusy(before.unread) };
     if ((await deps.session.get(QUEUE_ALIVE_KEY)) === true) {
       // O mesmo service worker que dormiu e acordou: a fila está no storage.session, e uma chave que sobrou no disco não serve mais.
       pending = parseHandoff(await deps.session.get(QUEUE_PENDING_KEY)) ?? undefined;
-      ledger = less(parseCounts(await deps.local.get(QUEUE_LEDGER_KEY)), pending ?? NONE);
+      ledger = less(parseCounts(before), pending ?? NONE);
+      sendsBusy = before.busy === 'send';
+      draftsBusy = before.busy === 'accept';
       await deps.local.remove(QUEUE_HANDOFF_KEY);
       return;
     }
-    const before = await deps.local.get(QUEUE_LEDGER_KEY);
     let rec = parseHandoff(await deps.local.get(QUEUE_HANDOFF_KEY));
     try {
       // Antes de qualquer uso: a mesma chave nunca serve a dois service workers. Sem conseguir apagá-la, ela não é usada.
@@ -195,13 +200,24 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
       const waiting: QueueNotice | null = some(rec) ? { state: 'waiting', at: now(), drafts: rec.drafts, sends: rec.sends } : null;
       await deps.session.set({ [QUEUE_ALIVE_KEY]: true, [QUEUE_PENDING_KEY]: rec, [QUEUE_NOTICE_KEY]: waiting });
       pending = rec;
+      writeLedger();
     } else {
-      const lost = parseCounts(before);
-      const busy = parseBusy(before);
-      const notice: QueueNotice | null = some(lost) || busy.busy ? { state: 'done', at: now(), restored: NONE, lost, ...busy } : null;
-      await deps.session.set({ [QUEUE_ALIVE_KEY]: true, [QUEUE_NOTICE_KEY]: notice });
+      addLoss(parseCounts(before), parseBusy(before));
+      // O disco primeiro: se o service worker morrer aqui, o próximo ainda sabe o que se perdeu.
+      writeLedger();
+      await writes;
+      await deps.session.set({ [QUEUE_ALIVE_KEY]: true, [QUEUE_NOTICE_KEY]: doneNotice(NONE) });
     }
-    writeLedger();
+  }
+
+  function addLoss(lost: Counts, busy: Busy = {}): void {
+    unread = { drafts: unread.drafts + lost.drafts, sends: unread.sends + lost.sends, ...parseBusy(unread), ...busy };
+  }
+
+  /** O aviso do que voltou agora e de tudo o que se perdeu e não foi dispensado. Rascunhos que voltaram iguais não pedem aviso. */
+  function doneNotice(restored: Counts, extra: Counts = NONE): QueueNotice | null {
+    const lost = { drafts: unread.drafts + extra.drafts, sends: unread.sends + extra.sends };
+    return some(lost) || unread.busy || restored.sends > 0 ? { state: 'done', at: now(), restored, lost, ...parseBusy(unread) } : null;
   }
 
   function fresh(rec: HandoffRecord): boolean {
@@ -214,6 +230,7 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
     const next: Ledger = {
       drafts: ledger.drafts + (pending?.drafts ?? 0), sends: ledger.sends + (pending?.sends ?? 0),
       ...(sendsBusy ? { busy: 'send' as const } : draftsBusy ? { busy: 'accept' as const } : {}),
+      ...(some(unread) || unread.busy ? { unread } : {}),
     };
     writes = writes.then(() => deps.local.set({ [QUEUE_LEDGER_KEY]: next })).catch(() => {});
   }
@@ -235,20 +252,19 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
       // Daqui em diante a chave está gasta. O aviso é guardado primeiro como se tudo tivesse se perdido: se o service worker morrer no
       // meio, o painel diz isso, e nada tenta voltar de novo.
       pending = undefined;
-      await deps.session.set({ [QUEUE_PENDING_KEY]: null, [QUEUE_NOTICE_KEY]: result(p, NONE) });
+      // Sem conseguir guardar, segue: a bridge já não tem a cópia, então ela não volta duas vezes, e largá-la aqui a perderia.
+      await deps.session.set({ [QUEUE_PENDING_KEY]: null, [QUEUE_NOTICE_KEY]: doneNotice(NONE, p) }).catch(() => {});
       let back = NONE;
-      let earlier: QueueNotice | undefined;
       if (reply.ok && reply.blob !== undefined) {
         try {
-          const raw = asRecord(await openQueue(p.ref, p.key, reply.blob));
-          earlier = parseQueueNotice(raw.notice);
-          back = await deps.adopt(raw);
+          back = await deps.adopt(asRecord(await openQueue(p.ref, p.key, reply.blob)));
         } catch {
           // Mudado, de outra recarga ou estragado: perdido.
         }
       }
-      await deps.session.set({ [QUEUE_NOTICE_KEY]: merge(result(p, back), earlier) });
+      addLoss(less(p, back));
       writeLedger();
+      await deps.session.set({ [QUEUE_NOTICE_KEY]: doneNotice(back) });
     })();
     taking = run.finally(() => {
       taking = undefined;
@@ -256,19 +272,6 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
     // Quem não espera (o alarme, a conexão) não precisa tratar a falha: a próxima chamada tenta de novo.
     taking.catch(() => {});
     return taking;
-  }
-
-  function result(expected: Counts, back: Counts): QueueNotice | null {
-    const lost = less(expected, back);
-    // Rascunhos que voltaram iguais não pedem aviso; envios, sim (voltaram sem a aprovação).
-    return some(lost) || back.sends > 0 ? { state: 'done', at: now(), restored: back, lost } : null;
-  }
-
-  /** Um aviso de perda que o usuário ainda não tinha dispensado também atravessa a recarga. */
-  function merge(n: QueueNotice | null, earlier: QueueNotice | undefined): QueueNotice | null {
-    if (earlier?.state !== 'done' || (!some(earlier.lost) && !earlier.busy)) return n;
-    const cur = n?.state === 'done' ? n : { state: 'done' as const, at: now(), restored: NONE, lost: NONE };
-    return { ...cur, lost: { drafts: cur.lost.drafts + earlier.lost.drafts, sends: cur.lost.sends + earlier.lost.sends }, ...parseBusy(earlier) };
   }
 
   const busyError = (): { ok: false; error: ProtocolError } => ({
@@ -287,11 +290,13 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
     closing = true;
     let going = false;
     let kept = false;
+    let ref: string | undefined;
     try {
       const snap = await deps.snapshot();
       const counts: Counts = { drafts: snap.drafts.drafts.length, sends: snap.sends.sends.length };
       try {
-        const sealed = await sealQueue({ ...snap, notice: (await notice()) ?? null });
+        const sealed = await sealQueue(snap);
+        ref = sealed.ref;
         if (deps.link() === 'ready' && sealed.blob.length <= QUEUE_BLOB_MAX && (await deps.keep(sealed.ref, sealed.blob)).ok) {
           // A chave só vai para o disco com o texto selado já guardado; sai de lá no primeiro instante do service worker novo.
           kept = true;
@@ -314,17 +319,19 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
       }
       going = true;
       deps.reload();
-      setTimeout(() => void reopen(), RELOAD_GIVE_UP_MS);
+      setTimeout(() => void reopen(ref), RELOAD_GIVE_UP_MS);
       return { ok: true, value: { reloading: true, ...(kept ? { kept: counts } : {}) } };
     } finally {
-      if (!going) await reopen();
+      if (!going) await reopen(ref);
     }
   }
 
   /** Sem recarga: a chave sai do disco (a fila continua no storage.session) e as ações voltam a valer. */
-  async function reopen(): Promise<void> {
+  async function reopen(ref: string | undefined): Promise<void> {
     await deps.local.remove(QUEUE_HANDOFF_KEY).catch(() => {});
     closing = false;
+    // A cópia que ficou na bridge não serve mais, e enquanto está lá a bridge não troca de build.
+    if (ref !== undefined && deps.link() === 'ready') void deps.take(ref).catch(() => {});
   }
 
   return {
@@ -344,7 +351,10 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
     closing: () => closing,
     notice,
     async dismissNotice() {
-      if ((await notice())?.state === 'done') await deps.session.set({ [QUEUE_NOTICE_KEY]: null });
+      if ((await notice())?.state !== 'done') return;
+      unread = NONE;
+      writeLedger();
+      await deps.session.set({ [QUEUE_NOTICE_KEY]: null });
     },
   };
 }

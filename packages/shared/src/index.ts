@@ -397,6 +397,8 @@ export const requestMessageSchema = z.object({
   id: z.string().min(1),
   method: z.string().min(1),
   params: z.unknown().optional(),
+  /** Sessão 4.10: um passo de um fluxo do painel (aceite ou envio), posto só pela bridge; um pedido do /rpc nunca o traz. */
+  panel: z.literal(true).optional(),
 });
 export const responseOkMessageSchema = z.object({
   type: z.literal('response'),

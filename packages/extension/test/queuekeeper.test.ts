@@ -53,7 +53,7 @@ function world() {
   const worker = () => {
     const session = store(w.session);
     const queue = createDraftQueue({
-      now: () => w.t, newId: () => 'id-' + ++w.ids, sendBusy: () => sends.busy(), numbers, sendNumbers: () => sends.newNumbers(),
+      now: () => w.t, newId: () => 'id-' + ++w.ids, sendBusy: () => sends.busy() || keeper.closing(), numbers, sendNumbers: () => sends.newNumbers(),
       store: {
         load: async () => { await keeper.ready(); return { drafts: w.session.get(DRAFTS_KEY), lastAccept: w.session.get(LAST_ACCEPT_KEY) }; },
         save: (s) => { keeper.noteDrafts(s); w.session.set(DRAFTS_KEY, structuredClone(s.drafts)); if (s.lastAccept) w.session.set(LAST_ACCEPT_KEY, s.lastAccept); },
@@ -378,6 +378,66 @@ describe('a fila do painel numa recarga da extensão', () => {
     expect(one.key).not.toBe(two.key);
     await expect(openQueue(two.ref, two.key, one.blob)).rejects.toThrow();
     await expect(openQueue(two.ref, one.key, one.blob)).rejects.toThrow();
+  });
+
+  it('um envio e um aceite que já tinham passado pela porta não começam com a recarga decidida', async () => {
+    const { w, worker } = world();
+    const a = worker();
+    await approve(a);
+    const other = await propose(a, 'Beltrano Inventado');
+    w.t += 10 * 60_000;
+    const sent: string[] = [];
+    // Tudo começa junto, antes de a porta fechar: a recarga é decidida enquanto o agendador ainda lê o storage.
+    const reload = a.keeper.reload();
+    while (!a.keeper.closing()) await Promise.resolve();
+    const tick = a.sends.tick({
+      connected: true, acceptBusy: () => a.queue.busy() || a.keeper.closing(), send: async (_t, d) => { sent.push(d.chat); return { ok: false, code: 'DISCONNECTED' }; },
+    });
+    const accept = a.queue.accept(other, async () => { sent.push('aceite'); return { ok: false, code: 'DISCONNECTED' }; });
+    expect((await reload).ok).toBe(true);
+    expect((await tick).started).toBeUndefined();
+    expect((await accept).ok).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it('um service worker que morreu no meio de um envio não esquece que havia um, mesmo com a fila mudando depois', async () => {
+    const { w, worker } = world();
+    const a = worker();
+    await approve(a);
+    w.t += 10 * 60_000;
+    await a.sends.tick({ connected: true, acceptBusy: () => false, send: () => new Promise(() => {}) });
+    await vi.waitFor(() => expect(w.local.get(QUEUE_LEDGER_KEY)).toMatchObject({ busy: 'send' }));
+    const b = worker();
+    await propose(b, 'Beltrano Inventado');
+    await vi.waitFor(() => expect(w.local.get(QUEUE_LEDGER_KEY)).toMatchObject({ drafts: 1, busy: 'send' }));
+    w.session.clear();
+    expect(await worker().keeper.notice()).toMatchObject({ lost: { drafts: 1, sends: 1 }, busy: 'send' });
+  });
+
+  it('o aviso de perda não dispensado sobrevive a fechar o Chrome de novo; dispensado, não volta', async () => {
+    const { w, worker } = world();
+    const a = worker();
+    await propose(a);
+    await vi.waitFor(() => expect(w.local.get(QUEUE_LEDGER_KEY)).toMatchObject({ drafts: 1 }));
+    for (let i = 0; i < 2; i++) {
+      w.session.clear();
+      expect(await worker().keeper.notice()).toMatchObject({ lost: { drafts: 1, sends: 0 } });
+    }
+    const c = worker();
+    await c.keeper.dismissNotice();
+    await vi.waitFor(() => expect(w.local.get(QUEUE_LEDGER_KEY)).toEqual({ drafts: 0, sends: 0 }));
+    w.session.clear();
+    expect(await worker().keeper.notice()).toBeUndefined();
+  });
+
+  it('recarga recusada depois da cópia: a bridge não fica com ela', async () => {
+    const { w, worker } = world();
+    const a = worker();
+    await propose(a);
+    w.failLocal.set = true;
+    expect((await a.keeper.reload()).ok).toBe(false);
+    expect(w.seen).toHaveLength(1);
+    await vi.waitFor(() => expect(w.bridge).toBeNull());
   });
 
   it('storage da sessão marcado: a fila que ainda está nele é a que vale', async () => {

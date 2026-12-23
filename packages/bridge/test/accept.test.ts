@@ -77,6 +77,15 @@ async function setup(opts: { perMinute?: number } = {}) {
 }
 
 describe('aceite do painel (accept_draft pelo WebSocket)', () => {
+  it('os passos do fluxo do painel vão marcados à extensão; os do /rpc, nunca, mesmo que peçam (sessão 4.10)', async () => {
+    const s = await setup();
+    const seen: { method: string; panel?: unknown }[] = [];
+    const ext = await panelExtension(s.port, s.bridge.token, (m) => { seen.push({ method: m.method, panel: m.panel }); return byMethod()(m); });
+    await ext.accept('a1', { chat: 'Ana Exemplo', text: 'oi' });
+    await rpc(s.port, s.bridge.token, {}, JSON.stringify({ method: 'type_draft', params: { chat: 'Ana Exemplo', text: 'oi' }, panel: true }));
+    expect(seen).toEqual([{ method: 'open_chat', panel: true }, { method: 'type_draft', panel: true }, { method: 'type_draft', panel: undefined }]);
+  });
+
   it('o fluxo inteiro: open_chat (sem allowUnread) e type_draft; accept_draft_result ok com o mesmo id; log sem conteúdo', async () => {
     const s = await setup();
     const ext = await panelExtension(s.port, s.bridge.token);
