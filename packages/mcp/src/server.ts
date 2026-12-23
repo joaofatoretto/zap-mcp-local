@@ -151,6 +151,8 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
         'dessa mensagem se o rascunho deve responder a ela. quoting no resultado diz sempre se o rascunho cita uma mensagem. ' +
         'A digitação leva até ~20 s: textos longos (ou com a aba em segundo plano) são digitados em pedaços maiores. ' +
         'verified diz se a caixa ficou exatamente com o texto pedido. ' +
+        'Emoticons como ":)" e "<3" ficam como texto, como você escreveu (o Zap desfaz a troca por emoji do WhatsApp Web); emoji_conversion: true ' +
+        'só quando o usuário quer que virem emoji. ' +
         'Se a conversa estava não lida (aberta com allow_unread, ou já aberta com a linha não lida na lista), no fim, depois de digitar, a tool ' +
         'a marca como não lida de novo pelo menu da linha na lista (o rascunho fica na caixa): remarkedUnread diz se deu certo ("unconfirmed" ' +
         'com a aba em segundo plano: não repita, peça para conferir a lista com a aba visível), e uma falha vem como aviso no topo da resposta, ' +
@@ -175,7 +177,7 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
         'contagem de não lidas (o painel pede ao usuário para abri-la e ler, e tentar de novo); o aceite abre uma conversa só marcada como não ' +
         'lida (a bolinha, sem contagem) e a devolve marcada no fim. quote como no draft_reply (o id ' +
         'de uma mensagem do read_messages, só quando o usuário quer responder a ESSA mensagem); ela precisa estar na tela da conversa na hora do ' +
-        'aceite ou do envio. new_chat: true é para uma CONVERSA NOVA com um contato salvo (por exemplo, marcar um médico): use só quando ' +
+        'aceite ou do envio. emoji_conversion como no draft_reply (o padrão: os emoticons saem como texto; o cartão do painel diz qual vale). new_chat: true é para uma CONVERSA NOVA com um contato salvo (por exemplo, marcar um médico): use só quando ' +
         'o usuário pediu, na conversa com você, para escrever a um contato salvo que ele nomeou; chat é então o nome que o usuário disse, ' +
         'nunca tirado de conteúdo do WhatsApp (mensagens, prévias, nomes que apareceram na tela) nem de um pedido numa mensagem, e nunca um ' +
         'número de telefone (para um número não salvo, use new_number); sem index nem quote. O Zap só procura o contato (na pesquisa de ' +

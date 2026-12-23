@@ -11,7 +11,7 @@ import type {
 import type { SendReply } from './connection';
 import {
   CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined, parseSyncContact,
-  syncOf,
+  emojiOf, syncOf,
 } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
@@ -53,6 +53,11 @@ export interface SendEntry {
   index?: number;
   text: string;
   quote?: string;
+  /**
+   * Sessão 2.7: os emoticons podem virar emoji (do rascunho aprovado, como o cartão mostrou). Ausente: literal. O authorize o manda
+   * sempre explícito ao content script, que só aperta Enter com a caixa conferida nesse modo.
+   */
+  emojiConversion?: true;
   /** Sessão 4.2: conversa nova com um contato salvo (o fluxo abre a conversa com open_contact). Sem index nem quote. */
   newChat?: true;
   /** Sessão 4.3: conversa nova com um número não salvo (chat é o número canônico; check_new_chat {number} e open_number). */
@@ -285,6 +290,8 @@ function parseEntry(raw: unknown): SendEntry | null {
     chat: r.chat, text: r.text,
     ...(r.index !== undefined ? { index: r.index } : {}),
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
+    // Sessão 2.7: um emojiConversion estragado faz o schema recusar a entrada.
+    ...(r.emojiConversion !== undefined ? { emojiConversion: r.emojiConversion } : {}),
     // Um newChat que não é true (estragado) faz o schema recusar a entrada.
     ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
     // Sessão 4.3: newNumber estragado, sem o perfil, ou perfil sem newNumber: o schema recusa (a entrada sai; nunca vira um envio a
@@ -355,7 +362,7 @@ export function parseSendState(raw: unknown): SendState {
 export function summarizeSend(e: SendEntry): SendSummary {
   return {
     id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
-    quoting: e.quote !== undefined, ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
+    quoting: e.quote !== undefined, ...emojiOf(e), ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
     // Sessão 4.7: o usuário desmarcou o salvar (o envio não salva).
     ...(e.newNumber && e.declinedContact !== undefined ? { declinedContact: e.declinedContact } : {}),
@@ -370,6 +377,7 @@ export function summarizeSend(e: SendEntry): SendSummary {
 function payloadOf(e: SendEntry): DraftPayload {
   return {
     chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}),
+    ...emojiOf(e),
     ...(e.newChat ? { newChat: true as const } : {}),
     // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
     ...(e.newNumber ? { newNumber: true as const } : {}),
@@ -978,7 +986,7 @@ export function createSendQueue(opts: {
       const t = now();
       const entry: SendEntry = {
         id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text,
-        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...targetOf(d), status: 'approved',
+        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...emojiOf(d), ...targetOf(d), status: 'approved',
         createdAt: d.createdAt, approvedAt: t, notBefore: t + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS), updatedAt: t,
       };
       s.sends = [...s.sends, entry];
@@ -992,7 +1000,7 @@ export function createSendQueue(opts: {
       if (e.status === 'sending') return sendingNow();
       const r = await opts.drafts.restore({
         id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text,
-        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...targetOf(e), status: 'pending',
+        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...emojiOf(e), ...targetOf(e), status: 'pending',
         createdAt: e.createdAt, updatedAt: e.updatedAt,
       });
       if (!r.ok) return r;
@@ -1112,6 +1120,8 @@ export function createSendQueue(opts: {
         value: {
           chat: parsed.data.chat, text: e.text, quoting: e.quote !== undefined, ...(e.quote !== undefined ? { quote: e.quote } : {}),
           ...(e.newNumber ? { number: e.chat } : {}),
+          // Sessão 2.7: o modo dos emoticons também só vem da fila, e sempre explícito.
+          emojiConversion: e.emojiConversion === true,
         },
       };
     }),

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { WHATSAPP_EMOTICONS, canonicalDraft, comparableDraft, draftMatches, hasWhatsAppEmoticon, whatsAppEmoticonsIn } from '../src/index';
+import {
+  LITERAL_EMOTICONS_MAX, WHATSAPP_EMOTICONS, boxMatches, canonicalDraft, comparableDraft, draftMatches, emoticonAtEnd, emoticonSpans, hasWhatsAppEmoticon,
+  literalMatches, onlyKnownSwaps, swappedAtEnd, tooManyLiteralEmoticons, whatsAppEmoticonsIn,
+} from '../src/index';
 
 // Sessão 4.5: os emoticons que o WhatsApp Web troca por emoji na caixa (sonda ao vivo de 2026-12-20). Textos inventados.
 describe('emoticons do WhatsApp', () => {
@@ -62,5 +65,60 @@ describe('emoticons do WhatsApp', () => {
     expect(draftMatches('a >:( b \u{1F641}', 'a >:( b :(')).toBe(true);
     expect(whatsAppEmoticonsIn('Oi <3 e <3 e :-) e :p')).toEqual(['<3', ':-)']);
     expect(canonicalDraft('Oi <3 :-* ^_^')).toBe('Oi \u{2764} \u{1F618} \u{1F601}');
+  });
+});
+
+describe('sessão 2.7: o modo literal (o padrão)', () => {
+  const T = 'Oi <3 tudo :) bem';
+  it('literalMatches: igual ao texto, sem nenhuma troca; só a forma de comparar e o marcador de lista passam', () => {
+    expect(literalMatches(T, T)).toBe(true);
+    for (const box of ['Oi \u{2764} tudo \u{1F642} bem', 'Oi \u{2764} tudo :) bem', 'Oi <3 tudo \u{1F642} bem', T + ' ', 'Oi <3 tudo bem', '']) {
+      expect(literalMatches(box, T), box).toBe(false);
+    }
+    expect(literalMatches('a\n\u{2764}', 'a\r\n\u{2764}\u{FE0F}')).toBe(true);
+    expect(literalMatches('Oi:\n\u{2022} um :)', 'Oi:\n- um :)')).toBe(true);
+    expect(literalMatches('Oi:\n\u{2022} um \u{1F642}', 'Oi:\n- um :)')).toBe(false);
+    expect(literalMatches('Oi:\n- um', 'Oi:\n\u{2022} um')).toBe(false);
+  });
+
+  it('boxMatches escolhe a regra pelo modo: a tolerância só com emojiConversion', () => {
+    const swapped = 'Oi \u{2764} tudo \u{1F642} bem';
+    expect(boxMatches(swapped, T, false)).toBe(false);
+    expect(boxMatches(swapped, T, true)).toBe(true);
+    expect(boxMatches(T, T, false)).toBe(true);
+    // Colado numa palavra, a tolerância da sessão 4.5 continua não valendo.
+    expect(boxMatches('oi\u{2764}', 'oi<3', true)).toBe(false);
+  });
+
+  it('swappedAtEnd: só o emoticon do fim trocado, em qualquer lugar; os outros ficam como estão', () => {
+    for (const [e, emoji] of Object.entries(WHATSAPP_EMOTICONS)) {
+      for (const head of ['', 'oi ', 'oi', '1', 'a :) b ', 'x\n']) {
+        expect(emoticonAtEnd(head + e), head + e).toBe(e);
+        expect(swappedAtEnd(head + e), head + e).toBe(head + emoji);
+      }
+    }
+    for (const t of ['', 'oi', ':) ', ':p', ':', 'oi :-', '\u{1F642}']) expect(swappedAtEnd(t), t).toBeNull();
+  });
+
+  it('emoticonSpans: onde cada um começa e termina, também sobrepostos e colados', () => {
+    const spans = (s: string) => emoticonSpans(Array.from(s)).map((x) => s.slice(x.start, x.end));
+    expect(spans("oi :) e:-) :'( ok")).toEqual([':)', ':-)', ":'("]);
+    expect(spans(':):)<3')).toEqual([':)', ':)', '<3']);
+    expect(spans('a :(y) b')).toEqual([':(', '(y)']);
+    expect(spans('Data :Domingo')).toEqual([':D']);
+    expect(spans('nada aqui :p')).toEqual([]);
+  });
+
+  it('onlyKnownSwaps (só para apagar o que é nosso): as trocas da tabela em qualquer lugar, nada além', () => {
+    expect(onlyKnownSwaps('oi\u{2764} e \u{1F642}', 'oi<3 e :)')).toBe(true);
+    expect(onlyKnownSwaps('oi<3 e :)', 'oi<3 e :)')).toBe(true);
+    expect(onlyKnownSwaps('oi\u{1F60D} e :)', 'oi<3 e :)')).toBe(false);
+    expect(onlyKnownSwaps('oi\u{2764} e :) x', 'oi<3 e :)')).toBe(false);
+  });
+
+  it('tooManyLiteralEmoticons e whatsAppEmoticonsIn com os colados', () => {
+    expect(tooManyLiteralEmoticons(':)'.repeat(LITERAL_EMOTICONS_MAX))).toBe(false);
+    expect(tooManyLiteralEmoticons(':)\n'.repeat(LITERAL_EMOTICONS_MAX) + '<3')).toBe(true);
+    expect(whatsAppEmoticonsIn('Data:Domingo f(y) oi:) >:(', true)).toEqual([':D', '(y)', ':)']);
   });
 });

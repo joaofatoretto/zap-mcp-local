@@ -12,6 +12,7 @@ import {
   FLOW_STEPS_BY_TOOL, KNOWN_METHODS, SEND_DAILY_CAP, SEND_DRAFT_DEADLINE_MS, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
   SEND_GAP_MIN_MS, SEND_QUEUE_MAX, SEND_STATUSES, SEND_TIMEOUT_MS, SAVE_CONTACT_RPC_TIMEOUT_MS, UNCOUNTED_METHODS, listSendsParamsSchema, listSendsResultSchema,
   sendDraftContentParamsSchema, sendDraftParamsSchema, sendDraftResultSchema, sendFlowOutcomeSchema, sendTicketSchema,
+  draftPayloadSchema, proposeDraftParamsSchema,
 } from '../src/index';
 
 describe('constantes', () => {
@@ -225,7 +226,7 @@ describe('type_draft, clear_draft e draft_reply', () => {
   });
 
   it('type_draft: allowUnread false por padrão; chat obrigatório e limitado; resultado enxuto', () => {
-    expect(typeDraftParamsSchema.parse({ chat: 'Ana', text: 'Oi' })).toEqual({ chat: 'Ana', text: 'Oi', allowUnread: false });
+    expect(typeDraftParamsSchema.parse({ chat: 'Ana', text: 'Oi' })).toEqual({ chat: 'Ana', text: 'Oi', allowUnread: false, emojiConversion: false });
     expect(typeDraftParamsSchema.safeParse({ text: 'Oi' }).success).toBe(false);
     expect(typeDraftParamsSchema.safeParse({ chat: 'x'.repeat(201), text: 'Oi' }).success).toBe(false);
     const ok = { chat: 'Ana', typed: 2, lines: 1, bursts: 2, verified: true, durationMs: 900, quoting: false as const };
@@ -428,12 +429,17 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
   });
 
   it('send_draft no content script: {chat, text, quoting, quote?} estritos; texto como o do rascunho; quote se e só se quoting', () => {
-    expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi\r\nTchau', quoting: false })).toEqual({ chat: 'Ana', text: 'Oi\nTchau', quoting: false });
-    expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002' }))
-      .toEqual({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002' });
+    // Sessão 2.7: emojiConversion é obrigatório (sem ele, uma ponta de outra versão recusa antes do Enter em vez de adivinhar o modo).
+    const lit = { emojiConversion: false };
+    expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi\r\nTchau', quoting: false, ...lit })).toEqual({ chat: 'Ana', text: 'Oi\nTchau', quoting: false, ...lit });
+    expect(sendDraftContentParamsSchema.parse({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002', emojiConversion: true }))
+      .toEqual({ chat: 'Ana', text: 'Oi', quoting: true, quote: 'MSGQUOTE0002', emojiConversion: true });
+    for (const m of [{}, { emojiConversion: 'sim' }, { emojiConversion: null }]) {
+      expect(sendDraftContentParamsSchema.safeParse({ chat: 'Ana', text: 'Oi', quoting: false, ...m }).success).toBe(false);
+    }
     // Sessão 4.3: number (canônico) num item newNumber; número de ficção (Reino Unido).
-    expect(sendDraftContentParamsSchema.parse({ chat: 'Clínica Exemplo', text: 'Oi', quoting: false, number: '+447700900123' }))
-      .toEqual({ chat: 'Clínica Exemplo', text: 'Oi', quoting: false, number: '+447700900123' });
+    expect(sendDraftContentParamsSchema.parse({ chat: 'Clínica Exemplo', text: 'Oi', quoting: false, number: '+447700900123', ...lit }))
+      .toEqual({ chat: 'Clínica Exemplo', text: 'Oi', quoting: false, number: '+447700900123', ...lit });
     for (const bad of [
       { chat: 'Ana', text: 'Oi' }, { chat: 'Ana', text: 'a\tb', quoting: false }, { chat: 'Ana', text: ' ', quoting: true },
       { chat: 'Ana', text: 'Oi', quoting: false, ticket: TICKET }, { chat: '', text: 'Oi', quoting: false },
@@ -446,7 +452,7 @@ describe('envio aprovado no painel (sessão 4.1)', () => {
       { chat: 'Ana', text: 'Oi', quoting: false, number: '+44 7700 900123' }, { chat: 'Ana', text: 'Oi', quoting: false, number: '447700900123' },
       { chat: 'Ana', text: 'Oi', quoting: false, number: 447700900123 },
     ]) {
-      expect(sendDraftContentParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      expect(sendDraftContentParamsSchema.safeParse({ ...bad, ...lit }).success, JSON.stringify(bad)).toBe(false);
     }
   });
 
@@ -517,5 +523,19 @@ describe('remarcação no fim do aceite do painel (sessão 2.5)', () => {
   it('draft_reply aceita keep_read', () => {
     expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', keep_read: true }).success).toBe(true);
     expect(draftReplyToolInputSchema.shape.keep_read.description).toContain('usuário pediu');
+  });
+});
+
+describe('sessão 2.7: emojiConversion no protocolo', () => {
+  it('payload e propose_draft: só true ou ausente; qualquer outro valor é recusado', () => {
+    for (const schema of [draftPayloadSchema, proposeDraftParamsSchema]) {
+      expect(schema.parse({ chat: 'Ana', text: 'Oi :)', emojiConversion: true })).toEqual({ chat: 'Ana', text: 'Oi :)', emojiConversion: true });
+      expect(schema.parse({ chat: 'Ana', text: 'Oi :)' })).toEqual({ chat: 'Ana', text: 'Oi :)' });
+      for (const bad of [false, 'true', 1, null]) expect(schema.safeParse({ chat: 'Ana', text: 'Oi', emojiConversion: bad }).success, String(bad)).toBe(false);
+    }
+  });
+  it('type_draft: literal (false) por padrão', () => {
+    expect(typeDraftParamsSchema.parse({ chat: 'Ana', text: 'Oi', emojiConversion: true }).emojiConversion).toBe(true);
+    expect(typeDraftParamsSchema.safeParse({ chat: 'Ana', text: 'Oi', emojiConversion: 'sim' }).success).toBe(false);
   });
 });

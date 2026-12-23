@@ -1,7 +1,7 @@
 import {
   DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_CLICK_LOCK_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS,
   SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, SEND_QUEUE_MAX, WHATSAPP_EMOTICONS, foldChatName, formatPhoneForDisplay, hasEmptyListItemInside,
-  hasWhatsAppBullet, whatsAppEmoticonsIn,
+  LITERAL_EMOTICONS_MAX, hasWhatsAppBullet, tooManyLiteralEmoticons, whatsAppEmoticonsIn,
 } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
@@ -142,9 +142,9 @@ const isBlankLine = (l: string): boolean => l.replace(/[\s\p{Cf}\u{2800}\u{3164}
 
 /**
  * Avisos da confirmação do envio sobre o que pode passar despercebido no texto: link, várias linhas em branco seguidas (texto
- * escondido mais abaixo) e linhas em branco no começo ou no fim.
+ * escondido mais abaixo) e linhas em branco no começo ou no fim. emojiConversion (sessão 2.7): o modo do rascunho; sem ele, literal.
  */
-export function sendTextWarnings(text: string): string[] {
+export function sendTextWarnings(text: string, emojiConversion = false): string[] {
   const out: string[] = [];
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   if (LINK_RE.test(text)) out.push('A mensagem tem um link: confira se foi você quem quis mandá-lo.');
@@ -158,8 +158,9 @@ export function sendTextWarnings(text: string): string[] {
   if (lines.length > 1 && (isBlankLine(lines[0]!) || isBlankLine(lines[lines.length - 1]!))) {
     out.push('A mensagem começa ou termina com linhas em branco.');
   }
-  const emoticons = whatsAppEmoticonsIn(text);
-  if (emoticons.length > 0) out.push(emoticonNote(emoticons));
+  if (!emojiConversion && tooManyLiteralEmoticons(text)) {
+    out.push('A mensagem tem mais de ' + LITERAL_EMOTICONS_MAX + ' emoticons: o Zap não consegue mantê-los como texto a tempo e não vai digitar este texto. Tire alguns.');
+  }
   // Sessão 2.6: listas. O texto aprovado não muda; a conferência aceita o "• " no lugar de "- "/"* ".
   if (hasWhatsAppBullet(text)) out.push('O WhatsApp mostra "- " e "* " no começo de uma linha como marcador de lista (•).');
   if (hasEmptyListItemInside(text)) {
@@ -169,8 +170,26 @@ export function sendTextWarnings(text: string): string[] {
 }
 
 /**
+ * Sessão 2.7: a linha do cartão (do rascunho e do envio) que diz o que acontece com os emoticons do texto, pelo modo dele: saem como
+ * texto (o padrão) ou viram emoji (emojiConversion). null: o texto não tem emoticon que o WhatsApp troque.
+ */
+export function emoticonModeNote(text: string, emojiConversion: boolean): string | null {
+  // No literal, também os colados numa palavra: a digitação desfaz a troca deles do mesmo jeito.
+  const emoticons = whatsAppEmoticonsIn(text, !emojiConversion);
+  if (emoticons.length === 0) return null;
+  return emojiConversion ? emoticonNote(emoticons) : literalEmoticonNote(emoticons);
+}
+
+/** Sessão 2.7: a nota do modo literal (o padrão): a mensagem sai com o emoticon, como o cartão mostra. */
+export function literalEmoticonNote(emoticons: readonly string[]): string {
+  return 'Os emoticons saem como texto, como estão aqui (' + emoticons.slice(0, 3).join(' ') + (emoticons.length > 3 ? ' …' : '') +
+    '): o Zap desfaz a troca por emoji que o WhatsApp faz ao digitar.';
+}
+
+/**
  * Sessão 4.5: a nota do cartão quando o texto tem emoticons que o WhatsApp troca por emoji ao digitar (WHATSAPP_EMOTICONS): por
- * exemplo, "<3" vira o coração. O texto aprovado não muda; a conferência do Zap aceita essas trocas.
+ * exemplo, "<3" vira o coração. O texto aprovado não muda; a conferência do Zap aceita essas trocas. Desde a sessão 2.7, só num
+ * rascunho com emojiConversion.
  */
 export function emoticonNote(emoticons: readonly string[]): string {
   const shown = emoticons.slice(0, 3).map((e) => '"' + e + '" vira ' + WHATSAPP_EMOTICONS[e]).join(', ');
@@ -734,7 +753,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       // pode passar despercebido no texto (link, linhas em branco) e quando ela sairia (parada, tetos, sem conexão).
       // O tamanho do que vai sair (caracteres e linhas), logo abaixo do texto inteiro, como a confirmação mostrava.
       row.append(el('p', 'send-stats', sendTextStats(d.text)));
-      for (const w of sendTextWarnings(d.text)) row.append(el('p', 'send-warn', 'Atenção: ' + w));
+      for (const w of sendTextWarnings(d.text, d.emojiConversion === true)) row.append(el('p', 'send-warn', 'Atenção: ' + w));
+      const emoticonMode = emoticonModeNote(d.text, d.emojiConversion === true);
+      if (emoticonMode !== null) row.append(el('p', 'send-note emoticon-mode', emoticonMode));
       for (const n of sendNotes(sendsView(), data.conn, now(), d.newNumber === true)) row.append(el('p', 'send-note', n));
     }
     const actions = el('div', 'actions');
@@ -841,7 +862,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const editing = ui.editing?.id === d.id;
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
-        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null,
+        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.emojiConversion === true,
         d.declinedContact ?? null, d.contactKeptOff === true, d.syncContact === false,
         ui.savingContact?.id === d.id ? ui.savingContact.save : null, d.text, d.error, d.createdAt, editing,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
@@ -898,6 +919,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     else if (e.newNumber && e.declinedContact !== undefined) row.append(el('p', 'new-chat-line save-contact-off', SEND_CONTACT_DECLINED_LINE));
     if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
     row.append(el('div', 'text', e.text));
+    // Sessão 2.7: o mesmo modo que o cartão do rascunho mostrou quando o usuário aprovou.
+    const emoticonMode = emoticonModeNote(e.text, e.emojiConversion === true);
+    if (emoticonMode !== null) row.append(el('p', 'send-note emoticon-mode', emoticonMode));
     const state = el('p', 'send-state' + (e.status === 'sending' ? ' typing' : ''));
     state.setAttribute('aria-live', 'polite');
     row.append(state);
@@ -983,7 +1007,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.text, e.error, e.approvedAt,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.emojiConversion === true, e.text, e.error, e.approvedAt,
         ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);

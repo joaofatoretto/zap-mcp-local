@@ -388,13 +388,13 @@ describe('sendDraft (página falsa)', () => {
   });
 });
 
-describe('sessão 4.5: emoticons que o WhatsApp troca por emoji na caixa', () => {
+describe('sessão 4.5: emoticons que o WhatsApp troca por emoji na caixa (desde a sessão 2.7, só com emojiConversion)', () => {
   const T = 'Oi <3 tudo :) bem';
   const SWAPPED = 'Oi \u{2764} tudo \u{1F642} bem';
   it('send_draft aceita a caixa com as trocas da tabela (uma, as duas ou nenhuma) e envia', async () => {
     for (const box of [SWAPPED, 'Oi \u{2764} tudo :) bem', T]) {
       const f = fakeSendPage({ box, appends: raw('NEW1', { dir: 'out', text: SWAPPED }) });
-      const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text: T }));
+      const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text: T, emojiConversion: true }));
       expect(r, box).toMatchObject({ sent: true, verified: true });
       expect(f.enters).toBe(1);
     }
@@ -407,7 +407,7 @@ describe('sessão 4.5: emoticons que o WhatsApp troca por emoji na caixa', () =>
       [SWAPPED + '!', T],
     ] as const) {
       const f = fakeSendPage({ box });
-      const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text }));
+      const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text, emojiConversion: true }));
       expect(r, box).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
       expect(f.enters).toBe(0);
     }
@@ -426,9 +426,54 @@ describe('sessão 4.5: emoticons que o WhatsApp troca por emoji na caixa', () =>
   });
   it('isSentBubble aceita o balão com o emoji (e com a formatação), recusa outro emoji', () => {
     const before = new Set(['M1', 'M2']);
-    expect(isSentBubble(raw('N', { dir: 'out', text: SWAPPED }), before, T)).toBe(true);
-    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi \u{2764}\u{FE0F} tudo bem \u{1F618}' }), before, '*Oi* <3 tudo bem :-*')).toBe(true);
-    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi \u{1F60D} tudo \u{1F642} bem' }), before, T)).toBe(false);
+    expect(isSentBubble(raw('N', { dir: 'out', text: SWAPPED }), before, T, true)).toBe(true);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi \u{2764}\u{FE0F} tudo bem \u{1F618}' }), before, '*Oi* <3 tudo bem :-*', true)).toBe(true);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi \u{1F60D} tudo \u{1F642} bem' }), before, T, true)).toBe(false);
+  });
+});
+
+describe('sessão 2.7: o envio literal (o padrão)', () => {
+  const T = 'Oi <3 tudo :) bem';
+  it('a caixa com qualquer emoticon trocado por emoji: SEND_MISMATCH, o Enter nunca é apertado (também com o modo ausente)', async () => {
+    for (const mode of [{ emojiConversion: false }, {}]) {
+      for (const box of ['Oi \u{2764} tudo \u{1F642} bem', 'Oi \u{2764} tudo :) bem', 'Oi <3 tudo \u{1F642} bem', T + ' ', 'Oi <3 tudo : bem']) {
+        const f = fakeSendPage({ box });
+        const r = await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text: T, ...mode }));
+        expect(r, box).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+        expect(f.enters, box).toBe(0);
+        expect(JSON.stringify(r)).not.toContain('tudo');
+      }
+    }
+  });
+  it('o WhatsApp troca o emoticon durante a pausa ou durante o clique de foco: o Enter não é apertado', async () => {
+    const f = fakeSendPage({ box: T });
+    const swap = (): void => { f.box = 'Oi \u{2764} tudo :) bem'; };
+    expect(await sendDraft(f.page, fakePace({ fake: f, onSleep: swap }).pace, opts({ text: T }))).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(f.enters).toBe(0);
+    const g = fakeSendPage({ box: T, focused: false });
+    const focus = g.page.focus.bind(g.page);
+    g.page.focus = async (p) => { g.box = 'Oi <3 tudo \u{1F642} bem'; return focus(p); };
+    expect(await sendDraft(g.page, fakePace({ fake: g }).pace, opts({ text: T }))).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(g.enters).toBe(0);
+  });
+  it('a caixa literal: envia; o balão com o texto literal confere, com um emoji no lugar do emoticon fica não verificado', async () => {
+    for (const [bubble, verified] of [[T, true], ['Oi \u{2764} tudo \u{1F642} bem', false]] as const) {
+      const f = fakeSendPage({ box: T, appends: raw('NEW1', { dir: 'out', text: bubble }) });
+      expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text: T, emojiConversion: false })), bubble).toMatchObject({ sent: true, verified });
+      expect(f.enters).toBe(1);
+    }
+    // Os marcadores de formatação continuam saindo dos dois lados (":-*" e "^_^" têm * e _).
+    const before = new Set(['M1']);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi tudo bem :-* ^_^' }), before, '*Oi* tudo bem :-* ^_^')).toBe(true);
+    expect(isSentBubble(raw('N', { dir: 'out', text: 'Oi tudo bem \u{1F618}' }), before, '*Oi* tudo bem :-*')).toBe(false);
+  });
+  it('listas (sessão 2.6): o "• " no lugar de "- " continua aceito no modo literal; com um emoticon trocado no item, não', async () => {
+    const text = 'Levar:\n- pão :)\n- café';
+    const f = fakeSendPage({ box: 'Levar:\n\u{2022} pão :)\n\u{2022} café', appends: raw('NEW1', { dir: 'out', text }) });
+    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts({ text }))).toMatchObject({ sent: true, verified: true });
+    const g = fakeSendPage({ box: 'Levar:\n\u{2022} pão \u{1F642}\n\u{2022} café' });
+    expect(await sendDraft(g.page, fakePace({ fake: g }).pace, opts({ text }))).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(g.enters).toBe(0);
   });
 });
 
@@ -609,7 +654,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
 
   it('caminho feliz: um keydown e um keyup de Enter (sem Shift) na caixa, nada mais; a caixa esvazia e a mensagem aparece', async () => {
     setBox(['Oi, Ana!', 'Pode ser na quinta?']);
-    const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, Ana!\nPode ser na quinta?', quoting: false }, fakePace().pace);
+    const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, Ana!\nPode ser na quinta?', quoting: false, emojiConversion: false }, fakePace().pace);
     expect(r).toMatchObject({ chat: CHAT, sent: true, verified: true });
     expect(keys()).toEqual([
       { type: 'keydown', key: 'Enter', code: 'Enter', keyCode: 13, shiftKey: false, inButton: false, inBox: true },
@@ -623,7 +668,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
     document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.outerHTML = emojiHeaderTitle(CHAT);
     takeBaseline();
     noteBaseline({ chat: CHAT + ' ' + HEADER_EMOJI_ALT, lastId: readLastMessageId(document), at: 0 });
-    const r = await answerSendDraft(document, { chat: CHAT + ' ' + LIST_EMOJI, text: TEXT, quoting: false }, fakePace().pace);
+    const r = await answerSendDraft(document, { chat: CHAT + ' ' + LIST_EMOJI, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
     expect(r).toMatchObject({ sent: true, verified: true });
     expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
     noOtherEvents();
@@ -634,7 +679,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
     for (const chat of [CHAT, CHAT + ' \u{1f499}']) {
       takeBaseline();
       noteBaseline({ chat, lastId: readLastMessageId(document), at: 0 });
-      expect(await answerSendDraft(document, { chat, text: TEXT, quoting: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(await answerSendDraft(document, { chat, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     }
     expect(events).toEqual([]);
   });
@@ -645,14 +690,14 @@ describe('domSendPage e pressEnter (fixture)', () => {
         '<span data-testid="conversation-info-header-chat-title" dir="auto">' + CHAT + ' ' + img + '</span>';
       takeBaseline();
       noteBaseline({ chat: CHAT, lastId: readLastMessageId(document), at: 0 });
-      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace), img).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace), img).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     }
     expect(events).toEqual([]);
   });
 
   it('caixa sem o foco: clique de pessoa na caixa (nunca num botão) e depois o Enter', async () => {
     (document.querySelector('[data-testid="chat-list-search-container"] input') as HTMLInputElement).focus();
-    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace);
+    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
     expect(r).toMatchObject({ sent: true, verified: true });
     expect(events.some((e) => e.type === 'click' && e.inBox)).toBe(true);
     expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
@@ -662,7 +707,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
   it('o WhatsApp não envia (a caixa não esvazia): SEND_NOT_CONFIRMED, um Enter só', async () => {
     whatsappClears = false;
     whatsappSends = false;
-    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace);
+    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
     expect(r).toMatchObject({ ok: false, error: { code: 'SEND_NOT_CONFIRMED' } });
     expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
     noContent(r);
@@ -670,20 +715,20 @@ describe('domSendPage e pressEnter (fixture)', () => {
 
   it('a caixa esvazia mas a mensagem não aparece: verified false', async () => {
     whatsappSends = false;
-    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace);
+    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
     expect(r).toMatchObject({ sent: true, verified: false });
   });
 
   it('conferências na página: outra conversa, texto diferente, citação, não lidas: nenhum evento sai', async () => {
     const p = () => fakePace().pace;
-    expect(await answerSendDraft(document, { chat: 'Bruno Teste', text: TEXT, quoting: false }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT + '!', quoting: false }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[1]!.id }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(await answerSendDraft(document, { chat: 'Bruno Teste', text: TEXT, quoting: false, emojiConversion: false }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT + '!', quoting: false, emojiConversion: false }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false, quote: MESSAGES[1]!.id }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     document.querySelector('[data-testid="conversation-panel-body"] > div > div')!.insertAdjacentHTML(
       'afterbegin',
       '<div><span data-testid="icon-unread-count" aria-label="1 mensagem não lida"><span>1</span></span></div>',
     );
-    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, p());
+    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, p());
     expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     noContent(r);
     expect(events).toEqual([]);
@@ -696,14 +741,14 @@ describe('domSendPage e pressEnter (fixture)', () => {
 
     it('a citação pendente é a da mensagem aprovada: um Enter', async () => {
       strip();
-      const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[1]!.id }, fakePace().pace);
+      const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false, quote: MESSAGES[1]!.id }, fakePace().pace);
       expect(r).toMatchObject({ sent: true, verified: true });
       expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
     });
 
     it('a citação pendente é de outra mensagem: nenhum evento sai', async () => {
       strip();
-      const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[0]!.id }, fakePace().pace);
+      const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false, quote: MESSAGES[0]!.id }, fakePace().pace);
       expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
       noContent(r);
       expect(events).toEqual([]);
@@ -713,12 +758,12 @@ describe('domSendPage e pressEnter (fixture)', () => {
     it('a mensagem citada não está montada (não está na página, ou virtualizada): nenhum evento sai', async () => {
       strip();
       const p = () => fakePace().pace;
-      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: '3A11C0DE0099AAAA0099' }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false, quote: '3A11C0DE0099AAAA0099' }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
       noteBaseline({ chat: CHAT, lastId: readLastMessageId(document), at: 0 });
       const row = document.querySelector(`[data-id="${MESSAGES[1]!.id}"] [data-virtualized]`)!;
       row.setAttribute('data-virtualized', 'true');
       row.innerHTML = '<div></div>';
-      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, quote: MESSAGES[1]!.id }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false, quote: MESSAGES[1]!.id }, p())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
       expect(events).toEqual([]);
     });
 
@@ -726,10 +771,10 @@ describe('domSendPage e pressEnter (fixture)', () => {
       strip();
       const p = () => fakePace().pace;
       for (const params of [
-        { chat: CHAT, text: TEXT, quoting: true },
-        { chat: CHAT, text: TEXT, quoting: false, quote: MESSAGES[1]!.id },
-        { chat: CHAT, text: TEXT, quoting: true, quote: 'id com espaço' },
-        { chat: CHAT, text: TEXT, quoting: true, quote: '' },
+        { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false },
+        { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false, quote: MESSAGES[1]!.id },
+        { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false, quote: 'id com espaço' },
+        { chat: CHAT, text: TEXT, quoting: true, emojiConversion: false, quote: '' },
       ]) {
         const r = await answerSendDraft(document, params, p());
         expect(r, JSON.stringify(params)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
@@ -771,7 +816,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
       const text = '*Oi*, _tudo_ ~bem~? Use `npm test`.';
       setBox([text]);
       whatsappRenders = () => formatted;
-      const r = await answerSendDraft(document, { chat: CHAT, text, quoting: false }, fakePace().pace);
+      const r = await answerSendDraft(document, { chat: CHAT, text, quoting: false, emojiConversion: false }, fakePace().pace);
       expect(r).toMatchObject({ sent: true, verified: true });
       expect(keys().filter((e) => e.type === 'keydown')).toHaveLength(1);
     });
@@ -783,7 +828,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
         if (n === 1) messagesEl().insertAdjacentHTML('beforeend', messageRow({ id: '3A11C0DE0010AAAA0010', text: 'Mais uma coisa', time: '10:01', out: false, author: CHAT }));
       },
     });
-    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, pace);
+    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, pace);
     expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     expect(events).toEqual([]);
   });
@@ -793,13 +838,13 @@ describe('domSendPage e pressEnter (fixture)', () => {
     const bad = await answerSendDraft(document, { chat: CHAT, text: TEXT }, p);
     expect(bad).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     noContent(bad);
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, ticket: 'x' }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
-    expect(await answerSendDraft(document, { chat: CHAT, text: 'a\tb', quoting: false }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false, ticket: 'x' }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: 'a\tb', quoting: false, emojiConversion: false }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     // Sessão 4.3: number fora da forma canônica.
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, number: '+44 7700 900123' }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false, number: '+44 7700 900123' }, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await answerSendDraft(document, undefined, p)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     document.querySelector('#main')!.remove();
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, p)).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_OPEN' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, p)).toMatchObject({ ok: false, error: { code: 'CHAT_NOT_OPEN' } });
     expect(events).toEqual([]);
   });
 
@@ -810,7 +855,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const list = answerListChats(document, {}, { ...fakePace().pace, sleep: () => gate });
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'BUSY' } });
     release();
     await list;
     expect(keys()).toEqual([]);
@@ -820,7 +865,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
     const spec = CHAT_ROWS.find((r) => r.title === CHAT)!;
     const el = document.querySelector('[data-testid="list-item-0"]')!;
     el.outerHTML = chatRow({ ...spec, unreadLabel: '1 mensagem não lida', unreadText: '1' });
-    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace);
+    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
     expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     noContent(r);
     expect(events).toEqual([]);
@@ -828,11 +873,11 @@ describe('domSendPage e pressEnter (fixture)', () => {
 
   it('sem linha de base (nenhum type_draft antes), ou já usada por outro send_draft: nenhum evento sai', async () => {
     takeBaseline();
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     noteBaseline({ chat: CHAT, lastId: readLastMessageId(document), at: 0 });
     // O primeiro send_draft consome a anotação mesmo falhando (texto diferente); o segundo, com o texto certo, não tem anotação.
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT + '!', quoting: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
-    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT + '!', quoting: false, emojiConversion: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace)).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     expect(events).toEqual([]);
   });
 
@@ -859,7 +904,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
       // O mesmo relógio para os dois (no content script de verdade, os dois usam Date.now).
       const { pace } = fakePace();
       expect(await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace)).toMatchObject({ verified: true });
-      const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false }, pace);
+      const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false, emojiConversion: false }, pace);
       expect(r).toMatchObject({ sent: true, verified: true });
       expect(enters()).toHaveLength(1);
     });
@@ -868,7 +913,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
       const { pace } = fakePace();
       await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace);
       messagesEl().insertAdjacentHTML('beforeend', messageRow({ id: '3A11C0DE0011AAAA0011', text: 'Esquece o que eu disse', time: '10:02', out: false, author: CHAT }));
-      const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false }, pace);
+      const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false, emojiConversion: false }, pace);
       expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
       expect(enters()).toEqual([]);
       expect(readComposerText(box())).toBe('Oi, tudo bem?');
@@ -887,7 +932,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
         if (mark) mark();
         const { pace } = fakePace();
         expect(await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace)).toMatchObject({ verified: true });
-        const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false, number: NUM }, pace);
+        const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false, emojiConversion: false, number: NUM }, pace);
         if (sends) {
           expect(r).toMatchObject({ sent: true, verified: true });
           expect(enters()).toHaveLength(1);
@@ -904,7 +949,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
       noteOpenMark({ chat: CHAT, lastId: readLastMessageId(document), at: 0, origin: { kind: 'number', number: NUM } });
       const { pace } = fakePace();
       await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace);
-      expect(await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false }, pace)).toMatchObject({ sent: true });
+      expect(await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false, emojiConversion: false }, pace)).toMatchObject({ sent: true });
       expect(enters()).toHaveLength(1);
     });
 
@@ -913,7 +958,7 @@ describe('domSendPage e pressEnter (fixture)', () => {
       await answerTypeDraft(document, { chat: CHAT, text: 'Oi, tudo bem?' }, pace);
       // A caixa já tem texto: DRAFT_EXISTS antes de digitar (nenhuma anotação nova).
       expect(await answerTypeDraft(document, { chat: CHAT, text: 'Outro' }, pace)).toMatchObject({ ok: false, error: { code: 'DRAFT_EXISTS' } });
-      const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false }, pace);
+      const r = await answerSendDraft(document, { chat: CHAT, text: 'Oi, tudo bem?', quoting: false, emojiConversion: false }, pace);
       expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
       expect(enters()).toEqual([]);
     });
@@ -946,6 +991,32 @@ describe('código-fonte da extensão', () => {
       expect(code, name).not.toMatch(/(keyCode|which|charCode)\s*:\s*13\b/);
       expect(code, name).not.toContain('pressEnter');
     }
+  });
+
+  it('sessão 2.7: só o backspace.ts aperta Backspace, com a tecla fixa, sem receber qual tecla apertar; só o draft.ts o chama', () => {
+    // Sem os comentários (eles citam o que não se usa).
+    const code = files.find((f) => f.name === 'backspace.ts')!.code.replace(/^\s*(?:\/\/|\/\*\*|\*).*$/gmu, '');
+    expect(code.match(/dispatchEvent\(/g)).toHaveLength(2);
+    expect(code.match(/new K\(type, init\)/g)).toHaveLength(1);
+    expect([...code.matchAll(/\bkey: ('[^']*')/g)].map((m) => m[1])).toEqual(["'Backspace'"]);
+    expect([...code.matchAll(/\bcode: ('[^']*')/g)].map((m) => m[1])).toEqual(["'Backspace'"]);
+    expect([...code.matchAll(/\b(?:keyCode|which): (\d+)/g)].map((m) => m[1])).toEqual(['8', '8']);
+    // A única função exportada recebe só a caixa.
+    expect(code.match(/export /g)).toHaveLength(1);
+    expect(code).toContain('export function pressBackspace(box: HTMLElement): boolean {');
+    expect(code).not.toMatch(/keypress|submit|execCommand|insertText|insertParagraph|insertLineBreak|\.click\(/);
+    for (const { name, code: other } of files) {
+      if (name === 'backspace.ts') continue;
+      expect(other, name).not.toMatch(/['"`]Backspace['"`]/);
+      if (name !== 'draft.ts') expect(other, name).not.toContain('pressBackspace');
+    }
+    // Na digitação, um só lugar aperta, e nenhum await entre a leitura que viu a troca e a tecla.
+    const draft = files.find((f) => f.name === 'draft.ts')!.code;
+    expect(draft.match(/page\.pressBackspace\(\)/g)).toHaveLength(1);
+    const press = draft.indexOf('page.pressBackspace()');
+    const lastSee = draft.lastIndexOf('seen = see();', press);
+    expect(lastSee).toBeGreaterThan(0);
+    expect(draft.slice(lastSee, press)).not.toMatch(/\bawait\b/);
   });
 
   it('send.ts: um só lugar cria e dispara a tecla (keydown e keyup de Enter), e o Enter é apertado uma vez só', () => {

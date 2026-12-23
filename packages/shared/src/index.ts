@@ -1249,6 +1249,11 @@ export const typeDraftParamsSchema = z.object({
    * houver). Sem quote, uma citação pendente na caixa faz o type_draft recusar (QUOTE_PENDING).
    */
   quote: messageIdSchema.optional(),
+  /**
+   * Sessão 2.7: false (o padrão), a caixa tem que ficar com o texto literal: a troca de um emoticon por emoji é desfeita. true: a troca
+   * fica (a tolerância da sessão 4.5).
+   */
+  emojiConversion: z.boolean().default(false),
 });
 export type TypeDraftParams = z.infer<typeof typeDraftParamsSchema>;
 
@@ -1268,6 +1273,11 @@ export const typeDraftResultSchema = z.object({
   tabHidden: z.literal(true).optional(),
   /** Sempre presente: false quando o rascunho não cita nenhuma mensagem; senão, a mensagem citada (a faixa acima da caixa). */
   quoting: z.union([z.literal(false), quotingSchema]),
+  /**
+   * Sessão 2.7: quantas trocas de emoticon por emoji foram desfeitas. Sempre presente no modo literal (0 quando nenhuma); ausente com
+   * emojiConversion ou numa extensão anterior a esta sessão, que deixa a troca acontecer.
+   */
+  swapsReverted: z.number().int().nonnegative().optional(),
 });
 export type TypeDraftResult = z.infer<typeof typeDraftResultSchema>;
 
@@ -1293,6 +1303,12 @@ export const openSelfChatResultSchema = z.object({
 });
 export type OpenSelfChatResult = z.infer<typeof openSelfChatResultSchema>;
 
+/** Descrição do parâmetro emoji_conversion do draft_reply e do propose_draft (sessão 2.7). */
+export const EMOJI_CONVERSION_PARAM_DESCRIPTION =
+  'O que fazer com os emoticons do texto (":)", "<3", ":("). Padrão false: saem como texto, exatamente como estão (o WhatsApp Web os troca por ' +
+  'emoji ao digitar e o Zap desfaz a troca, como uma pessoa com o Backspace). true: a troca do WhatsApp fica, e a mensagem sai com o ' +
+  'emoji; use só quando o usuário quer emoji no lugar do emoticon. Um emoji de verdade no texto sai igual nos dois casos.';
+
 /** Entrada da tool draft_reply no MCP (nomes em snake_case). */
 export const draftReplyToolInputSchema = z.object({
   chat: z.string().min(1).max(CHAT_NAME_MAX).describe('Nome da conversa, como o list_chats mostra.'),
@@ -1312,6 +1328,8 @@ export const draftReplyToolInputSchema = z.object({
     'que o read_messages acabou de ler). Sem quote o rascunho não cita nada, e se já houver uma resposta pendente na caixa (provavelmente ' +
     'do usuário) nada é digitado (QUOTE_PENDING).',
   ),
+  /** Sessão 2.7. */
+  emoji_conversion: z.boolean().optional().describe(EMOJI_CONVERSION_PARAM_DESCRIPTION),
   keep_read: z.boolean().optional().describe(
     'Só passe true quando o usuário pediu para deixar a conversa como lida. Padrão: false: se a conversa estava não lida, ' +
     'ela é marcada como não lida de novo no fim, depois de digitar (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.',
@@ -1682,6 +1700,11 @@ const draftPayloadFields = {
   text: draftTextSchema,
   quote: messageIdSchema.optional(),
   /**
+   * Sessão 2.7: true só quando os emoticons do texto podem virar emoji (a troca que o WhatsApp Web faz ao digitar). Ausente, o padrão: o
+   * texto sai literal, como está. Só true existe: um valor estragado faz o schema recusar.
+   */
+  emojiConversion: z.literal(true).optional(),
+  /**
    * Sessão 4.2: chat é o nome de um contato salvo, como o usuário disse; o fluxo abre a conversa pela pesquisa do painel "Nova
    * conversa" (open_contact) em vez da lista. Sem index nem quote, e o nome tem que passar no contactNameSchema.
    */
@@ -1815,6 +1838,7 @@ export const proposeDraftToolInputSchema = z.object({
   index: draftReplyToolInputSchema.shape.index,
   text: draftReplyToolInputSchema.shape.text,
   quote: draftReplyToolInputSchema.shape.quote,
+  emoji_conversion: draftReplyToolInputSchema.shape.emoji_conversion,
   /** Sessão 4.2: chat é um contato salvo, pelo nome que o usuário disse; a conversa é aberta pela pesquisa de "Nova conversa". */
   new_chat: z.boolean().optional().describe(
     'Conversa nova com um contato salvo (padrão false). Só passe true quando o usuário pediu, na conversa com você, para escrever a um ' +
@@ -1859,6 +1883,8 @@ export const draftSummarySchema = z.object({
   /** Tamanho do texto (caracteres). */
   length: z.number().int().nonnegative(),
   quoting: z.boolean(),
+  /** Sessão 2.7: os emoticons podem virar emoji (ausente: o texto sai literal). */
+  emojiConversion: z.literal(true).optional(),
   /** Conversa nova com um contato salvo (sessão 4.2). */
   newChat: z.literal(true).optional(),
   /** Conversa nova com um número não salvo (sessão 4.3; chat é o número canônico; o perfil fica só no painel). */
@@ -1964,6 +1990,11 @@ export const sendDraftContentParamsSchema = z.object({
   quoting: z.boolean(),
   quote: messageIdSchema.optional(),
   number: e164Schema.optional(),
+  /**
+   * Sessão 2.7: o modo do rascunho aprovado, da fila. Sempre explícito (obrigatório): uma ponta de outra versão recusa o envio antes do
+   * Enter (BAD_REQUEST) em vez de adivinhar o modo.
+   */
+  emojiConversion: z.boolean(),
 }).strict().superRefine((d, ctx) => {
   if (d.quoting && d.quote === undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quoting sem o id da mensagem citada' });
   if (!d.quoting && d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote sem quoting' });
@@ -2088,6 +2119,8 @@ export const sendSummarySchema = z.object({
   status: z.enum(SEND_STATUSES),
   length: z.number().int().nonnegative(),
   quoting: z.boolean(),
+  /** Sessão 2.7: os emoticons podem virar emoji (ausente: o texto sai literal). */
+  emojiConversion: z.literal(true).optional(),
   /** Conversa nova com um contato salvo (sessão 4.2). */
   newChat: z.literal(true).optional(),
   /** Conversa nova com um número não salvo (sessão 4.3; chat é o número canônico; o perfil fica só no painel). */

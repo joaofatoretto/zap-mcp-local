@@ -2,7 +2,8 @@
 // Web (no WhatsApp Web, Enter ENVIA a mensagem). O service worker só manda este passo depois de autorizar o bilhete do envio que o
 // usuário aprovou no painel, com o texto da fila da extensão (nunca o do RPC).
 // Antes do Enter confere tudo, e de novo, de forma síncrona, logo antes de apertar: a conversa aberta é a aprovada, a caixa tem
-// exatamente o texto aprovado (nada a mais, nada a menos), a citação pendente está lá só se o envio cita uma mensagem (e, quando
+// exatamente o texto aprovado (nada a mais, nada a menos; sessão 2.7: literal, sem nenhum emoticon trocado por emoji, a não ser que o
+// rascunho aprovado tenha emojiConversion), a citação pendente está lá só se o envio cita uma mensagem (e, quando
 // cita, confere com a mensagem aprovada, que tem que estar montada: matchQuote), não há não lidas abaixo da tela nem na linha da
 // conversa na lista, e nenhuma mensagem nova chegou desde o começo da digitação (a linha de
 // base que o type_draft anotou, baseline.ts) e, num envio a um número novo (sessão 4.3), que a conversa foi aberta pelo open_number com
@@ -21,7 +22,7 @@ import type { Baseline } from './baseline';
 import { between, cleanText, isUnread, readVisibleChats, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { comparableDraft } from './draft';
-import { canonicalDraft, draftMatches } from '@zap/shared';
+import { boxMatches, canonicalDraft } from '@zap/shared';
 import { exclusive } from './lock';
 import { readMountedMessages, readUnreadBelow } from './messages';
 import type { Quoted, RawMessage } from './messages';
@@ -108,11 +109,14 @@ const MSG = {
 } as const;
 
 /**
- * Texto para conferir o balão enviado: como o da caixa, com os emoticons que o WhatsApp troca já trocados (canonicalDraft, sessão
- * 4.5, aplicada aos dois lados: a mensagem já saiu, isto só decide o verified), com os espaços juntados e sem as pontas.
+ * O texto como o balão é conferido, nos dois lados. Com emojiConversion, com os emoticons que o WhatsApp troca já trocados
+ * (canonicalDraft, sessão 4.5). Sem ele (sessão 2.7), como está: um emoji no lugar de um emoticon não confere, e o envio fica como não
+ * verificado (a mensagem já saiu; a fila para e o usuário confere).
  */
-function bubbleComparable(s: string): string {
-  return canonicalDraft(s).replace(/\s+/gu, ' ').trim();
+const bubbleText = (s: string, emojiConversion: boolean): string => (emojiConversion ? canonicalDraft(s) : comparableDraft(s));
+/** Forma estrita de conferir o balão enviado: bubbleText com os espaços juntados e sem as pontas. */
+function bubbleComparable(s: string, emojiConversion: boolean): string {
+  return bubbleText(s, emojiConversion).replace(/\s+/gu, ' ').trim();
 }
 const ELLIPSIS_END_RE = /\s*(?:…|\.\.\.)$/u;
 
@@ -132,9 +136,9 @@ const FORMAT_MARK_RE = /[*_~`]/gu;
  * a lista ou a citação em blocos, sem quebra no texto). Só tiram espaços e pontuação de marcação: letras, números, emoji e o resto
  * da pontuação ficam, na mesma ordem.
  */
-function looseForms(s: string): [string, string] {
+function looseForms(s: string, emojiConversion: boolean): [string, string] {
   // Os emoticons são trocados antes de tirar os marcadores (":-*" e "^_^" têm * e _).
-  const bare = canonicalDraft(s).replace(LINE_PREFIX_RE, '').replace(FORMAT_MARK_RE, '');
+  const bare = bubbleText(s, emojiConversion).replace(LINE_PREFIX_RE, '').replace(FORMAT_MARK_RE, '');
   return [
     bare.replace(/\s+/gu, ' ').trim(),
     bare.replace(/[^\S\n]*\n\s*/gu, '').replace(/\s+/gu, ' ').trim(),
@@ -145,14 +149,14 @@ function looseForms(s: string): [string, string] {
  * A mensagem do fim da conversa é a que acabou de sair? Tem que ser nova (id que não estava antes do Enter), enviada por mim e com
  * o texto aprovado: igual (espaços juntados) ou, com a formatação do WhatsApp (marcadores, listas, citação), igual numa das formas
  * frouxas (looseForms). Com o balão cortado ("Ler mais" ou texto longo), basta o que aparece ser o começo do texto aprovado (na
- * forma estrita ou numa das frouxas).
+ * forma estrita ou numa das frouxas). emojiConversion (sessão 2.7): o modo do rascunho aprovado; sem ele, literal.
  */
-export function isSentBubble(msg: RawMessage | undefined, before: ReadonlySet<string>, text: string): boolean {
+export function isSentBubble(msg: RawMessage | undefined, before: ReadonlySet<string>, text: string, emojiConversion = false): boolean {
   if (!msg || !msg.mounted || before.has(msg.id) || msg.dir !== 'out' || msg.text === null) return false;
   const shown = msg.truncated ? msg.text.replace(ELLIPSIS_END_RE, '') : msg.text;
-  const pairs: [string, string][] = [[bubbleComparable(text), bubbleComparable(shown)]];
-  const wantLoose = looseForms(text);
-  const gotLoose = looseForms(shown);
+  const pairs: [string, string][] = [[bubbleComparable(text, emojiConversion), bubbleComparable(shown, emojiConversion)]];
+  const wantLoose = looseForms(text, emojiConversion);
+  const gotLoose = looseForms(shown, emojiConversion);
   for (let k = 0; k < wantLoose.length; k++) pairs.push([wantLoose[k]!, gotLoose[k]!]);
   return pairs.some(([want, got]) => (msg.truncated ? got !== '' && want.startsWith(got) : want !== '' && got === want));
 }
@@ -162,6 +166,11 @@ export interface SendDraftOptions {
   chat: string;
   /** O texto aprovado no painel (da fila da extensão). */
   text: string;
+  /**
+   * Sessão 2.7: o modo do rascunho aprovado (da fila). Só com true a caixa pode ter um emoticon trocado pelo emoji dele; senão, qualquer
+   * emoji no lugar de um emoticon é SEND_MISMATCH e o Enter não é apertado.
+   */
+  emojiConversion?: boolean | undefined;
   /** O envio responde a uma mensagem: a citação pendente tem que estar na caixa. Sem ele, nenhuma pode estar. */
   quoting: boolean;
   /**
@@ -196,6 +205,7 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
   const target = cleanText(opts.chat);
   const folded = foldName(target);
   const want = comparableDraft(opts.text);
+  const emojiConversion = opts.emojiConversion === true;
   const base = opts.baseline;
   const hidden0 = page.isHidden();
 
@@ -205,8 +215,8 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
     // Estrita: só o FE0E/FE0F não conta (sameChatName); maiúsculas, acentos e o resto valem.
     if (title === null || !sameChatName(title, target)) return fail(ErrorCode.SEND_MISMATCH, MSG.noChat);
     if (!page.hasComposer()) return fail(ErrorCode.SEND_MISMATCH, MSG.noComposer);
-    // Estrita, menos as trocas de emoticons que o WhatsApp faz na caixa (draftMatches, sessão 4.5).
-    if (want === '' || !draftMatches(page.text(), opts.text)) return fail(ErrorCode.SEND_MISMATCH, MSG.text);
+    // Estrita, literal (sessão 2.7); só com emojiConversion, menos as trocas de emoticons que o WhatsApp faz na caixa (sessão 4.5).
+    if (want === '' || !boxMatches(page.text(), opts.text, emojiConversion)) return fail(ErrorCode.SEND_MISMATCH, MSG.text);
     const strip = page.pendingQuote();
     if (opts.quoting && strip === null) return fail(ErrorCode.SEND_MISMATCH, MSG.quoteMissing);
     if (!opts.quoting && strip !== null) return fail(ErrorCode.SEND_MISMATCH, MSG.quotePending);
@@ -276,10 +286,10 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
       await pace.sleep(between(pace, SEND_PACE.pollMs));
     }
     const verifyUntil = Math.min(pace.now() + SEND_PACE.verifyWaitMs, deadline);
-    let verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text);
+    let verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text, emojiConversion);
     while (!verified && pace.now() < verifyUntil) {
       await pace.sleep(between(pace, SEND_PACE.pollMs));
-      verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text);
+      verified = isSentBubble(page.messages().at(-1), beforeIds, opts.text, emojiConversion);
     }
     return {
       chat: target,

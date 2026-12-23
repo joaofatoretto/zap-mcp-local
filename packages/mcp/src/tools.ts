@@ -1,6 +1,7 @@
 import {
   AUDIO_DOWNLOAD_WAIT_MS, AUDIO_TTL_MS, ErrorCode, LIST_CHATS_MAX_LIMIT, NEW_NUMBER_DAILY_CAP, NUMBER_LOOKUP_DAILY_CAP, REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, SEND_DAILY_CAP,
   SEND_HOURLY_CAP, contactNameSchema, downloadAudioResultSchema, draftTextSchema, lookupNumberResultSchema, messageIdSchema, normalizePhone, runDraftFlow, runRemarkFlow,
+  whatsAppEmoticonsIn,
 } from '@zap/shared';
 import type {
   DomProbeParams, DownloadAudioResult, DownloadAudioToolInput, DraftFlowOutcome, DraftReplyToolInput, DraftRpc, ListChatsFilterFallback, ListChatsResult, ListChatsToolInput, MarkReadResult, MarkUnreadResult,
@@ -920,6 +921,16 @@ export const DRAFT_UNKNOWN_NOTE =
   'Nota: não deu para saber como a digitação terminou: o rascunho pode ter sido digitado em parte ou por inteiro, e nada foi enviado. ' +
   'Peça ao usuário para conferir a caixa de texto dessa conversa antes de qualquer nova tentativa (uma nova tentativa com o rascunho ' +
   'na caixa daria DRAFT_EXISTS).';
+/** Sessão 2.7: com emoji_conversion, a troca de emoticon por emoji do WhatsApp fica na caixa (verified a aceita). */
+export const DRAFT_EMOJI_NOTE =
+  'Nota: emoji_conversion: true: os emoticons do texto podem ter virado emoji na caixa (a troca do WhatsApp Web), e verified aceita essa troca.';
+/**
+ * Sessão 2.7: o texto tem emoticons, era para sair literal, e a extensão não disse que os manteve (swapsReverted ausente): é uma versão
+ * anterior, que deixa o WhatsApp trocá-los.
+ */
+export const DRAFT_OLD_EXTENSION_NOTE =
+  'ATENÇÃO: a extensão do Zap no Chrome é de uma versão anterior e não mantém os emoticons como texto: eles podem ter virado emoji na caixa. ' +
+  'Peça ao usuário para conferir a caixa antes de enviar e para atualizar a extensão.';
 const DRAFT_HIDDEN =
   'Nota: a aba do WhatsApp Web estava em segundo plano, então o texto foi digitado em pedaços maiores (os timers da aba ficam lentos).';
 
@@ -1017,6 +1028,8 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
     }
     const outcome = await runDraftFlow(flowRpc(client), {
       chat: args.chat, index: args.index, text: args.text, quote: args.quote, allowUnread: args.allow_unread,
+      // Sessão 2.7: só true viaja; sem ele, a caixa fica com o texto literal.
+      ...(args.emoji_conversion === true ? { emojiConversion: true as const } : {}),
     });
     // A marca de não lida volta SEMPRE depois do fluxo inteiro (depois da digitação e do cancel_quote, se houve): remarcar antes
     // poderia ser desfeito pela digitação e, medido na sessão 1.4, logo depois de abrir o menu da linha falha. A remarcação usa o
@@ -1039,6 +1052,7 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
     const { opened, typed: result } = outcome;
     const tabHidden = result.tabHidden === true || opened.tabHidden === true;
     const quoting = result.quoting ?? false;
+    const hasEmoticons = whatsAppEmoticonsIn(args.text, true).length > 0;
     const body = {
       chat: result.chat,
       opened: opened.opened,
@@ -1057,6 +1071,7 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
       DRAFT_NOTE,
       quoting === false ? DRAFT_NOT_QUOTING_NOTE : DRAFT_QUOTING_NOTE,
       ...(result.verified ? [] : [DRAFT_NOT_VERIFIED]),
+      ...(!hasEmoticons ? [] : args.emoji_conversion === true ? [DRAFT_EMOJI_NOTE] : result.swapsReverted === undefined ? [DRAFT_OLD_EXTENSION_NOTE] : []),
       ...(tabHidden ? [DRAFT_HIDDEN] : []),
       ...back.notes,
     ]);
@@ -1086,6 +1101,10 @@ export const PROPOSE_KEPT_WARNING_NOTE =
 /** Com quote: o aceite (e o envio aprovado) cita a mensagem antes de digitar. */
 export const PROPOSE_QUOTE_NOTE =
   'Nota: o rascunho responde à mensagem citada (quote): no aceite ou no envio aprovado, ela precisa estar na tela da conversa; se não estiver, nada é digitado nem enviado e o painel mostra o erro ao usuário.';
+
+/** Sessão 2.7: com emoji_conversion. */
+export const PROPOSE_EMOJI_NOTE =
+  'Nota: emoji_conversion: true: se o texto tem emoticons, a mensagem sai com o emoji no lugar deles, e o cartão do painel diz isso ao usuário.';
 
 /** Com new_chat (sessão 4.2): conversa nova com um contato salvo, procurada só no aceite ou na aprovação do usuário. */
 export const PROPOSE_NEW_CHAT_NOTE =
@@ -1234,6 +1253,8 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       ...(args.index === undefined ? {} : { index: args.index }),
       text: args.text,
       ...(args.quote === undefined ? {} : { quote: args.quote }),
+      // Sessão 2.7: só true viaja; sem ele, o rascunho é literal.
+      ...(args.emoji_conversion === true ? { emojiConversion: true } : {}),
       ...(newChat ? { newChat: true } : {}),
       // Nunca um perfil: quem anexa o perfil conferido é o service worker, da consulta guardada.
       ...(newNumber ? { newNumber: true } : {}),
@@ -1249,6 +1270,7 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       ...(result.replaced ? [PROPOSE_REPLACED_NOTE] : []),
       ...(result.keptWarning ? [PROPOSE_KEPT_WARNING_NOTE] : []),
       ...(args.quote === undefined ? [] : [PROPOSE_QUOTE_NOTE]),
+      ...(args.emoji_conversion === true ? [PROPOSE_EMOJI_NOTE] : []),
       ...(newChat ? [PROPOSE_NEW_CHAT_NOTE] : []),
       ...(newNumber ? [PROPOSE_NEW_NUMBER_NOTE] : []),
       // Sessão 4.7: mantida desmarcada (com ou sem save_contact na chamada), a nota diz isso no lugar da do salvar.

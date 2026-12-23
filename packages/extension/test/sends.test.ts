@@ -275,7 +275,7 @@ describe('fila de envios: authorize (o send_draft)', () => {
     // O nome do cabeçalho pode diferir em acento/caixa (foldName).
     const r = await s.sends.authorize({ chat: 'fulana teste', ticket });
     // Sem newNumber, nunca number (toEqual: nenhuma chave a mais).
-    expect(r).toEqual({ ok: true, value: { chat: 'fulana teste', text: SECRET, quoting: false } });
+    expect(r).toEqual({ ok: true, value: { chat: 'fulana teste', text: SECRET, quoting: false, emojiConversion: false } });
     expect(dayCount(s)).toBe(1);
     expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
     expect(dayCount(s)).toBe(1);
@@ -290,7 +290,7 @@ describe('fila de envios: authorize (o send_draft)', () => {
     expect((await s.sends.tick(s.ctx())).started).toBeDefined();
     expect(s.calls.at(-1)!.draft).toMatchObject({ quote: 'XYZ123QUOTE01' });
     const r = await s.sends.authorize({ chat: 'Fulana Teste', ticket: s.calls.at(-1)!.ticket });
-    expect(r).toEqual({ ok: true, value: { chat: 'Fulana Teste', text: SECRET, quoting: true, quote: 'XYZ123QUOTE01' } });
+    expect(r).toEqual({ ok: true, value: { chat: 'Fulana Teste', text: SECRET, quoting: true, emojiConversion: false, quote: 'XYZ123QUOTE01' } });
     // O que vai à aba passa no schema do content script.
     if (r.ok) expect(sendDraftContentParamsSchema.safeParse(r.value).success).toBe(true);
   });
@@ -1023,7 +1023,7 @@ describe('fila de envios: conversa nova com um contato salvo (newChat, sessão 4
     expect(r.started?.id).toBe(id);
     expect(s.calls[0]!.draft).toEqual({ chat: 'Ana Exemplo', text: SECRET, newChat: true });
     // O send_draft do fim do fluxo vem com o título do cabeçalho da conversa aberta pela pesquisa (mesmo nome, sem acento/caixa).
-    expect(await s.sends.authorize({ chat: 'ana exemplo', ticket: s.calls[0]!.ticket })).toEqual({ ok: true, value: { chat: 'ana exemplo', text: SECRET, quoting: false } });
+    expect(await s.sends.authorize({ chat: 'ana exemplo', ticket: s.calls[0]!.ticket })).toEqual({ ok: true, value: { chat: 'ana exemplo', text: SECRET, quoting: false, emojiConversion: false } });
   });
 
   it('um envio sem newChat continua sem newChat no payload e no resumo', async () => {
@@ -1091,7 +1091,7 @@ describe('sessão 4.5: emoji no nome da conversa (o FE0F só no title da lista)'
     for (const [queued, typed] of [[LIST, HEAD], [HEAD, LIST]] as const) {
       const s = setup();
       const { ticket } = await started(s, queued);
-      expect(await s.sends.authorize({ chat: typed, ticket })).toEqual({ ok: true, value: { chat: typed, text: SECRET, quoting: false } });
+      expect(await s.sends.authorize({ chat: typed, ticket })).toEqual({ ok: true, value: { chat: typed, text: SECRET, quoting: false, emojiConversion: false } });
       expect(dayCount(s)).toBe(1);
     }
   });
@@ -1233,7 +1233,7 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
       const { ticket } = await startNumber(s);
       const r = await s.sends.authorize({ chat: title, ticket });
       // Sessão 4.3: o número da fila vai ao content script (number), que só aperta Enter na conversa aberta pelo open_number com ele.
-      expect(r, title).toEqual({ ok: true, value: { chat: title, text: TEXT, quoting: false, number: UK } });
+      expect(r, title).toEqual({ ok: true, value: { chat: title, text: TEXT, quoting: false, emojiConversion: false, number: UK } });
       expect(sendDraftContentParamsSchema.safeParse(r.ok ? r.value : null).success).toBe(true);
     }
     for (const title of ['+44 7700 900124', 'Fulana Teste', 'clinica exemplo', '447700900123x']) {
@@ -1592,7 +1592,7 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
     const to = (await startC(other)).ticket;
     expect(await other.sends.noteNumberOpened(UK, BUSINESS)).toBe(true);
     expect(await other.sends.authorize({ chat: 'Outra Empresa Inventada', ticket: to })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
-    expect(await s.sends.authorize({ chat: BUSINESS, ticket })).toEqual({ ok: true, value: { chat: BUSINESS, text: TEXT, quoting: false, number: UK } });
+    expect(await s.sends.authorize({ chat: BUSINESS, ticket })).toEqual({ ok: true, value: { chat: BUSINESS, text: TEXT, quoting: false, emojiConversion: false, number: UK } });
     // Depois do send_draft autorizado, nada mais é registrado; o salvar vale na mesma conversa.
     expect(await s.sends.noteNumberOpened(UK, 'Outro Nome Inventado')).toBe(false);
     expect(await s.sends.authorizeSave({ chat: BUSINESS, ticket })).toEqual({ ok: true, value: { chat: BUSINESS, number: UK, name: NAME, sync: true } });
@@ -1928,5 +1928,55 @@ describe('fila de envios: salvar contato novo (saveContact, sessão 4.4)', () =>
         expect(parseSendState({ sends: [bad] }).sends, JSON.stringify(bad)).toEqual([]);
       }
     });
+  });
+});
+
+describe('sessão 2.7: o modo dos emoticons na fila de envios', () => {
+  async function approvedWith(s: ReturnType<typeof setup>, mode: { emojiConversion?: true }) {
+    const p = await s.drafts.propose({ chat: 'Fulana Teste', text: SECRET, ...mode });
+    if (!p.ok) throw new Error('propose');
+    const a = await s.sends.approve(p.value.id, SECRET);
+    if (!a.ok) throw new Error('approve');
+    return p.value.id;
+  }
+
+  for (const mode of [{ emojiConversion: true as const }, {}]) {
+    const on = 'emojiConversion' in mode;
+    it((on ? 'com emojiConversion' : 'literal') + ': da aprovação ao Enter, o modo é o do rascunho; o send_draft o leva sempre explícito, da fila', async () => {
+      const s = setup();
+      const id = await approvedWith(s, mode);
+      expect((await s.sends.state()).sends[0]!.emojiConversion).toBe(on ? true : undefined);
+      expect(s.sendSaves.at(-1)!.sends[0]!.emojiConversion).toBe(on ? true : undefined);
+      const sum = await s.sends.summaries();
+      expect(listSendsResultSchema.safeParse(sum).success).toBe(true);
+      expect(sum.sends[0]!.emojiConversion).toBe(on ? true : undefined);
+      s.advance(SEND_FIRST_DELAY_MAX_MS);
+      expect((await s.sends.tick(s.ctx())).started?.id).toBe(id);
+      expect(s.calls[0]!.draft).toEqual({ chat: 'Fulana Teste', text: SECRET, ...mode });
+      const r = await s.sends.authorize({ chat: 'Fulana Teste', ticket: s.calls[0]!.ticket });
+      expect(r).toEqual({ ok: true, value: { chat: 'Fulana Teste', text: SECRET, quoting: false, emojiConversion: on } });
+      if (r.ok) expect(sendDraftContentParamsSchema.safeParse(r.value).success).toBe(true);
+    });
+
+    it((on ? 'com emojiConversion' : 'literal') + ': cancelar devolve o rascunho com o mesmo modo', async () => {
+      const s = setup();
+      const id = await approvedWith(s, mode);
+      expect(await s.sends.cancel(id)).toMatchObject({ ok: true });
+      expect((await s.drafts.state()).drafts[0]!.emojiConversion).toBe(on ? true : undefined);
+    });
+  }
+
+  it('um pedido de send_draft que tenta dizer o modo não autoriza nada', async () => {
+    const s = setup();
+    await approvedWith(s, {});
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    await s.sends.tick(s.ctx());
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket: s.calls[0]!.ticket, emojiConversion: true })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+  });
+
+  it('lido do storage: ausente (aprovado antes desta sessão) é literal; estragado, a entrada sai', () => {
+    const base = { id: 'a', chat: 'Fulana Teste', text: 'Oi :)', status: 'approved', createdAt: 1, approvedAt: 1, notBefore: 1, updatedAt: 1 };
+    const { sends } = parseSendState({ sends: [base, { ...base, id: 'b', emojiConversion: true }, { ...base, id: 'c', emojiConversion: false }] });
+    expect(sends.map((e) => [e.id, e.emojiConversion])).toEqual([['a', undefined], ['b', true]]);
   });
 });

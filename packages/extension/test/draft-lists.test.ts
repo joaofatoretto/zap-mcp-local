@@ -96,6 +96,8 @@ function listPage(
       o.onBreak?.(paras, breaks);
       return true;
     },
+    // Este editor falso nunca troca emoticons: a digitação não tem o que desfazer.
+    pressBackspace: () => { throw new Error('Backspace sem troca de emoticon'); },
     clear() {
       paras.splice(0, paras.length, { kind: 'plain', text: '' });
       actions.push({ kind: 'clear' });

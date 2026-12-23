@@ -89,6 +89,8 @@ function fakeComposer(o: FakeOptions = {}): Fake {
       record({ kind: 'insertLineBreak' });
       return true;
     },
+    // Esta página falsa só troca emoticons onde o teste diz (sessão 4.5, com emojiConversion): nada a desfazer.
+    pressBackspace: () => { throw new Error('Backspace sem troca de emoticon'); },
     clear() {
       f.lastCall = 'clear';
       f.box = '';
@@ -354,19 +356,20 @@ describe('typeDraft', () => {
     expect(f.inserts()).toEqual(['O', 'i']);
   });
 
-  it('sessão 4.5: o WhatsApp troca emoticons por emoji na hora ("<3", ":)"): a digitação segue, termina verified e o clear_draft apaga', async () => {
+  it('sessão 4.5 (desde a 2.7, só com emojiConversion): o WhatsApp troca emoticons por emoji na hora ("<3", ":)"): a digitação segue, termina verified e o clear_draft apaga', async () => {
     // Como o WhatsApp: logo depois de cada inserção, os emoticons da tabela viram emoji na caixa.
     const f = fakeComposer({ after: (a, ff) => { if (a.kind === 'insertText') ff.box = canonicalDraft(ff.box); } });
     const text = 'Oi <3 tudo :) bem';
-    const r = await typeDraft(f.page, fakePace().pace, opts(text));
+    const r = await typeDraft(f.page, fakePace().pace, opts(text, { emojiConversion: true }));
     expect(r).toMatchObject({ verified: true });
+    expect(r).not.toHaveProperty('swapsReverted');
     expect(f.box).toBe('Oi \u{2764} tudo \u{1F642} bem');
     expect(f.actions.some((a) => a.kind === 'clear')).toBe(false);
     expect(await clearDraft(f.page, fakePace().pace, { chat: 'Ana Exemplo', text })).toEqual({ cleared: true });
     expect(f.box).toBe('');
     // Outra troca (um emoji que não é o do emoticon) não passa: para e não apaga o que não é nosso.
     const g = fakeComposer({ after: (a, gg) => { if (a.kind === 'insertText') gg.box = gg.box.replace('<3', '\u{1F60D}'); } });
-    expect(await typeDraft(g.page, fakePace().pace, opts('Oi <3 tudo'))).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('o texto da caixa mudou') } });
+    expect(await typeDraft(g.page, fakePace().pace, opts('Oi <3 tudo', { emojiConversion: true }))).toMatchObject({ ok: false, error: { code: 'DRAFT_INTERRUPTED', message: expect.stringContaining('o texto da caixa mudou') } });
     expect(g.actions.some((a) => a.kind === 'clear')).toBe(false);
   });
 

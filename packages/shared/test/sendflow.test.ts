@@ -581,3 +581,15 @@ describe('runSendFlow com saveContact (sessão 4.4: salvar o número novo como c
     expect(f.seen.filter((s) => JSON.stringify(s.params).includes(NAME))).toEqual([]);
   });
 });
+
+describe('sessão 2.7: emojiConversion no fluxo do envio', () => {
+  it('vai só ao type_draft; o send_draft continua só com a conversa e o bilhete (o modo do Enter sai da fila da extensão)', async () => {
+    const f = fakeRpc();
+    checked(await runSendFlow(f.rpc, { ...plain, emojiConversion: true }), f);
+    expect(f.seen.map((s) => [s.method, s.params.emojiConversion])).toEqual([['open_chat', undefined], ['type_draft', true], ['send_draft', undefined]]);
+    expect(f.seen[2]!.params).toEqual({ chat: 'Ana Exemplo', ticket: TICKET });
+    const g = fakeRpc();
+    await runSendFlow(g.rpc, plain);
+    expect(g.seen.every((s) => !('emojiConversion' in s.params))).toBe(true);
+  });
+});

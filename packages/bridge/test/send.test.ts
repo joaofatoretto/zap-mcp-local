@@ -549,3 +549,22 @@ describe('envio do painel solta a reserva no fim (sessão 2.5)', () => {
     expect(ext.methods()).toEqual(['open_chat', 'type_draft', 'send_draft', 'open_chat']);
   });
 });
+
+describe('sessão 2.7: emojiConversion no envio e no aceite', () => {
+  it('o type_draft leva o modo do rascunho; o send_draft, nunca; um valor inválido é recusado antes de qualquer passo', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token);
+    const text = 'Combinado :)';
+    expect((await ext.send('m1', { chat: 'Ana Exemplo', text, emojiConversion: true })).outcome.ok).toBe(true);
+    expect((await ext.send('m2', { chat: 'Ana Exemplo', text })).outcome.ok).toBe(true);
+    expect((await ext.accept('m3', { chat: 'Ana Exemplo', text, emojiConversion: true })).outcome.ok).toBe(true);
+    expect(ext.seen.filter((x) => x.method === 'type_draft').map((x) => x.params)).toEqual([
+      { chat: 'Ana Exemplo', text, emojiConversion: true }, { chat: 'Ana Exemplo', text }, { chat: 'Ana Exemplo', text, emojiConversion: true },
+    ]);
+    expect(ext.seen.filter((x) => x.method === 'send_draft').every((x) => !('emojiConversion' in x.params))).toBe(true);
+    const before = ext.seen.length;
+    expect((await ext.send('m4', { chat: 'Ana Exemplo', text, emojiConversion: false })).outcome).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(ext.seen).toHaveLength(before);
+    ext.ws.close();
+  });
+});

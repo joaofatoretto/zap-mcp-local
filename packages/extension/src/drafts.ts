@@ -33,6 +33,11 @@ export interface DraftEntry {
   text: string;
   quote?: string;
   /**
+   * Sessão 2.7: os emoticons do texto podem virar emoji (a opção de quem propôs). Ausente: o texto sai literal, também num rascunho que
+   * já estava na fila antes desta sessão. O cartão diz qual vale; editar o texto não muda o modo.
+   */
+  emojiConversion?: true;
+  /**
    * Sessão 4.2: conversa nova com um contato salvo; chat é o nome do contato como o usuário disse ao Claude. O aceite e o envio abrem
    * a conversa pela pesquisa de "Nova conversa" (open_contact). Sem index nem quote.
    */
@@ -175,6 +180,11 @@ export function syncOf(e: {
     ? { syncContact: false } : {};
 }
 
+/** Sessão 2.7: o modo dos emoticons de uma entrada que passa adiante (payload, aprovação, cancelamento, resumo): só true viaja. */
+export function emojiOf(e: { emojiConversion?: true | undefined }): { emojiConversion?: true } {
+  return e.emojiConversion === true ? { emojiConversion: true } : {};
+}
+
 /** Confere uma entrada lida do storage (pode ser de uma versão antiga ou estar estragada: descarta o que não serve). */
 function parseEntry(raw: unknown): DraftEntry | null {
   if (typeof raw !== 'object' || raw === null) return null;
@@ -184,6 +194,8 @@ function parseEntry(raw: unknown): DraftEntry | null {
     chat: r.chat, text: r.text,
     ...(r.index !== undefined ? { index: r.index } : {}),
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
+    // Sessão 2.7: um emojiConversion que não é true (estragado) faz o schema recusar a entrada.
+    ...(r.emojiConversion !== undefined ? { emojiConversion: r.emojiConversion } : {}),
     // Um newChat que não é true (estragado) faz o schema recusar a entrada: nunca vira um rascunho de conversa da lista.
     ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
     // Sessão 4.3: newNumber estragado, sem o perfil, ou perfil sem newNumber: o schema recusa (a entrada sai; nunca vira um
@@ -232,7 +244,7 @@ export function parseDraftState(raw: { drafts?: unknown; lastAccept?: unknown })
 export function summarize(d: DraftEntry): DraftSummary {
   return {
     id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: d.text.length,
-    quoting: d.quote !== undefined, ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
+    quoting: d.quote !== undefined, ...emojiOf(d), ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
     // Sessão 4.4: o nome veio de quem propôs (do usuário), não da tela.
     ...(d.newNumber && d.saveContact !== undefined ? { saveContact: d.saveContact } : {}),
     // Sessão 4.7: o usuário desmarcou o salvar no painel (o envio não salva).
@@ -251,6 +263,7 @@ export function summarize(d: DraftEntry): DraftSummary {
 export function payloadOf(d: DraftEntry): DraftPayload {
   return {
     chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...(d.quote !== undefined ? { quote: d.quote } : {}),
+    ...emojiOf(d),
     ...(d.newChat ? { newChat: true as const } : {}),
     // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
     ...(d.newNumber ? { newNumber: true as const } : {}),
@@ -589,7 +602,7 @@ export function createDraftQueue(opts: {
         const parsed = proposeDraftParamsSchema.safeParse(params ?? {});
         if (!parsed.success) {
           // O texto e o número nunca vão para a mensagem de erro.
-          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só false e só com saveContact).');
+          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só false e só com saveContact; emojiConversion só true).');
         }
         let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = parsed.data;
         if (p.newNumber) {
@@ -783,7 +796,7 @@ export function createDraftQueue(opts: {
       const t = now();
       s.drafts = [...s.drafts, {
         id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
-        ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...(entry.newChat ? { newChat: true as const } : {}),
+        ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...emojiOf(entry), ...(entry.newChat ? { newChat: true as const } : {}),
         ...(entry.newNumber ? { newNumber: true as const } : {}), ...(entry.newNumber && entry.profile ? { profile: { ...entry.profile } } : {}),
         ...(entry.newNumber && entry.saveContact !== undefined && entry.declinedContact === undefined ? { saveContact: entry.saveContact } : {}),
         // Sessão 4.7: volta com a mesma escolha (desmarcado continua desmarcado).

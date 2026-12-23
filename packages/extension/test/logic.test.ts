@@ -346,7 +346,7 @@ describe('handleRequest: type_draft e clear_draft', () => {
     const res = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi\r\nTu' }), tabs({
       sendMessage: async (_id, m) => ((sent = m), { ...okResult, extra: 'descartado' }),
     }));
-    expect(sent).toEqual({ type: CONTENT_TYPE_DRAFT, params: { chat: 'Ana', text: 'Oi\nTu', allowUnread: false } });
+    expect(sent).toEqual({ type: CONTENT_TYPE_DRAFT, params: { chat: 'Ana', text: 'Oi\nTu', allowUnread: false, emojiConversion: false } });
     expect(res).toEqual({ type: 'response', id: 'd1', ok: true, result: okResult });
     for (const bad of [{ ...okResult, verified: 'sim' }, { ...okResult, tabHidden: false }, { cleared: true }]) {
       expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi' }), tabs({ sendMessage: async () => bad })))
@@ -374,7 +374,7 @@ describe('handleRequest: type_draft e clear_draft', () => {
     const res = await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi', quote: 'A1' }), tabs({
       sendMessage: async (_id, m) => ((sent = m), { ...okResult, quoting: { ...quoting, html: 'x' } }),
     }));
-    expect(sent.params).toEqual({ chat: 'Ana', text: 'Oi', allowUnread: false, quote: 'A1' });
+    expect(sent.params).toEqual({ chat: 'Ana', text: 'Oi', allowUnread: false, emojiConversion: false, quote: 'A1' });
     expect(res).toEqual({ type: 'response', id: 'd1', ok: true, result: { ...okResult, quoting } });
     expect(await handleRequest(rq('type_draft', { chat: 'Ana', text: 'Oi', quote: 'a b' }), noTabs)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
     const { quoting: _q, ...noQuoting } = okResult;
@@ -562,7 +562,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
       authorize: async (p) => {
         authorized.push(p);
         return allow
-          ? { ok: true, value: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, quote: 'XYZ123QUOTE01' } }
+          ? { ok: true, value: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, emojiConversion: false, quote: 'XYZ123QUOTE01' } }
           : { ok: false, error: { code: 'SEND_NOT_AUTHORIZED', message: 'Envio sem autorização do painel: nada foi enviado.' } };
       },
       list: async () => ({ sends: [], today: { day: '2026-03-12', count: 2, cap: 50 } }),
@@ -626,7 +626,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
     const taken: (string | undefined)[] = [];
     const limiter = { take: async (m?: string) => (taken.push(m), { ok: true as const }) };
     const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), { ...sentOk, extra: 1 }) }), { scheduleReload: () => {}, sends }, limiter);
-    expect(sent).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, quote: 'XYZ123QUOTE01' } });
+    expect(sent).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, emojiConversion: false, quote: 'XYZ123QUOTE01' } });
     expect(taken).toEqual(['send_draft']);
     expect(res).toEqual({ type: 'response', id: 's1', ok: true, result: sentOk });
     for (const bad of [{ ...sentOk, sent: false }, { chat: 'Fulana Teste' }, { ...sentOk, tabHidden: false }]) {
@@ -1024,7 +1024,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     expect(await handleRequest(openReq(), a.reply(opened), a.control)).toEqual({ type: 'response', id: 'c1', ok: true, result: opened });
     expect(a.notes).toEqual([[UK, BUSINESS]]);
     expect(await handleRequest(rq('send_draft', { chat: BUSINESS, ticket }), a.reply(opened), a.control)).toMatchObject({ ok: true });
-    expect(a.seen.at(-1)).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: BUSINESS, text: TEXT, quoting: false, number: UK } });
+    expect(a.seen.at(-1)).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: BUSINESS, text: TEXT, quoting: false, emojiConversion: false, number: UK } });
     expect(await handleRequest(rq('save_contact', { chat: BUSINESS, ticket }), a.reply(opened), a.control)).toMatchObject({ ok: true, result: saved });
     expect(a.seen.at(-1)).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: BUSINESS, number: UK, name: NAME, sync: true } });
 

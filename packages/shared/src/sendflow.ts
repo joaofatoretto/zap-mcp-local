@@ -13,6 +13,11 @@ export interface SendFlowArgs {
   index?: number | undefined;
   text: string;
   quote?: string | undefined;
+  /**
+   * Sessão 2.7: o modo dos emoticons do rascunho aprovado (ausente: literal). Vai só ao type_draft: o do send_draft (o Enter) sai da fila
+   * da extensão, nunca daqui.
+   */
+  emojiConversion?: true | undefined;
   /** Bilhete de uso único do envio (o service worker o criou ao começar este envio). */
   ticket: string;
   /** Sessão 4.2: conversa nova com um contato salvo (open_contact no lugar do open_chat). */
@@ -109,6 +114,7 @@ export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<Se
     chat: args.chat, text: args.text,
     ...(args.index === undefined ? {} : { index: args.index }),
     ...(quoting ? { quote: args.quote } : {}),
+    ...(args.emojiConversion === true ? { emojiConversion: true as const } : {}),
     // A conversa tem que estar lida: o open_chat confere a linha mesmo no atalho "já aberta" (verifyRow; nunca com allowUnread nem
     // allowMarked, que este objeto nunca leva). O open_contact não recebe verifyRow: na conversa nova, o check_new_chat (sessão 4.6)
     // confere antes, pela pesquisa da lista, que não há conversa com esse nome não lida. Com número (sessão 4.3), o mesmo: o

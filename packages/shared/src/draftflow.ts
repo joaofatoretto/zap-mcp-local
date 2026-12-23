@@ -20,6 +20,8 @@ export interface DraftFlowArgs {
   text: string;
   /** id da mensagem a citar. */
   quote?: string | undefined;
+  /** Sessão 2.7: os emoticons podem virar emoji; ausente, o type_draft deixa a caixa com o texto literal. */
+  emojiConversion?: true | undefined;
   /** Só o draft_reply do MCP (com autorização explícita do usuário); o aceite do painel nunca passa. */
   allowUnread?: boolean | undefined;
   /**
@@ -246,6 +248,7 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
     text: args.text,
     ...allow,
     ...(args.quote === undefined ? {} : { quote: args.quote }),
+    ...(args.emojiConversion === true ? { emojiConversion: true } : {}),
   });
   if (!t.ok) {
     // A digitação pode ter deixado texto na caixa: a citação que criamos fica (o texto pode estar com ela).

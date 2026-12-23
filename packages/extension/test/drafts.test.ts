@@ -1159,3 +1159,40 @@ describe('fila de rascunhos: sem sincronizar com o celular (syncContact false, s
     }
   });
 });
+
+describe('sessão 2.7: o modo dos emoticons na fila de rascunhos', () => {
+  const emoji = { ...fulana, text: 'Combinado :)', emojiConversion: true as const };
+  it('guardado, no resumo e no que o aceite manda à bridge; sem ele (literal), nada aparece em lugar nenhum', async () => {
+    const { queue, saves } = setup();
+    await queue.propose(emoji);
+    await queue.propose({ chat: 'Beltrano Silva', text: 'Combinado :)' });
+    expect(saves.at(-1)!.drafts.map((d) => d.emojiConversion)).toEqual([true, undefined]);
+    const { drafts } = await queue.summaries();
+    expect(drafts.map((d) => d.emojiConversion)).toEqual([true, undefined]);
+    for (const d of drafts) expect(draftSummarySchema.safeParse(d).success).toBe(true);
+    const payloads: unknown[] = [];
+    for (const id of ['id-1', 'id-2']) {
+      const r = await queue.accept(id, async (p) => { payloads.push(p); return { ok: true, outcome: OK_OUTCOME }; });
+      if (r.ok) await r.value.done;
+    }
+    expect(payloads).toEqual([{ chat: 'Fulana Teste', text: 'Combinado :)', emojiConversion: true }, { chat: 'Beltrano Silva', text: 'Combinado :)' }]);
+  });
+  it('editar o texto não muda o modo; uma proposta nova leva o dela (não o da substituída)', async () => {
+    const { queue } = setup();
+    await queue.propose(emoji);
+    await queue.edit('id-1', 'Outro texto <3');
+    expect((await queue.state()).drafts[0]).toMatchObject({ text: 'Outro texto <3', emojiConversion: true });
+    await queue.propose(fulana);
+    expect((await queue.state()).drafts[0]).not.toHaveProperty('emojiConversion');
+  });
+  it('lido do storage: ausente (um rascunho anterior a esta sessão) é literal; estragado, a entrada sai', () => {
+    const base = { id: 'a', chat: 'Fulana Teste', text: 'Oi :)', status: 'pending', createdAt: 1, updatedAt: 1 };
+    const { drafts } = parseDraftState({ drafts: [base, { ...base, id: 'b', emojiConversion: true }, { ...base, id: 'c', emojiConversion: false }, { ...base, id: 'd', emojiConversion: 'sim' }] });
+    expect(drafts.map((d) => [d.id, d.emojiConversion])).toEqual([['a', undefined], ['b', true]]);
+  });
+  it('propose_draft com outro valor: BAD_REQUEST, nada na fila', async () => {
+    const { queue } = setup();
+    for (const bad of [false, 'sim', 1]) expect(await queue.propose({ ...fulana, emojiConversion: bad })).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect((await queue.state()).drafts).toEqual([]);
+  });
+});

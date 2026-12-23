@@ -10,8 +10,12 @@
 // Listas (sessão 2.6): o WhatsApp formata "1. ", "- " e "* " no começo de uma linha como item de lista e, na quebra de linha
 // num item, põe sozinho o próximo marcador. Depois de cada quebra, a digitação lê a linha nova: não repete o marcador que o
 // rascunho quer, ou sai da lista com mais uma quebra no item vazio (como uma pessoa); qualquer outra coisa para (afterLineBreak).
-import { DRAFT_TYPED_CLEARED, ErrorCode, autoListMarker, draftListPrefix, draftMatches, hasEmptyListItemInside, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
+// Emoticons (sessão 2.7): o WhatsApp troca ":)" por emoji na hora em que o último caractere é digitado. O padrão é o texto literal: cada
+// emoticon entra sozinho, a caixa é lida e, se ele virou o emoji dele, um Backspace (backspace.ts, a única tecla da digitação) o traz de
+// volta (keepLiteral). Com emojiConversion, a troca fica e as conferências a aceitam (sessão 4.5).
+import { DRAFT_TYPED_CLEARED, ErrorCode, LITERAL_EMOTICONS_MAX, autoListMarker, boxMatches, draftListPrefix, draftMatches, emoticonSpans, hasEmptyListItemInside, onlyKnownSwaps, swappedAtEnd, tooManyLiteralEmoticons, TYPE_DRAFT_BUDGET_MS, TYPE_DRAFT_DEADLINE_MS, clearDraftParamsSchema, normalizeDraftText, sameChatName, typeDraftParamsSchema } from '@zap/shared';
 import type { ClearDraftResult, ProtocolError, Quoting, TypeDraftResult } from '@zap/shared';
+import { pressBackspace } from './backspace';
 import { between, cleanText, realPace } from './chatlist';
 import type { Pace } from './chatlist';
 import { clearBaseline, noteBaseline, openMarkAllows, readLastMessageId, takeOpenMark } from './baseline';
@@ -49,6 +53,11 @@ export interface ComposerPage {
    * Enter. false se a caixa não tem o foco ou se o editor não tratou o evento (não chamou preventDefault).
    */
   insertLineBreak(): boolean;
+  /**
+   * Sessão 2.7: aperta Backspace uma vez (backspace.ts), para desfazer a troca de um emoticon por emoji. false, sem apertar nada, se a
+   * caixa não tem o foco ou se o cursor não está recolhido no fim dela. true não diz o que o editor fez: leia a caixa.
+   */
+  pressBackspace(): boolean;
   /** Seleciona todo o conteúdo da caixa e apaga (beforeinput "deleteContentBackward"); false se o editor não tratou. */
   clear(): boolean;
 }
@@ -71,6 +80,10 @@ export const TYPING_PACE = {
   lineBreakMs: [250, 700],
   /** Depois de cada quebra de linha, olhar a linha nova (o WhatsApp pode ter posto o marcador da lista, sessão 2.6). */
   markerLookMs: [60, 160],
+  /** Sessão 2.7: entre ver o emoji no lugar do emoticon e apertar Backspace. */
+  swapReactMs: [120, 320],
+  /** Sessão 2.7: olhar a caixa depois do Backspace (e, com o orçamento no fim, depois de inserir o emoticon). */
+  swapLookMs: [60, 160],
   /** Espera curta antes de conferir a caixa de novo (o editor pode atualizar a tela um instante depois). */
   settleMs: [150, 350],
 } as const;
@@ -138,6 +151,8 @@ export interface TypeDraftOptions {
   allowUnread: boolean;
   /** id da mensagem que o rascunho deve citar (a citação pendente tem que ser dela). Sem quote, nenhuma citação pode estar pendente. */
   quote?: string | undefined;
+  /** Sessão 2.7: a troca de emoticon por emoji do WhatsApp fica. Sem ele (ou false), a caixa tem que ficar com o texto literal. */
+  emojiConversion?: boolean | undefined;
   /** Prazo do type_draft inteiro, contado do começo (padrão TYPE_DRAFT_DEADLINE_MS). */
   deadlineMs?: number;
   /** Tempo máximo digitando (padrão TYPE_DRAFT_BUDGET_MS). */
@@ -150,13 +165,14 @@ export interface TypeDraftOptions {
 }
 
 /** Por que a digitação parou (DRAFT_INTERRUPTED): vai na mensagem, sem conteúdo nenhum. */
-export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline';
+export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline' | 'emoji';
 export const DRAFT_STOP_REASONS: Readonly<Record<DraftStopReason, string>> = {
   chat: 'a conversa aberta mudou (o cabeçalho mostra outro nome)',
   text: 'o texto da caixa mudou (não é mais o que eu tinha digitado)',
   quote: 'a resposta (citação) pendente acima da caixa mudou',
   focus: 'a caixa de texto perdeu o foco e não o recuperou (ou parou de aceitar o texto)',
   deadline: 'o prazo do type_draft acabou (a página ficou lenta, aba em segundo plano?)',
+  emoji: 'o WhatsApp trocou um emoticon por emoji e não deu para voltar ao texto',
 };
 /** Quantas vezes o foco é posto de volta na caixa quando sai dela no meio da digitação (com o texto intacto). */
 export const DRAFT_REFOCUS_MAX = 2;
@@ -181,6 +197,9 @@ const MSG = {
   emptyListItem:
     'O rascunho tem, antes de outra linha, uma linha só com o marcador de uma lista (como "2. " ou "- ", sem nada depois): o WhatsApp ' +
     'acaba a lista nessa linha e a caixa não ficaria igual ao texto. Nada foi digitado: escreva algo nessa linha ou tire-a.',
+  tooManyEmoticons:
+    'O rascunho tem mais de ' + LITERAL_EMOTICONS_MAX + ' emoticons: não dá tempo de desfazer a troca de cada um por emoji. Nada foi ' +
+    'digitado: use menos emoticons, ou proponha com emoji_conversion para eles virarem emoji.',
 } as const;
 
 /**
@@ -193,6 +212,8 @@ const MSG = {
  * cortando em fim de palavra. Entre as inserções confere se a conversa, a caixa e a citação continuam como deixamos
  * (DRAFT_INTERRUPTED). No fim, verified diz se a caixa tem exatamente o texto pedido e a citação continua a mesma; nada é
  * corrigido sozinho. quoting diz sempre se o rascunho cita uma mensagem.
+ * Sessão 2.7: sem emojiConversion, a única coisa desfeita é a troca de um emoticon por emoji que o WhatsApp acabou de fazer (keepLiteral),
+ * e a caixa tem que ficar igual ao texto, sem tolerância de emoji.
  */
 export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftOptions): Promise<TypeDraftResult | Failure> {
   const t0 = pace.now();
@@ -220,6 +241,9 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
 
   // Sessão 2.6: um item de lista vazio no meio do texto não tem como ficar na caixa (a quebra seguinte acaba a lista): nem começa.
   if (hasEmptyListItemInside(text)) return fail(ErrorCode.BAD_REQUEST, MSG.emptyListItem);
+  // Sessão 2.7: o modo dos emoticons vale para toda conferência do texto da caixa daqui em diante.
+  const emojiConversion = opts.emojiConversion === true;
+  if (!emojiConversion && tooManyLiteralEmoticons(text)) return fail(ErrorCode.BAD_REQUEST, MSG.tooManyEmoticons);
   // (a)-(d): conferências, sem tocar em nada.
   if (!sameChat()) return fail(ErrorCode.CHAT_MISMATCH, MSG.mismatch);
   const below = page.unreadBelow();
@@ -269,6 +293,10 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   /** Caracteres do rascunho como o usuário os vê, mais as quebras de linha (para as mensagens: só contagens). */
   const totalChars = remainingChars + lines.length - 1;
   let remainingBreaks = lines.length - 1;
+  /** Sessão 2.7: onde os emoticons de cada linha começam e terminam (só no modo literal: com emojiConversion nada muda na digitação). */
+  const emoticons = units.map((l) => (emojiConversion ? [] : emoticonSpans(l)));
+  let remainingEmoticons = emoticons.reduce((n, l) => n + l.length, 0);
+  let swapsReverted = 0;
   const typingEnd = Math.min(pace.now() + (opts.budgetMs ?? TYPE_DRAFT_BUDGET_MS), deadline - TYPING_FINISH_RESERVE_MS);
   let typed = '';
   let bursts = 0;
@@ -283,21 +311,29 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   /** Custo estimado de uma pausa entre caracteres: o pedido ou, se maior, a média do que as pausas levaram de verdade. */
   const sleepCost = (): number => Math.max(mean(TYPING_PACE.charMs), charSleeps > 0 ? charSleptMs / charSleeps : 0);
   const breakCost = (): number => Math.max(mean(TYPING_PACE.lineBreakMs), sleepCost()) + Math.max(mean(TYPING_PACE.markerLookMs), sleepCost());
+  /**
+   * Sessão 2.7: o custo estimado de um emoticon literal. O mínimo (com o orçamento no fim): olhar depois de inserir e depois do Backspace.
+   * No ritmo normal, também a pausa antes do Backspace e até duas inserções a mais (ele entra sozinho, cortando a rajada).
+   */
+  const rushSwapCost = (): number => 2 * Math.max(mean(TYPING_PACE.swapLookMs), sleepCost());
+  const swapCost = (): number => rushSwapCost() + Math.max(mean(TYPING_PACE.swapReactMs), sleepCost()) + 2 * sleepCost();
+  /** O que fica guardado para a reta final: o resto de uma vez, mais o mínimo de cada emoticon que falta. */
+  const rushReserve = (): number => TYPING_RUSH_RESERVE_MS + remainingEmoticons * rushSwapCost();
   /** Quantos grafemas na próxima rajada: o que falta dividido pelas pausas que ainda cabem no orçamento. */
   const burstSize = (): number => {
-    const left = typingEnd - TYPING_RUSH_RESERVE_MS - pace.now() - remainingBreaks * breakCost();
+    const left = typingEnd - TYPING_RUSH_RESERVE_MS - pace.now() - remainingBreaks * breakCost() - remainingEmoticons * swapCost();
     const slots = Math.max(1, Math.floor(left / sleepCost()));
     return Math.max(1, Math.ceil(remainingChars / slots));
   };
   const slack = (): number =>
-    typingEnd - TYPING_RUSH_RESERVE_MS - pace.now() - remainingChars * sleepCost() - remainingBreaks * breakCost();
-  const shouldRush = (): boolean => rushing || typingEnd - pace.now() < TYPING_RUSH_RESERVE_MS;
+    typingEnd - TYPING_RUSH_RESERVE_MS - pace.now() - remainingChars * sleepCost() - remainingBreaks * breakCost() - remainingEmoticons * swapCost();
+  const shouldRush = (): boolean => rushing || typingEnd - pace.now() < rushReserve();
 
   /** (g) O que mudou em relação ao que deixamos (null: nada): a conversa, a citação pendente ou o texto da caixa. */
   const changed = (): DraftStopReason | null => {
     if (!sameChat()) return 'chat';
     if (!sameQuote()) return 'quote';
-    if (!draftMatches(page.text(), typed + pending)) return 'text';
+    if (!boxMatches(page.text(), typed + pending, emojiConversion)) return 'text';
     return null;
   };
   /** (g) A conversa, a caixa e a citação continuam como deixamos? Uma segunda olhada depois de uma pausa curta antes de desistir. */
@@ -309,13 +345,14 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
   /**
    * Para a digitação (DRAFT_INTERRUPTED) dizendo por quê, só com o motivo e contagens. Se a conversa é a pedida e a caixa tem
    * EXATAMENTE o que digitamos até aqui, apaga isso (como o clear_draft: foco, todo o conteúdo selecionado e beforeinput
-   * deleteContentBackward) e confere vazia; com qualquer outra coisa na caixa (ou outra conversa aberta), não toca.
+   * deleteContentBackward) e confere vazia; com qualquer outra coisa na caixa (ou outra conversa aberta), não toca. No modo literal
+   * (sessão 2.7), o nosso texto com emoticons que ficaram trocados pelo emoji deles também é nosso: só para apagar, nunca para seguir.
    */
   const stop = async (reason: DraftStopReason): Promise<Failure> => {
     const done = graphemes(typed).length;
     const head = 'Parei a digitação: ' + DRAFT_STOP_REASONS[reason] + ' (' + done + ' de ' + totalChars + ' caracteres digitados).';
     let tail: string;
-    const ours = (): boolean => sameChat() && draftMatches(page.text(), typed + pending);
+    const ours = (): boolean => sameChat() && (emojiConversion ? draftMatches : onlyKnownSwaps)(page.text(), typed + pending);
     if (typed === '') tail = ' Nada tinha sido digitado.';
     else if (ours()) {
       let cleared = false;
@@ -382,7 +419,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     if (!sameChat() || !sameQuote()) return null;
     const box = page.text();
     const cut = box.lastIndexOf('\n');
-    if (cut < 0 || !draftMatches(box.slice(0, cut + 1), typed)) return null;
+    if (cut < 0 || !boxMatches(box.slice(0, cut + 1), typed, emojiConversion)) return null;
     const last = box.slice(cut + 1);
     if (last === '') return '';
     const above = box.slice(0, cut);
@@ -436,8 +473,60 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     return 0;
   };
 
+  /**
+   * Sessão 2.7, só no modo literal: logo depois de inserir o último caractere de um emoticon, olha a caixa. Igual ao digitado: segue. Com
+   * exatamente o digitado e SÓ esse emoticon trocado pelo emoji dele (swappedAtEnd): uma pausa de quem viu, a mesma leitura de novo e,
+   * sem nenhum await no meio, UM Backspace; a caixa tem que voltar a ser igual ao digitado. Nunca um segundo Backspace para a mesma
+   * troca, nunca digita de novo. Qualquer outra coisa para (DRAFT_INTERRUPTED, só o motivo e contagens). null: segue.
+   */
+  const keepLiteral = async (): Promise<Failure | null> => {
+    const swapped = swappedAtEnd(typed);
+    if (swapped === null) return null;
+    const see = (): 'literal' | 'swapped' | 'other' => {
+      if (!sameChat() || !sameQuote()) return 'other';
+      const box = page.text();
+      return boxMatches(box, typed, false) ? 'literal' : boxMatches(box, swapped, false) ? 'swapped' : 'other';
+    };
+    // No ritmo normal a pausa entre os caracteres já passou; com o orçamento no fim, só esta olhada curta.
+    if (rushing) await pace.sleep(between(pace, TYPING_PACE.swapLookMs));
+    let seen = see();
+    if (seen === 'other') {
+      await pace.sleep(between(pace, TYPING_PACE.settleMs));
+      seen = see();
+    }
+    if (seen === 'swapped' && !rushing && !page.isHidden()) {
+      await pace.sleep(between(pace, TYPING_PACE.swapReactMs));
+      seen = see();
+    }
+    if (seen === 'literal') return null;
+    if (seen === 'other') return stop(changed() ?? 'text');
+    const late = pastDeadline();
+    if (late) return late;
+    if (!page.pressBackspace()) return stop('focus');
+    actions++;
+    await pace.sleep(between(pace, TYPING_PACE.swapLookMs));
+    if (see() !== 'literal') {
+      await pace.sleep(between(pace, TYPING_PACE.settleMs));
+      if (see() !== 'literal') return stop('emoji');
+    }
+    swapsReverted++;
+    return null;
+  };
+
+  /** Se a inserção terminou num emoticon (só no modo literal há spans), confere que ele ficou como texto. */
+  const afterEmoticon = async (spans: readonly { end: number }[], at: number): Promise<Failure | null> => {
+    if (!spans.some((s) => s.end === at)) return null;
+    const failed = await keepLiteral();
+    remainingEmoticons--;
+    return failed;
+  };
+
   for (let li = 0; li < units.length; li++) {
     const line = units[li]!;
+    const spans = emoticons[li]!;
+    /** Onde a inserção que começa em from tem que parar: no começo ou no fim do próximo emoticon (ele entra sozinho), ou no fim da linha. */
+    const cutAfter = (from: number): number =>
+      spans.reduce((cut, s) => (s.start > from ? Math.min(cut, s.start) : s.end > from ? Math.min(cut, s.end) : cut), line.length);
     let pos = 0;
     if (li > 0) {
       rushing = shouldRush();
@@ -465,20 +554,25 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
       if (late) return late;
       rushing = shouldRush();
       if (rushing) {
-        // Orçamento no fim: o resto da linha de uma vez (as quebras de linha continuam separadas).
-        const rest = line.slice(pos).join('');
-        const failed = await insertOrStop(() => insert(rest, line.length - pos));
+        // Orçamento no fim: o resto da linha de uma vez (as quebras de linha e os emoticons do modo literal continuam separados).
+        const restEnd = cutAfter(pos);
+        const rest = line.slice(pos, restEnd).join('');
+        const failed = await insertOrStop(() => insert(rest, restEnd - pos));
         if (failed) return failed;
-        pos = line.length;
+        pos = restEnd;
+        const kept = await afterEmoticon(spans, pos);
+        if (kept) return kept;
         continue;
       }
       const size = burstSize();
-      const end = burstEnd(line, pos, size);
+      const end = Math.min(burstEnd(line, pos, size), cutAfter(pos));
       const chunk = line.slice(pos, end).join('');
       const failed = await insertOrStop(() => insert(chunk, end - pos));
       if (failed) return failed;
       pos = end;
       await charSleep(between(pace, TYPING_PACE.charMs));
+      const kept = await afterEmoticon(spans, pos);
+      if (kept) return kept;
       // Pausas a mais só no ritmo de um caractere por vez e quando sobra tempo para elas.
       if (size === 1) {
         let extra = 0;
@@ -493,8 +587,8 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
 
   // (h) Conferência final: nunca "conserta" uma diferença digitando de novo; só avisa.
   await pace.sleep(between(pace, TYPING_PACE.settleMs));
-  // Sessão 4.5: o WhatsApp troca alguns emoticons por emoji na hora (emoticons.ts); só essas trocas são aceitas.
-  const verified = sameChat() && draftMatches(page.text(), text) && sameQuote();
+  // Sessão 2.7: igual ao texto pedido, literal; só com emojiConversion as trocas de emoticon por emoji da sessão 4.5 são aceitas.
+  const verified = sameChat() && boxMatches(page.text(), text, emojiConversion) && sameQuote();
   return {
     chat: target,
     // Caracteres como o usuário os vê (um emoji composto conta 1), mais as quebras de linha.
@@ -505,6 +599,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
     durationMs: Math.max(0, Math.round(pace.now() - t0)),
     ...(hidden0 || page.isHidden() ? { tabHidden: true as const } : {}),
     quoting,
+    ...(emojiConversion ? {} : { swapsReverted }),
   };
 }
 
@@ -613,6 +708,10 @@ export function domComposerPage(doc: Document): ComposerPage | null {
     insertLineBreak() {
       const el = ready();
       return el ? dispatchEditInput(el, 'insertLineBreak') : false;
+    },
+    pressBackspace() {
+      const el = ready();
+      return el ? pressBackspace(el) : false;
     },
     clear() {
       const el = ready();

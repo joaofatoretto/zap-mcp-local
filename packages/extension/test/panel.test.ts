@@ -11,8 +11,9 @@ import {
   SEND_CONTACT_DECLINED_LINE, SEND_CONTACT_NO_SYNC_LINE,
   nameRepeatsProfile, saveContactChoiceLabel, saveContactLine,
 } from '../src/panelview';
+import { LITERAL_EMOTICONS_MAX } from '@zap/shared';
 import {
-  NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, SEND_CLICK_LOCK_MS, SEND_HINT, createPanel, describeStatus, formatWait, formatWhen, newChatLine, newNumberLine,
+  emoticonModeNote, NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, SEND_CLICK_LOCK_MS, SEND_HINT, createPanel, describeStatus, formatWait, formatWhen, newChatLine, newNumberLine,
   newNumberProfileLine, sendNotes, sendTextStats, sendTextWarnings,
 } from '../src/panelview';
 import panelSource from '../src/panel.ts?raw';
@@ -848,12 +849,37 @@ describe('painel: envios aprovados', () => {
 });
 
 describe('painel: avisos do texto que vai sair (revisão de segurança)', () => {
-  it('sessão 4.5: emoticons que o WhatsApp troca por emoji: uma nota no cartão, sem mudar o texto; fora da tabela, nada', () => {
-    const w = sendTextWarnings('Oi <3 tudo :) bem <3');
+  it('sessão 4.5 (desde a 2.7, com emojiConversion): emoticons que o WhatsApp troca por emoji: uma nota no cartão, sem mudar o texto; fora da tabela, nada', () => {
+    const w = [emoticonModeNote('Oi <3 tudo :) bem <3', true)];
     expect(w).toEqual(['O WhatsApp troca alguns emoticons por emoji ao digitar ("<3" vira \u{2764}, ":)" vira \u{1F642}): a mensagem sai com o emoji; o texto aqui não muda.']);
-    expect(sendTextWarnings('Oi :p tudo :o e >:( bem')).toEqual([]);
-    // Colado numa palavra, sem nota (a troca só é aceita no começo de uma palavra, até medir ao vivo).
-    expect(sendTextWarnings('Data:Domingo, f(y) e oi:)')).toEqual([]);
+    expect(emoticonModeNote('Oi :p tudo :o e >:( bem', true)).toBeNull();
+    // Colado numa palavra, sem nota (a troca só é aceita no começo de uma palavra).
+    expect(emoticonModeNote('Data:Domingo, f(y) e oi:)', true)).toBeNull();
+  });
+
+  it('sessão 2.7: no modo literal (o padrão), a nota diz que os emoticons saem como texto; sem emoticon, nada; demais, um aviso', () => {
+    expect(emoticonModeNote('Oi <3 tudo :) bem <3', false)).toBe('Os emoticons saem como texto, como estão aqui (<3 :)): o Zap desfaz a troca por emoji que o WhatsApp faz ao digitar.');
+    expect(emoticonModeNote('f(y)', false)).toContain('(y)');
+    expect(emoticonModeNote('Oi :p tudo :o e >:( bem', false)).toBeNull();
+    expect(sendTextWarnings('Oi <3 tudo :) bem')).toEqual([]);
+    const many = ':) '.repeat(LITERAL_EMOTICONS_MAX);
+    expect(sendTextWarnings(many + 'fim')).toEqual([]);
+    expect(sendTextWarnings(many + ':)').join(' ')).toMatch(/mais de 40 emoticons.*não vai digitar/);
+    expect(sendTextWarnings(many + ':)', true)).toEqual([]);
+  });
+
+  it('sessão 2.7: o cartão do rascunho e o do envio dizem qual modo vale, e mudam com ele', async () => {
+    const text = 'Combinado :)';
+    const note = (row: Element) => [...row.querySelectorAll('.emoticon-mode')].map((n) => n.textContent);
+    for (const [mode, expected] of [[{}, /saem como texto/], [{ emojiConversion: true as const }, /sai com o emoji/]] as const) {
+      const m = mount({ conn: conn('connected'), drafts: [draft({ text, ...mode })], sends: sendsView({ sends: [sendItem({ id: 'e-modo', text, ...mode })] }) });
+      await m.panel.refresh();
+      for (const row of [m.root.querySelector('.draft:not(.send-item)')!, m.root.querySelector('.send-item')!]) {
+        expect(note(row)).toHaveLength(1);
+        expect(note(row)[0]).toMatch(expected);
+        expect(row.querySelector('.text')!.textContent).toBe(text);
+      }
+    }
   });
 
   it('sessão 2.6: listas: nota do marcador para "- "/"* " no começo de uma linha; aviso do item vazio no meio do texto', () => {
@@ -983,11 +1009,10 @@ describe('painel: conversa nova com um número não salvo (newNumber, sessão 4.
   });
 
   it('sessão 4.5: a nota de emoticon (o WhatsApp troca "<3" pelo coração) aparece também no cartão de um número novo, antes do Enviar', async () => {
-    const m = mount({ conn: conn('connected'), drafts: [num({ text: 'Obrigado pela consulta <3' })], sends: sendsView({ newNumbers: { count: 0, cap: 3 } }) });
+    const m = mount({ conn: conn('connected'), drafts: [num({ text: 'Obrigado pela consulta <3', emojiConversion: true })], sends: sendsView({ newNumbers: { count: 0, cap: 3 } }) });
     await m.panel.refresh();
     const row = m.root.querySelector('.draft')!;
-    const warns = [...row.querySelectorAll('.send-warn')].map((w) => w.textContent);
-    expect(warns.some((w) => w!.includes('"<3" vira'))).toBe(true);
+    expect(row.querySelector('.emoticon-mode')!.textContent).toContain('"<3" vira');
     expect(row.querySelector('.text')!.textContent).toBe('Obrigado pela consulta <3');
   });
 

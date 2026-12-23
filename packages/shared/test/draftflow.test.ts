@@ -452,3 +452,14 @@ describe('runDraftFlow com newNumber (sessão 4.3: conversa nova com um número 
     }
   });
 });
+
+describe('sessão 2.7: emojiConversion no fluxo do rascunho', () => {
+  it('vai só ao type_draft e só como true; sem ele, o RPC não leva nada (a extensão digita literal)', async () => {
+    const f = fakeRpc({ type_draft: ok({ ...typed, quoting }) });
+    await runDraftFlow(f.rpc, { ...withQuote, emojiConversion: true });
+    expect(f.seen.map((s) => [s.method, s.params.emojiConversion])).toEqual([['open_chat', undefined], ['quote_message', undefined], ['type_draft', true]]);
+    const g = fakeRpc();
+    await runDraftFlow(g.rpc, plain);
+    expect(g.seen.every((s) => !('emojiConversion' in s.params))).toBe(true);
+  });
+});
