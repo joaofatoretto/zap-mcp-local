@@ -758,14 +758,14 @@ describe('domSendPage e pressEnter (fixture)', () => {
     expect(keys().filter((e) => e.type === 'keydown').map((e) => e.key)).toEqual(['Escape']);
     expect(readComposerText(box())).toBe(TEXT);
   });
-  it('sessão 4.11: um portal sem emoji (uma dica) não conta; a caixa apontando para uma opção (menção) conta', () => {
+  it('sessão 4.11: um portal sem sugestões (uma dica) não conta; a lista de menções de um grupo conta (uma pessoa ou só "todos")', () => {
     expect(suggestionsOpen(document)).toBe(false);
     document.body.insertAdjacentHTML('beforeend', '<div id="wa-popovers-bucket"><div data-wa-app-portal=""><span>dica</span></div></div>');
     expect(suggestionsOpen(document)).toBe(false);
-    box().setAttribute('aria-activedescendant', '');
-    expect(suggestionsOpen(document)).toBe(false);
-    box().setAttribute('aria-activedescendant', 'opcao-1');
-    expect(suggestionsOpen(document)).toBe(true);
+    for (const testid of ['contact-mention-list-item', 'mention-all-list-item']) {
+      document.querySelector('[data-wa-app-portal]')!.innerHTML = '<div><button type="button"><div data-testid="' + testid + '">Ana</div></button></div>';
+      expect(suggestionsOpen(document), testid).toBe(true);
+    }
   });
 
   it('caixa sem o foco: clique de pessoa na caixa (nunca num botão) e depois o Enter', async () => {

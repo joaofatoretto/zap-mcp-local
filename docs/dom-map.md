@@ -230,8 +230,9 @@ Lido ao vivo em 2026-12-23 (`dom_probe` com a extensão, conversa do usuário co
 | Sugestões de emoji abertas | `div#wa-popovers-bucket > div > div[data-wa-app-portal]`, fora do `#main`: uma fileira de `button[aria-label=<emoji>]` com `span[role=button][data-emoji]` (30 a 67) e um `span[aria-live=assertive]`; o `aria-activedescendant` da caixa continua vazio | alta (visto) |
 | Finais que abrem | `:` no começo de uma palavra (começo do texto ou da linha, depois de espaço ou de "(") e pelo menos duas letras: ":sm", ":smile", ":coração", "(:sm" | alta (visto) |
 | Finais que não abrem | ":s" (uma letra), ":smile:" (fechado), "teste:smile" (colado numa palavra), "10:30", ":zzzz" (nenhum emoji), e o mesmo ":smile" com mais texto depois | alta (visto) |
-| Menções ("@" num grupo) | suposto: `[role=listbox]`/`[role=option]` no rodapé, ou a caixa com `aria-activedescendant` preenchido | **a conferir ao vivo** |
-| O que o Escape faz com elas abertas | suposto: fecha só as sugestões | **a conferir ao vivo** (no envio de teste) |
+| Menções ("@" ou "@" e letras de um nome, num grupo) | o mesmo portal, com um `button` por pessoa (`[data-testid=contact-mention-list-item]`, com `mention-primary` e `mention-secondary`) e, só com "@", o de todos (`mention-all-list-item`); nenhum `listbox`, e o `aria-activedescendant` da caixa continua vazio | alta (visto num grupo, nada enviado) |
+| O que o Escape faz com as de emoji abertas | o envio aprovado que terminava em ":smile" saiu igual ao texto, com a conversa aberta | alta (visto) |
+| O que o Escape faz com as menções abertas | suposto: o mesmo | a conferir num envio |
 
 ### Emoticons no compositor (sessão 2.7)
 
