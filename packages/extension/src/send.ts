@@ -293,7 +293,7 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
   const last = unchanged();
   if (last) return last;
   if (!page.focused()) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
-  if (page.suggestionsOpen()) return fail(ErrorCode.SEND_MISMATCH, MSG.suggestions);
+  if (page.suggestionsOpen()) return fail(ErrorCode.SEND_SUGGESTIONS_OPEN, MSG.suggestions);
   const beforeIds = new Set(page.messages().map((m) => m.id));
   if (!page.pressEnter()) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
 

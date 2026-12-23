@@ -409,11 +409,11 @@ describe('sessão 4.11: sugestões abertas na hora do Enter', () => {
     expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts())).toMatchObject({ sent: true, verified: true });
     expect([f.escapes, f.enters]).toEqual([1, 1]);
   });
-  it('não fecham, ou reabrem: SEND_MISMATCH, sem Enter e sem um segundo Escape', async () => {
+  it('não fecham, ou reabrem: SEND_SUGGESTIONS_OPEN, sem Enter e sem um segundo Escape', async () => {
     const f = fakeSendPage({ suggestions: true, escapeCloses: false });
     const { pace, sleeps } = fakePace({ fake: f });
     const r = await sendDraft(f.page, pace, opts());
-    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH', message: expect.stringContaining('sugestões') } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_SUGGESTIONS_OPEN', message: expect.stringContaining('sugestões') } });
     expect([f.escapes, f.enters]).toEqual([1, 0]);
     expect(sleeps.slice(1).reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(SEND_PACE.suggestionsWaitMs);
     noContent(r);
@@ -750,11 +750,11 @@ describe('domSendPage e pressEnter (fixture)', () => {
     expect(keys().filter((e) => e.type === 'keydown').map((e) => e.key)).toEqual(['Escape', 'Enter']);
     noOtherEvents();
   });
-  it('sessão 4.11: as sugestões não fecham: SEND_MISMATCH, nenhum Enter', async () => {
+  it('sessão 4.11: as sugestões não fecham: SEND_SUGGESTIONS_OPEN, nenhum Enter', async () => {
     box().focus();
     openSuggestions({ swallow: true });
     const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
-    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_SUGGESTIONS_OPEN' } });
     expect(keys().filter((e) => e.type === 'keydown').map((e) => e.key)).toEqual(['Escape']);
     expect(readComposerText(box())).toBe(TEXT);
   });

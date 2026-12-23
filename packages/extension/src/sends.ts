@@ -503,6 +503,11 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
       case ErrorCode.SEND_MISMATCH:
         message = 'Antes do Enter, a conversa ou a caixa de texto não conferiam com a mensagem aprovada: o Enter não foi apertado (nada foi enviado).';
         break;
+      case ErrorCode.SEND_SUGGESTIONS_OPEN:
+        message =
+          'O fim do texto fez o WhatsApp abrir sugestões (de emoji, por exemplo) que não fecharam, e o Enter escolheria uma: ele não foi apertado (nada foi enviado). ' +
+          'Mude o fim do texto e aprove de novo.';
+        break;
       case ErrorCode.SEND_DAILY_CAP:
         message = 'O teto de ' + SEND_DAILY_CAP + ' conversas por dia foi atingido (esta conversa ainda não tinha recebido hoje); nada foi enviado.';
         break;

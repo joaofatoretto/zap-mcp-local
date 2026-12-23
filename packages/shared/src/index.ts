@@ -186,6 +186,8 @@ export const ErrorCode = {
    * conversa: o Enter NÃO foi apertado (nada foi enviado). O texto pode ter ficado na caixa.
    */
   SEND_MISMATCH: 'SEND_MISMATCH',
+  /** send_draft (sessão 4.11): o WhatsApp abriu sugestões para o fim do texto e elas não fecharam; o Enter não foi apertado. */
+  SEND_SUGGESTIONS_OPEN: 'SEND_SUGGESTIONS_OPEN',
   /** O Enter foi apertado, mas a caixa não esvaziou a tempo: não dá para saber se a mensagem saiu. O usuário precisa conferir. */
   SEND_NOT_CONFIRMED: 'SEND_NOT_CONFIRMED',
   /** Sessão 4.10: a recarga da extensão perderia a fila do painel (a bridge não a guardou): nada foi recarregado. */

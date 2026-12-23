@@ -148,6 +148,11 @@ describe('envio: a bridge some no meio', () => {
     const kept = await sending(slow(ok), false);
     expect((await kept.drop(refused())).error!.message).toContain('pode ter ficado na caixa');
   });
+  it('as sugestões do WhatsApp não fecharam: o painel diz para mudar o fim do texto', async () => {
+    const s = await sending(slow(ok));
+    const e = await s.drop(refused({ error: { code: 'SEND_SUGGESTIONS_OPEN', message: 'x' } }));
+    expect(e.error!.message).toMatch(/Mude o fim do texto.*foi apagado/s);
+  });
   it('sem certeza de que o Enter não foi apertado, ou com a digitação não conferida: não toca na caixa', async () => {
     const maybe = await sending(slow(ok));
     expect((await maybe.drop(refused({ unknown: true, error: { code: 'SEND_NOT_CONFIRMED', message: 'x' } }))).error!.message).toContain('Não dá para saber');
