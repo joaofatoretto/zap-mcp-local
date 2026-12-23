@@ -10,6 +10,7 @@ import { BridgeClient, CALL_END_TIMEOUT_MS } from '../src/client';
 import { createMcpServer, runToolCall } from '../src/server';
 import { CALL_END_PATH, FLOW_RESERVE, FLOW_STEPS_BY_TOOL, flowSteps, runDraftFlow, runRemarkFlow } from '@zap/shared';
 import { QUOTE_CANCELLED_NOTE, remarkFailedWarning, remarkTiming, remarkedChats } from '../src/tools';
+import { createTranscriber } from '../src/transcribe';
 
 const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -352,6 +353,7 @@ describe('download_audio no limite de ritmo (sessão 5.2)', () => {
         t += ms;
       },
       waitMs: 2000,
+      transcriber: createTranscriber({ env: { ZAP_TRANSCRIBE: 'off' } }),
     });
   }
 

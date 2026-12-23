@@ -6,6 +6,7 @@ import { RecordingBridgeClient } from './recording';
 import { registerSearchTool } from './search';
 import { createMcpServer } from './server';
 import { createStoreProvider, resolveDbPath } from './store';
+import { defaultDownloadAudioDeps } from './tools';
 
 // stdout é do protocolo MCP: nada de console.log aqui.
 const configDir = resolveConfigDir();
@@ -15,7 +16,8 @@ cleanupAudioDirInBackground(configDir);
 const store = createStoreProvider(resolveDbPath(process.env, configDir));
 process.on('exit', () => store.close());
 const client = new RecordingBridgeClient({ port: resolvePort(), configDir }, store);
-const server = createMcpServer(client);
+// O download_audio guarda as transcrições no mesmo banco (sessão 5.1).
+const server = createMcpServer(client, { downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }) });
 registerSearchTool(server, store);
 registerOrganizeTools(server, store);
 await server.connect(new StdioServerTransport());

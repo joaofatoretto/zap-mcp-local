@@ -6,9 +6,10 @@ import { dirname, isAbsolute, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { chatNameKey } from '@zap/shared';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
+import type { Transcript } from './transcribe';
 
 /** Versão do esquema (PRAGMA user_version). */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 /** Texto de cada resultado da busca é cortado aqui (textCut: true). */
 export const SEARCH_TEXT_MAX = 1000;
 export const SEARCH_DEFAULT_LIMIT = 30;
@@ -401,6 +402,10 @@ export interface MessageStore {
   newChats(query: NewChatsQuery): NewChatsResult;
   /** As notas gravadas ou mudadas desde sinceIso (a mais nova primeiro), com as etiquetas do contato; só leitura do banco. */
   recentNotes(query: RecentNotesQuery): RecentNotesResult;
+  /** A transcrição guardada de uma mensagem de voz dessa conversa; null se não há. */
+  transcript(chat: string, messageId: string): Transcript | null;
+  /** Guarda a transcrição (troca a que houver). Só de uma mensagem que o banco já tem nessa conversa: senão, false e nada muda. */
+  saveTranscript(chat: string, messageId: string, transcript: Transcript): boolean;
   counts(): StoreCounts;
   close(): void;
 }
@@ -483,8 +488,19 @@ CREATE TABLE IF NOT EXISTS contact_notes (
 ALTER TABLE chats ADD COLUMN last_msg_id TEXT;
 `;
 
+// Versão 3 (sessão 5.1): a transcrição local de uma mensagem de voz que o banco já tem.
+const SCHEMA_V3 = `
+CREATE TABLE IF NOT EXISTS transcripts (
+  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  language TEXT NOT NULL,
+  model TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
 /** Passos da migração: MIGRATIONS[v] leva o banco da versão v para v + 1. */
-const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2];
+const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
 
 // Os nomes conhecidos: conversas e autores, um por nome (o mesmo nome nas duas tabelas é um contato só).
 const KNOWN_NAMES = `
@@ -1101,6 +1117,23 @@ class SqliteMessageStore implements MessageStore {
       };
     });
     return { notes, total };
+  }
+
+  transcript(chat: string, messageId: string): Transcript | null {
+    const row = this.stmt(
+      'SELECT t.text, t.language, t.model FROM transcripts t JOIN messages m ON m.id = t.message_id JOIN chats c ON c.id = m.chat_id ' +
+        'WHERE t.message_id = ? AND c.name = ?',
+    ).get(messageId, this.storedName(chat, 'chats')) as { text: string; language: string; model: string } | undefined;
+    return row ? { text: row.text, language: row.language, model: row.model } : null;
+  }
+
+  saveTranscript(chat: string, messageId: string, transcript: Transcript): boolean {
+    const known = this.stmt('SELECT 1 FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.id = ? AND c.name = ?')
+      .get(messageId, this.storedName(chat, 'chats'));
+    if (!known) return false;
+    this.stmt('INSERT OR REPLACE INTO transcripts (message_id, text, language, model, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(messageId, transcript.text, transcript.language, transcript.model, this.now().toISOString());
+    return true;
   }
 
   counts(): StoreCounts {

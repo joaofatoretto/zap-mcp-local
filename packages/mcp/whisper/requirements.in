@@ -1,0 +1,8 @@
+# Entrada do requirements.txt. Para atualizar as versões:
+#   uv pip compile requirements.in --python-version 3.12 --generate-hashes -o requirements.txt
+faster-whisper
+# O faster-whisper 1.2 usa um argumento do av.open que o PyAV 18+ não tem mais.
+av<18
+# O ctranslate2 usa o cuBLAS 12 e o cuDNN 9; sem GPU eles ficam sem uso.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

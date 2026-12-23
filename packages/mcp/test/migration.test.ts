@@ -126,7 +126,7 @@ function makeV1(): void {
 }
 
 describe('migração do esquema', () => {
-  it('versão 1 com dados vira versão 2: tabelas novas, nada perdido, busca segue achando', async () => {
+  it('versão 1 com dados vira versão 3: tabelas novas, nada perdido, busca segue achando', async () => {
     makeV1();
     const before = raw();
     const rowsBefore = { chats: dump(before, 'chats'), contacts: dump(before, 'contacts'), messages: dump(before, 'messages') };
@@ -135,12 +135,12 @@ describe('migração do esquema', () => {
 
     const s = await open();
     const after = raw();
-    expect(version(after)).toBe(2);
-    expect(SCHEMA_VERSION).toBe(2);
+    expect(version(after)).toBe(3);
+    expect(SCHEMA_VERSION).toBe(3);
     const names = objects(after).map((o) => o.type + ':' + o.name);
     expect(names).toEqual([
       'index:contact_tags_tag', 'index:messages_chat_sent', 'index:messages_contact', 'index:messages_sent',
-      'table:chats', 'table:contact_notes', 'table:contact_tags', 'table:contacts', 'table:messages',
+      'table:chats', 'table:contact_notes', 'table:contact_tags', 'table:contacts', 'table:messages', 'table:transcripts',
     ]);
     // As tabelas da versão 1 ficam como eram (definição e linhas); chats só ganha a coluna last_msg_id, vazia.
     for (const o of v1Objects.filter((x) => x.name !== 'chats')) expect(objects(after)).toContainEqual(o);
@@ -155,6 +155,8 @@ describe('migração do esquema', () => {
     const cols = (t: string): string[] => (after.prepare('PRAGMA table_info(' + t + ')').all() as { name: string }[]).map((c) => c.name);
     expect(cols('contact_tags')).toEqual(['name', 'tag', 'tag_norm', 'created_at']);
     expect(cols('contact_notes')).toEqual(['name', 'note', 'updated_at']);
+    expect(dump(after, 'transcripts')).toEqual([]);
+    expect(cols('transcripts')).toEqual(['message_id', 'text', 'language', 'model', 'created_at']);
 
     expect(s.counts()).toEqual({ chats: 2, contacts: 2, messages: 3 });
     expect(s.search({ text: 'acao' }).messages.map((m) => m.id)).toEqual(['g1', 'm1']);
@@ -177,23 +179,23 @@ describe('migração do esquema', () => {
     expect({ objects: objects(r2), chats: dump(r2, 'chats'), messages: dump(r2, 'messages'), v: version(r2) }).toEqual(snapshot);
   });
 
-  it('banco novo vai direto para a versão 2', async () => {
+  it('banco novo vai direto para a versão 3', async () => {
     await open();
     const db = raw();
-    expect(version(db)).toBe(2);
-    expect(objects(db).filter((o) => o.type === 'table').map((o) => o.name)).toEqual(['chats', 'contact_notes', 'contact_tags', 'contacts', 'messages']);
+    expect(version(db)).toBe(3);
+    expect(objects(db).filter((o) => o.type === 'table').map((o) => o.name)).toEqual(['chats', 'contact_notes', 'contact_tags', 'contacts', 'messages', 'transcripts']);
   });
 
-  it('versão mais nova (3) é recusada (DB_VERSION_NEWER) e fica intacta', async () => {
+  it('versão mais nova (4) é recusada (DB_VERSION_NEWER) e fica intacta', async () => {
     makeV1();
     const db = raw();
-    db.exec('PRAGMA user_version = 3');
+    db.exec('PRAGMA user_version = 4');
     const snapshot = { objects: objects(db), messages: dump(db, 'messages') };
     db.close();
     chmodSync(dbPath, 0o644);
     await expect(openStore(dbPath)).rejects.toMatchObject({ code: 'DB_VERSION_NEWER' });
     const check = raw();
-    expect(version(check)).toBe(3);
+    expect(version(check)).toBe(4);
     expect({ objects: objects(check), messages: dump(check, 'messages') }).toEqual(snapshot);
     expect(statSync(dbPath).mode & 0o777).toBe(0o644);
   });

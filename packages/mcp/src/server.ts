@@ -246,11 +246,13 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
     'download_audio',
     {
       description:
-        'Baixa UMA mensagem de voz do WhatsApp Web para você transcrever: use o id de uma mensagem com media.kind audio que o read_messages ' +
+        'Baixa UMA mensagem de voz do WhatsApp Web e devolve o arquivo para você transcrever ou, com transcribe: true, o texto já transcrito: use o id de uma mensagem com media.kind audio que o read_messages ' +
         'devolveu (ela precisa estar na tela da conversa). Abre a conversa como o open_chat (chat e, para homônimas, o index do list_chats), ' +
         'abre o menu da mensagem como uma pessoa e clica em "Baixar"; nunca a reproduz nem clica em outro item. O Chrome do Zap salva o arquivo ' +
         'na pasta de downloads do Windows e o Zap o move para uma pasta privada (path no resultado: um .ogg, Opus, que o Zap apaga depois ' +
-        'de 24 h, no próximo download_audio ou no próximo início do MCP depois desse prazo, não num horário exato); transcreva-o com as suas próprias ferramentas. As mesmas regras de não lidas do open_chat: conversa com não lidas é recusada ' +
+        'de 24 h, no próximo download_audio ou no próximo início do MCP depois desse prazo, não num horário exato); transcreva-o com as suas próprias ferramentas. Com transcribe: true, o Zap transcreve nesta máquina com o Whisper ' +
+        '(nada vai para a nuvem; pode levar de segundos a alguns minutos), devolve transcript {text, language, model} e apaga o arquivo; uma mensagem já transcrita ' +
+        'volta do banco local sem abrir nada (cached). É opcional: sem a instalação vem TRANSCRIBE_NOT_INSTALLED, e se a transcrição falha o arquivo volta em path. As mesmas regras de não lidas do open_chat: conversa com não lidas é recusada ' +
         '(CHAT_UNREAD) a não ser com allow_unread: true, e keep_read: true só quando o usuário pediu; se ela estava não lida, a tool a marca ' +
         'como não lida de novo no fim (remarkedUnread). Conta no limite de ritmo como as outras ações. Erros: NOT_A_VOICE_MESSAGE, ' +
         'MESSAGE_NOT_FOUND, DOWNLOAD_FAILED (nada clicado), DOWNLOADS_DIR_UNAVAILABLE (nada aberto), DOWNLOAD_NOT_FOUND, DOWNLOAD_INCOMPLETE, ' +

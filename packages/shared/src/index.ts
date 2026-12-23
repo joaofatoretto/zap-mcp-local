@@ -1679,6 +1679,10 @@ export const downloadAudioToolInputSchema = z.object({
     'Só passe true quando o usuário pediu para deixar a conversa como lida. Padrão: false: se a conversa estava não lida, ' +
     'ela é marcada como não lida de novo logo depois (pelo menu dela, como uma pessoa), para o usuário não perder o sinal.',
   ),
+  transcribe: z.boolean().optional().describe(
+    'true: devolve o texto da mensagem de voz (transcript), transcrito nesta máquina, no lugar do arquivo. Precisa da transcrição local ' +
+    'instalada (senão, erro sem abrir nada). Padrão: false: devolve o arquivo (path).',
+  ),
 });
 export type DownloadAudioToolInput = z.infer<typeof downloadAudioToolInputSchema>;
 
