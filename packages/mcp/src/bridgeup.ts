@@ -10,7 +10,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, s
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DEFAULT_PORT } from '@zap/shared';
-import { MANAGED_FLAG, probeBridge, readBuildId, readToken, requestStop, sourceId } from '@zap/shared/node';
+import { MANAGED_FLAG, probeBridge, readBuildId, readToken, requestStop, resolveRateLimits, sourceId } from '@zap/shared/node';
 import type { BridgeProbe } from '@zap/shared/node';
 import { BridgeError } from './client';
 import { BRIDGE_CLAIM_FILE, claimLaunch, freshClaimSince, releaseLaunch } from './launchclaim';
@@ -81,6 +81,26 @@ const WARNINGS: Partial<Record<BridgeState, string>> = {
     'Avise o usuário para rodar pnpm build na raiz do projeto Zap.',
 };
 
+/**
+ * Sessão 0.9: valem os limites de ritmo de quem subiu a bridge. Este MCP pede outros no ambiente dele? Só os que ele define contam; sem
+ * nenhum, qualquer limite serve. Um valor inválido não avisa aqui (a subida da bridge já o recusa).
+ */
+export function limitsNotice(env: NodeJS.ProcessEnv, running: { perMinute: number; perHour: number } | undefined): string | undefined {
+  if (!running) return undefined;
+  const set = (name: string): boolean => (env[name] ?? '').trim() !== '';
+  let want;
+  try {
+    want = resolveRateLimits(env);
+  } catch {
+    return undefined;
+  }
+  const differs = (set('ZAP_RATE_PER_MINUTE') && want.perMinute !== running.perMinute) || (set('ZAP_RATE_PER_HOUR') && want.perHour !== running.perHour);
+  if (!differs) return undefined;
+  return 'ATENÇÃO: os limites de ritmo em vigor são os da bridge no ar (' + running.perMinute + ' ações por minuto e ' + running.perHour + ' por hora), e não os deste MCP (' +
+    want.perMinute + ' e ' + want.perHour + '): valem os de quem a subiu. Avise o usuário para usar os mesmos ZAP_RATE_PER_MINUTE e ZAP_RATE_PER_HOUR em todos os MCPs do Zap ' +
+    'e parar a bridge uma vez (pnpm bridge:stop na raiz do projeto Zap); a próxima chamada a sobe com eles.';
+}
+
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export class BridgeSupervisor {
@@ -92,6 +112,9 @@ export class BridgeSupervisor {
   private badBuild: { id: string; at: number } | undefined;
   private readonly shown = new Map<BridgeState, number>();
   private last: BridgeState | undefined;
+  /** Os limites da bridge que respondeu por último (sessão 0.9). */
+  private limits: { perMinute: number; perHour: number } | undefined;
+  private limitsShownAt: number | undefined;
 
   constructor(private readonly o: BridgeUpOptions) {
     this.t = { ...BRIDGE_UP_TIMING, ...o.timing };
@@ -115,6 +138,18 @@ export class BridgeSupervisor {
 
   /** O aviso do estado atual, se houver, para acompanhar o resultado de uma tool (o mesmo aviso não se repete em seguida). */
   takeNotice(always = false): string | undefined {
+    const notices = [this.stateNotice(always), this.takeLimitsNotice(always)].filter((n) => n !== undefined);
+    return notices.length === 0 ? undefined : notices.join('\n');
+  }
+
+  private takeLimitsNotice(always: boolean): string | undefined {
+    const notice = limitsNotice(this.o.env ?? process.env, this.limits);
+    if (notice === undefined || (!always && this.limitsShownAt !== undefined && Date.now() - this.limitsShownAt < this.t.warnEveryMs)) return undefined;
+    this.limitsShownAt = Date.now();
+    return notice;
+  }
+
+  private stateNotice(always: boolean): string | undefined {
     const state = this.last;
     const notice = state === undefined ? undefined : WARNINGS[state];
     if (state === undefined || notice === undefined) return undefined;
@@ -127,8 +162,10 @@ export class BridgeSupervisor {
     return notice;
   }
 
-  private probe(): Promise<BridgeProbe> {
-    return probeBridge(this.o.port, readToken(this.o.configDir));
+  private async probe(): Promise<BridgeProbe> {
+    const p = await probeBridge(this.o.port, readToken(this.o.configDir));
+    if (p.kind === 'zap') this.limits = p.identity.rateLimits;
+    return p;
   }
 
   private async run(): Promise<BridgeState> {

@@ -61,13 +61,17 @@ export function createTypingWatch(wait: (ms: number) => Promise<void> = sleep): 
   };
 }
 
-type Reply = { ok: false; code: string } | { ok: true; outcome: { ok: boolean; stage?: string; unknown?: true | undefined } };
+type Reply = { ok: false; code: string } | { ok: true; outcome: { ok: boolean; stage?: string; unknown?: true | undefined; typedLeft?: true | undefined } };
 
 /** A bridge não disse como a digitação terminou: a conexão caiu, o prazo passou, ou o passo ficou sem resposta. */
 export function typingUnknown(reply: Reply): boolean {
   if (!reply.ok) return reply.code === 'DISCONNECTED' || reply.code === 'TIMEOUT';
   return !reply.outcome.ok && reply.outcome.stage === 'type' && reply.outcome.unknown === true;
 }
+
+/** O passo do envio respondeu que o Enter não foi apertado, com o texto na caixa (a resposta prova: unknown nunca vem com ela). */
+const refusedBeforeEnter = (reply: Reply): boolean =>
+  reply.ok && !reply.outcome.ok && reply.outcome.stage === 'send' && reply.outcome.unknown !== true && reply.outcome.typedLeft === true;
 
 /**
  * Sem digitação vista, só a conexão caída prova que nada foi digitado (nenhum pedido chega mais); com a bridge ainda ligada, um type_draft
@@ -88,11 +92,15 @@ export async function afterAccept<R extends Reply>(reply: R, watch: Pick<TypingW
 export async function afterSend<R extends Reply>(
   reply: R, watch: Pick<TypingWatch, 'end'>, closeTicket: () => Promise<boolean>, clear: (chat: string) => Promise<boolean>,
   wait: (ms: number) => Promise<void> = sleep,
-): Promise<R & { typing?: TypingEnd }> {
-  if (!typingUnknown(reply) || !(await closeTicket())) return reply;
-  const { end, chat } = await watch.end();
-  const cleared = end === 'complete' && chat !== undefined &&
+): Promise<R & { typing?: TypingEnd; boxCleared?: true }> {
+  const clearWhole = async ({ end, chat }: { end: TypingEnd; chat?: string }): Promise<boolean> => end === 'complete' && chat !== undefined &&
     (await Promise.race([clear(chat).catch(() => false), wait(CLEAR_WAIT_MS).then(() => false)]));
+  // Sessão 4.11: recusado antes do Enter, com o texto inteiro na caixa (que recusaria a próxima tentativa com DRAFT_EXISTS): apaga também.
+  if (refusedBeforeEnter(reply)) return (await clearWhole(await watch.end())) ? { ...reply, boxCleared: true } : reply;
+  if (!typingUnknown(reply) || !(await closeTicket())) return reply;
+  const typed = await watch.end();
+  const { end } = typed;
+  const cleared = await clearWhole(typed);
   // Recusado, a caixa já não tem exatamente o texto (ou não dá para saber): nunca dizer que ele está lá inteiro.
   return { ...reply, typing: cleared ? 'cleared' : end === 'complete' ? 'maybe' : settled(reply, end) };
 }

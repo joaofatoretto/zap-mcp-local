@@ -8,7 +8,7 @@ import { answerListChats } from '../src/chatlist';
 import { answerTypeDraft } from '../src/draft';
 import type { Pace } from '../src/chatlist';
 import type { Quoted, RawMessage } from '../src/messages';
-import { COMPOSER_SELECTORS, queryFirst, readComposerText } from '../src/selectors';
+import { COMPOSER_SELECTORS, queryFirst, readComposerText, suggestionsOpen } from '../src/selectors';
 import { SEND_ENTER_RESERVE_MS, SEND_PACE, answerSendDraft, isSentBubble, pressEnter, sendDraft } from '../src/send';
 import type { SendPage } from '../src/send';
 import { insertQuoteStrip } from './fixtures/quote-2026-12';
@@ -48,6 +48,9 @@ interface FakeOptions {
   messages?: RawMessage[];
   /** Linhas montadas da lista de conversas (padrão: nenhuma, como se a linha não estivesse montada). */
   rows?: ChatListItem[];
+  /** Sugestões abertas (sessão 4.11), e se o Escape as fecha (padrão: sim). */
+  suggestions?: boolean;
+  escapeCloses?: boolean;
 }
 
 interface Fake {
@@ -60,6 +63,8 @@ interface Fake {
   rows: ChatListItem[];
   enters: number;
   focusClicks: number;
+  suggestions: boolean;
+  escapes: number;
   /** As leituras da página desde a última pausa; readsAtEnter: as que vieram logo antes do Enter. */
   readsSinceSleep: string[];
   readsAtEnter: string[] | null;
@@ -77,6 +82,8 @@ function fakeSendPage(o: FakeOptions = {}): Fake {
     rows: o.rows ?? [],
     enters: 0,
     focusClicks: 0,
+    suggestions: o.suggestions ?? false,
+    escapes: 0,
     readsSinceSleep: [],
     readsAtEnter: null,
   };
@@ -97,6 +104,11 @@ function fakeSendPage(o: FakeOptions = {}): Fake {
       f.focusClicks++;
       focused = o.focusOk ?? true;
       return focused;
+    },
+    suggestionsOpen: () => read('suggestions', f.suggestions),
+    dismissSuggestions() {
+      f.escapes++;
+      if (o.escapeCloses ?? true) f.suggestions = false;
     },
     pressEnter() {
       if (o.enterOk === false) return false;
@@ -164,7 +176,7 @@ describe('sendDraft (página falsa)', () => {
   it('logo antes do Enter, sem pausa no meio, relê cabeçalho, caixa, citação, não lidas e mensagens', async () => {
     const f = fakeSendPage();
     await sendDraft(f.page, fakePace({ fake: f }).pace, opts());
-    expect(new Set(f.readsAtEnter)).toEqual(new Set(['header', 'text', 'quote', 'unread', 'rows', 'messages']));
+    expect(new Set(f.readsAtEnter)).toEqual(new Set(['header', 'text', 'quote', 'unread', 'rows', 'messages', 'suggestions']));
   });
 
   it('a comparação da caixa é a do type_draft (NBSP, seletor de variação de emoji): confere e envia', async () => {
@@ -385,6 +397,35 @@ describe('sendDraft (página falsa)', () => {
   it('aba escondida: tabHidden', async () => {
     const f = fakeSendPage({ hidden: true });
     expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts())).toMatchObject({ sent: true, tabHidden: true });
+  });
+});
+
+describe('sessão 4.11: sugestões abertas na hora do Enter', () => {
+  it('sem sugestões, nenhum Escape; abertas, UM Escape, espera fecharem e só então o Enter', async () => {
+    const none = fakeSendPage();
+    await sendDraft(none.page, fakePace({ fake: none }).pace, opts());
+    expect(none.escapes).toBe(0);
+    const f = fakeSendPage({ suggestions: true });
+    expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts())).toMatchObject({ sent: true, verified: true });
+    expect([f.escapes, f.enters]).toEqual([1, 1]);
+  });
+  it('não fecham, ou reabrem: SEND_MISMATCH, sem Enter e sem um segundo Escape', async () => {
+    const f = fakeSendPage({ suggestions: true, escapeCloses: false });
+    const { pace, sleeps } = fakePace({ fake: f });
+    const r = await sendDraft(f.page, pace, opts());
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH', message: expect.stringContaining('sugestões') } });
+    expect([f.escapes, f.enters]).toEqual([1, 0]);
+    expect(sleeps.slice(1).reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(SEND_PACE.suggestionsWaitMs);
+    noContent(r);
+  });
+  it('o Escape mudou outra coisa (a conversa fechou, o texto sumiu, o foco saiu): sem Enter', async () => {
+    for (const harm of [(f: Fake) => { f.header = null; }, (f: Fake) => { f.box = ''; }, (f: Fake) => { f.page.focused = () => false; }]) {
+      const f = fakeSendPage({ suggestions: true });
+      const escape = f.page.dismissSuggestions.bind(f.page);
+      f.page.dismissSuggestions = () => { escape(); harm(f); };
+      expect(await sendDraft(f.page, fakePace({ fake: f }).pace, opts())).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(f.enters).toBe(0);
+    }
   });
 });
 
@@ -693,6 +734,38 @@ describe('domSendPage e pressEnter (fixture)', () => {
       expect(await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace), img).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
     }
     expect(events).toEqual([]);
+  });
+
+  /** As sugestões de emoji como na sonda de 2026-12-23: um portal fora do #main; o Escape na caixa o tira. */
+  const openSuggestions = (o: { swallow?: boolean } = {}): void => {
+    document.body.insertAdjacentHTML('beforeend',
+      '<div id="wa-popovers-bucket"><div data-wa-app-portal=""><div><button aria-label="\u{1f642}" type="button"><div><span role="button" data-emoji="\u{1f642}"></span></div></button></div></div></div>');
+    box().addEventListener('keydown', (e) => { if (e.key === 'Escape' && !o.swallow) document.querySelector('[data-wa-app-portal]')?.remove(); });
+  };
+  it('sessão 4.11: sugestões de emoji abertas: um Escape na caixa e depois um Enter; se não fecham, nenhum Enter', async () => {
+    box().focus();
+    openSuggestions();
+    const send = () => answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
+    expect(await send()).toMatchObject({ sent: true, verified: true });
+    expect(keys().filter((e) => e.type === 'keydown').map((e) => e.key)).toEqual(['Escape', 'Enter']);
+    noOtherEvents();
+  });
+  it('sessão 4.11: as sugestões não fecham: SEND_MISMATCH, nenhum Enter', async () => {
+    box().focus();
+    openSuggestions({ swallow: true });
+    const r = await answerSendDraft(document, { chat: CHAT, text: TEXT, quoting: false, emojiConversion: false }, fakePace().pace);
+    expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+    expect(keys().filter((e) => e.type === 'keydown').map((e) => e.key)).toEqual(['Escape']);
+    expect(readComposerText(box())).toBe(TEXT);
+  });
+  it('sessão 4.11: um portal sem emoji (uma dica) não conta; a caixa apontando para uma opção (menção) conta', () => {
+    expect(suggestionsOpen(document)).toBe(false);
+    document.body.insertAdjacentHTML('beforeend', '<div id="wa-popovers-bucket"><div data-wa-app-portal=""><span>dica</span></div></div>');
+    expect(suggestionsOpen(document)).toBe(false);
+    box().setAttribute('aria-activedescendant', '');
+    expect(suggestionsOpen(document)).toBe(false);
+    box().setAttribute('aria-activedescendant', 'opcao-1');
+    expect(suggestionsOpen(document)).toBe(true);
   });
 
   it('caixa sem o foco: clique de pessoa na caixa (nunca num botão) e depois o Enter', async () => {

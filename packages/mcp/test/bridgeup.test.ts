@@ -11,7 +11,7 @@ import { probeBridge, readToken, requestStop } from '@zap/shared/node';
 import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { BRIDGE_CLI, BRIDGE_LOG_FILE, BridgeSupervisor, autostartEnabled, bridgeEnv } from '../src/bridgeup';
+import { BRIDGE_CLI, BRIDGE_LOG_FILE, BridgeSupervisor, autostartEnabled, bridgeEnv, limitsNotice } from '../src/bridgeup';
 import type { BridgeUpOptions } from '../src/bridgeup';
 import { BridgeClient } from '../src/client';
 import { BRIDGE_CLAIM_FILE, claimLaunch, freshClaimSince, releaseLaunch } from '../src/launchclaim';
@@ -319,6 +319,27 @@ describe('quem está na porta não é a nossa bridge: nunca tocado, nunca recebe
     expect(said).toContain('PORT_IN_USE');
     expect(o.seen.length).toBeGreaterThan(0);
     noToken(o.seen);
+  });
+});
+
+describe('limites de ritmo de outro MCP (sessão 0.9)', () => {
+  const run = { perMinute: 30, perHour: 900 };
+  it('só avisa quando este MCP define um limite diferente do da bridge no ar', () => {
+    expect(limitsNotice({}, { perMinute: 60, perHour: 1800 })).toBeUndefined();
+    expect(limitsNotice({ ZAP_RATE_PER_MINUTE: '30' }, run)).toBeUndefined();
+    expect(limitsNotice({ ZAP_RATE_PER_MINUTE: '20' }, undefined)).toBeUndefined();
+    expect(limitsNotice({ ZAP_RATE_PER_MINUTE: 'x' }, run)).toBeUndefined();
+    expect(limitsNotice({ ZAP_RATE_PER_MINUTE: '20' }, run)).toMatch(/ATENÇÃO.*30 ações por minuto.*20/s);
+    expect(limitsNotice({ ZAP_RATE_PER_HOUR: '100' }, run)).toContain('bridge:stop');
+  });
+  it('com uma bridge de verdade: a de quem subiu vale, e o outro MCP avisa uma vez (o bridge_status, sempre)', async () => {
+    const s = await setup();
+    await s.up.ensure();
+    const other = new BridgeSupervisor({ port: s.port, configDir: s.configDir, root: s.root, autostart: true, env: { ...process.env, ZAP_RATE_PER_MINUTE: '20' } });
+    expect(await other.ensure()).toBe('current');
+    expect(other.takeNotice()).toContain('30 ações por minuto');
+    expect(other.takeNotice()).toBeUndefined();
+    expect(other.takeNotice(true)).toContain('30 ações por minuto');
   });
 });
 

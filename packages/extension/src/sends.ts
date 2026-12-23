@@ -431,6 +431,8 @@ const NOTHING_SENT = 'Nada foi enviado.';
 const RELOADED_MESSAGE =
   'A extensão se recarregou antes de a mensagem sair: a aprovação não vale mais e nada foi enviado. Se ainda quiser, clique em "Cancelar envio" para voltá-la aos rascunhos e aprove de novo.';
 const TYPED_LEFT = 'O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo.';
+const BOX_CLEARED = 'O que o Zap tinha digitado foi apagado.';
+const QUOTE_MAYBE_LEFT = 'Se ficou uma citação na caixa, cancele-a no X da faixa acima da caixa de texto.';
 const QUOTE_LEFT = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
 const QUOTE_CANCELLED = 'A resposta (citação) que o Zap tinha posto na caixa foi cancelada.';
 
@@ -526,7 +528,8 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
         message = stage === 'send' ? error.message + ' ' + CHECK_CHAT : error.message + ' ' + NOTHING_SENT;
     }
   }
-  if (outcome.typedLeft && !maybeSent) message += ' ' + TYPED_LEFT;
+  if (reply.boxCleared) message += ' ' + BOX_CLEARED + (quoting ? ' ' + QUOTE_MAYBE_LEFT : '');
+  else if (outcome.typedLeft && !maybeSent) message += ' ' + TYPED_LEFT;
   if (outcome.quote === 'left' || outcome.quote === 'maybe_left') message += ' ' + QUOTE_LEFT;
   // Sessão 4.5: a digitação parou, o texto foi apagado e a citação que o Zap tinha posto foi cancelada: a caixa ficou como antes.
   else if (outcome.quote === 'cancelled' && typedCleared(error)) message += ' ' + QUOTE_CANCELLED;
@@ -542,10 +545,10 @@ function droppedSend(reply: SendReply, typing: TypingEnd, quoting: boolean): Pro
     : reply.code === 'TIMEOUT' ? ErrorCode.TIMEOUT : ErrorCode.EXTENSION_DISCONNECTED;
   const what = code === ErrorCode.TIMEOUT ? 'A bridge não respondeu a tempo no meio do envio. ' : 'A conexão com a bridge caiu no meio do envio. ';
   const box = {
-    none: 'Nada tinha sido digitado.', cleared: 'O que o Zap tinha digitado foi apagado.',
+    none: 'Nada tinha sido digitado.', cleared: BOX_CLEARED,
     complete: 'O texto inteiro ficou na caixa: apague-o ou envie você mesmo.', maybe: TYPED_LEFT,
   }[typing];
-  return { code, message: what + NOTHING_SENT + ' ' + box + (quoting ? ' Se ficou uma citação na caixa, cancele-a no X da faixa acima da caixa de texto.' : '') };
+  return { code, message: what + NOTHING_SENT + ' ' + box + (quoting ? ' ' + QUOTE_MAYBE_LEFT : '') };
 }
 
 /** O começo da mensagem de um salvar contato que não deu certo (a mensagem já saiu). */

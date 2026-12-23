@@ -135,6 +135,28 @@ describe('envio: a bridge some no meio', () => {
     expect(e.error!.message).toContain('Não dá para saber se a mensagem saiu');
   });
 
+  // Sessão 4.11: o passo do envio respondeu que o Enter não foi apertado, com o texto inteiro na caixa.
+  const refused = (over: object = {}): SendReply => ({
+    ok: true, outcome: { ok: false, stage: 'send', quote: 'none', typedLeft: true, error: { code: 'SEND_MISMATCH', message: 'x' }, ...over },
+  });
+  it('recusado antes do Enter: apaga o texto que o Zap digitou e diz isso; a caixa mexida fica como está', async () => {
+    const s = await sending(slow(ok));
+    const e = await s.drop(refused());
+    expect(s.cleared).toEqual([CHAT]);
+    expect(e).toMatchObject({ status: 'failed', error: { code: 'SEND_MISMATCH', message: expect.stringContaining('foi apagado') } });
+    expect(e.error!.message).not.toContain('pode ter ficado');
+    const kept = await sending(slow(ok), false);
+    expect((await kept.drop(refused())).error!.message).toContain('pode ter ficado na caixa');
+  });
+  it('sem certeza de que o Enter não foi apertado, ou com a digitação não conferida: não toca na caixa', async () => {
+    const maybe = await sending(slow(ok));
+    expect((await maybe.drop(refused({ unknown: true, error: { code: 'SEND_NOT_CONFIRMED', message: 'x' } }))).error!.message).toContain('Não dá para saber');
+    expect(maybe.cleared).toEqual([]);
+    const half = await sending(slow({ type: 'response', id: '1', ok: true, result: { verified: false } }));
+    await half.drop(refused());
+    expect(half.cleared).toEqual([]);
+  });
+
   it('enquanto a digitação não acaba, um send_draft atrasado com o bilhete certo já não passa', async () => {
     const s = await sending(slow(ok));
     const done = s.drop(dropped);

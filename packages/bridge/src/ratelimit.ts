@@ -159,6 +159,18 @@ export class BridgeRateLimiter {
     return released;
   }
 
+  /** Os instantes contados na última hora, para guardar quando a bridge para. */
+  snapshot(): number[] {
+    return this.windows.snapshot();
+  }
+
+  /** Volta a contar as ações de antes de um reinício. Instantes no futuro (relógio que voltou) não contam: prenderiam as vagas. */
+  restore(raw: unknown): void {
+    if (!Array.isArray(raw)) return;
+    const t = this.now();
+    this.windows.restore(raw.filter((s) => typeof s === 'number' && s <= t), t);
+  }
+
   /** Ações contadas na janela agora (testes e diagnóstico). */
   used(window: RateWindowName): number {
     return this.windows.used(window, this.now());

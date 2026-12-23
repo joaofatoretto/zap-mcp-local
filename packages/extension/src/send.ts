@@ -9,6 +9,8 @@
 // base que o type_draft anotou, baseline.ts) e, num envio a um número novo (sessão 4.3), que a conversa foi aberta pelo open_number com
 // esse número (a origem da linha de base). Qualquer diferença: o Enter NÃO é apertado (SEND_MISMATCH). Depois do Enter, espera a caixa esvaziar (senão SEND_NOT_CONFIRMED) e procura a mensagem nova enviada por mim
 // no fim da conversa (verified), aceitando o texto desenhado sem os marcadores de formatação do WhatsApp (isSentBubble).
+// Sessão 4.11: com sugestões abertas (o ":smile" abre as de emoji), o Enter escolheria uma em vez de enviar: fecha-as com um Escape, como
+// uma pessoa, e confere tudo de novo; se continuam abertas, o Enter não é apertado.
 // Nunca clica no botão de enviar, nunca manda o formulário, nunca digita: um único keydown/keyup de Enter (pressEnter), sem Shift.
 // Não sabe ver anexo ou prévia de mídia pendente (não há seletor para isso): o editor de mídia do WhatsApp tem a própria caixa de
 // legenda, e o Enter daqui vai só para a caixa de texto da conversa. A confirmar num teste ao vivo.
@@ -27,8 +29,9 @@ import { exclusive } from './lock';
 import { readMountedMessages, readUnreadBelow } from './messages';
 import type { Quoted, RawMessage } from './messages';
 import { foldName, humanClick, readHeaderTitle } from './openchat';
+import { pressEscape } from './chatmenu';
 import { matchQuote, quoteKey, readMessageById, readPendingQuote } from './quote';
-import { COMPOSER_SELECTORS, CONVERSATION_SELECTORS, queryFirst, readComposerText } from './selectors';
+import { COMPOSER_SELECTORS, CONVERSATION_SELECTORS, queryFirst, readComposerText, suggestionsOpen } from './selectors';
 
 type Failure = { ok: false; error: ProtocolError };
 const fail = (code: string, message: string): Failure => ({ ok: false, error: { code, message } });
@@ -56,6 +59,10 @@ export interface SendPage {
   focused(): boolean;
   /** Clique de pessoa na caixa e foco. true só se o foco ficou na caixa. */
   focus(pace: Pace): Promise<boolean>;
+  /** Há sugestões abertas para o texto da caixa: o Enter escolheria uma em vez de enviar. */
+  suggestionsOpen(): boolean;
+  /** Escape na caixa, UMA vez, só com sugestões abertas (sem elas, o Escape fecharia a conversa). */
+  dismissSuggestions(): void;
   /**
    * Põe o foco na caixa e aperta Enter UMA vez (keydown e keyup, sem Shift). false (e nada é disparado) se a caixa sumiu ou não
    * ficou com o foco.
@@ -67,6 +74,8 @@ export interface SendPage {
 export const SEND_PACE = {
   /** Pausa de quem confere a caixa antes de apertar Enter. */
   pauseMs: [SEND_PAUSE_MIN_MS, SEND_PAUSE_MAX_MS],
+  /** Depois do Escape, quanto espera as sugestões fecharem. */
+  suggestionsWaitMs: 1_000,
   /** Intervalo entre as leituras da caixa e das mensagens depois do Enter. */
   pollMs: [SEND_POLL_MIN_MS, SEND_POLL_MAX_MS],
   /** Quanto espera a caixa esvaziar depois do Enter. */
@@ -102,6 +111,9 @@ const MSG = {
     'A conversa aberta não foi aberta pelo passo da conversa nova com esse número (open_number): o Enter não foi apertado, nada foi ' +
     'enviado.',
   noFocus: 'Não consegui pôr o foco na caixa de texto: o Enter não foi apertado, nada foi enviado.',
+  suggestions:
+    'O WhatsApp abriu sugestões para o fim do texto (de emoji ou de menção) e elas não fecharam: o Enter escolheria uma, então não foi ' +
+    'apertado, nada foi enviado.',
   late: 'O prazo do envio acabou antes do Enter (a página está lenta, aba em segundo plano?): o Enter não foi apertado, nada foi enviado.',
   notConfirmed:
     'O Enter foi apertado, mas a caixa de texto não esvaziou: não dá para saber se a mensagem saiu. Confira a conversa antes de retomar ' +
@@ -269,12 +281,19 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
   const again = unchanged();
   if (again) return again;
   if (!page.focused() && !(await page.focus(pace))) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
+  if (page.suggestionsOpen()) {
+    page.dismissSuggestions();
+    const until = Math.min(pace.now() + SEND_PACE.suggestionsWaitMs, deadline);
+    do await pace.sleep(between(pace, SEND_PACE.pollMs));
+    while (page.suggestionsOpen() && pace.now() < until);
+  }
   if (pace.now() > deadline - SEND_ENTER_RESERVE_MS) return fail(ErrorCode.SEND_MISMATCH, MSG.late);
 
   // Daqui até o Enter, nada de await: a última conferência e o Enter acontecem na mesma tarefa, sem a página mudar no meio.
   const last = unchanged();
   if (last) return last;
   if (!page.focused()) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
+  if (page.suggestionsOpen()) return fail(ErrorCode.SEND_MISMATCH, MSG.suggestions);
   const beforeIds = new Set(page.messages().map((m) => m.id));
   if (!page.pressEnter()) return fail(ErrorCode.SEND_MISMATCH, MSG.noFocus);
 
@@ -376,6 +395,11 @@ export function domSendPage(doc: Document): SendPage | null {
       if (input() !== el) return false;
       el.focus();
       return focused();
+    },
+    suggestionsOpen: () => suggestionsOpen(doc),
+    dismissSuggestions() {
+      const el = input();
+      if (el && focused() && suggestionsOpen(doc)) pressEscape(el);
     },
     pressEnter() {
       const el = input();

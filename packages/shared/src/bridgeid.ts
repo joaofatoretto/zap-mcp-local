@@ -22,6 +22,8 @@ export const bridgeIdentitySchema = z.object({
   /** De que checkout ela roda: um hash da pasta do dist (nunca o caminho). */
   source: z.string().regex(/^[0-9a-z]{1,64}$/),
   managed: z.boolean(),
+  /** Os limites de ritmo em vigor (sessão 0.9): só informação, fora da prova. Ausente numa bridge anterior. */
+  rateLimits: z.object({ perMinute: z.number().int(), perHour: z.number().int() }).optional(),
   proof: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type BridgeIdentity = z.infer<typeof bridgeIdentitySchema>;

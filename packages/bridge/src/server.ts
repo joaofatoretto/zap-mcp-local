@@ -16,6 +16,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { AuditLog, auditLogPath } from './audit';
 import type { AuditFlow } from './audit';
 import { BridgeRateLimiter } from './ratelimit';
+import { loadRateState, saveRateState } from './ratestate';
 
 export interface BridgeOptions {
   /** 0 = porta aleatória (testes). */
@@ -101,6 +102,9 @@ export function createBridge(options: BridgeOptions): Bridge {
   const clock = options.clock ?? Date.now;
   const limiter = new BridgeRateLimiter(options.rateLimit, clock);
   const token = ensureToken(options.configDir);
+  // Sessão 0.9: as ações de antes de um reinício continuam contando.
+  limiter.restore(loadRateState(options.configDir));
+  let listening = false;
   const expectedOrigin = 'chrome-extension://' + options.extensionId;
   const audit = new AuditLog(options.auditPath ?? auditLogPath(options.configDir), options.auditMaxBytes, log);
   const remarkTiming: RemarkTiming = {
@@ -429,7 +433,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       if (req.headers.origin !== undefined) return sendJson(res, 403, fail(ErrorCode.FORBIDDEN, 'Requisições com Origin são recusadas.'));
       const nonce = new URLSearchParams((req.url ?? '').split('?')[1] ?? '').get('nonce');
       if (!isIdentityNonce(nonce)) return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'nonce inválido (32 dígitos hex).'));
-      const identity: BridgeIdentity = { service: 'zap-bridge', ...self, proof: identityProof(token, nonce, boundPort, self) };
+      const identity: BridgeIdentity = { service: 'zap-bridge', ...self, rateLimits: { ...limiter.limits }, proof: identityProof(token, nonce, boundPort, self) };
       return sendJson(res, 200, identity);
     }
     if (path === STOP_PATH) {
@@ -730,11 +734,15 @@ export function createBridge(options: BridgeOptions): Bridge {
           server.off('error', reject);
           const addr = server.address();
           if (addr && typeof addr === 'object') boundPort = addr.port;
+          listening = true;
           resolve(boundPort);
         });
       });
     },
     async close() {
+      // Antes de soltar a porta: a próxima bridge lê o arquivo ao subir. Uma que nunca ouviu não mexe na contagem da que está no ar.
+      if (listening && !saveRateState(options.configDir, limiter.snapshot())) log('não deu para guardar a contagem do limite de ritmo');
+      listening = false;
       dropKeptQueue();
       for (const p of pending.values()) {
         clearTimeout(p.timer);

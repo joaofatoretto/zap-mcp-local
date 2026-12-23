@@ -36,7 +36,7 @@ export type AcceptReply =
  * bilhete foi fechado sem uso, então o Enter não foi apertado, e typing diz o que sobrou na caixa.
  */
 export type SendReply =
-  | { ok: true; outcome: SendFlowOutcome; typing?: TypingEnd }
+  | { ok: true; outcome: SendFlowOutcome; typing?: TypingEnd; /** Sessão 4.11: o Enter foi recusado e o texto que o Zap digitou saiu da caixa. */ boxCleared?: true }
   | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE'; typing?: TypingEnd };
 
 /** Sessão 4.10: a bridge guardou (keep_queue) ou devolveu (take_queue; sem blob, ela não o tem mais) a fila selada do painel. */

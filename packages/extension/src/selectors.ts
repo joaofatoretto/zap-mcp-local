@@ -405,6 +405,23 @@ export const COMPOSER_SELECTORS = {
   ),
 } as const;
 
+/**
+ * Sessão 4.11: sugestões que o WhatsApp abre enquanto se digita na caixa; com elas abertas, o Enter escolhe uma em vez de enviar.
+ * emoji (sonda de 2026-12-23, só a estrutura): ":smile" no fim do texto monta um div[data-wa-app-portal] em div#wa-popovers-bucket, FORA do
+ * #main, com uma fileira de button[aria-label=<emoji>] > span[role=button][data-emoji]; sem sugestões não há portal nenhum.
+ * typeahead (suposição, não visto ao vivo): a lista de menções ("@" num grupo) como listbox/option no rodapé, ou a caixa apontando para uma
+ * opção (aria-activedescendant, que é vazio sem sugestões, e também com as de emoji abertas).
+ */
+export const SUGGESTION_SELECTORS = {
+  emoji: entry('#wa-popovers-bucket [data-wa-app-portal] button [data-emoji]', ['[data-wa-app-portal] button [data-emoji]']),
+  typeahead: entry('#main footer [role="listbox"]', ['footer [role="option"]', 'footer [role="textbox"][aria-activedescendant]:not([aria-activedescendant=""])']),
+} as const;
+
+/** Há sugestões abertas para o que está na caixa de texto (o Enter escolheria uma)? */
+export function suggestionsOpen(doc: Document): boolean {
+  return queryFirst(doc, SUGGESTION_SELECTORS.emoji) !== null || queryFirst(doc, SUGGESTION_SELECTORS.typeahead) !== null;
+}
+
 /** Caixa de pesquisa da lista de conversas (um input de verdade, diferente do compositor). */
 export const SEARCH_SELECTORS = {
   container: entry('[data-testid="chat-list-search-container"]'),
