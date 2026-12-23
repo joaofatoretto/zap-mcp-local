@@ -13,7 +13,7 @@ import WebSocket from 'ws';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import { SERVER_INSTRUCTIONS, openWhatsappHandler, pingHandler } from '../src/tools';
-import { BRIDGE_CLAIM_FILE, LAUNCH_CLAIM_FILE, claimLaunch, forceClaim, freshClaimSince, launchClaimPath, releaseLaunch } from '../src/launchclaim';
+import { BRIDGE_CLAIM_FILE, LAUNCH_CLAIM_FILE, claimLaunch, forceClaim, freshClaimSince, releaseLaunch } from '../src/launchclaim';
 import {
   OPEN_WHATSAPP_TIMING, ZAP_CHROME_SCRIPT, defaultOpenWhatsappDeps, openWhatsapp, parseDebugPort, parseRunning, powershellArgs, resetOpenWhatsappState, zapRepoRoot,
 } from '../src/whatsapp';
@@ -149,7 +149,7 @@ describe('open_whatsapp', () => {
     expect(body(r)).toMatchObject({ outcome: 'awakened', opened: false });
     expect(ext.wakes).toBe(1);
     expect(counts).toEqual({ launch: 0, running: 0 });
-    expect(existsSync(launchClaimPath(configDir))).toBe(false);
+    expect(freshClaimSince(configDir, Date.now(), FAST.cooldownMs)).toBeNull();
     // Acordada e nunca pronta: notReady, sem abrir.
     ext.mode = 'discarded';
     ext.onWake = () => void (ext.mode = 'loading');
@@ -177,7 +177,7 @@ describe('open_whatsapp', () => {
     await fakeExtension(port, bridge!.token, second as unknown as { mode: Mode; pings: number });
     const held = fakeDeps();
     expect(body(await openWhatsappHandler(client, held.deps, FAST))).toMatchObject({ outcome: 'awakened' });
-    expect(existsSync(launchClaimPath(held.configDir))).toBe(false);
+    expect(freshClaimSince(held.configDir, Date.now(), FAST.cooldownMs)).toBeNull();
     expect(counts.launch + held.counts.launch).toBe(0);
   });
 
@@ -553,49 +553,49 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
   const COOL = 180_000;
   const dir = () => mkdtempSync(join(tmpdir(), 'zap-lock-'));
 
+  const claims = (d: string) => readdirSync(d).filter((f) => f.startsWith(LAUNCH_CLAIM_FILE));
+
   it('cria com a hora, modo 600; uma segunda reserva recente é recusada com o tempo desde a primeira', () => {
     const d = dir();
     const now = 1_000_000_000_000;
     expect(claimLaunch(d, now, COOL)).toEqual({ ok: true });
-    const path = launchClaimPath(d);
-    expect(path.endsWith(LAUNCH_CLAIM_FILE)).toBe(true);
-    expect(readFileSync(path, 'utf8').trim()).toBe(String(now));
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(claims(d)).toEqual([expect.stringMatching(new RegExp('^open-whatsapp\\.lock\\.' + now + '\\.[0-9a-f]{16}$'))]);
+    expect(statSync(join(d, claims(d)[0]!)).mode & 0o777).toBe(0o600);
     expect(claimLaunch(d, now + 10_000, COOL)).toEqual({ ok: false, fresh: true, sinceMs: 10_000 });
     expect(freshClaimSince(d, now + 10_000, COOL)).toBe(10_000);
+    expect(claims(d)).toHaveLength(1);
   });
 
-  it('velha (passou o intervalo) ou com hora muito no futuro: é tomada', () => {
+  it('velha (passou o intervalo) ou com hora muito no futuro: é tomada, e sai da pasta', () => {
     const d = dir();
     const now = 1_000_000_000_000;
     expect(claimLaunch(d, now, COOL)).toEqual({ ok: true });
     expect(claimLaunch(d, now + COOL, COOL)).toEqual({ ok: true });
-    expect(readFileSync(launchClaimPath(d), 'utf8').trim()).toBe(String(now + COOL));
-    for (const f of readdirSync(d)) writeFileSync(join(d, f), String(now + 10 * COOL));
-    expect(claimLaunch(d, now + COOL + 1, COOL)).toEqual({ ok: true });
+    expect(freshClaimSince(d, now + COOL, COOL)).toBe(0);
+    expect(claims(d)).toHaveLength(1);
+    const e = dir();
+    expect(claimLaunch(e, now + 10 * COOL, COOL)).toEqual({ ok: true });
+    expect(claimLaunch(e, now, COOL)).toEqual({ ok: true });
   });
 
-  it('conteúdo ilegível: vale a mtime (recente segura, velha é tomada)', () => {
+  it('o arquivo único das versões anteriores ainda vale: a hora dentro dele, ou a mtime se for ilegível', () => {
     const d = dir();
-    const path = launchClaimPath(d);
+    const path = join(d, LAUNCH_CLAIM_FILE);
+    writeFileSync(path, String(Date.now() - 5_000));
+    expect(claimLaunch(d, Date.now(), COOL)).toMatchObject({ ok: false, fresh: true });
     writeFileSync(path, 'lixo');
     expect(claimLaunch(d, Date.now(), COOL)).toMatchObject({ ok: false, fresh: true });
     const old = new Date(Date.now() - 2 * COOL);
     utimesSync(path, old, old);
     expect(claimLaunch(d, Date.now(), COOL)).toEqual({ ok: true });
-    const next = launchClaimPath(d);
-    expect(next).not.toBe(path);
-    writeFileSync(next, '');
-    utimesSync(next, old, old);
-    expect(claimLaunch(d, Date.now(), COOL)).toEqual({ ok: true });
+    expect(existsSync(path)).toBe(false);
   });
 
-  it('--force grava por cima, sem conferir', () => {
+  it('--force grava sem conferir', () => {
     const d = dir();
     expect(claimLaunch(d, 5, COOL)).toEqual({ ok: true });
     expect(forceClaim(d, 1_000_000)).toBe(true);
-    expect(readFileSync(launchClaimPath(d), 'utf8').trim()).toBe('1000000');
-    expect(statSync(launchClaimPath(d)).mode & 0o777).toBe(0o600);
+    expect(freshClaimSince(d, 1_000_000, COOL)).toBe(0);
   });
 
   /**
@@ -623,7 +623,7 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
 
   // Sessão 0.7: a tomada de uma reserva velha por rename deixava dois ou mais ganharem (mais da metade das rodadas com os processos
   // sincronizados); este teste falhava só às vezes porque os processos quase nunca chegavam juntos.
-  it('processos ao mesmo tempo: só um ganha em toda rodada, sem reserva, com uma velha e com várias gerações velhas', async () => {
+  it('processos ao mesmo tempo: só um ganha em toda rodada, sem reserva, com uma velha e com várias velhas', async () => {
     const r = racers(8);
     try {
       await r.ready();
@@ -631,7 +631,7 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
         const d = dir();
         const old = String(Date.now() - 2 * COOL);
         if (i % 3 > 0) writeFileSync(join(d, LAUNCH_CLAIM_FILE), old);
-        if (i % 3 > 1) for (const g of [1, 2]) writeFileSync(join(d, LAUNCH_CLAIM_FILE + '.' + g), old);
+        if (i % 3 > 1) for (const g of ['a', 'b']) writeFileSync(join(d, LAUNCH_CLAIM_FILE + '.' + old + '.' + g.repeat(16)), '');
         const out = await r.round(d);
         expect(out.filter((x) => x.ok), 'rodada ' + i).toHaveLength(1);
         expect(out.filter((x) => !x.ok && x.fresh === true), 'rodada ' + i).toHaveLength(7);
@@ -641,7 +641,7 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
     }
   }, 120_000);
 
-  it('uma reserva solta logo depois não deixa duas valendo ao mesmo tempo; a pasta não acumula gerações', () => {
+  it('uma reserva solta logo depois não deixa duas valendo ao mesmo tempo; a pasta não acumula reservas', () => {
     const d = dir();
     let now = 1_000_000_000_000;
     for (let i = 0; i < 6; i++) {
@@ -649,7 +649,7 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
       expect(claimLaunch(d, now + 1, COOL)).toMatchObject({ ok: false, fresh: true });
       now += COOL;
     }
-    expect(readdirSync(d)).toHaveLength(2);
+    expect(readdirSync(d)).toHaveLength(1);
     expect(claimLaunch(d, now, COOL)).toEqual({ ok: true });
     expect(releaseLaunch(d, now)).toBe(true);
     expect(claimLaunch(d, now + 1, COOL)).toEqual({ ok: true });
@@ -756,9 +756,9 @@ describe('open_whatsapp: reserva solta depois de abrir e prazo mínimo para abri
     const now = Date.now();
     expect(claimLaunch(d, now, 60_000)).toEqual({ ok: true });
     expect(releaseLaunch(d, now - 1)).toBe(false);
-    expect(existsSync(launchClaimPath(d))).toBe(true);
+    expect(freshClaimSince(d, now, 60_000)).toBe(0);
     expect(releaseLaunch(d, now)).toBe(true);
-    expect(existsSync(launchClaimPath(d))).toBe(false);
+    expect(freshClaimSince(d, now, 60_000)).toBeNull();
     expect(releaseLaunch(d, now)).toBe(false);
   });
 
@@ -768,7 +768,7 @@ describe('open_whatsapp: reserva solta depois de abrir e prazo mínimo para abri
     await fakeExtension(port, bridge!.token, ext);
     const { deps, counts, configDir } = fakeDeps({ onLaunch: () => void setTimeout(() => (ext.mode = 'ready'), 40) });
     expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'opened' });
-    expect(existsSync(launchClaimPath(configDir))).toBe(false);
+    expect(freshClaimSince(configDir, Date.now(), FAST.cooldownMs)).toBeNull();
     ext.mode = 'noTab';
     expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'opened' });
     expect(counts.launch).toBe(2);
@@ -786,7 +786,7 @@ describe('open_whatsapp: reserva solta depois de abrir e prazo mínimo para abri
     const { deps, counts, configDir } = fakeDeps();
     expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'alreadyOpen', opened: false });
     expect(counts.launch).toBe(0);
-    expect(existsSync(launchClaimPath(configDir))).toBe(false);
+    expect(freshClaimSince(configDir, Date.now(), FAST.cooldownMs)).toBeNull();
   });
 
   it('sem tempo para abrir e esperar: não reserva nem abre', async () => {
@@ -797,6 +797,6 @@ describe('open_whatsapp: reserva solta depois de abrir e prazo mínimo para abri
     expect(r.isError).toBe(true);
     expect(body(r)).toMatchObject({ outcome: 'error', opened: false, code: 'TIMEOUT' });
     expect(counts.launch).toBe(0);
-    expect(existsSync(launchClaimPath(configDir))).toBe(false);
+    expect(freshClaimSince(configDir, Date.now(), FAST.cooldownMs)).toBeNull();
   });
 });

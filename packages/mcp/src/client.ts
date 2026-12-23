@@ -21,7 +21,7 @@ export interface BridgeClientOptions {
   /** Prazo do aviso de fim de chamada (endCall; padrão CALL_END_TIMEOUT_MS). */
   endTimeoutMs?: number;
   /**
-   * Quem deixa a bridge no ar (sessão 0.7, BridgeSupervisor; só o index.ts o passa). Sem ele, o cliente só fala com a bridge que
+   * Quem deixa a bridge no ar (sessão 0.7, BridgeSupervisor; só o index.ts, e o chrome-main.ts com a subida desligada, o passam). Sem ele, o cliente só fala com a bridge que
    * houver, e nenhum teste sobe uma.
    */
   supervisor?: BridgeKeeper;
