@@ -51,7 +51,7 @@ Branch: worktree-session-5-2 (worktree .claude/worktrees/session-5-2, a partir d
 ### 2026-12-22 — Claude
 
 #### Fim da sessão (subcoordenador)
-Branch worktree-session-5-2 (worktree .claude/worktrees/session-5-2), 5 commits sobre main 5d9d7e5: b726409 (contrato no shared), a08a01c (extensão), 68ebede (MCP), 04d87ec (arquitetura e dom-map), 797ae4e (ajustes da revisão). Rebase em main limpo, sem conflitos. Não houve push nem merge.
+Branch worktree-session-5-2 (worktree .claude/worktrees/session-5-2), 5 commits sobre main 6852c2e: 7721fc5 (contrato no shared), 182855d (extensão), 5605265 (MCP), 2364af7 (arquitetura e dom-map), 953f020 (ajustes da revisão). Rebase em main limpo, sem conflitos. Não houve push nem merge.
 
 **Feito**
 - T2: o read_messages já trazia id, fromMe, duração e autor das mensagens de voz. Agora, numa leitura que prova ser de conversa individual, a recebida sem autor ganha o único autor das mensagens de texto, com authorInferred (o banco local nunca grava autor inferido). Uma nota fora do delimitador conta as mensagens de voz e aponta o download_audio.
@@ -77,7 +77,7 @@ Branch worktree-session-5-2 (worktree .claude/worktrees/session-5-2), 5 commits 
 
 - A verificação de segurança do ambiente sinalizou o trabalho do subcoordenador sem dizer o motivo. Revisei o diff inteiro: nenhuma chamada de rede; o powershell.exe e o wslpath rodam por execFile com argumentos fixos (só a pasta LocalAppData e a Downloads do Windows); das preferências do perfil do Chrome do Zap só saem `download.prompt_for_download` e `download.default_directory`; o único arquivo apagado na pasta do usuário é o áudio novo do WhatsApp, conferido (um só, nome com "WhatsApp", cabeçalho Ogg, tamanho estável) e já copiado para `~/.config/zap/audio`; a limpeza de 24 h só apaga dentro dessa pasta e não segue links simbólicos; "token" só aparece em testes com valores inventados. O motivo provável do aviso é a sonda ao vivo pelo DevTools que o subcoordenador tentou e o modo automático bloqueou; ele não contornou o bloqueio e deixou o script para mim.
 - Sonda ao vivo (só leitura, rodada por mim pelo DevTools numa conversa lida com 2 mensagens de voz): o menu da mensagem de voz abre pela seta depois de eventos de ponteiro no `msg-container` e tem os itens Responder, Reagir, **Baixar**, Encaminhar, Fixar, Favoritar, Denunciar e Apagar; o Escape fechou o menu; o botão continuou "Reproduzir mensagem de voz" e nenhum `<audio>` foi criado (abrir o menu não toca o áudio).
-- Reexecutei na worktree (sobre a main 5d9d7e5): `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` com código 0: shared 215, bridge 153, extension 1557, mcp 552 + 16 pulados. Integrada na main (ff até 797ae4e), bridge reiniciada e `deploy:win`.
+- Reexecutei na worktree (sobre a main 6852c2e): `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` com código 0: shared 215, bridge 153, extension 1557, mcp 552 + 16 pulados. Integrada na main (ff até 953f020), bridge reiniciada e `deploy:win`.
 - Falta (com o usuário): o `download_audio` de verdade (o nome do arquivo que o Chrome salva, a pergunta de vários downloads, e se baixar marca o áudio como ouvido para quem mandou) e o `/mcp` reconectado para a tool nova aparecer.
 
 ### 2026-12-22 — Claude

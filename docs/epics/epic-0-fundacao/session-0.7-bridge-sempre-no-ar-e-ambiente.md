@@ -40,7 +40,7 @@ A bridge do Zap fica no ar sem ninguém lembrar de subir nem de reiniciar depois
 
 #### Critérios de aceite e Pronto quando (antes de implementar)
 
-Trabalho no worktree `.claude/worktrees/session-0-7` (branch `worktree-session-0-7`, a partir da main 430129a). Sem tocar no sistema ao vivo: portas livres, pastas de configuração temporárias.
+Trabalho no worktree `.claude/worktrees/session-0-7` (branch `worktree-session-0-7`, a partir da main cd72da9). Sem tocar no sistema ao vivo: portas livres, pastas de configuração temporárias.
 
 **T1 — Bridge sempre no ar** (opção escolhida pelo coordenador nesta execução, a confirmar pelo usuário; por isso a tarefa fica desmarcada): o MCP sobe a bridge quando nada responde na porta.
 - `ZAP_BRIDGE_AUTOSTART=off` desliga. Vários MCPs ao mesmo tempo: uma bridge só. Ela sobrevive ao MCP que a subiu, em 127.0.0.1 e com o token, sem shell e com um ambiente mínimo; log sem conteúdo de mensagens.
@@ -82,7 +82,7 @@ Branch `worktree-session-0-7`, 4 commits.
 
 #### Fim da sessão (subcoordenador): em review
 
-Branch `worktree-session-0-7`, 7 commits, com rebase sobre a main `2cac4fa` (já com as sessões 2.7 e 5.1). T2, T3, T4 e T6 feitas; **T1 e T5 desmarcadas de propósito** (veja "Para o usuário"). Nada foi testado no sistema ao vivo.
+Branch `worktree-session-0-7`, 7 commits, com rebase sobre a main `f3d7890` (já com as sessões 2.7 e 5.1). T2, T3, T4 e T6 feitas; **T1 e T5 desmarcadas de propósito** (veja "Para o usuário"). Nada foi testado no sistema ao vivo.
 
 **Feito**
 - **T1:** o MCP sobe a bridge quando nada responde na porta, no início dele e antes do primeiro pedido de cada tool (`packages/mcp/src/bridgeup.ts`). Processo próprio, que continua quando o MCP morre; sem shell; só com as variáveis de que a bridge precisa; saída em `~/.config/zap/bridge.log` (modo 600, só eventos). `ZAP_BRIDGE_AUTOSTART=off` desliga. Uma subida que falha dá o motivo e não se repete por 60 s, em nenhuma sessão.
@@ -124,7 +124,7 @@ Branch `worktree-session-0-7`, 7 commits, com rebase sobre a main `2cac4fa` (já
 **Revisão do coordenador e testes ao vivo (2026-12-23): aceita e integrada, em review com a T1 (sua confirmação) e a T5 (reabrir o Chrome) abertas.**
 
 - Li o código: a bridge prova que conhece o token (HMAC de um nonce) antes de o MCP mandar qualquer coisa; nenhum `kill` por nome ou porta; a própria bridge recusa parar com algo em andamento; só uma bridge do mesmo checkout e subida pelo Zap é trocada; o processo sobe sem shell, com ambiente mínimo; a reserva nova não deixa dois ganharem.
-- Reexecutei na worktree: `pnpm -r build`, `typecheck` e `test` com código 0 (shared 225, bridge 164, extension 1616, mcp 624 + 17 pulados). Integrada na main (ff até f4e4bdb), build e `deploy:win` (fila do painel vazia antes).
+- Reexecutei na worktree: `pnpm -r build`, `typecheck` e `test` com código 0 (shared 225, bridge 164, extension 1616, mcp 624 + 17 pulados). Integrada na main (ff até 4ee473c), build e `deploy:win` (fila do painel vazia antes).
 - **T1 ao vivo:** parei a bridge antiga que eu tinha subido e iniciei 3 MCPs ao mesmo tempo: uma bridge só, "subida pelo MCP", do build do disco, e ela continuou no ar depois de os 3 saírem. O bridge.log tem só eventos (modo 600).
 - **T3 ao vivo:** descartei a aba do WhatsApp (`chrome.tabs.discard`, com uma aba em branco minha na frente): o `ping` deu `WHATSAPP_TAB_DISCARDED`; o `open_whatsapp` deu `awakened` em 3 s, sem abrir outra aba, e o `ping` seguinte respondeu pronto. Fechei a aba em branco.
 - **T5:** o `bridge_status` avisou que o Chrome do Zap está com a porta de depuração aberta (verdade agora). Fecho e reabro sem a porta no fim desta execução, porque as conferências da 4.10 ainda a usam.

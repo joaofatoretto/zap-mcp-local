@@ -31,7 +31,7 @@ O que a sessão 0.7 deixou conhecido fica resolvido: o token só vai para quem p
 
 ### 2026-12-23 — Claude
 
-**O que foi feito (2026-12-23), commits de9db28 e d54fc17 na main local.**
+**O que foi feito (2026-12-23), commits a088624 e b05a755 na main local.**
 - **T1:** o deploy:win pede a recarga por packages/bridge/src/reloadclient.ts, que confere a identidade da bridge antes de cada pedido com o token; se não for ela, nada é mandado e o deploy diz para recarregar à mão.
 - **T2 (decisão):** as janelas do limite atravessam o reinício. Ao parar, a bridge grava os instantes em ~/.config/zap/ratelimit.json (modo 600, só horários) e a próxima os lê. Morta de repente, a contagem se perde e fica a trava da extensão.
 - **T3 (decisão):** aviso, e não arquivo. A identidade da bridge traz os limites em vigor, e um MCP que define outros em ZAP_RATE_PER_* avisa; trocar sozinho faria dois MCPs disputarem a bridge.

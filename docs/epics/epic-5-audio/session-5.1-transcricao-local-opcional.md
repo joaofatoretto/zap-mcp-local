@@ -38,7 +38,7 @@ Como opção, o próprio MCP transcreve a mensagem de voz baixada com o Whisper 
 ### 2026-12-22 — Claude
 
 #### Critérios de aceite e Pronto quando (antes de implementar)
-Branch: worktree-session-5-1 (worktree .claude/worktrees/session-5-1, a partir de main 430129a).
+Branch: worktree-session-5-1 (worktree .claude/worktrees/session-5-1, a partir de main cd72da9).
 
 **T1 — Whisper local.** Um script Python do repositório (faster-whisper) roda num virtualenv próprio do Zap, fora do repositório e fora de ~/.config/zap, instalado por um comando documentado e repetível. Na transcrição o modelo é aberto só de arquivos locais (offline); o MCP nunca baixa nada. GPU quando ela existe e tem memória livre, CPU com modelo menor senão, inclusive quando a GPU falha no meio. ZAP_TRANSCRIBE liga e desliga e ZAP_WHISPER_MODEL escolhe o modelo; um valor inválido dá um erro claro. Sem nada instalado, o download_audio de hoje não muda.
 
@@ -63,7 +63,7 @@ Três commits na branch: 4aa72d6 (duração), a9860ff (transcrição), 2b88306 (
 ### 2026-12-23 — Claude
 
 #### Fim da sessão (subcoordenador)
-Branch worktree-session-5-1, 5 commits sobre a main d25624d (rebase limpo, já com a 2.7): cef7331 (duração), c571638 (transcrição), 9a83c2c (docs), 3b32f7c e 118636f (ajustes da revisão). Sem push nem merge. T1 e T2 marcadas; a T3 fica aberta só pelo teste ao vivo no WhatsApp.
+Branch worktree-session-5-1, 5 commits sobre a main 437bae8 (rebase limpo, já com a 2.7): cef7331 (duração), c571638 (transcrição), 9a83c2c (docs), 3b32f7c e 118636f (ajustes da revisão). Sem push nem merge. T1 e T2 marcadas; a T3 fica aberta só pelo teste ao vivo no WhatsApp.
 
 **Feito**
 - download_audio com transcribe: true devolve transcript {text, language, model} dentro do delimitador, no lugar do arquivo, e apaga o áudio. Sem transcribe, nada muda.
@@ -102,7 +102,7 @@ Branch worktree-session-5-1, 5 commits sobre a main d25624d (rebase limpo, já c
 **Revisão do coordenador e teste ao vivo (2026-12-23): aceita e integrada, em review com as 3 tarefas feitas.**
 
 - Li o código inteiro (transcribe.ts, transcribe.py, o download_audio, a versão 3 do banco, a duração no read_messages, o instalador): sem shell, o áudio entra pelo stdin e o texto sai pelo stdout, o Python recusa qualquer conexão, o MCP nunca baixa modelo, o texto só vai dentro do delimitador e a recusa por falta de instalação vem antes de abrir qualquer coisa.
-- Reexecutei na worktree: `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` com código 0 (shared 225, bridge 154, extension 1614, mcp 579 + 17 pulados). Depois do rebase na main 9689175 (só um commit de plano a mais), de novo tudo verde, menos o `messages-scroll` "orçamento: os puxões..." que estourou os 5 s com a máquina carregada (o teste instável já conhecido). Integrada na main (ff até 684772e), build, bridge reiniciada e `deploy:win` (fila do painel vazia antes).
+- Reexecutei na worktree: `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` com código 0 (shared 225, bridge 154, extension 1614, mcp 579 + 17 pulados). Depois do rebase na main bfc2c31 (só um commit de plano a mais), de novo tudo verde, menos o `messages-scroll` "orçamento: os puxões..." que estourou os 5 s com a máquina carregada (o teste instável já conhecido). Integrada na main (ff até 3e5be46), build, bridge reiniciada e `deploy:win` (fila do painel vazia antes).
 - **Ao vivo, pelo MCP novo (só contagens; conversa lida):** o `read_messages` trouxe a duração das 2 mensagens de voz mais recentes (as que vieram sem ela em 2026-12-22). `download_audio` com `transcribe: true` na de 8 s, uma das duas que o usuário já tinha ouvido e pedido para baixar em 2026-12-22: texto em português (23 palavras, `large-v3-turbo` na GPU) em 8,5 s ao todo, dentro do delimitador, sem `path`; o áudio apagado da pasta privada e nenhum a mais na Downloads. O mesmo pedido de novo: `cached: true` em 1 ms, sem linha nova na auditoria. O texto não está no audit.log nem no stderr do MCP.
 - O banco real foi para a versão 3. Uma sessão do Claude com o MCP de antes precisa reconectar o `/mcp` para ver o `transcribe`.
 

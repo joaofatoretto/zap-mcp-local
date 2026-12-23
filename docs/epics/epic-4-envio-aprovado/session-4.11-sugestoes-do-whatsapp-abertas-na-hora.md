@@ -35,7 +35,7 @@ Quando o texto aprovado termina com algo que abre um painel de sugestões do Wha
 
 ### 2026-12-23 — Claude
 
-**Andamento (2026-12-23), commits de9db28, d54fc17 e fba074a na main local, já no Chrome do Zap.**
+**Andamento (2026-12-23), commits a088624, b05a755 e feccbd9 na main local, já no Chrome do Zap.**
 - **T1 (falta uma parte):** medido na conversa consigo mesmo, sem enviar. Abrem as sugestões: ':' no começo de uma palavra e duas letras ou mais (':sm', ':smile', '(:sm', ':coração', também numa linha nova). Não abrem: ':s', ':smile:', 'teste:smile', '10:30', ':zzzz' e o ':smile' com texto depois. Detalhes em docs/dom-map.md. **Falta** o '@' num grupo: os seletores de menção são suposição.
 - **T2:** com sugestões abertas, um Escape, até 1 s de espera, tudo conferido de novo e só então o Enter. Se não fecham: SEND_SUGGESTIONS_OPEN, nenhum Enter, e o painel diz para mudar o fim do texto. Sem sugestões, nenhum Escape (ele fecharia a conversa).
 - **Pendência da 4.10 incluída:** quando o envio é recusado antes do Enter, o texto que o Zap digitou é apagado, só se a caixa tiver exatamente ele.

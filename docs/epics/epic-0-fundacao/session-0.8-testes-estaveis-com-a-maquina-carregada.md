@@ -34,7 +34,7 @@ A suíte passa também com a CPU ocupada por outras sessões, sem afrouxar o que
 
 ### 2026-12-23 — Claude
 
-**O que foi feito (2026-12-23), commit de9db28 na main local.** Prazo de 30 s por teste nos quatro pacotes (vitest.config.ts). O prazo só evita que um laço sem fim trave a suíte; nenhuma conferência mudou.
+**O que foi feito (2026-12-23), commit a088624 na main local.** Prazo de 30 s por teste nos quatro pacotes (vitest.config.ts). O prazo só evita que um laço sem fim trave a suíte; nenhuma conferência mudou.
 
 **Por que não só os dois testes conhecidos:** com 96 laços ocupando as 32 CPUs (carga 100), 16 testes passaram de 5 s, não 2: 14 da extensão (findsearch, savecontact, searchprobe, probe, listprep, messages-scroll) e 2 do mcp (bridgeup, triage). O mais lento com o prazo comum levou 10,3 s; o do orçamento do messages-scroll, com prazo próprio de 60 s, levou 28,6 s.
 

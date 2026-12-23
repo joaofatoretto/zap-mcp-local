@@ -49,7 +49,7 @@ Pelo protocolo do DevTools (sem Playwright), na conversa do usuário consigo mes
 
 ### 2026-12-22 — Claude
 
-**Subcoordenador: critérios de aceite e "Pronto quando" (escritos antes do código; branch `worktree-session-2-7`, a partir do main 430129a)**
+**Subcoordenador: critérios de aceite e "Pronto quando" (escritos antes do código; branch `worktree-session-2-7`, a partir do main cd72da9)**
 
 - **T2:** `emojiConversion` (só `true`; ausente = literal) no `propose_draft`, na fila de rascunhos, na de envios, no payload da bridge, no `type_draft` e no `send_draft` do content script; `emoji_conversion` no `propose_draft` e no `draft_reply`. O modo do envio sai só da fila da extensão, nunca do RPC. O cartão do rascunho e o do envio dizem qual vale quando o texto tem emoticon.
 - **T3:** no modo literal, cada emoticon é inserido sozinho (também nas rajadas e na reta final), a caixa é lida e, só se ela tiver exatamente o digitado com esse emoticon trocado pelo emoji da tabela, um Backspace, com a caixa conferida depois. No máximo um por troca. Qualquer outra coisa para (`DRAFT_INTERRUPTED`, só motivo e contagens). Vale também para emoticon colado em letra ou dígito.
@@ -60,9 +60,9 @@ Pelo protocolo do DevTools (sem Playwright), na conversa do usuário consigo mes
 
 ### 2026-12-23 — Claude
 
-**T2, T3 e T4 feitas; T5 com a fixture e os testes prontos e o teste ao vivo em aberto (subcoordenador, branch `worktree-session-2-7`, sobre o main 430129a)**
+**T2, T3 e T4 feitas; T5 com a fixture e os testes prontos e o teste ao vivo em aberto (subcoordenador, branch `worktree-session-2-7`, sobre o main cd72da9)**
 
-Commits: `443705d` (código e testes), `8d61805` (arquitetura e mapa do DOM), `d25624d` (ajustes da revisão). Nada enviado ao remoto, nada juntado ao main.
+Commits: `75e1c50` (código e testes), `8820017` (arquitetura e mapa do DOM), `437bae8` (ajustes da revisão). Nada enviado ao remoto, nada juntado ao main.
 
 **O que foi feito**
 - **T2:** `emoji_conversion` no `propose_draft` e no `draft_reply` (padrão: literal). `emojiConversion` só existe como `true` ou ausente e segue pela fila de rascunhos, a de envios, o cancelar, o payload da bridge e o `type_draft`. O `send_draft` recebe o modo só da fila da extensão, sempre explícito. O cartão do rascunho e o do envio dizem qual vale quando o texto tem emoticon.
@@ -99,9 +99,9 @@ Commits: `443705d` (código e testes), `8d61805` (arquitetura e mapa do DOM), `d
 
 **Revisão do coordenador e teste ao vivo (2026-12-23): aceita e integrada, em review com a T5 aberta só pelo envio de teste.**
 
-- Li o diff inteiro do código (443705d, 8d61805, d25624d). O modo do Enter sai só da fila da extensão e é obrigatório no `send_draft`; no modo literal a caixa tem que ser igual ao texto aprovado; o Backspace é uma tecla fixa num arquivo próprio, só com o foco e o cursor recolhido no fim da caixa, uma vez por troca, e só quando a caixa mostra exatamente o digitado com aquele emoticon trocado.
-- Reexecutei na worktree (sobre a main 430129a): `pnpm -r build` e `pnpm -r typecheck` com código 0; testes: shared 225, bridge 154, mcp 556 + 16 pulados; extension 1609 de 1611 na rodada completa. As 2 falhas foram o limite de 5 s com a máquina em carga 63 (`findsearch` e o `messages-scroll` já conhecido); os dois arquivos passaram em 3 de 3 rodadas isoladas (158 testes cada).
-- Integrada na main (ff até d25624d), build, bridge no ar e `deploy:win` (a fila do painel estava vazia antes da recarga).
+- Li o diff inteiro do código (75e1c50, 8820017, 437bae8). O modo do Enter sai só da fila da extensão e é obrigatório no `send_draft`; no modo literal a caixa tem que ser igual ao texto aprovado; o Backspace é uma tecla fixa num arquivo próprio, só com o foco e o cursor recolhido no fim da caixa, uma vez por troca, e só quando a caixa mostra exatamente o digitado com aquele emoticon trocado.
+- Reexecutei na worktree (sobre a main cd72da9): `pnpm -r build` e `pnpm -r typecheck` com código 0; testes: shared 225, bridge 154, mcp 556 + 16 pulados; extension 1609 de 1611 na rodada completa. As 2 falhas foram o limite de 5 s com a máquina em carga 63 (`findsearch` e o `messages-scroll` já conhecido); os dois arquivos passaram em 3 de 3 rodadas isoladas (158 testes cada).
+- Integrada na main (ff até 437bae8), build, bridge no ar e `deploy:win` (a fila do painel estava vazia antes da recarga).
 - **Ao vivo, na conversa do usuário consigo mesmo, com a extensão nova (`type_draft` e `clear_draft` pela bridge, nada enviado):** todos `verified` e a caixa apagada depois: emoticons no meio, no fim e colado numa palavra (4 trocas desfeitas); marcadores com emoticon (2); lista numerada, linha em branco e texto (3); 674 caracteres em rajadas (5 trocas desfeitas, 19,8 s); ":P" no fim (1); e o modo com `emojiConversion` (a troca fica).
 - **Falta (T5):** um envio de teste aprovado pelo usuário no painel, com uma mensagem que termine em ":P", para o contato que ele indicar: conferir a nota do cartão, que o Enter envia (e não escolhe uma sugestão de emoji) e que o balão e o celular mostram ":P" como texto.
 

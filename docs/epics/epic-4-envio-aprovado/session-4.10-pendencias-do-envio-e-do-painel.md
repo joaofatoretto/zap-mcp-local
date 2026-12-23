@@ -33,7 +33,7 @@ As arestas que apareceram nos testes ao vivo de 2026-12-22 ficam resolvidas: o p
 
 ### 2026-12-23 — Claude
 
-Começo da sessão, no worktree session-4-10 (branch worktree-session-4-10, a partir de 2cac4fa). O arquivo não trazia critérios de aceite nem "Pronto quando"; estes são os que a sessão se cobra.
+Começo da sessão, no worktree session-4-10 (branch worktree-session-4-10, a partir de f3d7890). O arquivo não trazia critérios de aceite nem "Pronto quando"; estes são os que a sessão se cobra.
 
 #### Critérios de aceite
 - **T1:** uma recarga pelo deploy:win não perde rascunhos nem envios, e nenhum texto vai para o disco. O que volta nunca sai sozinho: um envio aprovado volta sem aprovação; um que estava saindo volta como incerto. Bilhetes e aprovações não sobrevivem; nada volta duas vezes. Quem guarda a fila durante a recarga não consegue ler, plantar nem aprovar nada. O que se perde aparece no painel, só com contagens.
@@ -62,7 +62,7 @@ Conferido num Chromium de teste (perfil e bridge temporários, sem WhatsApp, dad
 
 ### 2026-12-23 — Claude
 
-**Fechamento.** As cinco tarefas estão feitas na branch worktree-session-4-10 (8 commits sobre 72e581b, até 7d43e1a). Nada foi conferido no WhatsApp real: isso fica com o coordenador.
+**Fechamento.** As cinco tarefas estão feitas na branch worktree-session-4-10 (8 commits sobre 469158b, até 8fe1630). Nada foi conferido no WhatsApp real: isso fica com o coordenador.
 
 #### O que foi feito
 - **T1:** descrita na entrada acima. A revisão acrescentou: nenhum envio nem aceite começa com a recarga já decidida, e o aviso de perda não dispensado sobrevive a outra recarga ou a fechar o Chrome.
@@ -74,7 +74,7 @@ Conferido num Chromium de teste (perfil e bridge temporários, sem WhatsApp, dad
 #### Evidência
 - Depois do rebase na main com a 0.7: `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` com saída 0 (shared 225, bridge 170, extension 1677, mcp 635 passaram e 17 pulados).
 - Num Chromium de teste, com bridge e perfil temporários e dados inventados: recarga pela bridge, recarga à mão e bridge morta no meio, com o resultado esperado; o `chrome.runtime.id` do content script antigo some depois da recarga; nenhum texto nem nome no perfil em disco.
-- Duas revisões por quem não escreveu o código. Nenhum caminho de envio sem aprovação nem em dobro. Os achados provados (avisos falsos, um envio que podia ficar preso, `clear_draft` podendo pegar o mesmo texto de outro fluxo, ligações sem teste) foram corrigidos, com testes. A segunda passada confirmou os da primeira revisão e achou três menores, também corrigidos; esse último ajuste (7d43e1a) teve os testes, mas não uma terceira revisão.
+- Duas revisões por quem não escreveu o código. Nenhum caminho de envio sem aprovação nem em dobro. Os achados provados (avisos falsos, um envio que podia ficar preso, `clear_draft` podendo pegar o mesmo texto de outro fluxo, ligações sem teste) foram corrigidos, com testes. A segunda passada confirmou os da primeira revisão e achou três menores, também corrigidos; esse último ajuste (8fe1630) teve os testes, mas não uma terceira revisão.
 - Nenhuma permissão nova no manifest.
 
 #### Limites que ficam
@@ -92,7 +92,7 @@ Conferido num Chromium de teste (perfil e bridge temporários, sem WhatsApp, dad
 **Revisão do coordenador e testes ao vivo (2026-12-23): aceita e integrada, em review com as 5 tarefas feitas.**
 
 - Li o código das filas, da cópia selada, da bridge e do MCP. Nada volta aprovado (um aprovado vira "Sem aprovação: não sai", um que saía volta incerto com a fila parada), a chave é apagada do disco antes de ser usada, a bridge só tem o texto selado e nenhum caminho do `/rpc` chega a ele; o bilhete é fechado antes de qualquer limpeza, e o apagar só acontece com a caixa exatamente igual ao texto.
-- Reexecutei na worktree: `pnpm -r build`, `typecheck` e `test` com código 0 (shared 225, bridge 170, extension 1677, mcp 635 + 17 pulados). Integrada na main (ff até 7d43e1a), build e `deploy:win` (fila vazia antes).
+- Reexecutei na worktree: `pnpm -r build`, `typecheck` e `test` com código 0 (shared 225, bridge 170, extension 1677, mcp 635 + 17 pulados). Integrada na main (ff até 8fe1630), build e `deploy:win` (fila vazia antes).
 - **Ao vivo, na conversa do usuário consigo mesmo, nada enviado:**
   - 1 rascunho no painel e `deploy:win`: voltou igual (mesmo id, estado e tamanho).
   - `deploy:win` durante uma digitação de 344 caracteres: esperou (3 tentativas), a digitação terminou `verified` e só então a extensão recarregou, com o rascunho de volta.
