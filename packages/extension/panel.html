@@ -103,6 +103,12 @@
       border-left: 3px solid var(--accent); border-radius: 6px;
     }
     .notice.notice-warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 45%, transparent); border-left-color: var(--warn); }
+    /* Sessão 4.10: uma ação recusada de um cartão que já saiu da lista */
+    .gone-error {
+      display: flex; gap: 10px; align-items: flex-start; margin-bottom: 12px; padding: 9px 10px 9px 12px;
+      background: var(--bad-soft); color: var(--bad-ink); border-left: 3px solid var(--bad); border-radius: 6px;
+    }
+    .gone-text { margin: 0; flex: 1; overflow-wrap: anywhere; }
     .notice-text { margin: 0; flex: 1; overflow-wrap: anywhere; }
     .notice-close { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 2px; font-weight: 600; }
 

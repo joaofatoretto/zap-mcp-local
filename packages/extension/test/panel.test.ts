@@ -54,6 +54,87 @@ function mount(snapshot: PanelSnapshot, reply: (m: { type: string; [k: string]: 
 }
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+describe('painel: duas abas (sessão 4.10)', () => {
+  const num = (over: Partial<DraftEntry> = {}): DraftEntry => draft({ chat: '+5511900000001', newNumber: true, profile: { title: '+55 11 90000-0001' }, saveContact: 'Fulana Inventada Dentista', ...over });
+  const GONE = 'Esse rascunho não está mais na fila (já foi aprovado, aceito ou descartado).';
+  const gone = { ok: false, error: { code: 'DRAFT_NOT_FOUND', message: GONE } };
+  const alert = (m: ReturnType<typeof mount>) => m.root.querySelector('.gone-error') as HTMLElement;
+  /** A outra aba aprovou o rascunho antes do pedido desta chegar. */
+  const other = (over: Partial<SendEntry> = {}): PanelSnapshot => {
+    const { status: _s, ...d } = num();
+    return { conn: conn('connected'), drafts: [], sends: sendsView({ sends: [{ ...sendItem(), ...d, status: 'approved', ...over }] }) };
+  };
+
+  it('desmarcar o salvar contato depois de outra aba ter enviado: esta diz que o contato vai ser salvo, e como evitar', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView() }, (msg) => {
+      if (msg.type !== PANEL_SET_SAVE_CONTACT) return { ok: true };
+      m.setSnap(other());
+      return gone;
+    });
+    await m.panel.refresh();
+    (m.root.querySelector('.save-contact-check') as HTMLInputElement).click();
+    await settle();
+    expect(m.root.querySelectorAll('.draft:not(.send-item)')).toHaveLength(0);
+    expect(alert(m)).not.toBeNull();
+    expect(alert(m).hidden).toBe(false);
+    expect(alert(m).getAttribute('role')).toBe('alert');
+    expect(alert(m).textContent).toContain('o contato vai ser salvo');
+    expect(alert(m).textContent).toContain('Cancelar envio');
+    // Fica até o usuário fechar, mesmo com outros redesenhos.
+    await m.panel.refresh();
+    expect(alert(m).hidden).toBe(false);
+    (alert(m).querySelector('button') as HTMLButtonElement).click();
+    expect(alert(m).hidden).toBe(true);
+  });
+
+  it('o cartão sai da tela (pelo storage) antes de a resposta chegar: o erro aparece do mesmo jeito', async () => {
+    let answer!: (v: unknown) => void;
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView() }, (msg) => (msg.type === PANEL_SET_SAVE_CONTACT ? new Promise((r) => { answer = r; }) : { ok: true }));
+    await m.panel.refresh();
+    (m.root.querySelector('.save-contact-check') as HTMLInputElement).click();
+    m.setSnap(other());
+    m.panel.set({ drafts: [] });
+    answer(gone);
+    await settle();
+    expect(alert(m).textContent).toContain('o contato vai ser salvo');
+  });
+
+  it.each([['Enviar', PANEL_APPROVE_SEND], ['Aceitar', PANEL_ACCEPT]])('%s num rascunho que já saiu da fila: o erro aparece, com a conversa', async (label, type) => {
+    const m = mount({ conn: conn('connected'), drafts: [draft()], sends: sendsView() }, (msg) => {
+      if (msg.type !== type) return { ok: true };
+      m.setSnap({ conn: conn('connected'), drafts: [], sends: sendsView() });
+      return gone;
+    });
+    await m.panel.refresh();
+    m.advance(SEND_CLICK_LOCK_MS);
+    m.buttons(label)[0]!.click();
+    await settle();
+    expect(alert(m).textContent).toContain('Fulana Teste');
+    expect(alert(m).textContent).toContain(GONE);
+  });
+
+  it('cancelar um envio que outra aba já tirou da fila: o erro aparece', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem()] }) }, (msg) => {
+      if (msg.type !== PANEL_CANCEL_SEND) return { ok: true };
+      m.setSnap({ conn: conn('connected'), drafts: [], sends: sendsView() });
+      return { ok: false, error: { code: 'SEND_NOT_FOUND', message: 'Esse envio não está mais na fila (já saiu, foi cancelado ou descartado).' } };
+    });
+    await m.panel.refresh();
+    m.buttons('Cancelar envio')[0]!.click();
+    await settle();
+    expect(alert(m).textContent).toContain('não está mais na fila');
+  });
+
+  it('com o cartão ainda na lista, o erro fica nele, e não há aviso solto', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [num()], sends: sendsView() }, (msg) => (msg.type === PANEL_SET_SAVE_CONTACT ? { ok: false, error: { code: 'BUSY', message: 'ocupado' } } : { ok: true }));
+    await m.panel.refresh();
+    (m.root.querySelector('.save-contact-check') as HTMLInputElement).click();
+    await settle();
+    expect(m.root.querySelector('.draft .error')!.textContent).toBe('ocupado');
+    expect(alert(m).hidden).toBe(true);
+  });
+});
+
 describe('painel: aviso da recarga da extensão (sessão 4.10)', () => {
   it('diz o que se perdeu, só com contagens, até o usuário dispensar; esperando a bridge, sem botão', async () => {
     const lost = { state: 'done' as const, at: NOW, restored: { drafts: 0, sends: 0 }, lost: { drafts: 2, sends: 1 } };
@@ -164,7 +245,7 @@ describe('painel: lista', () => {
     expect(notice.hidden).toBe(false);
     expect(notice.textContent).toContain('caixa de "Fulana Teste"');
     expect(notice.textContent).toContain('nada foi enviado');
-    m.buttons('Ok')[0]!.click();
+    (notice.querySelector('button') as HTMLButtonElement).click();
     expect(notice.hidden).toBe(true);
   });
 

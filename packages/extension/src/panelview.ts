@@ -331,6 +331,11 @@ interface UiState {
   /** Erro de uma ação do painel na fila de envios, por envio. */
   sendErrors: Map<string, string>;
   resumeError: string | null;
+  /**
+   * Sessão 4.10: uma ação desta aba foi recusada e o cartão já não está na lista (outra aba do painel aprovou, cancelou ou descartou
+   * antes): o erro não tem mais cartão onde aparecer e fica numa faixa própria, até o usuário fechá-la.
+   */
+  goneError: string | null;
   sendDismissedAt: number;
 }
 
@@ -353,7 +358,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   let data: PanelSnapshot = { conn: null, drafts: [] };
   const ui: UiState = {
     editing: null, confirmDiscard: null, starting: null, rowErrors: new Map(), dismissedAt: 0, lostEdit: false,
-    approving: null, savingContact: null, sendLockUntil: 0, confirmDiscardSend: null, sendErrors: new Map(), resumeError: null, sendDismissedAt: 0,
+    approving: null, savingContact: null, sendLockUntil: 0, confirmDiscardSend: null, sendErrors: new Map(), resumeError: null, goneError: null, sendDismissedAt: 0,
   };
   const sendsView = (): SendsView => data.sends ?? EMPTY_SENDS;
 
@@ -428,6 +433,10 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   };
   /** O nome que o cabeçalho do cartão mostra: o número formatado, num número novo. */
   const chatLabel = (e: { chat: string; newNumber?: true | undefined }): string => (e.newNumber ? formatPhoneForDisplay(e.chat) : e.chat);
+  const labelOf = (list: readonly { id: string; chat: string; newNumber?: true | undefined }[], id: string): string => {
+    const e = list.find((x) => x.id === id);
+    return e ? chatLabel(e) : 'Rascunho';
+  };
   const button = (label: string, cls: string, onClick: () => void): HTMLButtonElement => {
     const b = el('button', cls, label);
     b.type = 'button';
@@ -460,6 +469,14 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   const queueNoticeLine = el('p', 'notice-text');
   const queueNoticeOk = button('Ok', 'notice-close', () => void dismissQueueNotice());
   queueNotice.append(queueNoticeLine, queueNoticeOk);
+
+  const gone = el('div', 'gone-error');
+  gone.setAttribute('role', 'alert');
+  const goneText = el('p', 'gone-text');
+  gone.append(goneText, button('Ok', 'notice-close', () => {
+    ui.goneError = null;
+    render();
+  }));
 
   // Envios aprovados (sessão 4.1): aviso do último envio, faixas de parada e de teto, e a fila.
   const sendNotice = el('div', 'notice');
@@ -506,7 +523,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
     'da conversa, para você revisar e enviar no WhatsApp.');
   const main = el('main', 'body');
-  main.append(notice, sendNotice, queueNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
+  main.append(gone, notice, sendNotice, queueNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
   root.replaceChildren(header, main, footer);
 
   /**
@@ -544,6 +561,31 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     return problem === null;
   }
 
+  /**
+   * Redesenha com a fila nova depois de uma ação. Se ela foi recusada (o erro está em errors) e o cartão saiu da lista, o redesenho leva o
+   * erro junto com ele: mostra-o na faixa.
+   * wantedSave: a escolha do salvar contato que o usuário acabou de fazer; se outra aba aprovou antes, a dela é a que vale.
+   */
+  async function refreshAfter(id: string, label: string, errors: Map<string, string>, wantedSave?: boolean): Promise<void> {
+    const problem = errors.get(id);
+    await refresh();
+    const listed = errors === ui.sendErrors ? sendsView().sends : data.drafts;
+    if (problem === undefined || listed.some((x) => x.id === id)) return;
+    errors.delete(id);
+    let text = problem;
+    if (wantedSave !== undefined) {
+      const sent = sendsView().sends.find((e) => e.id === id);
+      if (sent && (sent.saveContact !== undefined) !== wantedSave) {
+        text = 'o rascunho foi aprovado (em outra aba do painel?) antes de a sua escolha chegar. ' + (wantedSave ? 'A mensagem sai e o contato não vai ser salvo.'
+          : sent.status === 'sending' ? 'A mensagem está saindo agora e o contato vai ser salvo: se não quiser, apague-o depois nos contatos.'
+            : 'A mensagem sai e o contato vai ser salvo.') +
+          (sent.status === 'sending' ? '' : ' Para mudar, clique em "Cancelar envio", em "Envios aprovados", e escolha de novo no rascunho.');
+      } else if (!sent && !wantedSave) text += ' Se a mensagem já saiu, o contato pode ter sido salvo: confira os contatos no WhatsApp.';
+    }
+    ui.goneError = label + ': ' + text;
+    render();
+  }
+
   async function accept(d: DraftEntry): Promise<void> {
     if (acceptBlock() !== null) return;
     ui.starting = d.id;
@@ -552,7 +594,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     render();
     await act(d.id, { type: PANEL_ACCEPT, id: d.id });
     ui.starting = null;
-    await refresh();
+    await refreshAfter(d.id, chatLabel(d), ui.rowErrors);
   }
 
   async function saveEdit(id: string): Promise<void> {
@@ -576,14 +618,16 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   async function discard(id: string): Promise<void> {
     ui.confirmDiscard = null;
     ui.lostEdit = false;
+    const label = labelOf(data.drafts, id);
     await act(id, { type: PANEL_DISCARD, id });
-    await refresh();
+    await refreshAfter(id, label, ui.rowErrors);
   }
 
   /** "Dispensar aviso": o conferir-a-caixa de um aceite que falhou some (o rascunho volta a pendente). */
   async function dismissWarning(id: string): Promise<void> {
+    const label = labelOf(data.drafts, id);
     await act(id, { type: PANEL_DISMISS, id });
-    await refresh();
+    await refreshAfter(id, label, ui.rowErrors);
   }
 
   /**
@@ -605,7 +649,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       ui.approving = null;
       // Recusada, a linha continua: o foco volta ao "Enviar" dela (aprovada, ela sai da lista).
       if (!ok) focusNext = { id: d.id, what: 'send' };
-      await refresh();
+      await refreshAfter(d.id, chatLabel(d), ui.rowErrors);
     } finally {
       ui.approving = null;
       // A trava conta do redesenho com o resultado: é aí que outro cartão pode parar debaixo do mouse.
@@ -621,6 +665,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
    */
   async function setSaveContact(id: string, save: boolean): Promise<void> {
     if (ui.savingContact !== null) return;
+    const label = labelOf(data.drafts, id);
     ui.savingContact = { id, save };
     ui.rowErrors.delete(id);
     // A linha é refeita com a escolha pedida: o foco fica na caixa nova.
@@ -632,11 +677,12 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       ui.savingContact = null;
     }
     focusNext = { id, what: 'saveContact' };
-    await refresh();
+    await refreshAfter(id, label, ui.rowErrors, save);
   }
 
   async function sendAction(id: string, type: string): Promise<void> {
     ui.confirmDiscardSend = null;
+    const label = labelOf(sendsView().sends, id);
     let reply: unknown;
     try {
       reply = await api.send({ type, id });
@@ -646,7 +692,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const problem = replyError(reply);
     if (problem === null) ui.sendErrors.delete(id);
     else ui.sendErrors.set(id, problem);
-    await refresh();
+    await refreshAfter(id, label, ui.sendErrors);
   }
 
   async function dismissQueueNotice(): Promise<void> {
@@ -835,6 +881,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     statusDetail.textContent = view.detail ?? '';
     statusDetail.hidden = !view.detail;
     if (view.options) statusDetail.append(' ', optionsBtn);
+  }
+
+  function renderGone(): void {
+    gone.hidden = ui.goneError === null;
+    goneText.textContent = ui.goneError ?? '';
   }
 
   function renderQueueNotice(): void {
@@ -1055,7 +1106,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   function layoutSignature(): string {
     const view = sendsView();
     return JSON.stringify([
-      statusDetail.hidden, statusDetail.textContent, queueNotice.hidden, queueNoticeLine.textContent,
+      statusDetail.hidden, statusDetail.textContent, queueNotice.hidden, queueNoticeLine.textContent, gone.hidden, goneText.textContent,
       notice.hidden, noticeText.textContent, sendNotice.hidden, sendNoticeText.textContent,
       halt.hidden, haltText.textContent, haltError.hidden, haltError.textContent, capBanner.hidden, capBanner.textContent,
       sendsBox.hidden, sendsWait.hidden, sendsWait.textContent,
@@ -1081,6 +1132,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
 
   function render(): void {
     renderStatus();
+    renderGone();
     renderQueueNotice();
     renderNotice();
     renderSendNotice();
