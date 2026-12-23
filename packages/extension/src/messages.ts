@@ -65,7 +65,8 @@ function readMedia(row: Element): MessageMedia | null {
   const media: MessageMedia = { kind };
   if (kind === 'audio') {
     const d = parseAudioDuration(queryFirst(row, c.audioProgress)?.getAttribute('aria-valuetext'));
-    if (d) media.duration = d;
+    // "0:00" é a barra ainda sem a duração carregada (sessão 5.1).
+    if (d && !/^[0:]+$/.test(d)) media.duration = d;
   } else if (kind === 'video') {
     const d = readVideoDuration(row);
     if (d) media.duration = d;
@@ -436,6 +437,9 @@ export const HISTORY_PACE = {
   /** Passos, no máximo, para preencher uma lacuna da página abaixo da tela (fillGapBelow). */
   gapFillSteps: 12,
   restoreRetries: 2,
+  /** Mensagens de voz devolvidas sem duração: relê as linhas montadas até durationTries × durationWaitMs (sessão 5.1). */
+  durationWaitMs: 250,
+  durationTries: 4,
 } as const;
 
 /** Marca de um buraco entre ilhas para o finalizeMessages: uma linha nunca desenhada com um separador de data desconhecida. */
@@ -466,8 +470,8 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   // a última volta começa antes dos 18 s e leva no máximo SCAN_STEP_WORST_MS (5,5 s: passo, pausa longa e esperas de lista
   // parada) ou as esperas do topo (2,1 s); depois a volta da rolagem (até 0,6 s; se a leitura começou no fim, até 1,4 s: a pausa,
   // a espera de 0,4 s que confere o lugar e, se precisou, mais uma). O preenchimento de uma lacuna abaixo da tela (fillGapBelow) só
-  // começa cada movimento se ele cabe no orçamento (GAP_STEP_WORST_MS, 5,5 s, de folga), então termina antes dos 18 s. Total ~25 s,
-  // abaixo dos 30 s da bridge.
+  // começa cada movimento se ele cabe no orçamento (GAP_STEP_WORST_MS, 5,5 s, de folga), então termina antes dos 18 s. A espera da
+  // duração das mensagens de voz soma até 1 s. Total ~26 s, abaixo dos 30 s da bridge.
   // Aba escondida: não rola nem pausa, só a espera das linhas (limitada pelo relógio).
   const budgetMs = opts.budgetMs ?? READ_MESSAGES_BUDGET_MS;
   const t0 = pace.now();
@@ -490,11 +494,23 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   const trace: MessagesTraceEntry[] = [];
   const notices = new Set<string>();
 
+  /**
+   * Completa a duração das mensagens de voz já lidas sem ela (sessão 5.1). O WhatsApp desenha o balão antes de a barra ter a duração:
+   * as mais recentes são lidas assim que a conversa abre e, como vale a primeira leitura de cada linha, ficavam sem ela.
+   */
+  const fillDurations = (rows: RawMessage[]): void => {
+    for (const r of rows) {
+      const known = byId.get(r.id)?.media;
+      if (known?.kind === 'audio' && known.duration === undefined && r.media?.duration !== undefined) known.duration = r.media.duration;
+    }
+  };
+
   /** Lê as linhas montadas e encaixa as novas na ordem; devolve quantas mensagens legíveis novas apareceram. fast: marca no trace. */
   const take = (fast = false): number => {
     for (const k of view.notices?.() ?? []) notices.add(k);
     const rows = view.read();
     lastRead = rows;
+    fillDurations(rows);
     let fresh = 0;
     const firstKnown = rows.find((r) => byId.has(r.id));
     const knownBefore = opts.debug ? rows.reduce((n, r) => n + (byId.has(r.id) ? 1 : 0), 0) : 0;
@@ -1007,8 +1023,15 @@ export async function collectMessages(view: MessagesView, pace: Pace, opts: Coll
   } else {
     messages = all;
   }
+  messages = messages.slice(-opts.limit);
+  // As que ainda faltam: espera a barra carregar, sem rolar. finalizeMessages leva o mesmo objeto media, então completar um completa o outro.
+  const missing = (): boolean => messages.some((m) => m.media?.kind === 'audio' && m.media.duration === undefined);
+  for (let i = 0; i < HISTORY_PACE.durationTries && missing() && !view.isHidden(); i++) {
+    await pace.sleep(HISTORY_PACE.durationWaitMs);
+    fillDurations(view.read());
+  }
   return {
-    messages: messages.slice(-opts.limit),
+    messages,
     stop,
     ...(unreadBelow !== null ? { unreadBelow } : {}),
     ...(notAtBottom ? { notAtBottom: true as const } : {}),

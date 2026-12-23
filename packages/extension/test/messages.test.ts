@@ -366,6 +366,51 @@ describe('autor inferido numa conversa individual (sessão 5.2)', () => {
   });
 });
 
+describe('duração das mensagens de voz recém-abertas (sessão 5.1)', () => {
+  const id = '3EB0C0DE0000VOZ00002';
+  const bar = (): Element => rowById(id).querySelector('[role="slider"]')!;
+  /** A conversa logo depois de abrir: o balão de voz já está desenhado, com a barra no estado inicial. */
+  const open = (valueText: string | null): void => {
+    document.body.innerHTML = WHATSAPP_APP_HTML;
+    const rows = document.querySelector('[data-testid="conversation-panel-messages"] [data-tab="8"]')!;
+    rows.insertAdjacentHTML('beforeend', rawMessageRow({ id, out: false, first: true, body: pttBody(true) }));
+    if (valueText === null) bar().removeAttribute('aria-valuetext');
+    else bar().setAttribute('aria-valuetext', valueText);
+  };
+  /** Lê a última mensagem; loaded: em que espera a barra ganha a duração. */
+  const read = async (loaded: number) => {
+    let sleeps = 0;
+    let t = 0;
+    const pace = {
+      now: () => t, random: () => 0.5,
+      sleep: async (ms: number) => {
+        t += ms;
+        if (++sleeps === loaded) bar().setAttribute('aria-valuetext', '0:00/0:08');
+      },
+    };
+    const r = await collectMessages(domMessagesView(document, NOW)!, pace, { limit: 1, allowUnread: false });
+    if ('ok' in r) throw new Error('a leitura falhou');
+    return { media: r.messages[0]!.media, sleeps };
+  };
+
+  it('a barra que ganha a duração depois da primeira leitura: a mensagem sai com ela', async () => {
+    for (const initial of [null, '0:00/0:00']) {
+      open(initial);
+      expect(await read(2)).toEqual({ media: { kind: 'audio', duration: '0:08' }, sleeps: 2 });
+    }
+  });
+
+  it('com a duração já na tela, nenhuma espera a mais', async () => {
+    open('0:00/0:12');
+    expect(await read(0)).toEqual({ media: { kind: 'audio', duration: '0:12' }, sleeps: 0 });
+  });
+
+  it('a duração que nunca vem: a espera tem fim e a mensagem sai sem ela', async () => {
+    open(null);
+    expect(await read(0)).toEqual({ media: { kind: 'audio' }, sleeps: 4 });
+  });
+});
+
 describe('avisos do sistema (sessão 1.5)', () => {
   // Estrutura suposta (não vista ainda numa sonda): linha com data-id, desenhada (data-virtualized="false"), sem balão, com texto.
   const notice = (id: string | null, text: string): string =>
