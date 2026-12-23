@@ -104,3 +104,7 @@ Commits: `443705d` (código e testes), `8d61805` (arquitetura e mapa do DOM), `d
 - Integrada na main (ff até d25624d), build, bridge no ar e `deploy:win` (a fila do painel estava vazia antes da recarga).
 - **Ao vivo, na conversa do usuário consigo mesmo, com a extensão nova (`type_draft` e `clear_draft` pela bridge, nada enviado):** todos `verified` e a caixa apagada depois: emoticons no meio, no fim e colado numa palavra (4 trocas desfeitas); marcadores com emoticon (2); lista numerada, linha em branco e texto (3); 674 caracteres em rajadas (5 trocas desfeitas, 19,8 s); ":P" no fim (1); e o modo com `emojiConversion` (a troca fica).
 - **Falta (T5):** um envio de teste aprovado pelo usuário no painel, com uma mensagem que termine em ":P", para o contato que ele indicar: conferir a nota do cartão, que o Enter envia (e não escolhe uma sugestão de emoji) e que o balão e o celular mostram ":P" como texto.
+
+### 2026-12-23 — Claude
+
+**Sonda a mais (2026-12-23, coordenador):** na conversa do usuário consigo mesmo, sem enviar, depois do Backspace que mantém o emoticon, ":P" e ":D" no fim do texto não abrem nenhum painel de sugestões (observando os elementos novos da página; o controle ":smile" abre um painel com botões de emoji). O Enter do envio de teste não deve ser pego por uma sugestão nesses casos. O caso de um texto que termina como ":smile" existe desde antes e foi para a sessão 4.11 (backlog).
