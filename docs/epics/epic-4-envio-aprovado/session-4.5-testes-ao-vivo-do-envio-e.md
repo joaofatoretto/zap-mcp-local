@@ -17,8 +17,8 @@ As sessões 3.1 a 3.3, 4.1 e 4.2, feitas na execução autônoma sem tocar no Wh
 - [x] **T1 — Preparar o ambiente.** pnpm build na raiz, reiniciar a bridge, deploy:win da extensão (sem permissão nova) e reconectar o /mcp; conferir o painel em Conectado.
 - [x] **T2 — Banco local, etiquetas e relatório (3.1–3.3).** read_messages na conversa consigo mesmo, search_messages, stat de ~/.config/zap/zap.db igual a 600 e versão 2; tag_contact, set_contact_note, list_contacts e waiting_for_reply com days 0, depois limpar; pnpm report e conferir datas e pendências.
 - [x] **T3 — Envio aprovado com contato de confiança (4.1 T4).** propose_draft curto para um contato de confiança presente, Enviar… e Confirmar envio no painel; conferir que sai uma vez só, a caixa esvazia e a auditoria não tem texto. Se o Enter simulado não enviar, corrigir para clicar no botão de enviar.
-- [ ] **T4 — Busca de contato salvo (4.2).** dom_probe com um nome digitado na busca do Nova conversa e conferir os 7 itens do docs/dom-map.md e CONTACT_SECTION_LABELS; propose_draft com new_chat para um contato salvo de confiança até o envio; um nome inexistente (CONTACT_NOT_FOUND) e, se houver, um homônimo (CONTACT_AMBIGUOUS).
-- [ ] **T5 — Registrar e corrigir.** Contagens no registro da sessão (sem nomes nem textos); tickar a T4 da 4.1; o que falhar vira correção nesta sessão ou sessão nova.
+- [x] **T4 — Busca de contato salvo (4.2).** dom_probe com um nome digitado na busca do Nova conversa e conferir os 7 itens do docs/dom-map.md e CONTACT_SECTION_LABELS; propose_draft com new_chat para um contato salvo de confiança até o envio; um nome inexistente (CONTACT_NOT_FOUND) e, se houver, um homônimo (CONTACT_AMBIGUOUS).
+- [x] **T5 — Registrar e corrigir.** Contagens no registro da sessão (sem nomes nem textos); tickar a T4 da 4.1; o que falhar vira correção nesta sessão ou sessão nova.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
@@ -177,3 +177,15 @@ Preparação: `pnpm build`, bridge no ar, `deploy:win`, MCP reconectado; janela 
 - O envio de um clique numa conversa existente (item 1 do roteiro que faltava) já passou ao vivo depois, nas sessões 4.13 e 4.14.
 - **T4:** no log de auditoria, o `open_contact` só aparece com `CONTACT_NOT_FOUND`: nenhuma conversa nova com contato salvo foi aberta nem enviada ao vivo pelo Zap. Falta o usuário dizer o nome de um contato salvo de confiança e aprovar no painel.
 - **T5:** depende da T4.
+
+### 2026-12-23 — Claude
+
+**T4 e T5 feitas ao vivo (2026-12-23), com um contato salvo de confiança dado pelo usuário e os cliques dele no painel**
+- **1ª tentativa:** parou com `SEARCH_INTERRUPTED` no `check_new_chat`, sem abrir nem enviar nada. Repetindo só a busca: 3 falhas em 9, com "O tempo para digitar na pesquisa acabou" (35, 37 e 39 de 40 caracteres).
+- **Causa:** com nomes de 40 caracteres ou mais, as pausas e o tempo da própria página às vezes passavam dos 8 s da digitação. Vale também para a pesquisa do `open_chat`.
+- **Correção** (`typeInSearch`, em `packages/extension/src/search.ts`): com o prazo apertado, digita sem pausa longa e no lado rápido do ritmo (60 a 90 ms). O teste novo falha sem ela. Depois do `deploy:win`: 12 buscas de 12.
+- **2ª tentativa:** `open_contact`, `type_draft` e `send_draft` ok, `verified`. Relida a conversa: 1 mensagem igual ao texto, a última.
+- `CONTACT_NOT_FOUND` com nome inexistente e a sonda da pesquisa já tinham passado em 2026-12-19 e 2026-12-20. Homônimo (`CONTACT_AMBIGUOUS`): sem caso real, só teste automático.
+- **T5:** a T4 da 4.1 já estava marcada; a falha achada virou a correção acima.
+
+**Evidência:** extension 1761 de 1761, typecheck limpo. **Falta:** commit da correção.
