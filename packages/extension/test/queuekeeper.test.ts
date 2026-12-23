@@ -414,6 +414,21 @@ describe('a fila do painel numa recarga da extensão', () => {
     expect(await worker().keeper.notice()).toMatchObject({ lost: { drafts: 1, sends: 1 }, busy: 'send' });
   });
 
+  it('... nem quando a recarga leva esse envio e a bridge perde a cópia', async () => {
+    const { w, worker } = world();
+    const a = worker();
+    await approve(a);
+    w.t += 10 * 60_000;
+    await a.sends.tick({ connected: true, acceptBusy: () => false, send: () => new Promise(() => {}) });
+    await vi.waitFor(() => expect(w.local.get(QUEUE_LEDGER_KEY)).toMatchObject({ busy: 'send' }));
+    const b = worker();
+    expect((await b.keeper.reload()).ok).toBe(true);
+    w.bridge = null;
+    const c = worker();
+    await c.keeper.settle();
+    expect(await c.keeper.notice()).toMatchObject({ lost: { sends: 1 }, busy: 'send' });
+  });
+
   it('o aviso de perda não dispensado sobrevive a fechar o Chrome de novo; dispensado, não volta', async () => {
     const { w, worker } = world();
     const a = worker();

@@ -35,11 +35,8 @@ export interface Counts {
 type Busy = { busy?: 'send' | 'accept' };
 /** O que havia no painel (busy: um envio ou um aceite em andamento) e unread: o que já se perdeu e o usuário ainda não dispensou. */
 type Ledger = Counts & Busy & { unread?: Counts & Busy };
-interface HandoffRecord extends Counts {
-  ref: string;
-  key: string;
-  at: number;
-}
+/** busy: a cópia tem um envio ou um aceite que um service worker que morreu deixou no meio. */
+type HandoffRecord = Counts & Busy & { ref: string; key: string; at: number };
 /** O aviso do painel: esperando a bridge devolver a fila, ou o que voltou e o que se perdeu. */
 export type QueueNotice =
   | ({ state: 'waiting'; at: number } & Counts)
@@ -114,7 +111,7 @@ const parseBusy = (raw: unknown): Busy => {
 function parseHandoff(raw: unknown): HandoffRecord | null {
   const r = asRecord(raw);
   return typeof r.ref === 'string' && /^[0-9a-f]{32}$/.test(r.ref) && typeof r.key === 'string' && typeof r.at === 'number' && isCount(r.drafts) && isCount(r.sends)
-    ? { ref: r.ref, key: r.key, at: r.at, drafts: r.drafts, sends: r.sends } : null;
+    ? { ref: r.ref, key: r.key, at: r.at, drafts: r.drafts, sends: r.sends, ...parseBusy(r) } : null;
 }
 
 export function parseQueueNotice(raw: unknown): QueueNotice | undefined {
@@ -215,9 +212,10 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
   }
 
   /** O aviso do que voltou agora e de tudo o que se perdeu e não foi dispensado. Rascunhos que voltaram iguais não pedem aviso. */
-  function doneNotice(restored: Counts, extra: Counts = NONE): QueueNotice | null {
+  function doneNotice(restored: Counts, extra: Counts & Busy = NONE): QueueNotice | null {
     const lost = { drafts: unread.drafts + extra.drafts, sends: unread.sends + extra.sends };
-    return some(lost) || unread.busy || restored.sends > 0 ? { state: 'done', at: now(), restored, lost, ...parseBusy(unread) } : null;
+    const busy = { ...parseBusy(unread), ...parseBusy(extra) };
+    return some(lost) || busy.busy || restored.sends > 0 ? { state: 'done', at: now(), restored, lost, ...busy } : null;
   }
 
   function fresh(rec: HandoffRecord): boolean {
@@ -225,11 +223,13 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
     return age >= 0 && age <= QUEUE_KEEP_MS;
   }
 
+  const busyNow = (): Busy => (sendsBusy ? { busy: 'send' } : draftsBusy ? { busy: 'accept' } : {});
+
   /** As contagens do painel, mais as do que ainda está para voltar: se o Chrome fechar agora, é isso que se perdeu. */
   function writeLedger(): void {
     const next: Ledger = {
       drafts: ledger.drafts + (pending?.drafts ?? 0), sends: ledger.sends + (pending?.sends ?? 0),
-      ...(sendsBusy ? { busy: 'send' as const } : draftsBusy ? { busy: 'accept' as const } : {}),
+      ...busyNow(),
       ...(some(unread) || unread.busy ? { unread } : {}),
     };
     writes = writes.then(() => deps.local.set({ [QUEUE_LEDGER_KEY]: next })).catch(() => {});
@@ -262,9 +262,10 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
           // Mudado, de outra recarga ou estragado: perdido.
         }
       }
-      addLoss(less(p, back));
+      const lost = less(p, back);
+      addLoss(lost, some(lost) ? parseBusy(p) : {});
       writeLedger();
-      await deps.session.set({ [QUEUE_NOTICE_KEY]: doneNotice(back) });
+      await deps.session.set({ [QUEUE_PENDING_KEY]: null, [QUEUE_NOTICE_KEY]: doneNotice(back) });
     })();
     taking = run.finally(() => {
       taking = undefined;
@@ -300,7 +301,7 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
         if (deps.link() === 'ready' && sealed.blob.length <= QUEUE_BLOB_MAX && (await deps.keep(sealed.ref, sealed.blob)).ok) {
           // A chave só vai para o disco com o texto selado já guardado; sai de lá no primeiro instante do service worker novo.
           kept = true;
-          await deps.local.set({ [QUEUE_HANDOFF_KEY]: { ref: sealed.ref, key: sealed.key, at: now(), ...counts } satisfies HandoffRecord });
+          await deps.local.set({ [QUEUE_HANDOFF_KEY]: { ref: sealed.ref, key: sealed.key, at: now(), ...counts, ...busyNow() } satisfies HandoffRecord });
         }
       } catch {
         // Não deu para guardar: tratado abaixo.

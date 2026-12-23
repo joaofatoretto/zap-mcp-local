@@ -764,7 +764,7 @@ export function createDraftQueue(opts: {
         return fail(ErrorCode.BUSY, 'Outro rascunho está sendo digitado agora; espere ele terminar.');
       }
       // Daqui até marcar activeId não há await: o agendador de envios confere busy() e marca o envio também sem await.
-      if (opts.sendBusy?.()) return fail(ErrorCode.BUSY, 'Uma mensagem aprovada está sendo enviada agora; aceite depois que ela sair.');
+      if (opts.sendBusy?.()) return fail(ErrorCode.BUSY, 'Uma mensagem aprovada está sendo enviada agora, ou a extensão está se recarregando; aceite de novo em alguns segundos.');
       d.status = 'accepting';
       delete d.error;
       d.updatedAt = now();
