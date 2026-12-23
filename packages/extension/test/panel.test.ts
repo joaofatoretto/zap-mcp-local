@@ -1583,6 +1583,12 @@ describe('painel: reações (sessão 4.12)', () => {
     await new Promise((r) => setTimeout(r));
     expect(m.sent.find((x) => x.type === PANEL_APPROVE_SEND)).toMatchObject({ id: 'r1', text: '❤️' });
   });
+  it('tirar a reação: o cartão e o botão dizem isso', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft({ text: '❤️', quote: 'MSG1', reaction: { ...target, remove: true } })] });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.reaction')!.textContent).toContain('Tirar a sua reação ❤️ desta mensagem:');
+    expect([...m.root.querySelectorAll('.draft button')].map((b) => b.textContent)).toEqual(['Tirar reação', 'Descartar']);
+  });
   it('a minha mensagem e uma mídia sem legenda', async () => {
     const m = mount({ conn: conn('connected'), drafts: [draft({ text: '👍', quote: 'MSG2', reaction: { fromMe: true, text: '', media: 'audio' } })] });
     await m.panel.refresh();

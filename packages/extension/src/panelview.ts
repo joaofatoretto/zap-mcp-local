@@ -141,6 +141,7 @@ const LINK_RE =
   /https?:\/\/|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|br|io|me|ly|gl|co|app|dev|info|xyz|link|site|online|shop|store|biz|tv|us|uk|pt|gov|edu)\b/i;
 /** Sessão 4.12: a dica do botão "Reagir". */
 export const REACTION_HINT = 'Põe esta reação na mensagem, como uma pessoa, em alguns segundos. Quem está na conversa a vê.';
+export const REACTION_REMOVE_HINT = 'Tira a sua reação dessa mensagem, como uma pessoa, em alguns segundos. As reações dos outros ficam.';
 /** Os tipos de mídia de uma mensagem a que se reage (media.kind); os que faltam saem como "mídia". */
 const MEDIA_LABELS: Readonly<Record<string, string>> = {
   image: 'foto', video: 'vídeo', album: 'fotos ou vídeos', audio: 'mensagem de voz', document: 'documento', sticker: 'figurinha', link: 'link', poll: 'enquete',
@@ -298,7 +299,7 @@ const numberCapped = (view: SendsView): boolean => {
 
 /** O estado de um envio da fila, em poucas palavras (a contagem regressiva muda a cada segundo). */
 export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRecord | null, now: number): string {
-  if (e.status === 'sending') return e.reaction ? 'Reagindo…' : 'Enviando…';
+  if (e.status === 'sending') return e.reaction ? (e.reaction.remove ? 'Tirando a reação…' : 'Reagindo…') : 'Enviando…';
   if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
@@ -785,7 +786,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
    */
   function reactionBox(emoji: string, t: ReactionTarget): HTMLElement {
     const box = el('div', 'reaction');
-    box.append(el('p', 'reply-tag', 'Reagir com ' + emoji + ' a esta mensagem:'), el('p', 'reaction-who',
+    box.append(el('p', 'reply-tag', t.remove ? 'Tirar a sua reação ' + emoji + ' desta mensagem:' : 'Reagir com ' + emoji + ' a esta mensagem:'), el('p', 'reaction-who',
       [t.fromMe ? 'Você' : t.author ?? 'Quem mandou não foi lido', [t.date?.split('-').reverse().join('/'), t.time].filter((x) => x !== undefined).join(' ')].filter((x) => x !== '').join(' · ')));
     const what = [t.media !== undefined ? '[' + (MEDIA_LABELS[t.media] ?? 'mídia') + ']' : '', t.text === '' ? '' : t.text + (t.text.length >= REACTION_EXCERPT_MAX ? '…' : '')];
     box.append(el('div', 'text', what.filter((x) => x !== '').join(' ')));
@@ -814,8 +815,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       );
     } else {
       const approving = ui.approving === d.id;
-      const go = button(approving ? 'Aprovando…' : 'Reagir', 'btn send', () => void approveSend(d));
-      go.title = REACTION_HINT;
+      const go = button(approving ? 'Aprovando…' : d.reaction.remove ? 'Tirar reação' : 'Reagir', 'btn send', () => void approveSend(d));
+      go.title = d.reaction.remove ? REACTION_REMOVE_HINT : REACTION_HINT;
       if (approving) go.disabled = true;
       else if (sendsView().sends.length >= SEND_QUEUE_MAX) {
         go.disabled = true;

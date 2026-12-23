@@ -22,6 +22,13 @@ describe('propose_reaction', () => {
     expect(out(r)).toContain('Não diga que a reação foi feita');
   });
 
+  it('remove só vai quando pedido', async () => {
+    const s = setup();
+    await s.run({ remove: false });
+    await s.run({ remove: true });
+    expect(s.calls.map((c) => c.params.reaction.remove)).toEqual([undefined, true]);
+  });
+
   it('corta o texto longo; numa mídia sem legenda vai o tipo; na minha, sem autor', async () => {
     const s = setup(hit({ text: 'a'.repeat(500) }));
     await s.run();

@@ -2,7 +2,7 @@
 // autorizar o bilhete, com a mensagem e o emoji da fila da extensão (nunca os do RPC).
 // Como uma pessoa: passa o ponteiro por cima do balão, clica no "Reagir" que aparece e, na barra que abre, no emoji. O único emoji clicado é o
 // aprovado, e só se a mensagem ainda é a que o cartão mostrou. Clicar numa reação que o usuário já pôs a tiraria: com a mesma, nada é
-// clicado (já está feita); com outra, recusa em vez de trocar. Nunca clica em "mais emojis", nunca toca a caixa de texto, nunca digita.
+// clicado (já está feita); com outra, recusa em vez de trocar. Só um pedido aprovado para tirar (target.remove) clica nela, e só na desse emoji. Nunca clica em "mais emojis", nunca toca a caixa de texto, nunca digita.
 // O Escape só sai com a barra aberta (sem ela, fecharia a conversa) e nunca depois do clique no emoji.
 // Nenhuma mensagem de erro traz conteúdo da tela.
 import { ErrorCode, REACT_DEADLINE_MS, emojiKey, reactContentParamsSchema, reactionText, sameChatName } from '@zap/shared';
@@ -53,6 +53,7 @@ const MSG = {
   noBar: 'A barra de emojis da mensagem não abriu: nenhuma reação foi feita.',
   noEmoji: 'A barra de emojis do WhatsApp não tem o emoji aprovado: nenhuma reação foi feita.',
   exists: 'Você já reagiu a essa mensagem com outro emoji, e o Zap não troca a sua reação: nada mudou. Se quiser trocar, faça no WhatsApp.',
+  otherToRemove: 'A sua reação nessa mensagem é outra, e não a do cartão: nada mudou.',
   late: 'O tempo acabou antes de reagir (a página está lenta?): nenhuma reação foi feita.',
   unsure: 'O emoji foi clicado, mas algo falhou depois: não dá para saber se a reação ficou. Confira a mensagem na conversa.',
 } as const;
@@ -76,6 +77,7 @@ export async function react<E, M>(page: ReactPage<E, M>, pace: Pace, opts: React
   const left = (ms: number): number => Math.max(0, Math.min(ms, deadline - pace.now()));
   const target = cleanText(opts.chat);
   const want = emojiKey(opts.emoji);
+  const remove = opts.target.remove === true;
   const hidden0 = page.isHidden();
   const pause = async (range: readonly [number, number]): Promise<void> => {
     if (!page.isHidden()) await pace.sleep(between(pace, range));
@@ -129,6 +131,11 @@ export async function react<E, M>(page: ReactPage<E, M>, pace: Pace, opts: React
     const pick = (): { el: M } | { already: true } | Failure => {
       const options = page.options(bar);
       const mine = options.filter((o) => o.pressed);
+      if (remove) {
+        // Sem reação do usuário não há o que tirar; com outra, não é a que ele aprovou.
+        if (mine.length === 0) return { already: true };
+        return mine.length === 1 && emojiKey(mine[0]!.emoji) === want ? { el: mine[0]!.el } : fail(ErrorCode.REACTION_EXISTS, MSG.otherToRemove);
+      }
       if (mine.length > 0) return mine.every((o) => emojiKey(o.emoji) === want) ? { already: true } : fail(ErrorCode.REACTION_EXISTS, MSG.exists);
       const hits = options.filter((o) => emojiKey(o.emoji) === want);
       return hits.length === 1 ? { el: hits[0]!.el } : fail(ErrorCode.REACTION_FAILED, MSG.noEmoji);
@@ -153,7 +160,8 @@ export async function react<E, M>(page: ReactPage<E, M>, pace: Pace, opts: React
     await page.click(now.el, pace);
     const appeared = await waitFor(() => {
       const s = page.shown(opts.id);
-      return s.sign !== old.sign && s.emojis.some((e) => emojiKey(e) === want) ? true : null;
+      // Tirada, o balão muda (some, ou a contagem cai); os outros podem continuar com o mesmo emoji.
+      return s.sign !== old.sign && (remove || s.emojis.some((e) => emojiKey(e) === want)) ? true : null;
     }, left(REACT_CONFIRM_MS), pace);
     return done(appeared !== null);
   } catch (err) {

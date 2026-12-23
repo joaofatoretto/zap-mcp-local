@@ -1789,6 +1789,8 @@ export const reactionTargetSchema = z.object({
   /** Quando ela foi mandada (AAAA-MM-DD e HH:MM), para o cartão distinguir duas iguais. */
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   time: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  /** Em vez de pôr, tira a reação que o usuário já pôs com esse emoji. Ausente: põe. */
+  remove: z.literal(true).optional(),
 }).strict();
 export type ReactionTarget = z.infer<typeof reactionTargetSchema>;
 /**
@@ -1959,6 +1961,7 @@ export const proposeReactionToolInputSchema = z.object({
   index: z.number().int().nonnegative().optional().describe('Posição da conversa na lista (o index do list_chats), para homônimas.'),
   message_id: z.string().describe('id da mensagem, como o read_messages devolveu.'),
   emoji: z.string().min(1).max(16).describe('Um destes: ' + REACTION_EMOJIS.join(' ') + '.'),
+  remove: z.boolean().optional().describe('true: tira a reação que o usuário já pôs com esse emoji, em vez de pôr. Só quando ele pediu para tirar. Padrão: false.'),
 });
 export type ProposeReactionToolInput = z.infer<typeof proposeReactionToolInputSchema>;
 
@@ -2308,8 +2311,9 @@ export const listSendsResultSchema = z.object({
    */
   lastSend: z.object({
     chat: z.string(), ok: z.boolean(), code: z.string().optional(), verified: z.boolean().optional(), at: z.number(),
-    /** Sessão 4.12: foi uma reação, e não uma mensagem. */
+    /** Sessão 4.12: foi uma reação, e não uma mensagem; reactionRemoved: tirada, e não posta. */
     reaction: z.literal(true).optional(),
+    reactionRemoved: z.literal(true).optional(),
     contactSaved: z.boolean().optional(),
     contactUnknown: z.literal(true).optional(),
   }).optional(),

@@ -27,7 +27,8 @@ function openBar(id: string): void {
     const emoji = (e.target as Element).closest('button')?.querySelector('img')?.getAttribute('alt') ?? 'mais';
     log.push('emoji:' + emoji);
     b.remove();
-    if (!o.ignores) row(id).querySelector('[data-testid="msg-container"]')!.insertAdjacentHTML('beforeend', `<div data-testid="reaction-bubble" role="button"><img alt="${emoji}"></div>`);
+    if (!o.ignores && emoji === mine) row(id).querySelector('[data-testid="reaction-bubble"]')?.remove();
+    else if (!o.ignores) row(id).querySelector('[data-testid="msg-container"]')!.insertAdjacentHTML('beforeend', `<div data-testid="reaction-bubble" role="button"><img alt="${emoji}"></div>`);
   });
 }
 
@@ -83,6 +84,23 @@ describe('reação aprovada', () => {
     expect(await run()).toMatchObject({ ok: false, error: { code: 'REACTION_EXISTS' } });
     expect(log).toEqual(['reagir', 'escape', 'reagir', 'escape']);
     expect(bar()).toBeNull();
+  });
+
+  it('tirar: só a reação do usuário com o emoji aprovado; sem nenhuma, já está feito; com outra, recusa', async () => {
+    const p = params();
+    const off = { ...p, target: { ...p.target, remove: true as const } };
+    expect(await run(off)).toMatchObject({ sent: true, verified: true });
+    expect(log).toEqual(['reagir', 'escape']);
+    await run(p);
+    mine = '❤️';
+    log = [];
+    expect(await run(off)).toMatchObject({ sent: true, verified: true });
+    expect(log).toEqual(['reagir', 'emoji:❤️']);
+    expect(messages().find((m) => m.id === p.id)!.reactions).toBeUndefined();
+    mine = '😂';
+    log = [];
+    expect(await run(off)).toMatchObject({ ok: false, error: { code: 'REACTION_EXISTS' } });
+    expect(log).toEqual(['reagir', 'escape']);
   });
 
   it.each<[string, () => void, string]>([
