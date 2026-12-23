@@ -220,6 +220,19 @@ Lido ao vivo pelo coordenador em 2026-12-22 (DevTools, conversa do usuário cons
 
 Como o `type_draft` lida (`draft.ts`, sessão 2.6): depois de cada quebra de linha, uma olhada curta e a leitura da linha nova. Vazia: segue. Com o marcador automático (o número seguinte ao da linha de cima, ou `• ` depois de uma linha `• `): se a linha do rascunho começa com esse marcador (o mesmo número; `- `, `* ` ou `• ` para o marcador), não o digita; senão (linha vazia, texto comum, outro número) dá mais uma quebra no item vazio para sair da lista, como uma pessoa, e confere a linha vazia. Qualquer outra coisa: para (`DRAFT_INTERRUPTED`, só contagens). A conferência da caixa (`draftMatches`, no shared) aceita, além dos emoticons, só `• ` no começo de uma linha onde o texto pedido tem `- ` ou `* ` na mesma linha. Um rascunho com uma linha só com o marcador (`2. `, `- `, `* ` ou `• `) antes de outra linha não tem como ficar na caixa (a quebra seguinte acaba a lista nesse item vazio): o `type_draft` recusa antes de tocar em qualquer coisa (`BAD_REQUEST`) e o cartão do painel avisa; o cartão também diz que `- `/`* ` aparecem como `•`. Nenhum seletor novo: tudo pelo texto do `readComposerText`.
 
+### Sugestões abertas pela caixa (sessão 4.11)
+
+Lido ao vivo em 2026-12-23 (`dom_probe` com a extensão, conversa do usuário consigo mesmo, textos inventados, nada enviado).
+
+| Fato | Forma no DOM | Confiança |
+| --- | --- | --- |
+| Sem sugestões | nenhum `[data-wa-app-portal]` na página; `aria-activedescendant=""` na caixa | alta (visto) |
+| Sugestões de emoji abertas | `div#wa-popovers-bucket > div > div[data-wa-app-portal]`, fora do `#main`: uma fileira de `button[aria-label=<emoji>]` com `span[role=button][data-emoji]` (30 a 67) e um `span[aria-live=assertive]`; o `aria-activedescendant` da caixa continua vazio | alta (visto) |
+| Finais que abrem | `:` no começo de uma palavra (começo do texto ou da linha, depois de espaço ou de "(") e pelo menos duas letras: ":sm", ":smile", ":coração", "(:sm" | alta (visto) |
+| Finais que não abrem | ":s" (uma letra), ":smile:" (fechado), "teste:smile" (colado numa palavra), "10:30", ":zzzz" (nenhum emoji), e o mesmo ":smile" com mais texto depois | alta (visto) |
+| Menções ("@" num grupo) | suposto: `[role=listbox]`/`[role=option]` no rodapé, ou a caixa com `aria-activedescendant` preenchido | **a conferir ao vivo** |
+| O que o Escape faz com elas abertas | suposto: fecha só as sugestões | **a conferir ao vivo** (no envio de teste) |
+
 ### Emoticons no compositor (sessão 2.7)
 
 O WhatsApp Web troca alguns emoticons por emoji na hora em que o último caractere deles é digitado. O emoji fica num span de texto, sem `<img>`, com o caractere da tabela `WHATSAPP_EMOTICONS` (`packages/shared/src/emoticons.ts`), sem FE0F. Medido ao vivo pelo coordenador em 2026-12-22 (DevTools, conversa do usuário consigo mesmo, um caractere por vez com o mesmo `insertText` do produto, nada enviado):
