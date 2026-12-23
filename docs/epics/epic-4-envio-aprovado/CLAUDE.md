@@ -26,6 +26,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 12. [Sessão 4.12 — Reagir a mensagens](./session-4.12-reagir-a-mensagens.md)
 13. [Sessão 4.13 — Enviar várias mensagens curtas em sequência](./session-4.13-enviar-varias-mensagens-curtas-em-sequencia.md)
 14. [Sessão 4.14 — Cancelar envio com o rascunho da conversa ocupado](./session-4.14-cancelar-envio-com-o-rascunho-da.md)
+15. [Sessão 4.15 — Agente escreve no tom do usuário](./session-4.15-agente-escreve-no-tom-do-usuario.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->

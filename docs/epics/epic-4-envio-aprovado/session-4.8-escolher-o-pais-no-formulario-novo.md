@@ -74,3 +74,8 @@ Branch worktree-session-4-8, commits 8d662ac (troca de país), 98e84d0 (ajustes 
 - Achado ao vivo: o formulário aberto pela célula "Novo contato" (sem número) não tem telefone até clicar em "Adicionar número de telefone" e fecha pelo "Voltar"; o `save_contact` usa o botão da linha do número (telefone já preenchido), então isso não o afeta.
 - Integrada na main por `git merge --ff-only worktree-session-4-8` e instalada com `deploy:win`.
 - Falta (T4): um envio a um número estrangeiro com o salvar contato, quando o usuário tiver um de confiança.
+
+### 2026-12-23 — Claude
+
+**Conferência das tarefas abertas (2026-12-23), a pedido do usuário; continua em review com a T4 aberta**
+- Os testes automáticos passam (extension 1760). No log de auditoria não há nenhum salvar com número de outro país. Falta um número estrangeiro de alguém de confiança, dado pelo usuário, e a aprovação dele no painel.

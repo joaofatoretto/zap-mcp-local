@@ -99,3 +99,8 @@ Evidência: pnpm -r build ok; pnpm -r typecheck ok; pnpm -r test: shared 210, br
 - Achados ao vivo, cada um corrigido nesta sessão: o número aparece numa linha solta (não em list-item); a pesquisa da lista mostra um estado vazio sem contagem; o cabeçalho de uma conta comercial mostra o nome da empresa; depois do envio o formulário Novo contato vem com nome e sobrenome preenchidos e com o botão de salvar já montado (o save_contact parou com `CONTACT_FORM_UNEXPECTED`, sem salvar nada; corrigido em 1fa7846). O contato do teste foi salvo à mão pelo Playwright, com os mesmos passos da correção (sincronização ligada, cabeçalho com o nome salvo).
 - Falta (T4): ver o save_contact do próprio Zap salvar ao vivo, no próximo envio a um número novo.
 - O bridge rodando precisa ser reiniciado depois de um merge que muda `@zap/shared` (o fluxo roda na bridge): a primeira tentativa do ensaio falhou só por isso.
+
+### 2026-12-23 — Claude
+
+**Conferência das tarefas abertas (2026-12-23), a pedido do usuário; continua em review com a T4 aberta**
+- Os testes automáticos passam (extension 1760). No log de auditoria, o único `save_contact` ao vivo é o que parou com `CONTACT_FORM_UNEXPECTED`, antes da correção: o salvar corrigido ainda não rodou ao vivo. Falta um número não salvo, dado pelo usuário, e a aprovação dele no painel. Com um número estrangeiro, o mesmo teste cobre também a T4 da 4.8.

@@ -170,3 +170,10 @@ Preparação: `pnpm build`, bridge no ar, `deploy:win`, MCP reconectado; janela 
 - Privacidade: no diff, só o número de teste fictício +447700900123 (faixa reservada para ficção) e nomes inventados; sem o nome do contato de confiança, telefones reais, ids do WhatsApp nem caminhos do Windows.
 - Integrada na main por `git merge --ff-only worktree-session-4-5` (e872926). A extensão instalada é a build de 4244a50 (antes do rebase): falta `pnpm build`, `deploy:win` da main e reiniciar a bridge.
 - Falta com o usuário: o envio de um clique na versão nova (T3 já passou na de dois cliques), a T4 (conversa nova com o nome completo do contato) e a T5.
+
+### 2026-12-23 — Claude
+
+**Conferência das tarefas abertas (2026-12-23), a pedido do usuário; continua em review com a T4 e a T5 abertas**
+- O envio de um clique numa conversa existente (item 1 do roteiro que faltava) já passou ao vivo depois, nas sessões 4.13 e 4.14.
+- **T4:** no log de auditoria, o `open_contact` só aparece com `CONTACT_NOT_FOUND`: nenhuma conversa nova com contato salvo foi aberta nem enviada ao vivo pelo Zap. Falta o usuário dizer o nome de um contato salvo de confiança e aprovar no painel.
+- **T5:** depende da T4.
