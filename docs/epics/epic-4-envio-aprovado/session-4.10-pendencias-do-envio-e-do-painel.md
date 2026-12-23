@@ -112,3 +112,7 @@ Conferido num Chromium de teste (perfil e bridge temporários, sem WhatsApp, dad
 ### 2026-12-23 — Claude
 
 **Envio aprovado atravessando a recarga, ao vivo (2026-12-23):** o usuário aprovou um envio para a conversa consigo mesmo e o deploy:win rodou antes de ele sair. O painel voltou com 1 envio sem aprovação, nada foi enviado (conversa relida), e ele voltou aos rascunhos. Só as duas abas do painel seguem conferidas apenas em testes.
+
+### 2026-12-23 — Claude
+
+**Dois painéis de verdade (T4, 2026-12-23):** num Chromium descartável, com a extensão atual, uma bridge própria e dados inventados, dois painéis laterais abertos em duas janelas. Descartar num deles tirou o rascunho dos dois. Os dois descartando o mesmo rascunho ao mesmo tempo, 12 vezes: sumiu dos dois em todas, e o painel que chegou depois mostrou sempre, na faixa, que o rascunho não está mais na fila. Nada pendente nesta sessão.

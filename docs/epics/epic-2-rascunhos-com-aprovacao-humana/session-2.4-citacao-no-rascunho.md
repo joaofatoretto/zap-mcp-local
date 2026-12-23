@@ -88,3 +88,7 @@ O draft_reply nunca deixa um rascunho virar resposta a uma mensagem sem querer: 
 - Conversa aberta e não lidas do topo iguais antes e depois de cada ação (o cabeçalho só mudou nos `open_chat`). No começo a conversa aberta não era a consigo mesmo, e sim um grupo fora das 40 primeiras linhas, aberto pelo usuário antes do teste (o log de auditoria não tem abertura nossa desde 00:59Z).
 
 **Não testado:** citação com a aba escondida pelo `draft_reply` com `quote` (só pelo aceite do painel).
+
+### 2026-12-23 — Claude
+
+**Uso real (2026-12-23):** uma resposta com citação, de vários parágrafos e com emoji, aprovada pelo usuário no painel, saiu num grupo e foi relida com a citação e o texto iguais ao aprovado.

@@ -13,7 +13,7 @@ Quando o texto aprovado termina com algo que abre um painel de sugestões do Wha
 <!-- Por que existe, como se encaixa, quais arquivos/docs ler primeiro (use @caminhos). -->
 
 ## Tarefas
-- [ ] **T1 — Mapear ao vivo.** Visto em 2026-12-23 na conversa consigo mesmo: " :smile" no fim do texto abre um painel com botões de emoji fora da caixa; ":P", ":D" e "smile" não abrem. Medir quais finais abrem (duas letras ou mais depois de ":", colado numa palavra, depois de quebra de linha), o "@" em grupo, e o que o Enter faz com o painel aberto.
+- [x] **T1 — Mapear ao vivo.** Visto em 2026-12-23 na conversa consigo mesmo: " :smile" no fim do texto abre um painel com botões de emoji fora da caixa; ":P", ":D" e "smile" não abrem. Medir quais finais abrem (duas letras ou mais depois de ":", colado numa palavra, depois de quebra de linha), o "@" em grupo, e o que o Enter faz com o painel aberto.
 - [x] **T2 — Fechar ou recusar antes do Enter.** O send_draft confere se há um painel de sugestões aberto: fecha como uma pessoa (Escape) e confere a caixa de novo, ou recusa sem apertar Enter; seletores só no selectors.ts.
 - [x] **T3 — Testes.** Fixture com o painel aberto; o Enter nunca sai com ele na tela.
 
@@ -50,3 +50,9 @@ Quando o texto aprovado termina com algo que abre um painel de sugestões do Wha
 **Ao vivo (2026-12-23):** envio aprovado pelo usuário, para a conversa consigo mesmo, com um texto que termina em ':smile' (que abre as sugestões, pela medição da T1): saiu, com verified true, e o balão relido é igual ao texto aprovado. O Escape não fechou a conversa nem mexeu no texto.
 
 **Para o usuário:** a T1 fica aberta só pelo '@' num grupo. Indicar um grupo em que o Zap possa digitar um '@' sem enviar.
+
+### 2026-12-23 — Claude
+
+**T1 feita (2026-12-23): menções medidas num grupo indicado pelo usuário, sem enviar e com a caixa apagada depois.** A suposição estava errada: a lista de menções abre no mesmo portal das sugestões de emoji (contact-mention-list-item e mention-all-list-item), sem listbox e com o aria-activedescendant vazio, então o código anterior não a veria. Corrigido em selectors.ts, com teste e docs/dom-map.md, e já no Chrome do Zap. Testes da extensão: 1686 passaram.
+
+**Limite:** o Escape com a lista de menções aberta não foi visto num envio de verdade. Se ela não fechar, o Enter não é apertado e o painel diz para mudar o fim do texto.
