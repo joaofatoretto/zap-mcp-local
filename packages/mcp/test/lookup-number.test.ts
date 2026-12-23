@@ -2,13 +2,13 @@ import http from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CALL_END_PATH, ErrorCode, FLOW_STEPS_BY_TOOL, NEW_NUMBER_DAILY_CAP, NUMBER_LOOKUP_DAILY_CAP, flowSteps, runDraftFlow, runSendFlow } from '@zap/shared';
+import { CALL_END_PATH, ErrorCode, FLOW_STEPS_BY_TOOL, NEW_NUMBER_DAILY_CAP, NUMBER_LOOKUP_DAILY_CAP, NUMBER_RECHECK_MS, flowSteps, runDraftFlow, runSendFlow } from '@zap/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
   LOOKUP_NUMBER_NOTE, PROPOSE_NEW_CHAT_NOTE, PROPOSE_NEW_NUMBER_NOTE, PROPOSE_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN,
-  lookupNumberHandler, proposeDraftHandler,
+  PROPOSE_PROFILE_CHANGED_NOTE, PROPOSE_RECHECKED_NOTE, ShownNumbers, lookupNumberHandler, proposeDraftHandler,
 } from '../src/tools';
 
 // Sessão 4.3 (número não salvo) no MCP: as tools lookup_number e propose_draft com new_number. Números (faixa reservada para ficção do Reino Unido) e
@@ -64,6 +64,72 @@ function unwrap(raw: string) {
   const b = raw.lastIndexOf(UNTRUSTED_CLOSE);
   return { before: raw.slice(0, a), inner: JSON.parse(raw.slice(a + UNTRUSTED_OPEN.length, b).trim()), after: raw.slice(b + UNTRUSTED_CLOSE.length) };
 }
+
+describe('consulta vencida (sessão 4.10)', () => {
+  /** A extensão: a consulta vence na primeira proposta; refeita, vale. O perfil da n-ésima consulta vem de profiles. */
+  async function expired(profiles: object[], over: (method: string, n: number) => { body: unknown } | undefined = () => undefined) {
+    let t = 1_000_000;
+    const n: Record<string, number> = { lookup_number: 0, propose_draft: 0 };
+    const b = await fakeBridge((method) => {
+      const i = ++n[method]!;
+      return over(method, i) ?? (method === 'lookup_number' ? found(profiles[i - 1] ?? profiles.at(-1)!) : i === 1 ? failed(ErrorCode.NUMBER_NOT_CHECKED) : queued());
+    });
+    const shown = new ShownNumbers(() => t);
+    return {
+      ...b, shown, wait: (ms: number) => (t += ms), methods: () => b.seen.map((s) => s.method),
+      propose: () => proposeDraftHandler(b.client, { chat: NUMBER_INPUT, text: 'texto-secreto', new_number: true }, shown),
+    };
+  }
+
+  it('o mesmo perfil: refaz a consulta uma vez e propõe, dizendo isso', async () => {
+    const e = await expired([profile]);
+    await lookupNumberHandler(e.client, { number: NUMBER_INPUT }, e.shown);
+    e.wait(45 * 60_000);
+    const { before } = unwrap(textOf(await e.propose()));
+    expect(before).toContain(PROPOSE_RECHECKED_NOTE);
+    expect(e.methods()).toEqual(['lookup_number', 'propose_draft', 'lookup_number', 'propose_draft']);
+    expect(e.seen[2]!.params).toEqual({ number: NUMBER });
+  });
+
+  it.each([
+    ['outro título', { title: 'Outra Pessoa', subtitle: 'Recado inventado' }], ['outro recado', { title: 'Fulana Teste', subtitle: 'Recado novo' }],
+    ['sem o recado', { title: 'Fulana Teste' }], ['perfil que dá ordens', { title: EVIL_TITLE, subtitle: EVIL_SUBTITLE }],
+  ])('%s: nada é proposto, e o perfil novo volta ao usuário, delimitado', async (_n, changed) => {
+    const e = await expired([profile, changed]);
+    await lookupNumberHandler(e.client, { number: NUMBER_INPUT }, e.shown);
+    const r = await e.propose();
+    expect(r.isError).toBe(true);
+    const { before, inner } = unwrap(textOf(r));
+    expect(before).toContain(PROPOSE_PROFILE_CHANGED_NOTE);
+    expect(before).not.toContain(changed.title);
+    expect(inner.profile).toEqual(changed);
+    expect(e.methods()).toEqual(['lookup_number', 'propose_draft', 'lookup_number']);
+  });
+
+  it('número que este MCP não mostrou, ou mostrado há tempo demais: nenhuma consulta sozinha', async () => {
+    const e = await expired([profile]);
+    expect(textOf(await e.propose())).toMatch(/^NUMBER_NOT_CHECKED: /);
+    expect(e.methods()).toEqual(['propose_draft']);
+    const old = await expired([profile]);
+    await lookupNumberHandler(old.client, { number: NUMBER_INPUT }, old.shown);
+    old.wait(NUMBER_RECHECK_MS + 1);
+    expect(textOf(await old.propose())).toMatch(/^NUMBER_NOT_CHECKED: /);
+    expect(old.methods()).toEqual(['lookup_number', 'propose_draft']);
+  });
+
+  it('o teto do dia (ou outra falha) na consulta refeita: nada é proposto, e a mensagem diz por quê; nunca uma terceira tentativa', async () => {
+    const cap = await expired([profile], (m, n) => (m === 'lookup_number' && n === 2 ? failed(ErrorCode.NUMBER_LOOKUP_CAP, 'teto') : undefined));
+    await lookupNumberHandler(cap.client, { number: NUMBER_INPUT }, cap.shown);
+    const t = textOf(await cap.propose());
+    expect(t).toMatch(/^NUMBER_LOOKUP_CAP: .*nada foi posto na fila/s);
+    expect(t).not.toContain(NUMBER);
+    expect(cap.methods()).toEqual(['lookup_number', 'propose_draft', 'lookup_number']);
+    const stuck = await expired([profile], (m) => (m === 'propose_draft' ? failed(ErrorCode.NUMBER_NOT_CHECKED) : undefined));
+    await lookupNumberHandler(stuck.client, { number: NUMBER_INPUT }, stuck.shown);
+    expect(textOf(await stuck.propose())).toMatch(/^NUMBER_NOT_CHECKED: /);
+    expect(stuck.methods()).toEqual(['lookup_number', 'propose_draft', 'lookup_number', 'propose_draft']);
+  });
+});
 
 describe('lookup_number', () => {
   it('é uma tool registrada com a descrição e o schema certos', async () => {

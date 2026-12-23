@@ -835,6 +835,11 @@ export const NUMBER_LOOKUP_DAILY_CAP = 10;
 // NEW_NUMBER_DAILY_CAP (teto diário de envios a números novos) mora em sendconfig.ts, com as outras variáveis do envio.
 /** Quanto tempo uma consulta (lookup_number) vale para um propose_draft com newNumber desse número. */
 export const NUMBER_CHECK_TTL_MS = 30 * 60_000;
+/**
+ * Sessão 4.10: passada a validade, por quanto tempo o propose_draft ainda refaz sozinho a consulta de um número cujo perfil já foi mostrado
+ * ao usuário (uma vez por proposta, contando no teto do dia); só segue se o WhatsApp mostrar o mesmo perfil.
+ */
+export const NUMBER_RECHECK_MS = 12 * 60 * 60_000;
 /** Quantas consultas o service worker guarda no máximo (as mais antigas saem). */
 export const NUMBER_CHECKS_MAX = 5;
 /** Prazo do lookup_number inteiro (abrir o painel, digitar o número, esperar e ler os resultados, fechar), abaixo dos 30 s da bridge. */
