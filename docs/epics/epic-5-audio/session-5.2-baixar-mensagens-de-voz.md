@@ -88,3 +88,7 @@ Branch worktree-session-5-2 (worktree .claude/worktrees/session-5-2), 5 commits 
 - `download_audio` nas duas mais recentes, que o usuário já tinha ouvido (o pedido dele): as duas deram certo (8 s e 20 s; 21 602 e 50 307 bytes), o arquivo em `~/.config/zap/audio/<uuid>.ogg` com pasta 700 e arquivo 600, Opus em Ogg (conferido com ffprobe), nenhum áudio do WhatsApp sobrou na pasta Downloads do Windows, e o segundo download seguido não trouxe a pergunta de vários downloads do Chrome.
 - Depois dos downloads, no Chrome do Zap: os botões continuaram "Reproduzir mensagem de voz", nenhum `<audio>` e nenhum menu aberto.
 - Falta (T4): ver num áudio novo, mandado por alguém de confiança, se baixar marca o áudio como ouvido para quem mandou; e a duração vazia das mensagens de voz mais recentes no `read_messages` (o `download_audio` devolveu a duração certa).
+
+### 2026-12-23 — Claude
+
+**Decisão do usuário (2026-12-23):** o teste do "ouvido" (T4) fica para depois; até lá, o Zap pode baixar e transcrever também áudios que ele ainda não ouviu. A T4 continua aberta.

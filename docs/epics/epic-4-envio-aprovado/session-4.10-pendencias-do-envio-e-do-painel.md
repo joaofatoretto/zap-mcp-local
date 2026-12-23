@@ -102,3 +102,13 @@ Conferido num Chromium de teste (perfil e bridge temporários, sem WhatsApp, dad
 **Para o usuário**
 - Decidir se a fila também deve ir para o disco: sobreviveria a fechar o Chrome, mas o texto não enviado ficaria legível no perfil. Hoje nada vai para o disco.
 - Se quiser conferir a recarga com envio aprovado: aprove um envio para você mesmo e rode `pnpm --filter @zap/extension deploy:win` em até 6 s; ele deve voltar como "Sem aprovação: não sai".
+
+### 2026-12-23 — Claude
+
+**Decisão do usuário (2026-12-23):** a fila do painel fica só na memória, nunca em disco.
+
+**T5 ao vivo:** depois de um build novo, o MCP desta sessão avisou, no bridge_status, que é de um build anterior ao do disco e que é preciso reconectar o /mcp.
+
+### 2026-12-23 — Claude
+
+**Envio aprovado atravessando a recarga, ao vivo (2026-12-23):** o usuário aprovou um envio para a conversa consigo mesmo e o deploy:win rodou antes de ele sair. O painel voltou com 1 envio sem aprovação, nada foi enviado (conversa relida), e ele voltou aos rascunhos. Só as duas abas do painel seguem conferidas apenas em testes.

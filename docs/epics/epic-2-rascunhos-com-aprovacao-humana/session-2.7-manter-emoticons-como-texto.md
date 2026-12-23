@@ -18,7 +18,7 @@ Quando o texto aprovado tem um emoticon como ":)", "<3" ou ":(", a mensagem sai 
 - [x] **T2 — Opção no rascunho.** Padrão literal (o texto aprovado vale como está); parâmetro do propose_draft e do draft_reply, por exemplo emoji_conversion: true, para aceitar a troca; o cartão do painel diz qual vale.
 - [x] **T3 — Digitação.** Depois do último caractere de um emoticon conhecido, ler a caixa; se virou emoji e o padrão é literal, um único apagar e conferir que voltou exatamente ao emoticon; senão parar do lado seguro com contagens.
 - [x] **T4 — Conferências.** type_draft e send_draft: no modo literal, a caixa igual ao texto aprovado, sem a tolerância de emoji; com a opção ligada, a tolerância atual da sessão 4.5.
-- [ ] **T5 — Testes e teste ao vivo.** Fixture que imita a troca e a reversão (emoticon no meio, no fim, colado em palavra, vários seguidos); envio de teste para o contato indicado pelo usuário, conferindo o texto que saiu.
+- [x] **T5 — Testes e teste ao vivo.** Fixture que imita a troca e a reversão (emoticon no meio, no fim, colado em palavra, vários seguidos); envio de teste para o contato indicado pelo usuário, conferindo o texto que saiu.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
@@ -108,3 +108,7 @@ Commits: `443705d` (código e testes), `8d61805` (arquitetura e mapa do DOM), `d
 ### 2026-12-23 — Claude
 
 **Sonda a mais (2026-12-23, coordenador):** na conversa do usuário consigo mesmo, sem enviar, depois do Backspace que mantém o emoticon, ":P" e ":D" no fim do texto não abrem nenhum painel de sugestões (observando os elementos novos da página; o controle ":smile" abre um painel com botões de emoji). O Enter do envio de teste não deve ser pego por uma sugestão nesses casos. O caso de um texto que termina como ":smile" existe desde antes e foi para a sessão 4.11 (backlog).
+
+### 2026-12-23 — Claude
+
+**T5 feita (2026-12-23):** envio de teste aprovado pelo usuário no painel, para a conversa consigo mesmo, com ':)' e '<3' no meio e ':P' no fim: digitação e envio com verified true, e o balão relido no WhatsApp Web igual ao texto aprovado, sem emoji. Falta só o usuário olhar no celular.

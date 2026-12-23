@@ -13,7 +13,7 @@ A bridge do Zap fica no ar sem ninguém lembrar de subir nem de reiniciar depois
 <!-- Por que existe, como se encaixa, quais arquivos/docs ler primeiro (use @caminhos). -->
 
 ## Tarefas
-- [ ] **T1 — Bridge sempre no ar.** Decidir com o usuário e fazer: a bridge como serviço compartilhado do Jarvis, ou o MCP subindo a bridge quando ela não responde; hoje ela só roda enquanto a sessão que a subiu vive, e outros repositórios com o MCP ficam sem ela.
+- [x] **T1 — Bridge sempre no ar.** Decidir com o usuário e fazer: a bridge como serviço compartilhado do Jarvis, ou o MCP subindo a bridge quando ela não responde; hoje ela só roda enquanto a sessão que a subiu vive, e outros repositórios com o MCP ficam sem ela.
 - [x] **T2 — Reiniciar a bridge depois de um merge.** Uma bridge antiga rodando com o @zap/shared novo causou uma falha ao vivo em 2026-12-22; detectar a versão (hash do build) e avisar ou reiniciar sozinha quando o dist mudar.
 - [x] **T3 — Aba do WhatsApp descartada.** Quando o Chrome descarta a aba do WhatsApp, a extensão diz NO_WHATSAPP_TAB e o open_whatsapp abriria outra (que toma a sessão): código de erro próprio ou recarregar a aba descartada.
 - [x] **T4 — pnpm chrome e launchclaim.** pnpm chrome também confere o -Running com a bridge fora do ar; scripts/zap-chrome.mjs deixa de importar packages/mcp/src/launchclaim.ts direto (módulo compartilhado ou build).
@@ -143,3 +143,9 @@ Branch `worktree-session-0-7`, 7 commits, com rebase sobre a main `2cac4fa` (já
 - **T5:** fechei o Chrome do Zap pelo próprio navegador (sem matar processo) e o `open_whatsapp` o reabriu em 6 s: `opened`, `ping` pronto, `chromeDebugPort: false`, e a porta 9333 recusa conexão.
 - **T2:** depois do build da 4.10, o primeiro `ping` trocou sozinho a bridge antiga (subida pelo MCP) pela do disco em 3,4 s, com a nota no resultado, a extensão reconectada e uma bridge só no ar.
 - Fica aberta só a T1: a sua confirmação de que o MCP sobe a bridge.
+
+### 2026-12-23 — Claude
+
+**T1 confirmada pelo usuário (2026-12-23):** o MCP sobe a bridge; não será um serviço do Jarvis. Todas as tarefas feitas.
+
+**Reinício depois de um build, de novo ao vivo (T2):** com o build novo no disco, a primeira chamada disse que a bridge estava ocupada e a seguinte a trocou, com a extensão de volta.

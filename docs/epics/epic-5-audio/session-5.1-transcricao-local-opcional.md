@@ -110,3 +110,7 @@ Branch worktree-session-5-1, 5 commits sobre a main d25624d (rebase limpo, já c
 - A qualidade em fala real não foi avaliada (eu não li o texto): conferir uma transcrição com o áudio.
 - Continua em aberto a T4 da 5.2: se "Baixar" marca o áudio como ouvido para quem mandou. Conferir antes de transcrever em série áudios que você ainda não ouviu.
 - O áudio não sai da máquina, mas o texto devolvido entra na conversa com o Claude, como qualquer mensagem lida.
+
+### 2026-12-23 — Claude
+
+**Qualidade em fala real (2026-12-23):** a transcrição do áudio de 8 s foi mostrada ao usuário, para ele comparar com o áudio. Falta a resposta dele.
