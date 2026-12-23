@@ -24,6 +24,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 10. [Sessão 4.10 — Pendências do envio e do painel](./session-4.10-pendencias-do-envio-e-do-painel.md)
 11. [Sessão 4.11 — Sugestões do WhatsApp abertas na hora do Enter](./session-4.11-sugestoes-do-whatsapp-abertas-na-hora.md)
 12. [Sessão 4.12 — Reagir a mensagens](./session-4.12-reagir-a-mensagens.md)
+13. [Sessão 4.13 — Enviar várias mensagens curtas em sequência](./session-4.13-enviar-varias-mensagens-curtas-em-sequencia.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
