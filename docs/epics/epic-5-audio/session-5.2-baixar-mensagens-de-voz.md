@@ -14,7 +14,7 @@ O read_messages identifica cada mensagem de voz (id, duração, de quem) e a too
 <!-- Por que existe, como se encaixa, quais arquivos/docs ler primeiro (use @caminhos). -->
 
 ## Tarefas
-- [ ] **T1 — Mapear o áudio ao vivo.** Sonda do DOM da mensagem de voz (recebida e enviada): player, duração, menu da mensagem com Baixar, e onde o arquivo aparece; conferir ao vivo o que marca o áudio como ouvido (tocar, baixar, ler o blob) antes de escolher o caminho.
+- [x] **T1 — Mapear o áudio ao vivo.** Sonda do DOM da mensagem de voz (recebida e enviada): player, duração, menu da mensagem com Baixar, e onde o arquivo aparece; conferir ao vivo o que marca o áudio como ouvido (tocar, baixar, ler o blob) antes de escolher o caminho.
 - [x] **T2 — Áudio no read_messages.** Cada mensagem de voz vem com id, duração e autor (no delimitador de conteúdo não confiável), no lugar do aviso genérico de áudio.
 - [x] **T3 — Tool download_audio.** Baixa o áudio de uma mensagem (chat e id) sem tocar o áudio nem marcar como ouvido, como uma pessoa; salva em ~/.config/zap/audio (modo 600, apagado depois de um prazo), devolve caminho, formato e duração; conta no limite de ritmo; auditoria sem conteúdo.
 - [ ] **T4 — Testes e teste ao vivo.** Fixtures com áudio inventado; teste ao vivo numa conversa de teste, conferindo que o remetente não vê o áudio como ouvido.
@@ -79,3 +79,12 @@ Branch worktree-session-5-2 (worktree .claude/worktrees/session-5-2), 5 commits 
 - Sonda ao vivo (só leitura, rodada por mim pelo DevTools numa conversa lida com 2 mensagens de voz): o menu da mensagem de voz abre pela seta depois de eventos de ponteiro no `msg-container` e tem os itens Responder, Reagir, **Baixar**, Encaminhar, Fixar, Favoritar, Denunciar e Apagar; o Escape fechou o menu; o botão continuou "Reproduzir mensagem de voz" e nenhum `<audio>` foi criado (abrir o menu não toca o áudio).
 - Reexecutei na worktree (sobre a main 5d9d7e5): `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test` com código 0: shared 215, bridge 153, extension 1557, mcp 552 + 16 pulados. Integrada na main (ff até 797ae4e), bridge reiniciada e `deploy:win`.
 - Falta (com o usuário): o `download_audio` de verdade (o nome do arquivo que o Chrome salva, a pergunta de vários downloads, e se baixar marca o áudio como ouvido para quem mandou) e o `/mcp` reconectado para a tool nova aparecer.
+
+### 2026-12-22 — Claude
+
+**Teste ao vivo do download (2026-12-22, coordenador): funciona; falta só conferir o "ouvido" do lado de quem mandou.**
+
+- Com o MCP reconectado: `read_messages` (limite 40) numa conversa lida devolveu 7 mensagens de voz com id, autor (`authorInferred` nas recebidas mais antigas) e duração (as duas mais recentes vieram sem duração no `read_messages`).
+- `download_audio` nas duas mais recentes, que o usuário já tinha ouvido (o pedido dele): as duas deram certo (8 s e 20 s; 21 602 e 50 307 bytes), o arquivo em `~/.config/zap/audio/<uuid>.ogg` com pasta 700 e arquivo 600, Opus em Ogg (conferido com ffprobe), nenhum áudio do WhatsApp sobrou na pasta Downloads do Windows, e o segundo download seguido não trouxe a pergunta de vários downloads do Chrome.
+- Depois dos downloads, no Chrome do Zap: os botões continuaram "Reproduzir mensagem de voz", nenhum `<audio>` e nenhum menu aberto.
+- Falta (T4): ver num áudio novo, mandado por alguém de confiança, se baixar marca o áudio como ouvido para quem mandou; e a duração vazia das mensagens de voz mais recentes no `read_messages` (o `download_audio` devolveu a duração certa).
