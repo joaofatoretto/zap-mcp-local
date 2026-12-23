@@ -43,7 +43,7 @@ type SendFailure = Extract<SendFlowOutcome, { ok: false }>;
  */
 const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
   'SEND_MISMATCH', 'SEND_NOT_AUTHORIZED', 'SEND_DAILY_CAP', 'SEND_HOURLY_CAP', 'RATE_LIMITED', 'BUSY', 'BAD_REQUEST', 'CHAT_NOT_OPEN',
-  'NO_WHATSAPP_TAB', 'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
+  'NO_WHATSAPP_TAB', 'WHATSAPP_TAB_DISCARDED', 'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
   // Sessão 4.3: o teto de envios a números novos, conferido no authorize, antes de ir à aba.
   'NEW_NUMBER_DAILY_CAP',
 ]);
@@ -55,7 +55,7 @@ const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
  */
 const SAVE_REFUSED_BEFORE_CLICK: ReadonlySet<string> = new Set<ErrorCodeValue>([
   'CONTACT_FORM_UNEXPECTED', 'CONTACT_EXISTS', 'CONTACT_SAVE_NOT_AUTHORIZED', 'CHAT_MISMATCH', 'CHAT_NOT_OPEN', 'TAB_HIDDEN', 'BUSY',
-  'RATE_LIMITED', 'BAD_REQUEST', 'NO_WHATSAPP_TAB', 'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
+  'RATE_LIMITED', 'BAD_REQUEST', 'NO_WHATSAPP_TAB', 'WHATSAPP_TAB_DISCARDED', 'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
 ]);
 
 /** O envio saiu sem ser verificado: o save_contact não é chamado. */

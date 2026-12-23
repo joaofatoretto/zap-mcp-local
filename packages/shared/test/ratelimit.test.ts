@@ -16,9 +16,9 @@ describe('constantes do limite de ritmo', () => {
     expect([EXTENSION_RATE_PER_MINUTE, EXTENSION_RATE_PER_HOUR]).toEqual([120, 3600]);
     expect(ErrorCode.RATE_LIMITED).toBe('RATE_LIMITED');
   });
-  it('só ping, dom_probe, reload_extension, a fila de rascunhos do painel e o list_sends não contam; todo o resto conta (inclusive um método desconhecido)', () => {
+  it('só ping, dom_probe, reload_extension, wake_tab, a fila de rascunhos do painel e o list_sends não contam; todo o resto conta (inclusive um método desconhecido)', () => {
     expect([...UNCOUNTED_METHODS].sort()).toEqual([
-      'accept_draft', 'discard_draft', 'dom_probe', 'list_drafts', 'list_sends', 'ping', 'propose_draft', 'reload_extension',
+      'accept_draft', 'discard_draft', 'dom_probe', 'list_drafts', 'list_sends', 'ping', 'propose_draft', 'reload_extension', 'wake_tab',
     ]);
     // O send_draft (o Enter do envio aprovado) conta, como toda ação no WhatsApp.
     expect(isCountedAction('send_draft')).toBe(true);

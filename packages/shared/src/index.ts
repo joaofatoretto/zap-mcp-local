@@ -88,6 +88,8 @@ export const ErrorCode = {
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
   INTERNAL: 'INTERNAL',
   NO_WHATSAPP_TAB: 'NO_WHATSAPP_TAB',
+  /** A aba do WhatsApp existe, mas o Chrome a descartou para economizar memória (sessão 0.7): o wake_tab a acorda; nunca abrir outra. */
+  WHATSAPP_TAB_DISCARDED: 'WHATSAPP_TAB_DISCARDED',
   CONTENT_SCRIPT_UNAVAILABLE: 'CONTENT_SCRIPT_UNAVAILABLE',
   INVALID_RESPONSE: 'INVALID_RESPONSE',
   UNKNOWN_METHOD: 'UNKNOWN_METHOD',
@@ -329,7 +331,14 @@ export const Method = {
   save_contact: 'save_contact',
   // Sessão 5.2: baixa uma mensagem de voz da conversa aberta pelo menu da mensagem ("Baixar"), como uma pessoa. Conta no limite.
   download_audio: 'download_audio',
+  // Sessão 0.7: acorda a aba do WhatsApp que o Chrome descartou, como quem clica nela (atendido pelo service worker; não age no
+  // WhatsApp nem conta no limite). Só o open_whatsapp e o pnpm chrome o chamam.
+  wake_tab: 'wake_tab',
 } as const;
+
+/** Resposta do wake_tab: woken diz se havia uma aba descartada (false: já há uma aba viva, nada foi feito). */
+export const wakeTabResultSchema = z.object({ woken: z.boolean() });
+export type WakeTabResult = z.infer<typeof wakeTabResultSchema>;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
 export const reloadExtensionResultSchema = z.object({ reloading: z.literal(true) });
@@ -342,7 +351,7 @@ export type MethodName = (typeof Method)[keyof typeof Method];
  * quote_message, type_draft, cancel_quote) a bridge roda e conta como qualquer fluxo, com X-Zap-Tool accept_draft.
  */
 export const UNCOUNTED_METHODS: ReadonlySet<string> = new Set<string>([
-  Method.ping, Method.dom_probe, Method.reload_extension,
+  Method.ping, Method.dom_probe, Method.reload_extension, Method.wake_tab,
   Method.propose_draft, Method.list_drafts, Method.accept_draft, Method.discard_draft,
   Method.list_sends,
 ]);

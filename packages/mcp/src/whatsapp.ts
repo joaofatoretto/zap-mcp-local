@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pingResultSchema } from '@zap/shared';
+import { ErrorCode, Method, pingResultSchema } from '@zap/shared';
 import type { RpcResponse } from '@zap/shared';
 import { resolveConfigDir } from '@zap/shared/node';
 import { BridgeError } from './client';
@@ -65,6 +65,8 @@ export interface OpenWhatsappDeps {
 export type OpenWhatsappOutcome =
   /** O WhatsApp já respondia (ou respondeu depois que a extensão reconectou, ou que a página terminou de carregar); nada foi aberto. */
   | { outcome: 'alreadyOpen'; opened: false; reconnected?: true }
+  /** O Chrome tinha descartado a aba do WhatsApp (sessão 0.7): ela foi acordada e responde pronta; nada foi aberto. */
+  | { outcome: 'awakened'; opened: false }
   /** Abriu o Chrome do Zap e o WhatsApp Web responde pronto. */
   | { outcome: 'opened'; opened: true }
   /** Abriu, a aba responde, mas o WhatsApp Web não terminou de carregar no prazo (talvez peça o QR code). */
@@ -91,6 +93,7 @@ type PingState =
   | { kind: 'ready' }
   | { kind: 'loading' }
   | { kind: 'noTab' }
+  | { kind: 'discarded' }
   | { kind: 'notConnected' }
   /** O prazo da chamada acabou antes da resposta: conta como sem resposta. */
   | { kind: 'timeout' }
@@ -135,6 +138,7 @@ async function pingState(c: Ctx): Promise<PingState> {
   if (r === TIMED_OUT) return { kind: 'timeout' };
   if (!r.ok) {
     if (r.error.code === 'NO_WHATSAPP_TAB') return { kind: 'noTab' };
+    if (r.error.code === ErrorCode.WHATSAPP_TAB_DISCARDED) return { kind: 'discarded' };
     if (NOT_CONNECTED_CODES.has(r.error.code)) return { kind: 'notConnected' };
     return { kind: 'error', code: r.error.code, message: r.error.message };
   }
@@ -195,6 +199,8 @@ async function runOpen(c: Ctx): Promise<OpenWhatsappOutcome> {
     case 'noTab':
       // A extensão está conectada (o Chrome do Zap está aberto) e não há aba do WhatsApp: abrir é seguro.
       return launchAndWait(c);
+    case 'discarded':
+      return wakeAndWait(c);
     case 'timeout':
       return timeoutError();
     case 'error':
@@ -219,6 +225,7 @@ async function runOpen(c: Ctx): Promise<OpenWhatsappOutcome> {
       if (s.kind === 'ready') return { outcome: 'alreadyOpen', opened: false, reconnected: true };
       if (s.kind === 'loading') return waitWithoutLaunch(c, true, { outcome: 'notReady', opened: false });
       if (s.kind === 'noTab') return launchAndWait(c);
+      if (s.kind === 'discarded') return wakeAndWait(c);
       if (s.kind === 'error') return { outcome: 'error', opened: false, code: s.code, message: s.message };
       // notConnected (caiu de novo entre o /health e o ping) ou timeout: segue esperando.
     }
@@ -239,8 +246,32 @@ async function waitWithoutLaunch(c: Ctx, reconnected: boolean, atDeadline: OpenW
     if (!(await extensionConnected(c))) continue;
     const s = await pingState(c);
     if (s.kind === 'ready') return reconnected ? { outcome: 'alreadyOpen', opened: false, reconnected: true } : { outcome: 'alreadyOpen', opened: false };
+    if (s.kind === 'discarded') return wakeAndWait(c);
     if (s.kind === 'error') return { outcome: 'error', opened: false, code: s.code, message: s.message };
     // loading, noTab (a aba fechou ou ainda não registrou), notConnected ou timeout: espera até o prazo.
+  }
+}
+
+/**
+ * A aba do WhatsApp existe, mas o Chrome a descartou: acorda essa aba (wake_tab, na extensão) e espera ela carregar. Nunca abre outra.
+ * Duas sessões ao mesmo tempo não atrapalham: a segunda acha a aba já viva.
+ */
+async function wakeAndWait(c: Ctx): Promise<OpenWhatsappOutcome> {
+  let r: RpcResponse | typeof TIMED_OUT;
+  try {
+    r = await within(c.client.rpc(Method.wake_tab), left(c));
+  } catch (err) {
+    return { outcome: 'error', opened: false, code: err instanceof BridgeError ? err.code : 'UNEXPECTED', message: shortMessage(err) };
+  }
+  if (r === TIMED_OUT) return timeoutError();
+  if (!r.ok) return { outcome: 'error', opened: false, code: r.error.code, message: r.error.message };
+  const deadline = phaseDeadline(c, c.t.readyDeadlineMs);
+  for (;;) {
+    const s = await pingState(c);
+    if (s.kind === 'ready') return { outcome: 'awakened', opened: false };
+    // Recarregando: sem content script por enquanto (erro passageiro), carregando, ou a extensão reconectando.
+    if (c.deps.now() >= deadline) return { outcome: 'notReady', opened: false };
+    await nap(c, c.t.pingPollMs);
   }
 }
 
@@ -267,6 +298,7 @@ async function launchAndWait(c: Ctx): Promise<OpenWhatsappOutcome> {
     c.deps.releaseLaunch(start);
     if (again.kind === 'ready') return { outcome: 'alreadyOpen', opened: false };
     if (again.kind === 'loading') return waitWithoutLaunch(c, false, { outcome: 'notReady', opened: false });
+    if (again.kind === 'discarded') return wakeAndWait(c);
     if (again.kind === 'timeout') return timeoutError();
     return { outcome: 'error', opened: false, code: again.code, message: again.message };
   }
@@ -317,11 +349,18 @@ export function zapRepoRoot(moduleUrl: string = import.meta.url): string {
 }
 
 /**
- * Os argumentos do powershell.exe: sempre os mesmos, nada vem da tool nem do ambiente. 'open' abre o WhatsApp Web numa janela nova do
- * Chrome do Zap; 'running' só diz se o Chrome do Zap está aberto (-Running).
+ * Tudo o que o launcher pode receber: nada além disto chega a ele, então o caminho normal nunca abre o Chrome com outras opções (uma
+ * porta de depuração, por exemplo). 'open' abre o WhatsApp Web numa janela nova do Chrome do Zap; 'running' só diz se ele está aberto
+ * (-Running); os outros são do pnpm chrome.
  */
-export function powershellArgs(winScriptPath: string, mode: 'open' | 'running'): string[] {
-  return ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', winScriptPath, ...(mode === 'running' ? ['-Running'] : [])];
+const LAUNCHER_ARGS = {
+  open: [], running: ['-Running'], shortcut: ['-Shortcut'], dryRun: ['-DryRun'], shortcutDryRun: ['-Shortcut', '-DryRun'],
+} as const;
+export type LauncherMode = keyof typeof LAUNCHER_ARGS;
+
+/** Os argumentos do powershell.exe: sempre os mesmos por modo, nada vem da tool nem do ambiente. */
+export function powershellArgs(winScriptPath: string, mode: LauncherMode): string[] {
+  return ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', winScriptPath, ...LAUNCHER_ARGS[mode]];
 }
 
 /** Lê o -Running: 'running' ou 'not-running' na última linha; qualquer outra coisa é não saber. */
@@ -331,6 +370,11 @@ export function parseRunning(stdout: string): boolean {
   if (last === 'not-running') return false;
   if (last === 'unknown') throw new Error('o Windows não mostrou a linha de comando de algum chrome.exe desta sessão');
   throw new Error('o -Running do launcher respondeu fora do esperado');
+}
+
+/** O -Running escreve uma linha debug-port antes da resposta quando o Chrome do Zap roda com a porta de depuração (sessão 0.7). */
+export function parseDebugPort(stdout: string): boolean {
+  return parseRunning(stdout) && stdout.split(/\r?\n/).some((l) => l.trim() === 'debug-port');
 }
 
 function run(file: string, args: string[], cwd?: string, timeoutMs: number = LAUNCH_TIMEOUT_MS): Promise<string> {
@@ -373,19 +417,29 @@ export interface DefaultDepsOptions {
   timeoutMs?: number;
 }
 
+/** Roda o zap-chrome.ps1 num dos modos fixos e devolve a saída dele (pode ter caminhos do Windows: nunca vai para o Claude). */
+export async function runLauncher(mode: LauncherMode, opts: DefaultDepsOptions = {}): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? LAUNCH_TIMEOUT_MS;
+  return run('powershell.exe', powershellArgs(await windowsScriptPath(opts.root ?? zapRepoRoot(), timeoutMs), mode), opts.cwd ?? '/mnt/c', timeoutMs);
+}
+
+/** O Chrome do Zap está rodando com a porta de depuração aberta? null sem dar para saber. Só consulta, não abre nada. */
+export async function chromeDebugPort(opts: DefaultDepsOptions = {}): Promise<boolean | null> {
+  try {
+    return parseDebugPort(await runLauncher('running', opts));
+  } catch {
+    return null;
+  }
+}
+
 /** As dependências reais: o launcher pelo powershell.exe do Windows (execFile, nunca um shell) e a reserva em arquivo. */
 export function defaultOpenWhatsappDeps(opts: DefaultDepsOptions = {}): OpenWhatsappDeps {
-  const root = opts.root ?? zapRepoRoot();
   const configDir = opts.configDir ?? resolveConfigDir();
-  const cwd = opts.cwd ?? '/mnt/c';
-  const timeoutMs = opts.timeoutMs ?? LAUNCH_TIMEOUT_MS;
-  const ps = async (mode: 'open' | 'running') =>
-    run('powershell.exe', powershellArgs(await windowsScriptPath(root, timeoutMs), mode), cwd, timeoutMs);
   return {
     launch: async () => {
-      await ps('open');
+      await runLauncher('open', opts);
     },
-    zapChromeRunning: async () => parseRunning(await ps('running')),
+    zapChromeRunning: async () => parseRunning(await runLauncher('running', opts)),
     claimLaunch: (nowMs, cooldownMs) => claimLaunch(configDir, nowMs, cooldownMs),
     releaseLaunch: (claimedAtMs) => {
       releaseLaunch(configDir, claimedAtMs);

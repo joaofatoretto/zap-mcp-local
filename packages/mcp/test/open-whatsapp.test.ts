@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -12,9 +13,9 @@ import WebSocket from 'ws';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import { SERVER_INSTRUCTIONS, openWhatsappHandler, pingHandler } from '../src/tools';
-import { LAUNCH_CLAIM_FILE, claimLaunch, forceClaim, freshClaimSince, launchClaimPath, releaseLaunch } from '../src/launchclaim';
+import { BRIDGE_CLAIM_FILE, LAUNCH_CLAIM_FILE, claimLaunch, forceClaim, freshClaimSince, launchClaimPath, releaseLaunch } from '../src/launchclaim';
 import {
-  OPEN_WHATSAPP_TIMING, ZAP_CHROME_SCRIPT, defaultOpenWhatsappDeps, openWhatsapp, parseRunning, powershellArgs, resetOpenWhatsappState, zapRepoRoot,
+  OPEN_WHATSAPP_TIMING, ZAP_CHROME_SCRIPT, defaultOpenWhatsappDeps, openWhatsapp, parseDebugPort, parseRunning, powershellArgs, resetOpenWhatsappState, zapRepoRoot,
 } from '../src/whatsapp';
 import type { OpenWhatsappDeps, OpenWhatsappTiming } from '../src/whatsapp';
 
@@ -41,10 +42,10 @@ async function start(requestTimeoutMs = 150) {
 }
 
 /** Como a extensão responde ao ping. */
-type Mode = 'ready' | 'loading' | 'noTab' | 'silent' | { error: string };
+type Mode = 'ready' | 'loading' | 'noTab' | 'discarded' | 'silent' | { error: string };
 
 /** Extensão simulada: responde ao ping conforme o modo (que o teste muda); conta os pings. */
-function fakeExtension(port: number, token: string, ext: { mode: Mode; pings: number }): Promise<WebSocket> {
+function fakeExtension(port: number, token: string, ext: { mode: Mode; pings: number; wakes?: number; onWake?: () => void }): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket('ws://127.0.0.1:' + port + '/ext', { headers: { Origin: 'chrome-extension://' + EXT_ID } });
     sockets.push(ws);
@@ -56,11 +57,17 @@ function fakeExtension(port: number, token: string, ext: { mode: Mode; pings: nu
       if (m.type !== 'request') return;
       if (m.method === 'ping') ext.pings++;
       const mode = ext.mode;
+      if (m.method === 'wake_tab') {
+        ext.wakes = (ext.wakes ?? 0) + 1;
+        ext.onWake?.();
+        ws.send(JSON.stringify({ type: 'response', id: m.id, ok: true, result: { woken: true } }));
+        return;
+      }
       if (mode === 'silent') return;
       const reply =
         mode === 'ready' || mode === 'loading'
           ? { ok: true, result: { pong: true, whatsappReady: mode === 'ready', ts: 1 } }
-          : { ok: false, error: { code: mode === 'noTab' ? 'NO_WHATSAPP_TAB' : mode.error, message: 'simulado' } };
+          : { ok: false, error: { code: mode === 'noTab' ? 'NO_WHATSAPP_TAB' : mode === 'discarded' ? 'WHATSAPP_TAB_DISCARDED' : mode.error, message: 'simulado' } };
       ws.send(JSON.stringify({ type: 'response', id: m.id, ...reply }));
     });
   });
@@ -124,6 +131,54 @@ describe('open_whatsapp', () => {
     expect(body(r)).toMatchObject({ outcome: 'opened', opened: true });
     expect(r.isError).toBeUndefined();
     expect(counts).toEqual({ launch: 1, running: 0 });
+  });
+
+  it('aba descartada pelo Chrome (sessão 0.7): acorda a mesma aba e espera ela carregar; nunca abre outra', async () => {
+    const { port, client } = await start();
+    const ext: { mode: Mode; pings: number; wakes?: number; onWake?: () => void } = { mode: 'discarded', pings: 0 };
+    // Recarregando: primeiro sem content script, depois carregando, depois pronta.
+    ext.onWake = () => {
+      ext.mode = { error: 'CONTENT_SCRIPT_UNAVAILABLE' };
+      setTimeout(() => (ext.mode = 'loading'), 60);
+      setTimeout(() => (ext.mode = 'ready'), 120);
+    };
+    await fakeExtension(port, bridge!.token, ext);
+    const { deps, counts, configDir } = fakeDeps();
+    const r = await openWhatsappHandler(client, deps, FAST);
+    expect(r.isError).toBeUndefined();
+    expect(body(r)).toMatchObject({ outcome: 'awakened', opened: false });
+    expect(ext.wakes).toBe(1);
+    expect(counts).toEqual({ launch: 0, running: 0 });
+    expect(existsSync(launchClaimPath(configDir))).toBe(false);
+    // Acordada e nunca pronta: notReady, sem abrir.
+    ext.mode = 'discarded';
+    ext.onWake = () => void (ext.mode = 'loading');
+    expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'notReady', opened: false });
+    expect(counts.launch).toBe(0);
+  });
+
+  it('a extensão reconecta com a aba descartada, ou ela aparece descartada com a reserva na mão: acorda, não abre', async () => {
+    const { port, client } = await start();
+    const ext: { mode: Mode; pings: number; wakes?: number; onWake?: () => void } = { mode: 'discarded', pings: 0 };
+    ext.onWake = () => void (ext.mode = 'ready');
+    const { deps, counts } = fakeDeps({
+      running: async () => {
+        setTimeout(() => void fakeExtension(port, bridge!.token, ext), 40);
+        return true;
+      },
+    });
+    expect(body(await openWhatsappHandler(client, deps, FAST))).toMatchObject({ outcome: 'awakened' });
+    const second = {
+      pings: 0, wakes: 0, onWake: undefined as (() => void) | undefined,
+      get mode(): Mode {
+        return this.wakes > 0 ? 'ready' : this.pings >= 2 ? 'discarded' : 'noTab';
+      },
+    };
+    await fakeExtension(port, bridge!.token, second as unknown as { mode: Mode; pings: number });
+    const held = fakeDeps();
+    expect(body(await openWhatsappHandler(client, held.deps, FAST))).toMatchObject({ outcome: 'awakened' });
+    expect(existsSync(launchClaimPath(held.configDir))).toBe(false);
+    expect(counts.launch + held.counts.launch).toBe(0);
   });
 
   it('extensão desconectada e Chrome do Zap fechado: abre e espera a extensão conectar', async () => {
@@ -447,6 +502,10 @@ describe('open_whatsapp: launcher real (só os argumentos, nada é executado)', 
     expect(parseRunning('not-running\n')).toBe(false);
     expect(() => parseRunning('')).toThrow();
     expect(() => parseRunning('talvez')).toThrow();
+    expect(parseRunning('debug-port\r\nrunning\r\n')).toBe(true);
+    expect(parseDebugPort('debug-port\r\nrunning\r\n')).toBe(true);
+    expect(parseDebugPort('running\r\n')).toBe(false);
+    expect(parseDebugPort('not-running')).toBe(false);
   });
 });
 
@@ -512,7 +571,7 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
     expect(claimLaunch(d, now, COOL)).toEqual({ ok: true });
     expect(claimLaunch(d, now + COOL, COOL)).toEqual({ ok: true });
     expect(readFileSync(launchClaimPath(d), 'utf8').trim()).toBe(String(now + COOL));
-    writeFileSync(launchClaimPath(d), String(now + 10 * COOL));
+    for (const f of readdirSync(d)) writeFileSync(join(d, f), String(now + 10 * COOL));
     expect(claimLaunch(d, now + COOL + 1, COOL)).toEqual({ ok: true });
   });
 
@@ -524,8 +583,10 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
     const old = new Date(Date.now() - 2 * COOL);
     utimesSync(path, old, old);
     expect(claimLaunch(d, Date.now(), COOL)).toEqual({ ok: true });
-    writeFileSync(path, '');
-    utimesSync(path, old, old);
+    const next = launchClaimPath(d);
+    expect(next).not.toBe(path);
+    writeFileSync(next, '');
+    utimesSync(next, old, old);
     expect(claimLaunch(d, Date.now(), COOL)).toEqual({ ok: true });
   });
 
@@ -537,25 +598,70 @@ describe('reserva de abertura (open-whatsapp.lock)', () => {
     expect(statSync(launchClaimPath(d)).mode & 0o777).toBe(0o600);
   });
 
-  /** N processos Node de verdade tentando reservar ao mesmo tempo (o Node 24 roda o .ts direto, como o pnpm chrome). */
-  async function race(d: string, n: number): Promise<boolean[]> {
+  /**
+   * N processos Node de verdade (o Node 24 roda o .ts direto) que já carregaram o módulo e esperam: cada pasta que recebem é uma rodada,
+   * e todos tentam reservar ao mesmo tempo. Sem prazo a acertar: a rodada acaba quando todos responderam.
+   */
+  function racers(n: number) {
     const url = pathToFileURL(join(__dirname, '..', 'src', 'launchclaim.ts')).href;
-    const code = 'const m = await import(' + JSON.stringify(url) + '); const r = m.claimLaunch(' + JSON.stringify(d) + ', Date.now(), ' + COOL + '); process.stdout.write(JSON.stringify(r));';
-    const outs = await Promise.all(
-      Array.from({ length: n }, () =>
-        new Promise<string>((res, rej) => execFile(process.execPath, ['--input-type=module', '-e', code], (err, out) => (err ? rej(err) : res(out)))),
-      ),
-    );
-    return outs.map((o) => (JSON.parse(o) as { ok: boolean }).ok);
+    const code = 'import { createInterface } from "node:readline"; const m = await import(' + JSON.stringify(url) + '); console.log("pronto");' +
+      'for await (const d of createInterface({ input: process.stdin })) console.log(JSON.stringify(m.claimLaunch(d, Date.now(), ' + COOL + ')));';
+    const procs = Array.from({ length: n }, () => {
+      const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['pipe', 'pipe', 'ignore'] });
+      const lines = createInterface({ input: p.stdout })[Symbol.asyncIterator]();
+      return { p, next: async () => String((await lines.next()).value) };
+    });
+    return {
+      ready: () => Promise.all(procs.map((x) => x.next())),
+      round: (d: string) => {
+        for (const x of procs) x.p.stdin.write(d + '\n');
+        return Promise.all(procs.map(async (x) => JSON.parse(await x.next()) as { ok: boolean; fresh?: boolean }));
+      },
+      stop: () => procs.forEach((x) => x.p.kill()),
+    };
   }
 
-  it('processos ao mesmo tempo: só um ganha, sem reserva e com uma velha', async () => {
+  // Sessão 0.7: a tomada de uma reserva velha por rename deixava dois ou mais ganharem (mais da metade das rodadas com os processos
+  // sincronizados); este teste falhava só às vezes porque os processos quase nunca chegavam juntos.
+  it('processos ao mesmo tempo: só um ganha em toda rodada, sem reserva, com uma velha e com várias gerações velhas', async () => {
+    const r = racers(8);
+    try {
+      await r.ready();
+      for (let i = 0; i < 150; i++) {
+        const d = dir();
+        const old = String(Date.now() - 2 * COOL);
+        if (i % 3 > 0) writeFileSync(join(d, LAUNCH_CLAIM_FILE), old);
+        if (i % 3 > 1) for (const g of [1, 2]) writeFileSync(join(d, LAUNCH_CLAIM_FILE + '.' + g), old);
+        const out = await r.round(d);
+        expect(out.filter((x) => x.ok), 'rodada ' + i).toHaveLength(1);
+        expect(out.filter((x) => !x.ok && x.fresh === true), 'rodada ' + i).toHaveLength(7);
+      }
+    } finally {
+      r.stop();
+    }
+  }, 120_000);
+
+  it('uma reserva solta logo depois não deixa duas valendo ao mesmo tempo; a pasta não acumula gerações', () => {
     const d = dir();
-    expect((await race(d, 8)).filter(Boolean)).toHaveLength(1);
-    const e = dir();
-    writeFileSync(launchClaimPath(e), String(Date.now() - 2 * COOL));
-    expect((await race(e, 8)).filter(Boolean)).toHaveLength(1);
-  }, 20_000);
+    let now = 1_000_000_000_000;
+    for (let i = 0; i < 6; i++) {
+      expect(claimLaunch(d, now, COOL)).toEqual({ ok: true });
+      expect(claimLaunch(d, now + 1, COOL)).toMatchObject({ ok: false, fresh: true });
+      now += COOL;
+    }
+    expect(readdirSync(d)).toHaveLength(2);
+    expect(claimLaunch(d, now, COOL)).toEqual({ ok: true });
+    expect(releaseLaunch(d, now)).toBe(true);
+    expect(claimLaunch(d, now + 1, COOL)).toEqual({ ok: true });
+  });
+
+  it('duas reservas com nomes diferentes não se misturam', () => {
+    const d = dir();
+    expect(claimLaunch(d, 5, COOL)).toEqual({ ok: true });
+    expect(claimLaunch(d, 5, COOL, BRIDGE_CLAIM_FILE)).toEqual({ ok: true });
+    expect(releaseLaunch(d, 5, BRIDGE_CLAIM_FILE)).toBe(true);
+    expect(freshClaimSince(d, 6, COOL)).toBe(1);
+  });
 });
 
 describe('open_whatsapp: programas reais trocados por falsos (wslpath, powershell.exe no PATH)', () => {

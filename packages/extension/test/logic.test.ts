@@ -33,6 +33,23 @@ describe('handleRequest', () => {
     const res = await handleRequest(req('ping'), tabs({ query: async () => [] }));
     expect(res).toMatchObject({ ok: false, error: { code: 'NO_WHATSAPP_TAB' } });
   });
+  it('só abas descartadas pelo Chrome (sessão 0.7): WHATSAPP_TAB_DISCARDED, sem mandar nada nem acordar', async () => {
+    const boom = async () => { throw new Error('não deveria'); };
+    const t = tabs({ query: async () => [{ id: 1, discarded: true }], sendMessage: boom, wake: boom });
+    for (const m of ['ping', 'list_chats']) expect(await handleRequest(req(m), t)).toMatchObject({ ok: false, error: { code: 'WHATSAPP_TAB_DISCARDED' } });
+  });
+  it('wake_tab: acorda uma só, a usada por último; com uma aba viva não mexe em nada; sem aba, NO_WHATSAPP_TAB', async () => {
+    const woken: number[] = [];
+    const wake = async (id: number) => void woken.push(id);
+    const run = (found: { id?: number; discarded?: boolean; lastAccessed?: number }[], over: Partial<TabsApi> = {}) =>
+      handleRequest(req('wake_tab'), tabs({ query: async () => found, sendMessage: async () => { throw new Error('não deveria'); }, wake, ...over }));
+    expect(await run([{ id: 1, discarded: true, lastAccessed: 5 }, { id: 2, discarded: true, lastAccessed: 9 }])).toMatchObject({ ok: true, result: { woken: true } });
+    expect(woken).toEqual([2]);
+    expect(await run([{ id: 1, discarded: true }, { id: 3 }])).toMatchObject({ ok: true, result: { woken: false } });
+    expect(await run([])).toMatchObject({ ok: false, error: { code: 'NO_WHATSAPP_TAB' } });
+    expect(await run([{ id: 1, discarded: true }], { wake: async () => { throw new Error('x'); } })).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+    expect(woken).toEqual([2]);
+  });
   it('content script ausente: CONTENT_SCRIPT_UNAVAILABLE', async () => {
     const res = await handleRequest(req('ping'), tabs({ sendMessage: async () => { throw new Error('x'); } }));
     expect(res).toMatchObject({ ok: false, error: { code: 'CONTENT_SCRIPT_UNAVAILABLE' } });

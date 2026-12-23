@@ -14,7 +14,16 @@ import { createSendScheduler } from './scheduler';
 const tabsApi: TabsApi = {
   query: (url) => chrome.tabs.query({ url }),
   sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
+  async wake(tabId) {
+    // Pôr a aba na frente (na janela dela, sem trazer a janela) já faz o Chrome recarregá-la. Se ela já era a ativa, isso não muda nada:
+    // aí recarrega. Nenhuma das duas chamadas precisa da permissão "tabs".
+    await chrome.tabs.update(tabId, { active: true });
+    await new Promise((r) => setTimeout(r, WAKE_CHECK_MS));
+    if ((await chrome.tabs.get(tabId)).discarded) await chrome.tabs.reload(tabId);
+  },
 };
+/** Tempo para o Chrome tirar a aba do descarte depois de ela vir para a frente. */
+const WAKE_CHECK_MS = 500;
 /** Dá tempo da resposta do reload_extension chegar à bridge antes de a extensão reiniciar. */
 const RELOAD_DELAY_MS = 300;
 /** Trava de segurança do limite de ritmo; os instantes ficam no storage.session para o reinício do worker não zerar a conta. */

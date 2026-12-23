@@ -927,7 +927,8 @@ describe('collectMessages: paginação com before (aproximação rápida)', () =
     expect(r).toMatchObject({ ok: false, error: { code: 'MESSAGE_NOT_FOUND', message: expect.stringContaining('tempo máximo') } });
     expect(fp.elapsed()).toBeLessThanOrEqual(2000 + HISTORY_PACE.fastPauseMs[1] + 1300 + RESTORE_WORST_MS + HISTORY_PACE.fastPauseMs[1]);
     expect(chat.fromBottom()).toBe(chat.height);
-  });
+    // ~4 s de conta com a máquina livre (20 mil mensagens): o prazo padrão, de 5 s, estourava com ela carregada.
+  }, 60_000);
 });
 
 describe('answerReadMessages (fixture)', () => {

@@ -6,8 +6,9 @@
 # Uso (no Windows, ou do WSL por "pnpm chrome", que antes confere se o WhatsApp já responde à bridge):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1                 # WhatsApp Web numa janela nova
 #   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Shortcut       # cria o atalho "Zap (WhatsApp)" na área de trabalho
-#   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Running        # escreve running, not-running ou unknown: há um chrome.exe com o perfil do Zap? Não abre nada.
+#   powershell -NoProfile -ExecutionPolicy Bypass -File zap-chrome.ps1 -Running        # escreve running, not-running ou unknown: há um chrome.exe com o perfil do Zap? Não abre nada. Com a porta de depuração aberta nele, uma linha debug-port antes.
 #   ... -DryRun mostra o comando sem abrir nada.
+# Este script nunca abre o Chrome com a porta de depuração (sessão 0.7): isso é só do scripts/dev/chrome-debug.ps1 (pnpm dev:chrome).
 param(
   [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'Zap\Chrome'),
   [string]$ChromePath = '',
@@ -28,6 +29,7 @@ if ($Running) {
   $mySession = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
   $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='chrome.exe'")
   $found = $false
+  $debugPort = $false
   $unreadable = $false
   foreach ($p in $procs) {
     $cmd = [string]$p.CommandLine
@@ -36,8 +38,12 @@ if ($Running) {
       continue
     }
     if ($cmd.IndexOf('--user-data-dir', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-        $cmd.IndexOf($ProfileDir, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found = $true; break }
+        $cmd.IndexOf($ProfileDir, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      $found = $true
+      if ($cmd.IndexOf('--remote-debugging-', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $debugPort = $true; break }
+    }
   }
+  if ($debugPort) { Write-Output 'debug-port' }
   if ($found) { Write-Output 'running' } elseif ($unreadable) { Write-Output 'unknown' } else { Write-Output 'not-running' }
   exit 0
 }
@@ -55,6 +61,7 @@ function Find-Chrome {
   throw 'Não achei o chrome.exe; passe -ChromePath.'
 }
 
+if ($ProfileDir.Contains('"')) { throw 'ProfileDir não pode ter aspas.' }
 if (-not $ChromePath) { $ChromePath = Find-Chrome }
 if (-not $DryRun) { New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null }
 

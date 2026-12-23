@@ -11,8 +11,11 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "bridge": "node packages/bridge/dist/cli.js",
+    "bridge:status": "node packages/bridge/dist/cli.js --status",
+    "bridge:stop": "node packages/bridge/dist/cli.js --stop",
     "report": "node --disable-warning=ExperimentalWarning packages/mcp/dist/report.js",
-    "chrome": "node scripts/zap-chrome.mjs"
+    "chrome": "node packages/mcp/dist/chrome.js",
+    "dev:chrome": "node scripts/dev/chrome-debug.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

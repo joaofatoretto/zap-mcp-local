@@ -109,6 +109,30 @@ export function backoffDelay(attempt: number): number {
 export interface TabsApi {
   query(urlPattern: string): Promise<{ id?: number; active?: boolean; discarded?: boolean; lastAccessed?: number }[]>;
   sendMessage(tabId: number, message: unknown): Promise<unknown>;
+  /** Acorda uma aba descartada: a põe na frente na janela dela (como quem clica nela) e, se ela continuar descartada, a recarrega. */
+  wake?(tabId: number): Promise<void>;
+}
+
+/** Das abas do WhatsApp, a ativa e a usada mais recentemente primeiro. */
+const byUse = (a: { active?: boolean; lastAccessed?: number }, b: { active?: boolean; lastAccessed?: number }): number =>
+  Number(b.active ?? false) - Number(a.active ?? false) || (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0);
+
+/**
+ * wake_tab (sessão 0.7): acorda a aba do WhatsApp que o Chrome descartou para economizar memória, uma só (a usada por último). Com uma
+ * aba viva, nada é feito. Nunca abre uma aba: uma segunda toma a sessão da primeira.
+ */
+async function wakeTab(req: RequestMessage, tabs: TabsApi): Promise<ResponseMessage> {
+  try {
+    const found = (await tabs.query(WHATSAPP_URL_PATTERN)).filter((t): t is typeof t & { id: number } => t.id !== undefined).sort(byUse);
+    const target = found[0];
+    if (target === undefined) return err(req.id, ErrorCode.NO_WHATSAPP_TAB, 'Nenhuma aba do WhatsApp Web aberta.');
+    if (found.some((t) => !t.discarded)) return { type: 'response', id: req.id, ok: true, result: { woken: false } };
+    if (!tabs.wake) return err(req.id, ErrorCode.INTERNAL, 'A extensão não sabe acordar a aba.');
+    await tabs.wake(target.id);
+    return { type: 'response', id: req.id, ok: true, result: { woken: true } };
+  } catch {
+    return err(req.id, ErrorCode.INTERNAL, 'Falha ao acordar a aba do WhatsApp.');
+  }
 }
 
 const err = (id: string, code: string, message: string): ResponseMessage => ({
@@ -232,6 +256,7 @@ export async function handleRequest(
     control.scheduleReload();
     return { type: 'response', id: req.id, ok: true, result: { reloading: true } };
   }
+  if (req.method === Method.wake_tab) return wakeTab(req, tabs);
   if (DRAFT_METHODS.has(req.method) && control?.drafts) return handleDraftRequest(req, control.drafts);
   if (req.method === Method.list_sends && control?.sends) {
     // Só leitura, atendido aqui (sem aba, fora da trava: UNCOUNTED_METHODS).
@@ -381,14 +406,20 @@ export async function handleRequest(
     return err(req.id, ErrorCode.UNKNOWN_METHOD, 'Método desconhecido.');
   }
   let tabIds: number[];
+  let discarded = false;
   try {
     // Várias abas (ou uma antiga, sem content script): tenta a ativa e a usada mais recentemente primeiro.
-    tabIds = (await tabs.query(WHATSAPP_URL_PATTERN))
+    const found = await tabs.query(WHATSAPP_URL_PATTERN);
+    discarded = found.some((t) => t.discarded);
+    tabIds = found
       .filter((t): t is typeof t & { id: number } => t.id !== undefined && !t.discarded)
-      .sort((a, b) => Number(b.active ?? false) - Number(a.active ?? false) || (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))
+      .sort(byUse)
       .map((t) => t.id);
   } catch {
     return err(req.id, ErrorCode.INTERNAL, 'Falha ao procurar a aba do WhatsApp.');
+  }
+  if (tabIds.length === 0 && discarded) {
+    return err(req.id, ErrorCode.WHATSAPP_TAB_DISCARDED, 'O Chrome descartou a aba do WhatsApp Web para economizar memória; ela precisa ser acordada, sem abrir outra.');
   }
   if (tabIds.length === 0) {
     return err(req.id, ErrorCode.NO_WHATSAPP_TAB, 'Nenhuma aba do WhatsApp Web aberta.');

@@ -1,14 +1,22 @@
-// Reserva de abertura do Chrome do Zap (sessão 0.6), compartilhada entre processos: cada sessão do Claude Code tem o seu MCP, e o
-// pnpm chrome é outro processo. Quem vai abrir o Chrome do Zap cria antes, de forma atômica, o arquivo open-whatsapp.lock na pasta de
-// configuração do Zap (a mesma do token), com a hora da reserva; enquanto ela for recente (menos que o intervalo), ninguém abre de novo.
-// Este arquivo só usa node:* e sintaxe que o Node 24 roda direto (o scripts/zap-chrome.mjs o importa sem build).
+// Reservas entre processos, num arquivo da pasta de configuração do Zap (a do token): cada sessão do Claude Code tem o seu MCP, e o
+// pnpm chrome é outro processo. Quem vai abrir o Chrome do Zap (sessão 0.6, open-whatsapp.lock) ou subir a bridge (sessão 0.7,
+// bridge-start.lock) reserva antes, com a hora; enquanto a reserva for recente (menos que o intervalo), ninguém faz de novo.
+//
+// Só um ganha, sem depender de tempo (sessão 0.7): a reserva é um arquivo criado de forma atômica (um temporário já escrito e um link
+// exclusivo), e uma velha nunca é tirada do lugar para ser tomada: quem a toma cria a geração seguinte (open-whatsapp.lock, depois
+// open-whatsapp.lock.1, .2...). Depois de criar, confere de novo a pasta: se há qualquer outra reserva recente, desfaz a sua e
+// recomeça. Assim, de dois que criassem ao mesmo tempo, o que confere por último vê o outro e desiste.
 import { randomBytes } from 'node:crypto';
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const LAUNCH_CLAIM_FILE = 'open-whatsapp.lock';
+/** Reserva de quem está subindo (ou reiniciando) a bridge (bridgeup.ts). */
+export const BRIDGE_CLAIM_FILE = 'bridge-start.lock';
 /** Uma reserva com hora mais de 1 min no futuro (relógio mudou, lixo) não vale: conta como velha. */
 const FUTURE_SLACK_MS = 60_000;
+/** Voltas até desistir (cada volta perdida quer dizer que outro mexeu na pasta no meio). */
+const MAX_ATTEMPTS = 100;
 
 export type LaunchClaim =
   /** A reserva é nossa: pode abrir. */
@@ -18,13 +26,38 @@ export type LaunchClaim =
   /** Não deu para criar nem conferir a reserva (erro do sistema de arquivos): não abra. */
   | { ok: false; fresh: false; message: string };
 
-export function launchClaimPath(configDir: string): string {
-  return join(configDir, LAUNCH_CLAIM_FILE);
+interface Generation {
+  n: number;
+  path: string;
 }
 
 const codeOf = (err: unknown): string => String((err as { code?: unknown } | null)?.code ?? 'erro');
 
-/** Hora da reserva num arquivo: o número escrito nele; sem número legível (lixo, ou ainda vazio), a mtime. null se o arquivo sumiu. */
+const generationPath = (configDir: string, file: string, n: number): string => join(configDir, n === 0 ? file : file + '.' + n);
+
+/** As gerações da reserva que existem na pasta, da mais nova para a mais velha. Lança se a pasta não puder ser lida. */
+function generations(configDir: string, file: string): Generation[] {
+  const out: Generation[] = [];
+  for (const name of readdirSync(configDir)) {
+    if (name === file) out.push({ n: 0, path: join(configDir, name) });
+    else if (name.startsWith(file + '.')) {
+      const suffix = name.slice(file.length + 1);
+      if (/^[1-9]\d{0,14}$/.test(suffix)) out.push({ n: Number(suffix), path: join(configDir, name) });
+    }
+  }
+  return out.sort((a, b) => b.n - a.n);
+}
+
+/** O arquivo da reserva mais nova (ou onde a primeira seria criada, se não há nenhuma). */
+export function launchClaimPath(configDir: string, file: string = LAUNCH_CLAIM_FILE): string {
+  try {
+    return generations(configDir, file)[0]?.path ?? generationPath(configDir, file, 0);
+  } catch {
+    return generationPath(configDir, file, 0);
+  }
+}
+
+/** Hora da reserva num arquivo: o número escrito nele; sem número legível (lixo, vazio), a mtime. null se o arquivo sumiu. */
 function claimTime(path: string): number | null {
   let raw: string;
   try {
@@ -46,138 +79,115 @@ function isFresh(time: number, nowMs: number, cooldownMs: number): boolean {
   return time <= nowMs + FUTURE_SLACK_MS && nowMs - time < cooldownMs;
 }
 
-/** Cria o arquivo só se ele não existe (wx), modo 600, com a hora. Lança EEXIST se já existe. */
-function create(path: string, nowMs: number): void {
-  const fd = openSync(path, 'wx', 0o600);
+/** A hora da reserva recente mais nova, sem contar a geração `except`; null se não há nenhuma recente. */
+function freshTime(list: Generation[], nowMs: number, cooldownMs: number, except?: number): number | null {
+  for (const g of list) {
+    if (g.n === except) continue;
+    const time = claimTime(g.path);
+    if (time !== null && isFresh(time, nowMs, cooldownMs)) return time;
+  }
+  return null;
+}
+
+function remove(path: string): boolean {
   try {
-    writeSync(fd, String(Math.round(nowMs)) + '\n');
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Cria a geração com a hora já escrita, modo 600, só se ela não existe (link é exclusivo). false se já existe. */
+function createGeneration(configDir: string, file: string, n: number, nowMs: number): boolean {
+  const path = generationPath(configDir, file, n);
+  const tmp = join(configDir, '.' + file + '.' + process.pid + '.' + randomBytes(6).toString('hex') + '.tmp');
+  try {
+    writeFileSync(tmp, String(Math.round(nowMs)) + '\n', { flag: 'wx', mode: 0o600 });
+    linkSync(tmp, path);
+    return true;
+  } catch (err) {
+    if (codeOf(err) === 'EEXIST') return false;
+    throw err;
   } finally {
-    closeSync(fd);
+    remove(tmp);
   }
 }
 
 /**
- * Tenta reservar a abertura. Nunca lança. Só um processo ganha: a criação é atômica (wx); uma reserva velha é tomada por rename
- * (só um rename ganha; quem perde vê ENOENT e tenta criar de novo), e se o arquivo renomeado na verdade era novo (alguém reservou
- * no meio), ele volta ao lugar (link) e a reserva conta como recente.
+ * Tenta reservar (veja o topo do arquivo). Nunca lança. Só um processo ganha: de dois ganhadores, o que conferiu a pasta por último
+ * teria visto a reserva recente do outro.
  */
-export function claimLaunch(configDir: string, nowMs: number, cooldownMs: number): LaunchClaim {
-  const path = launchClaimPath(configDir);
+export function claimLaunch(configDir: string, nowMs: number, cooldownMs: number, file: string = LAUNCH_CLAIM_FILE): LaunchClaim {
   try {
     mkdirSync(configDir, { recursive: true, mode: 0o700 });
   } catch (err) {
     return { ok: false, fresh: false, message: 'não deu para criar a pasta de configuração do Zap (' + codeOf(err) + ')' };
   }
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      create(path, nowMs);
+  try {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const before = generations(configDir, file);
+      const taken = freshTime(before, nowMs, cooldownMs);
+      if (taken !== null) return { ok: false, fresh: true, sinceMs: Math.max(0, nowMs - taken) };
+      const n = before[0] === undefined ? 0 : before[0].n + 1;
+      if (!createGeneration(configDir, file, n, nowMs)) continue; // outro criou esta geração antes: olha de novo
+      const after = generations(configDir, file);
+      if (freshTime(after, nowMs, cooldownMs, n) !== null) {
+        // Outro também reservou (partindo de uma leitura antiga da pasta): desfaz a nossa e olha de novo.
+        remove(generationPath(configDir, file, n));
+        continue;
+      }
+      // Faxina das velhas, menos a anterior: quem lista a pasta agora sempre acha pelo menos uma das duas últimas.
+      for (const g of after) if (g.n < n - 1) remove(g.path);
       return { ok: true };
-    } catch (err) {
-      if (codeOf(err) !== 'EEXIST') return { ok: false, fresh: false, message: 'não deu para criar a reserva de abertura (' + codeOf(err) + ')' };
     }
-    let time: number | null;
-    try {
-      time = claimTime(path);
-    } catch (err) {
-      return { ok: false, fresh: false, message: 'não deu para ler a reserva de abertura (' + codeOf(err) + ')' };
-    }
-    if (time === null) continue; // sumiu entre a criação e a leitura: tenta de novo
-    if (isFresh(time, nowMs, cooldownMs)) return { ok: false, fresh: true, sinceMs: Math.max(0, nowMs - time) };
-    // Velha: toma de forma atômica. Limite conhecido: entre o rename e o link de volta (quando a "velha" já era uma nova) o arquivo
-    // some por um instante, e um terceiro processo que reserve nesse instante não a veria (três chamadas no mesmo milissegundo).
-    const tmp = path + '.' + process.pid + '.' + randomBytes(6).toString('hex');
-    try {
-      renameSync(path, tmp);
-    } catch (err) {
-      if (codeOf(err) === 'ENOENT') continue; // outro tomou antes
-      return { ok: false, fresh: false, message: 'não deu para trocar a reserva velha (' + codeOf(err) + ')' };
-    }
-    try {
-      const taken = claimTime(tmp);
-      if (taken !== null && isFresh(taken, nowMs, cooldownMs)) {
-        // Pegamos uma reserva nova (alguém reservou entre a leitura e o rename): devolve ao lugar.
-        try {
-          linkSync(tmp, path);
-        } catch (err) {
-          // EEXIST: já há outra no lugar, também nova.
-          if (codeOf(err) !== 'EEXIST') return { ok: false, fresh: false, message: 'não deu para devolver a reserva (' + codeOf(err) + ')' };
-        }
-        return { ok: false, fresh: true, sinceMs: Math.max(0, nowMs - taken) };
-      }
-    } catch (err) {
-      return { ok: false, fresh: false, message: 'não deu para ler a reserva tomada (' + codeOf(err) + ')' };
-    } finally {
-      try {
-        unlinkSync(tmp);
-      } catch {
-        // Uma cópia temporária esquecida não atrapalha: só o arquivo da reserva conta.
-      }
-    }
+  } catch (err) {
+    return { ok: false, fresh: false, message: 'não deu para criar ou ler a reserva (' + codeOf(err) + ')' };
   }
-  return { ok: false, fresh: false, message: 'disputa pela reserva de abertura' };
+  return { ok: false, fresh: false, message: 'disputa pela reserva' };
 }
 
 /**
- * Solta a reserva depois de uma abertura que respondeu pronta (o WhatsApp já responde ao ping, então ninguém abre outra), para o
- * usuário poder fechar a janela e o Claude reabrir sem esperar o intervalo. Só solta se a reserva ainda é a nossa (a hora que
- * gravamos): ela sai do lugar por rename e, se for de outro, volta por link. Nunca lança; true se soltou.
- * Limite conhecido, como na tomada de uma reserva velha: entre o rename e o link de volta o arquivo some por um instante; um terceiro
- * processo que reserve bem nesse instante abriria sem ver a reserva do outro (três chamadas no mesmo milissegundo).
+ * Solta a reserva feita em claimedAtMs (depois de uma abertura que respondeu pronta, por exemplo), para ninguém precisar esperar o
+ * intervalo. Só solta a nossa: um arquivo de reserva nunca é trocado no lugar, então o que tem a hora que gravamos é o nosso. Nunca
+ * lança; true se soltou.
  */
-export function releaseLaunch(configDir: string, claimedAtMs: number): boolean {
-  const path = launchClaimPath(configDir);
-  const tmp = path + '.' + process.pid + '.' + randomBytes(6).toString('hex');
+export function releaseLaunch(configDir: string, claimedAtMs: number, file: string = LAUNCH_CLAIM_FILE): boolean {
+  const ours = String(Math.round(claimedAtMs));
   try {
-    renameSync(path, tmp);
+    const mine = generations(configDir, file).find((g) => {
+      try {
+        return readFileSync(g.path, 'utf8').trim() === ours;
+      } catch {
+        return false;
+      }
+    });
+    return mine !== undefined && remove(mine.path);
   } catch {
     return false;
   }
-  let ours = false;
-  try {
-    ours = readFileSync(tmp, 'utf8').trim() === String(Math.round(claimedAtMs));
-  } catch {
-    ours = false;
-  }
-  if (!ours) {
-    try {
-      linkSync(tmp, path);
-    } catch {
-      // EEXIST: já há outra reserva no lugar.
-    }
-  }
-  try {
-    unlinkSync(tmp);
-  } catch {
-    // nada a limpar
-  }
-  return ours;
 }
 
 /** Só olha a reserva, sem criar: os ms desde ela se for recente, ou null (sem reserva, velha ou ilegível). Nunca lança. */
-export function freshClaimSince(configDir: string, nowMs: number, cooldownMs: number): number | null {
+export function freshClaimSince(configDir: string, nowMs: number, cooldownMs: number, file: string = LAUNCH_CLAIM_FILE): number | null {
   try {
-    const time = claimTime(launchClaimPath(configDir));
-    return time !== null && isFresh(time, nowMs, cooldownMs) ? Math.max(0, nowMs - time) : null;
+    const time = freshTime(generations(configDir, file), nowMs, cooldownMs);
+    return time === null ? null : Math.max(0, nowMs - time);
   } catch {
     return null;
   }
 }
 
-/** Grava a reserva sem conferir (pnpm chrome --force): um arquivo temporário renomeado por cima, modo 600. Nunca lança; false se falhou. */
-export function forceClaim(configDir: string, nowMs: number): boolean {
-  const path = launchClaimPath(configDir);
-  const tmp = path + '.' + process.pid + '.' + randomBytes(6).toString('hex');
+/** Grava a reserva sem conferir (pnpm chrome --force), por cima da que houver. Nunca lança; false se falhou. */
+export function forceClaim(configDir: string, nowMs: number, file: string = LAUNCH_CLAIM_FILE): boolean {
   try {
     mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    create(tmp, nowMs);
-    renameSync(tmp, path);
-    return true;
-  } catch {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // nada a limpar
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const last = generations(configDir, file)[0];
+      if (createGeneration(configDir, file, last === undefined ? 0 : last.n + 1, nowMs)) return true;
     }
-    return false;
+  } catch {
+    // cai no false
   }
+  return false;
 }
