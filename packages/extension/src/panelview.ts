@@ -1075,7 +1075,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const actions = el('div', 'actions');
       if (ui.confirmDiscardSend === e.id) {
         actions.append(
-          el('span', 'confirm', e.reaction ? 'Descartar esta reação? Ela não é feita e não volta aos rascunhos.' : 'Descartar este envio? A mensagem não sai e não volta aos rascunhos.'),
+          el('span', 'confirm', e.reaction ? 'Descartar este pedido? A reação fica como está e ele não volta aos rascunhos.' : 'Descartar este envio? A mensagem não sai e não volta aos rascunhos.'),
           button('Descartar', 'btn danger', () => void sendAction(e.id, PANEL_DISCARD_SEND)),
           button('Manter', 'btn', () => {
             ui.confirmDiscardSend = null;
@@ -1084,7 +1084,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         );
       } else {
         const cancel = button('Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
-        cancel.title = e.reaction ? 'Não reage: a reação volta para os rascunhos.' : 'Não envia: a mensagem volta para os rascunhos.';
+        cancel.title = e.reaction ? 'Nada muda na mensagem: o pedido volta para os rascunhos.' : 'Não envia: a mensagem volta para os rascunhos.';
         actions.append(cancel, button('Descartar', 'btn quiet', () => {
           ui.confirmDiscardSend = e.id;
           render();

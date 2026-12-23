@@ -2047,7 +2047,7 @@ describe('reações aprovadas (sessão 4.12)', () => {
     const x = await reacting(w);
     w.reply({ ok: false, code: 'TIMEOUT' });
     await x.done;
-    expect((await w.sends.state()).halted!.message).toContain('se a reação ficou');
+    expect((await w.sends.state()).halted!.message).toContain('como a reação ficou');
     expect((await w.sends.state()).halted!.message).not.toContain('se a mensagem saiu');
     const u = setup();
     const v = await reacting(u);

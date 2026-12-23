@@ -431,7 +431,7 @@ function targetOf(e: {
 
 const CHECK_CHAT = 'Confira a conversa no WhatsApp antes de retomar.';
 const UNKNOWN_SENT = 'Não dá para saber se a mensagem saiu; confira a conversa antes de retomar.';
-const UNKNOWN_REACTED = 'Não dá para saber se a reação ficou; confira a mensagem na conversa antes de retomar.';
+const UNKNOWN_REACTED = 'Não dá para saber como a reação ficou; confira a mensagem na conversa antes de retomar.';
 /** Sessão 4.12: a mesma mensagem de falha, dizendo reação no lugar de mensagem quando não dá para saber como terminou. */
 const forEntry = (e: { reaction?: ReactionTarget | undefined } | undefined, error: ProtocolError): ProtocolError =>
   e?.reaction ? { ...error, message: error.message.replace(UNKNOWN_SENT, UNKNOWN_REACTED) } : error;

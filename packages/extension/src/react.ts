@@ -35,8 +35,11 @@ export interface ReactPage<E = unknown, M = unknown> extends Pick<
   /** As barras de emojis abertas agora. */
   bars(): M[];
   options(bar: M): ReactionOption<M>[];
-  /** As reações que o balão mostra agora: os emojis e o texto (a contagem), para ver se mudaram. '' sem nenhuma. */
-  shown(id: string): { emojis: string[]; sign: string };
+  /**
+   * As reações que o balão mostra agora: os emojis, o texto e a contagem, para ver se mudaram (sem nenhuma, sign '' e total 0). found: a
+   * mensagem está montada; sem ela, não dá para saber.
+   */
+  shown(id: string): { emojis: string[]; sign: string; total: number; found: boolean };
 }
 
 /** Depois do clique, quanto espera a reação aparecer no balão. */
@@ -133,7 +136,9 @@ export async function react<E, M>(page: ReactPage<E, M>, pace: Pace, opts: React
       const mine = options.filter((o) => o.pressed);
       if (remove) {
         // Sem reação do usuário não há o que tirar; com outra, não é a que ele aprovou.
-        if (mine.length === 0) return { already: true };
+        if (mine.length === 0) {
+          return options.filter((o) => emojiKey(o.emoji) === want).length === 1 ? { already: true } : fail(ErrorCode.REACTION_FAILED, MSG.noEmoji);
+        }
         return mine.length === 1 && emojiKey(mine[0]!.emoji) === want ? { el: mine[0]!.el } : fail(ErrorCode.REACTION_EXISTS, MSG.otherToRemove);
       }
       if (mine.length > 0) return mine.every((o) => emojiKey(o.emoji) === want) ? { already: true } : fail(ErrorCode.REACTION_EXISTS, MSG.exists);
@@ -160,8 +165,10 @@ export async function react<E, M>(page: ReactPage<E, M>, pace: Pace, opts: React
     await page.click(now.el, pace);
     const appeared = await waitFor(() => {
       const s = page.shown(opts.id);
-      // Tirada, o balão muda (some, ou a contagem cai); os outros podem continuar com o mesmo emoji.
-      return s.sign !== old.sign && (remove || s.emojis.some((e) => emojiKey(e) === want)) ? true : null;
+      const there = s.emojis.some((e) => emojiKey(e) === want);
+      // Tirada: o emoji sumiu ou, com outras pessoas ainda com ele, a contagem caiu. Outra mudança qualquer (alguém reagiu agora) não prova.
+      if (remove) return s.found && (!there || s.total < old.total) ? true : null;
+      return s.sign !== old.sign && there ? true : null;
     }, left(REACT_CONFIRM_MS), pace);
     return done(appeared !== null);
   } catch (err) {
@@ -197,9 +204,11 @@ export function domReactPage(doc: Document): ReactPage<Element, Element> | null 
     shown(id) {
       const row = findMessageRow(doc, id);
       const bubble = row ? queryFirst(row, s.shown) : null;
-      if (!row || !bubble) return { emojis: [], sign: '' };
+      if (!row || !bubble) return { emojis: [], sign: '', total: 0, found: row !== null };
       const emojis = queryAllFirst(row, s.shownEmoji).map((i) => i.getAttribute('alt') ?? '');
-      return { emojis, sign: emojis.join(' ') + '|' + (bubble.textContent ?? '') + '|' + (bubble.getAttribute('aria-label') ?? '') };
+      // A contagem só aparece com mais de uma reação.
+      const total = Number(/\d+/.exec(bubble.textContent ?? '')?.[0] ?? 1);
+      return { emojis, total, found: true, sign: emojis.join(' ') + '|' + (bubble.textContent ?? '') + '|' + (bubble.getAttribute('aria-label') ?? '') };
     },
   };
 }

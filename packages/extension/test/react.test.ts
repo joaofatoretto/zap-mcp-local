@@ -103,6 +103,33 @@ describe('reação aprovada', () => {
     expect(log).toEqual(['reagir', 'escape']);
   });
 
+  it('tirar, com outras pessoas no mesmo emoji: confere pela contagem; clique ignorado, ou só uma reação nova de alguém, não confere', async () => {
+    const p = params();
+    const off = { ...p, target: { ...p.target, remove: true as const } };
+    mine = '❤️';
+    const bubble = (n: string) => {
+      row(p.id).querySelector('[data-testid="reaction-bubble"]')?.remove();
+      row(p.id).querySelector('[data-testid="msg-container"]')!.insertAdjacentHTML('beforeend', '<button data-testid="reaction-bubble"><img alt="❤️"><span>' + n + '</span></button>');
+    };
+    o.ignores = true;
+    const after = (n: string) => pace(() => { if (log.at(-1) === 'emoji:❤️') bubble(n); });
+    for (const [n, verified] of [['2', true], ['4', false], ['3', false]] as const) {
+      bubble('3');
+      log = [];
+      expect(await run(off, after(n)), n).toMatchObject({ sent: true, verified });
+    }
+    bubble('3');
+    log = [];
+    expect(await run(off, pace(() => { if (log.at(-1) === 'emoji:❤️') row(p.id)?.remove(); }))).toMatchObject({ sent: true, verified: false });
+  });
+
+  it('tirar um emoji que a barra não mostra: não diz que já está feito', async () => {
+    o.emojis = ['👍', '😂'];
+    const p = params();
+    expect(await run({ ...p, target: { ...p.target, remove: true } })).toMatchObject({ ok: false, error: { code: 'REACTION_FAILED' } });
+    expect(log).toEqual(['reagir', 'escape']);
+  });
+
   it.each<[string, () => void, string]>([
     ['a mensagem mudou de texto', () => {}, 'REACTION_FAILED'],
     ['sem o botão', () => { o.noButton = true; }, 'REACTION_FAILED'],
