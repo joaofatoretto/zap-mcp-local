@@ -30,6 +30,8 @@ interface CallState {
   steps: number;
   /** Passos que a tool pode precisar (flowSteps). */
   budget: number;
+  /** O MCP avisou que a chamada terminou (end). */
+  ended?: boolean;
 }
 
 /**
@@ -147,6 +149,7 @@ export class BridgeRateLimiter {
     const released = c.steps < c.budget && t - c.lastAt < FLOW_IDLE_MS ? c.budget - c.steps : 0;
     // Terminada: sem passos a reservar, nem se um RPC atrasado a "acordar" (steps só cresce).
     c.budget = Math.min(c.budget, c.steps);
+    c.ended = true;
     return released;
   }
 
@@ -160,6 +163,17 @@ export class BridgeRateLimiter {
     const t = this.now();
     this.pruneCalls(t);
     return this.reservedAt(t);
+  }
+
+  /**
+   * Chamadas de tool que começaram e não avisaram o fim, com um RPC há menos de FLOW_IDLE_MS: podem mandar mais passos (também as que
+   * já fizeram todos os reservados, como o triage_unread em várias passagens). A bridge não para com uma delas aberta (sessão 0.7).
+   */
+  openCalls(): number {
+    const t = this.now();
+    let open = 0;
+    for (const c of this.calls.values()) if (!c.ended && t - c.lastAt < FLOW_IDLE_MS) open++;
+    return open;
   }
 
   /** Quantas chamadas a bridge lembra agora (testes). */

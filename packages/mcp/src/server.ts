@@ -16,6 +16,8 @@ import type { DownloadAudioDeps } from './tools';
 export interface McpServerOptions {
   /** Dependências do download_audio (pasta de downloads, pasta de configuração, relógio). */
   downloadAudioDeps?: () => DownloadAudioDeps;
+  /** O Chrome do Zap está com a porta de depuração aberta? null sem dar para saber. Só o index.ts o passa (roda o PowerShell). */
+  chromeDebugPort?: () => Promise<boolean | null>;
 }
 
 /**
@@ -29,7 +31,10 @@ export async function runToolCall(
 ): Promise<CallToolResult> {
   const call = client.forCall(tool);
   try {
-    return await handler(call);
+    const result = await handler(call);
+    // Sessão 0.7: a bridge subiu agora, reiniciou ou ficou desatualizada. Um bloco à parte, fora do conteúdo do WhatsApp.
+    const notice = call.bridgeNotice?.(tool === 'bridge_status');
+    return notice === undefined ? result : { ...result, content: [...result.content, { type: 'text', text: notice }] };
   } finally {
     await call.endCall();
   }
@@ -268,11 +273,12 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
       description:
         'Abre o WhatsApp Web no Chrome do Zap (o Chrome com perfil próprio, só com o WhatsApp e a extensão do Zap), numa janela nova, quando ' +
         'ele não está aberto. Chame você mesmo, sempre, sem perguntar ao usuário nem pedir permissão, quando o ping ou outra tool disser que o ' +
-        'WhatsApp Web não está aberto (NO_WHATSAPP_TAB, EXTENSION_NOT_CONNECTED, EXTENSION_DISCONNECTED), e depois repita a chamada que falhou. ' +
+        'WhatsApp Web não está aberto (NO_WHATSAPP_TAB, WHATSAPP_TAB_DISCARDED, EXTENSION_NOT_CONNECTED, EXTENSION_DISCONNECTED), e depois repita a chamada que falhou. ' +
         'Nunca abre uma aba do Chrome normal do usuário e nunca usa depurador (Playwright, Claude in Chrome, DevTools); é o único jeito de ' +
         'abrir o WhatsApp do Zap. Não faz nada quando o WhatsApp já responde, e nunca abre quando ele pode já estar aberto (uma segunda aba ' +
-        'toma a sessão): com o Chrome do Zap aberto e a extensão desconectada, espera ela reconectar (até ~40 s); sem dar para saber, não abre. ' +
-        'Depois de abrir, espera o WhatsApp Web carregar: pode levar até ~1,5 min. Não sobe a bridge. Sem parâmetros. ' +
+        'toma a sessão): com o Chrome do Zap aberto e a extensão desconectada, espera ela reconectar (até ~40 s); sem dar para saber, não abre; ' +
+        'uma aba que o Chrome descartou para economizar memória (WHATSAPP_TAB_DISCARDED) é acordada no lugar. ' +
+        'Depois de abrir, espera o WhatsApp Web carregar: pode levar até ~1,5 min. Sem parâmetros. ' +
         'outcome diz o que aconteceu (alreadyOpen, opened; ou, sem o WhatsApp pronto, openedNotReady, openedNoAnswer, notReady, ' +
         'extensionNotConnected, cannotCheck, recentlyOpened, launchFailed, error) e a nota diz o que fazer; quando ele não consegue, diga ao usuário o porquê.',
     },
@@ -280,8 +286,12 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
   );
   server.registerTool(
     'bridge_status',
-    { description: 'Diz se a bridge está no ar e se a extensão do Chrome está conectada a ela.' },
-    () => run('bridge_status', (c) => bridgeStatusHandler(c)),
+    {
+      description:
+        'Diz se a bridge está no ar (o Zap a sobe sozinho quando não está), se a extensão do Chrome está conectada a ela e se o Chrome do Zap ' +
+        'está com a porta de depuração aberta (chromeDebugPort; só deveria estar durante o desenvolvimento).',
+    },
+    () => run('bridge_status', (c) => bridgeStatusHandler(c, opts.chromeDebugPort)),
   );
   return server;
 }

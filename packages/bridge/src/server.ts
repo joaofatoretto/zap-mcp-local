@@ -10,7 +10,8 @@ import type {
   AcceptRemark, BridgeMessage, CallEndResult, DraftFlowOutcome, DraftRpc, HealthResponse, RateLimits, RemarkOutcome, RemarkTiming, ResponseMessage, RpcResponse,
   SendFlowOutcome,
 } from '@zap/shared';
-import { ensureToken } from '@zap/shared/node';
+import { IDENTITY_PATH, STOP_PATH, ensureToken, identityProof, isIdentityNonce, stopRequestSchema } from '@zap/shared/node';
+import type { BridgeIdentity } from '@zap/shared/node';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AuditLog, auditLogPath } from './audit';
 import type { AuditFlow } from './audit';
@@ -39,6 +40,10 @@ export interface BridgeOptions {
   auditMaxBytes?: number;
   /** Tempos da remarcação no fim do aceite do painel (padrão: 3 s de espera e 2 remarcações a mais; testes trocam o sleep). */
   remarkTiming?: Partial<RemarkTiming>;
+  /** Quem é esta bridge (sessão 0.7): o build, o checkout e se foi o Zap que a subiu. Padrão: 'dev', sem checkout, à mão. */
+  self?: Partial<Pick<BridgeIdentity, 'build' | 'source' | 'managed'>>;
+  /** Chamado depois de aceitar um STOP_PATH (a linha de comando fecha e sai). Sem ele, a bridge não aceita parar por HTTP. */
+  onStop?: () => void;
 }
 
 export interface Bridge {
@@ -52,6 +57,7 @@ export interface Bridge {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+const STOPPING_MESSAGE = 'A bridge está reiniciando; tente de novo em alguns segundos. Nada foi aberto, digitado nem enviado.';
 /** X-Zap-Tool dos passos do aceite do painel (FLOW_STEPS_BY_TOOL.accept_draft: o mesmo fluxo do draft_reply). */
 const ACCEPT_TOOL = 'accept_draft';
 /** X-Zap-Tool dos passos do envio aprovado no painel (FLOW_STEPS_BY_TOOL.send_approved: o fluxo do rascunho e o send_draft). */
@@ -102,6 +108,11 @@ export function createBridge(options: BridgeOptions): Bridge {
     ...options.remarkTiming,
   };
 
+  const self = { build: 'dev', source: 'dev', managed: false, ...options.self };
+  /** Pedidos /rpc sendo tratados agora (do token até a resposta). */
+  let activeRpcs = 0;
+  /** Aceitou parar: nada novo começa daqui em diante. */
+  let stopping = false;
   let boundPort = options.port;
   let current: WebSocket | null = null;
   const pending = new Map<string, Pending>();
@@ -359,6 +370,36 @@ export function createBridge(options: BridgeOptions): Bridge {
     return { status: 200, body: { ok: true, result } };
   }
 
+  /**
+   * Pedido de parada (sessão 0.7), já com o token: do MCP, para trocar uma bridge de um build antigo ('auto', só se foi o Zap que a
+   * subiu), ou do pnpm bridge:stop ('user'). Quem decide é a bridge, num passo só: com um pedido em andamento, um aceite ou envio do
+   * painel, ou uma chamada de tool aberta, recusa com BUSY e nada muda. O build é o que quem pede viu: se já é outra bridge, recusa.
+   */
+  async function stop(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const raw = await readBody(req);
+    if (raw === null) return sendJson(res, 413, fail(ErrorCode.PAYLOAD_TOO_LARGE, 'Corpo grande demais.'), true);
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'JSON inválido.'));
+    }
+    const parsed = stopRequestSchema.safeParse(json);
+    if (!parsed.success) return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'Corpo inválido.'));
+    if (!options.onStop) return sendJson(res, 403, fail(ErrorCode.FORBIDDEN, 'Esta bridge não aceita parar por HTTP.'));
+    if (parsed.data.by === 'auto' && !self.managed) {
+      return sendJson(res, 403, fail(ErrorCode.FORBIDDEN, 'Esta bridge foi subida à mão: só quem a subiu a reinicia.'));
+    }
+    if (parsed.data.build !== self.build) return sendJson(res, 409, fail('BRIDGE_CHANGED', 'A bridge no ar já é de outro build.'));
+    if (stopping || panelFlowBusy || activeRpcs > 0 || pending.size > 0 || limiter.openCalls() > 0) {
+      return sendJson(res, 409, fail(ErrorCode.BUSY, 'Há uma ação em andamento; a bridge continua no ar.'));
+    }
+    stopping = true;
+    log(parsed.data.by === 'auto' ? 'parando para o build novo subir' : 'parando a pedido do usuário');
+    res.once('close', () => options.onStop?.());
+    sendJson(res, 200, { ok: true, result: { stopping: true } }, true);
+  }
+
   async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const path = (req.url ?? '/').split('?')[0];
     // Anti DNS rebinding: o Host tem que ser o loopback com a nossa porta.
@@ -370,6 +411,18 @@ export function createBridge(options: BridgeOptions): Bridge {
       const body: HealthResponse = { ok: true, extensionConnected: current?.readyState === WebSocket.OPEN };
       return sendJson(res, 200, body);
     }
+    if (path === IDENTITY_PATH) {
+      if (req.method !== 'GET') return sendJson(res, 405, fail(ErrorCode.METHOD_NOT_ALLOWED, 'Use GET.'));
+      if (req.headers.origin !== undefined) return sendJson(res, 403, fail(ErrorCode.FORBIDDEN, 'Requisições com Origin são recusadas.'));
+      const nonce = new URLSearchParams((req.url ?? '').split('?')[1] ?? '').get('nonce');
+      if (!isIdentityNonce(nonce)) return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'nonce inválido (32 dígitos hex).'));
+      const identity: BridgeIdentity = { service: 'zap-bridge', ...self, proof: identityProof(token, nonce, boundPort, self) };
+      return sendJson(res, 200, identity);
+    }
+    if (path === STOP_PATH) {
+      if (!authorizedPost(req, res)) return;
+      return stop(req, res);
+    }
     if (path === CALL_END_PATH) {
       if (!authorizedPost(req, res)) return;
       const reply = await callEnd(req);
@@ -380,7 +433,13 @@ export function createBridge(options: BridgeOptions): Bridge {
       // Daqui em diante todo pedido vira uma linha do log de auditoria, escrita depois de a resposta sair.
       const startedAt = clock();
       const ctx: RpcContext = {};
-      const reply = await authedRpc(req, ctx);
+      activeRpcs++;
+      let reply: RpcReply;
+      try {
+        reply = stopping ? { status: 503, body: fail(ErrorCode.BUSY, STOPPING_MESSAGE) } : await authedRpc(req, ctx);
+      } finally {
+        activeRpcs--;
+      }
       sendJson(res, reply.status, reply.body, reply.closeAfter ?? false, reply.extra ?? {});
       audit.record({ startedAt, endedAt: clock(), ...ctx, response: reply.body });
       return;
@@ -430,6 +489,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (!draft.success) {
       return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo ou um número com o perfil conferido, sem index nem quote). Nada foi aberto nem digitado.'));
     }
+    if (stopping) return reply(acceptRefused(ErrorCode.BUSY, STOPPING_MESSAGE));
     if (panelFlowBusy) return reply(acceptRefused(ErrorCode.BUSY, 'Outro aceite ou envio do painel está em andamento; espere ele terminar e aceite de novo. Nada foi aberto nem digitado.'));
     panelFlowBusy = true;
     const callId = randomUUID();
@@ -501,6 +561,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     }
     const ticket = sendTicketSchema.safeParse(rawTicket);
     if (!ticket.success) return reply(sendRefused(ErrorCode.BAD_REQUEST, 'Bilhete do envio inválido. Nada foi aberto nem enviado.'));
+    if (stopping) return reply(sendRefused(ErrorCode.BUSY, STOPPING_MESSAGE));
     if (panelFlowBusy) return reply(sendRefused(ErrorCode.BUSY, 'Outro aceite ou envio do painel está em andamento. Nada foi aberto nem enviado.'));
     panelFlowBusy = true;
     const callId = randomUUID();

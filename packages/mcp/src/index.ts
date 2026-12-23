@@ -1,12 +1,14 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { resolveConfigDir, resolvePort } from '@zap/shared/node';
 import { cleanupAudioDirInBackground } from './audiofiles';
+import { BridgeSupervisor, autostartEnabled } from './bridgeup';
 import { registerOrganizeTools } from './organize';
 import { RecordingBridgeClient } from './recording';
 import { registerSearchTool } from './search';
 import { createMcpServer } from './server';
 import { createStoreProvider, resolveDbPath } from './store';
 import { defaultDownloadAudioDeps } from './tools';
+import { chromeDebugPort, zapRepoRoot } from './whatsapp';
 
 // stdout é do protocolo MCP: nada de console.log aqui.
 const configDir = resolveConfigDir();
@@ -15,9 +17,14 @@ cleanupAudioDirInBackground(configDir);
 // Banco local (sessão 3.1): aberto na primeira leitura ou busca; se não abrir, as tools seguem iguais, sem gravar.
 const store = createStoreProvider(resolveDbPath(process.env, configDir));
 process.on('exit', () => store.close());
-const client = new RecordingBridgeClient({ port: resolvePort(), configDir }, store);
+// Sessão 0.7: o MCP deixa a bridge no ar (ZAP_BRIDGE_AUTOSTART=off desliga).
+const port = resolvePort();
+const supervisor = new BridgeSupervisor({ port, configDir, root: zapRepoRoot(), autostart: autostartEnabled() });
+const client = new RecordingBridgeClient({ port, configDir, supervisor }, store);
 // O download_audio guarda as transcrições no mesmo banco (sessão 5.1).
-const server = createMcpServer(client, { downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }) });
+const server = createMcpServer(client, { chromeDebugPort, downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }) });
 registerSearchTool(server, store);
 registerOrganizeTools(server, store);
 await server.connect(new StdioServerTransport());
+// Já no início, em segundo plano, para a extensão conectar antes da primeira tool; uma falha aparece na primeira chamada.
+supervisor.ensure().catch(() => undefined);

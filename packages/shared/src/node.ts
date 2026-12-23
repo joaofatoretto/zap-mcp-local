@@ -1,12 +1,14 @@
 // Utilidades só para Node (bridge e mcp). Não importar na extensão.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   BRIDGE_RATE_MAX_PER_HOUR, BRIDGE_RATE_MAX_PER_MINUTE, BRIDGE_RATE_PER_HOUR, BRIDGE_RATE_PER_MINUTE, DEFAULT_PORT, MIN_RATE_LIMIT,
 } from './index';
 import type { RateLimits } from './index';
+
+export * from './bridgeid';
 
 export function resolveConfigDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.ZAP_CONFIG_DIR || join(homedir(), '.config', 'zap');
@@ -61,7 +63,10 @@ export function readToken(configDir: string): string | null {
   }
 }
 
-/** Devolve o token existente ou cria um novo (32 bytes hex, modo 600). */
+/**
+ * Devolve o token existente ou cria um novo (32 bytes hex, modo 600). A criação é atômica (um temporário já escrito e um link
+ * exclusivo): de duas bridges subindo ao mesmo tempo na primeira vez, as duas ficam com o mesmo token, o do arquivo.
+ */
 export function ensureToken(configDir: string): string {
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   chmodSync(configDir, 0o700);
@@ -71,7 +76,23 @@ export function ensureToken(configDir: string): string {
     return existing;
   }
   const token = randomBytes(32).toString('hex');
-  writeFileSync(tokenPath(configDir), token + '\n', { mode: 0o600 });
-  chmodSync(tokenPath(configDir), 0o600);
+  const path = tokenPath(configDir);
+  const tmp = path + '.' + process.pid + '.' + randomBytes(6).toString('hex') + '.tmp';
+  writeFileSync(tmp, token + '\n', { flag: 'wx', mode: 0o600 });
+  try {
+    linkSync(tmp, path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    // Outra bridge criou no meio: vale o dela. Só um arquivo vazio é trocado.
+    const other = readToken(configDir);
+    if (other) return other;
+    renameSync(tmp, path);
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // já saiu (rename)
+    }
+  }
   return token;
 }

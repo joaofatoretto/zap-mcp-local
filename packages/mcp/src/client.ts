@@ -5,8 +5,10 @@ import { readToken } from '@zap/shared/node';
 
 export class BridgeError extends Error {
   constructor(
-    public readonly code: 'BRIDGE_DOWN' | 'NO_TOKEN' | 'BAD_REPLY',
+    public readonly code: 'BRIDGE_DOWN' | 'NO_TOKEN' | 'BAD_REPLY' | 'BRIDGE_START_FAILED' | 'PORT_IN_USE' | 'OTHER_TOKEN',
     message: string,
+    /** A conexão foi recusada: o pedido nem saiu daqui. */
+    public readonly refused = false,
   ) {
     super(message);
   }
@@ -18,6 +20,17 @@ export interface BridgeClientOptions {
   timeoutMs?: number;
   /** Prazo do aviso de fim de chamada (endCall; padrão CALL_END_TIMEOUT_MS). */
   endTimeoutMs?: number;
+  /**
+   * Quem deixa a bridge no ar (sessão 0.7, BridgeSupervisor; só o index.ts o passa). Sem ele, o cliente só fala com a bridge que
+   * houver, e nenhum teste sobe uma.
+   */
+  supervisor?: BridgeKeeper;
+}
+
+/** O que o cliente usa do BridgeSupervisor (bridgeup.ts). */
+export interface BridgeKeeper {
+  ensure(): Promise<unknown>;
+  takeNotice(always?: boolean): string | undefined;
 }
 
 /** O aviso de fim de chamada nunca segura o resultado da tool por mais que isto. */
@@ -33,6 +46,7 @@ export class BridgeClient {
   /** Este cliente já mandou algum RPC à bridge (só então o fim da chamada tem o que soltar). */
   private rpcSent = false;
   private endSent = false;
+  private ready: Promise<unknown> | undefined;
 
   constructor(
     private readonly opts: BridgeClientOptions,
@@ -48,6 +62,19 @@ export class BridgeClient {
     return new BridgeClient(this.opts, { id: randomUUID(), tool });
   }
 
+  /**
+   * Antes do primeiro pedido deste cliente (o começo de uma chamada de tool, nunca o meio de um fluxo): deixa a bridge no ar. Rejeita
+   * com BridgeError quando não há bridge do Zap com que falar, e aí nem o token nem o pedido são mandados.
+   */
+  private up(): Promise<unknown> {
+    return (this.ready ??= this.opts.supervisor?.ensure() ?? Promise.resolve());
+  }
+
+  /** O aviso sobre a bridge para acompanhar o resultado da chamada (nenhum, sem supervisor ou sem ter falado com ela). */
+  bridgeNotice(always = false): string | undefined {
+    return this.ready === undefined ? undefined : this.opts.supervisor?.takeNotice(always);
+  }
+
   private base(): string {
     return 'http://127.0.0.1:' + this.opts.port;
   }
@@ -61,7 +88,8 @@ export class BridgeClient {
       if (name === 'TimeoutError' || name === 'AbortError') {
         throw new BridgeError('BRIDGE_DOWN', 'A bridge não respondeu a tempo. Verifique se ela está no ar (rode pnpm build e depois pnpm bridge).');
       }
-      throw new BridgeError('BRIDGE_DOWN', 'A bridge não está no ar: rode pnpm build e depois pnpm bridge na raiz do projeto Zap, e tente de novo.');
+      throw new BridgeError('BRIDGE_DOWN', 'A bridge não está no ar: rode pnpm build e depois pnpm bridge na raiz do projeto Zap, e tente de novo.',
+        (err as { cause?: { code?: unknown } }).cause?.code === 'ECONNREFUSED');
     }
     try {
       return { status: res.status, json: await res.json() };
@@ -71,17 +99,20 @@ export class BridgeClient {
   }
 
   async health(): Promise<HealthResponse> {
+    await this.up();
     const { json } = await this.fetchJson('/health', { method: 'GET' });
     return json as HealthResponse;
   }
 
   async rpc(method: string, params?: unknown): Promise<RpcResponse> {
+    await this.up();
     const token = readToken(this.opts.configDir);
     if (!token) {
       throw new BridgeError('NO_TOKEN', 'Token não encontrado. Rode pnpm build e depois pnpm bridge uma vez para criá-lo e cole-o nas opções da extensão.');
     }
+    const first = !this.rpcSent;
     this.rpcSent = true;
-    const { json } = await this.fetchJson('/rpc', {
+    const send = () => this.fetchJson('/rpc', {
       method: 'POST',
       headers: {
         Authorization: 'Bearer ' + token,
@@ -89,6 +120,13 @@ export class BridgeClient {
         ...(this.call ? { 'X-Zap-Call': this.call.id, 'X-Zap-Tool': this.call.tool } : {}),
       },
       body: JSON.stringify({ method, ...(params === undefined ? {} : { params }) }),
+    });
+    const { json } = await send().catch(async (err: unknown) => {
+      // A bridge saiu (outra sessão a reiniciou) entre a conferência e o primeiro pedido da chamada, que nem foi mandado: de novo, uma vez.
+      if (!first || !this.opts.supervisor || !(err instanceof BridgeError && err.refused)) throw err;
+      this.ready = undefined;
+      await this.up();
+      return send();
     });
     const r = json as RpcResponse | null;
     if (!r || typeof r !== 'object' || typeof r.ok !== 'boolean') throw new BridgeError('BAD_REPLY', 'Resposta inesperada da bridge.');
