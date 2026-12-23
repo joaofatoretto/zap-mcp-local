@@ -5,7 +5,7 @@ import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerOpenContact } from './contact';
 import { answerClearDraft, answerTypeDraft } from './draft';
 import {
-  CONTENT_CANCEL_QUOTE, CONTENT_CHECK_NEW_CHAT, CONTENT_CLEAR_DRAFT, CONTENT_DOWNLOAD_AUDIO, CONTENT_LIST_CHATS, CONTENT_LOOKUP_NUMBER, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_NUMBER, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_SAVE_CONTACT, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, HELLO,
+  CONTENT_CANCEL_QUOTE, CONTENT_CHECK_NEW_CHAT, CONTENT_CLEAR_DRAFT, CONTENT_DOWNLOAD_AUDIO, CONTENT_LIST_CHATS, CONTENT_LOOKUP_NUMBER, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_NUMBER, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_REACT, CONTENT_READ_MESSAGES, CONTENT_SAVE_CONTACT, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, HELLO,
   answerPing, answerProbe,
 } from './logic';
 import { answerMarkRead } from './markread';
@@ -13,6 +13,7 @@ import { answerLookupNumber, answerOpenNumber } from './number';
 import { answerReadMessages } from './messages';
 import { answerOpenChat } from './openchat';
 import { answerCancelQuote, answerQuoteMessage } from './quote';
+import { answerReact } from './react';
 import { answerSearchProbe } from './searchprobe';
 import { answerSaveContact } from './savecontact';
 import { answerOpenSelfChat } from './selfchat';
@@ -60,6 +61,7 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
     failure: 'Falha ao baixar a mensagem de voz pelo menu (nada foi digitado nem enviado; confira se o menu da mensagem ficou aberto).',
   },
   [CONTENT_SEND_DRAFT]: { run: (p) => answerSendDraft(document, p), failure: 'Falha no envio (confira a conversa).' },
+  [CONTENT_REACT]: { run: (p) => answerReact(document, p), failure: 'Falha na reação (confira a mensagem na conversa).' },
   // Sessão 4.4: sem resposta do content script, pode ter salvo (o fluxo trata INTERNAL depois do clique como incerto).
   [CONTENT_SAVE_CONTACT]: {
     run: (p) => answerSaveContact(document, p),

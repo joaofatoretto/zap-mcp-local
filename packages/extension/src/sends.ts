@@ -1,18 +1,18 @@
 import {
   ErrorCode, NEW_NUMBER_DAILY_CAP, SYNC_CONTACT_WITH_PHONE_DEFAULT, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS,
   SEND_GAP_MIN_MS, SEND_HOURLY_CAP, SEND_HOUR_WINDOW_MS, SEND_QUEUE_MAX, SEND_SAME_CHAT_GAP_MAX_MS, SEND_SAME_CHAT_GAP_MIN_MS, SEND_STALE_MS, SEND_STATUSES,
-  CHAT_NAME_MAX, chatNameKey, contactNameSchema, phoneDigits, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
+  CHAT_NAME_MAX, REACTION_EMOJIS, chatNameKey, contactNameSchema, phoneDigits, draftIdSchema, draftPayloadSchema, sameChatName, samePhone, saveContactContentParamsSchema, saveContactParamsSchema,
   sendDraftParamsSchema, typedCleared,
 } from '@zap/shared';
 import type {
-  DraftPayload, ListSendsResult, NumberProfile, ProtocolError, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
+  DraftPayload, ListSendsResult, NumberProfile, ProtocolError, ReactContentParams, ReactionTarget, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
   SendStatus, SendSummary,
 } from '@zap/shared';
 import type { SendReply } from './connection';
 import type { TypingEnd } from './typingend';
 import {
   CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined, parseSyncContact,
-  emojiOf, syncOf,
+  emojiOf, reactionOf, syncOf,
 } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
@@ -61,6 +61,8 @@ export interface SendEntry {
    * sempre explícito ao content script, que só aperta Enter com a caixa conferida nesse modo.
    */
   emojiConversion?: true;
+  /** Sessão 4.12: uma reação (text é o emoji, quote a mensagem). O authorize a manda à aba no lugar do texto. */
+  reaction?: ReactionTarget;
   /** Sessão 4.2: conversa nova com um contato salvo (o fluxo abre a conversa com open_contact). Sem index nem quote. */
   newChat?: true;
   /** Sessão 4.3: conversa nova com um número não salvo (chat é o número canônico; check_new_chat {number} e open_number). */
@@ -229,7 +231,7 @@ export interface SendQueue {
   /** Sem o texto nem o bilhete (list_sends). */
   summaries(): Promise<ListSendsResult>;
   /** O send_draft que a bridge mandou: só com o bilhete do envio em andamento; conta no teto antes de liberar. */
-  authorize(params: unknown): Promise<QueueResult<SendDraftContentParams>>;
+  authorize(params: unknown): Promise<QueueResult<SendDraftContentParams | ReactContentParams>>;
   /**
    * Sessão 4.4: o save_contact que a bridge mandou depois do send_draft. Só passa uma vez por envio, com o bilhete do envio em
    * andamento, depois de o send_draft desse envio ter sido autorizado, na mesma conversa, e se o item é um número novo com
@@ -308,6 +310,7 @@ function parseEntry(raw: unknown): SendEntry | null {
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
     // Sessão 2.7: um emojiConversion estragado faz o schema recusar a entrada.
     ...(r.emojiConversion !== undefined ? { emojiConversion: r.emojiConversion } : {}),
+    ...(r.reaction !== undefined ? { reaction: r.reaction } : {}),
     // Um newChat que não é true (estragado) faz o schema recusar a entrada.
     ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
     // Sessão 4.3: newNumber estragado, sem o perfil, ou perfil sem newNumber: o schema recusa (a entrada sai; nunca vira um envio a
@@ -378,7 +381,7 @@ export function parseSendState(raw: unknown): SendState {
 export function summarizeSend(e: SendEntry): SendSummary {
   return {
     id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), status: e.status, length: e.text.length,
-    quoting: e.quote !== undefined, ...emojiOf(e), ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
+    quoting: e.quote !== undefined, ...(e.reaction ? { reaction: true as const } : {}), ...emojiOf(e), ...(e.newChat ? { newChat: true as const } : {}), ...(e.newNumber ? { newNumber: true as const } : {}),
     ...(e.newNumber && e.saveContact !== undefined ? { saveContact: e.saveContact } : {}),
     // Sessão 4.7: o usuário desmarcou o salvar (o envio não salva).
     ...(e.newNumber && e.declinedContact !== undefined ? { declinedContact: e.declinedContact } : {}),
@@ -393,7 +396,7 @@ export function summarizeSend(e: SendEntry): SendSummary {
 function payloadOf(e: SendEntry): DraftPayload {
   return {
     chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text, ...(e.quote !== undefined ? { quote: e.quote } : {}),
-    ...emojiOf(e),
+    ...emojiOf(e), ...reactionOf(e),
     ...(e.newChat ? { newChat: true as const } : {}),
     // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
     ...(e.newNumber ? { newNumber: true as const } : {}),
@@ -502,6 +505,11 @@ export function sendFailure(reply: SendReply, quoting: boolean, newChat = false,
         break;
       case ErrorCode.SEND_MISMATCH:
         message = 'Antes do Enter, a conversa ou a caixa de texto não conferiam com a mensagem aprovada: o Enter não foi apertado (nada foi enviado).';
+        break;
+      // Sessão 4.12: frases fixas do content script (react.ts), sem conteúdo; nenhum emoji foi clicado.
+      case ErrorCode.REACTION_FAILED:
+      case ErrorCode.REACTION_EXISTS:
+        message = error.message;
         break;
       case ErrorCode.SEND_SUGGESTIONS_OPEN:
         message =
@@ -988,7 +996,7 @@ export function createSendQueue(opts: {
           // (CONTACT_SAVE_SKIPPED), entra como uma frase a mais.
           s.halted = {
             code: SEND_UNVERIFIED,
-            message: 'A mensagem para "' + chat + '" saiu, mas não apareceu na conversa como esperado; confira a conversa.' +
+            message: (e?.reaction ? 'A reação em "' : 'A mensagem para "') + chat + '" saiu, mas não apareceu na conversa como esperado; confira a conversa.' +
               (contactError ? ' O contato não foi salvo.' : ''),
             at: t,
           };
@@ -997,7 +1005,7 @@ export function createSendQueue(opts: {
           s.halted = { code: contactError.code, message: contactError.message, at: t };
         }
       } else {
-        const error = sendFailure(reply, e?.quote !== undefined, e?.newChat === true, e?.newNumber === true);
+        const error = sendFailure(reply, e?.quote !== undefined && !e.reaction, e?.newChat === true, e?.newNumber === true);
         if (e) {
           e.status = 'failed';
           e.error = error;
@@ -1033,7 +1041,7 @@ export function createSendQueue(opts: {
       const t = now();
       const entry: SendEntry = {
         id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text,
-        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...emojiOf(d), ...targetOf(d), status: 'approved',
+        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...emojiOf(d), ...reactionOf(d), ...targetOf(d), status: 'approved',
         createdAt: d.createdAt, approvedAt: t, notBefore: t + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS), updatedAt: t,
       };
       s.sends = [...s.sends, entry];
@@ -1047,7 +1055,7 @@ export function createSendQueue(opts: {
       if (e.status === 'sending') return sendingNow();
       const r = await opts.drafts.restore({
         id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text,
-        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...emojiOf(e), ...targetOf(e), status: 'pending',
+        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...emojiOf(e), ...reactionOf(e), ...targetOf(e), status: 'pending',
         createdAt: e.createdAt, updatedAt: e.updatedAt,
       });
       if (!r.ok) return r;
@@ -1187,6 +1195,12 @@ export function createSendQueue(opts: {
       }
       // Sessão 4.4: só um send_draft autorizado abre a vez do save_contact, e na mesma conversa.
       a.sentChat = parsed.data.chat;
+      // Sessão 4.12: numa reação, o que vai à aba é o emoji e a mensagem, nunca um texto para digitar ou enviar.
+      if (e.reaction) {
+        const emoji = REACTION_EMOJIS.find((x) => x === e.text);
+        if (emoji === undefined || e.quote === undefined) return notAuthorized();
+        return { ok: true, value: { chat: parsed.data.chat, id: e.quote, emoji, target: { ...e.reaction } } };
+      }
       // A citação também vem da fila: o content script confere a pendente contra essa mensagem antes do Enter. Num item newNumber
       // (sessão 4.3), o número da fila também: o content script só aperta Enter na conversa que o open_number abriu para ele.
       return {

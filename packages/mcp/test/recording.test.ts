@@ -87,6 +87,7 @@ const throwingStore: MessageStore = {
   recordChatList: () => { throw Object.assign(new Error('falhou com Ana Exemplo: Prévia inventada'), { errcode: 5 }); },
   recordMessages: () => { throw new Error('falhou com Mensagem secreta inventada'); },
   search: () => { throw new Error('x'); },
+  message: () => { throw new Error('x'); },
   tagContact: () => { throw new Error('x'); },
   listContacts: () => { throw new Error('x'); },
   waitingForReply: () => { throw new Error('x'); },

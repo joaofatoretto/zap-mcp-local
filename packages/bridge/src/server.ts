@@ -506,6 +506,8 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (!draft.success) {
       return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Rascunho inválido (conversa, texto de 1 a 4000 caracteres sem caracteres de controle, quote; numa conversa nova, o nome de um contato salvo ou um número com o perfil conferido, sem index nem quote). Nada foi aberto nem digitado.'));
     }
+    // Sessão 4.12: aceitar é digitar na caixa; uma reação só sai pelo envio aprovado.
+    if (draft.data.reaction !== undefined) return reply(acceptRefused(ErrorCode.BAD_REQUEST, 'Uma reação não se aceita: só o "Reagir" do painel a faz. Nada foi aberto nem digitado.'));
     if (stopping) return reply(acceptRefused(ErrorCode.BUSY, STOPPING_MESSAGE));
     if (panelFlowBusy) return reply(acceptRefused(ErrorCode.BUSY, 'Outro aceite ou envio do painel está em andamento; espere ele terminar e aceite de novo. Nada foi aberto nem digitado.'));
     panelFlowBusy = true;

@@ -81,7 +81,7 @@ function knownLabels(root: Element): MenuProbeResult['known'] {
   return out;
 }
 
-export async function menuProbe(doc: Document, params: { target: 'row' | 'header' | 'message'; name?: string | undefined; index?: number | undefined; hoverOnly: boolean; via?: 'button' | 'contextmenu' | undefined; chat?: string | undefined; messageId?: string | undefined; reply?: boolean; cancelQuote?: boolean }, pace: Pace): Promise<MenuProbeResult | Failure> {
+export async function menuProbe(doc: Document, params: { target: 'row' | 'header' | 'message'; name?: string | undefined; index?: number | undefined; hoverOnly: boolean; via?: 'button' | 'contextmenu' | 'reaction' | undefined; chat?: string | undefined; messageId?: string | undefined; reply?: boolean; cancelQuote?: boolean }, pace: Pace): Promise<MenuProbeResult | Failure> {
   if (params.target === 'message') {
     return messageMenuProbe(doc, { chat: params.chat, messageId: params.messageId, hoverOnly: params.hoverOnly, via: params.via, reply: params.reply ?? false, cancelQuote: params.cancelQuote ?? false }, pace);
   }

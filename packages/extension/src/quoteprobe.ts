@@ -16,7 +16,7 @@ import { probeDom } from './probe';
 import { QUOTE_PACE, closeOpenedMenus, domQuotePage, matchQuote, pickReplyItem, waitFor } from './quote';
 import { maskShape } from './redact';
 import {
-  COMPOSER_SELECTORS, CONVERSATION_SELECTORS, MENU_ITEM_LABELS, MESSAGE_MENU_SELECTORS, QUOTE_CANCEL_LABELS, queryAllFirst, queryFirst,
+  COMPOSER_SELECTORS, CONVERSATION_SELECTORS, MENU_ITEM_LABELS, MESSAGE_MENU_SELECTORS, QUOTE_CANCEL_LABELS, REACTION_SELECTORS, queryAllFirst, queryFirst,
   readComposerText, selectorList,
 } from './selectors';
 
@@ -27,7 +27,7 @@ export interface MessageProbeParams {
   chat?: string | undefined;
   messageId?: string | undefined;
   hoverOnly: boolean;
-  via?: 'button' | 'contextmenu' | undefined;
+  via?: 'button' | 'contextmenu' | 'reaction' | undefined;
   reply: boolean;
   cancelQuote: boolean;
 }
@@ -135,6 +135,28 @@ export async function messageMenuProbe(doc: Document, params: MessageProbeParams
   await pace.sleep(250);
   const before = new Set(page.menus());
   const fresh = (): Element[] => page.menus().filter((m) => !before.has(m));
+  if (params.via === 'reaction') {
+    // Sessão 4.12: abre a barra dos emojis rápidos pelo botão "Reagir" do balão, sonda e fecha. Nunca clica num emoji.
+    const react = queryFirst(row.el, REACTION_SELECTORS.button);
+    details.reactionButton = react ? describeButton(react) : null;
+    if (!react) return finish();
+    result.via = 'reaction';
+    await page.click(react, pace);
+    await pace.sleep(1_200);
+    const roots = rootsOf(added).filter((el) => !row.el.contains(el));
+    result.addedRoots = roots.length;
+    for (const el of roots.slice(0, 8)) result.added.push({ chain: chainOf(el), tree: tree(el, 900) });
+    // Só emojis (nenhuma letra): os rótulos dos botões da barra e se algum está marcado.
+    const bare = (s: string): string => (/\p{L}/u.test(s) ? maskShape(s) : s);
+    details.reactionLabels = roots.flatMap((el) => Array.from(el.querySelectorAll('button, [role="button"], [role="menuitem"], [role="menuitemradio"]'))).slice(0, 20)
+      .map((el) => ({ label: bare(el.getAttribute('aria-label') ?? ''), role: el.getAttribute('role'), testid: el.getAttribute('data-testid'), pressed: el.getAttribute('aria-pressed') ?? el.getAttribute('aria-checked') ?? el.getAttribute('aria-selected') }));
+    const bars = fresh();
+    details.menusOpened = bars.length;
+    const r = await closeOpenedMenus(page, bars, pace, () => QUOTE_PACE.closeWaitMs);
+    result.escapeOn = String(r.escapes);
+    result.closed = r.closed && roots.every((el) => !el.isConnected);
+    return finish();
+  }
   const useButton = params.via !== 'contextmenu' && button !== null;
   result.via = useButton ? 'button' : 'contextmenu';
   if (useButton) await page.click(button!, pace);

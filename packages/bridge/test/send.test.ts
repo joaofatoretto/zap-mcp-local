@@ -568,3 +568,20 @@ describe('sessão 2.7: emojiConversion no envio e no aceite', () => {
     ext.ws.close();
   });
 });
+
+describe('reação aprovada (sessão 4.12)', () => {
+  const reaction = { chat: 'Ana Exemplo', text: '❤️', quote: 'MSG1', reaction: { fromMe: false, text: SECRET_TEXT } };
+  it('só abre a conversa e dá o último passo; a mensagem e o emoji não vão para o log nem para a auditoria', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token);
+    expect((await ext.send('s1', reaction)).outcome).toMatchObject({ ok: true });
+    expect(ext.methods()).toEqual(['open_chat', 'send_draft']);
+    for (const secret of [SECRET_TEXT, '❤️', TICKET]) expect(s.logs.join('\n') + s.raw()).not.toContain(secret);
+  });
+  it('um aceite nunca reage nem digita o emoji', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token);
+    expect((await ext.accept('a1', reaction)).outcome).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(ext.methods()).toEqual([]);
+  });
+});

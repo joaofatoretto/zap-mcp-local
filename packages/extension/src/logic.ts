@@ -12,7 +12,7 @@ import {
 } from '@zap/shared';
 import type {
   DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, ReloadExtensionResult, RequestMessage,
-  ResponseMessage, SaveContactContentParams, SendDraftContentParams,
+  ResponseMessage, SaveContactContentParams, ReactContentParams, SendDraftContentParams,
 } from '@zap/shared';
 import { probeDom } from './probe';
 import type { ActionLimiter } from './ratelimit';
@@ -63,6 +63,8 @@ export const CONTENT_DOWNLOAD_AUDIO = 'zap:downloadAudio';
 export const CONTENT_SEARCH_PROBE = 'zap:searchProbe';
 /** Envio aprovado (sessão 4.1): o service worker só manda depois de autorizar o bilhete do send_draft; params: sendDraftContentParamsSchema. */
 export const CONTENT_SEND_DRAFT = 'zap:sendDraft';
+/** Sessão 4.12: o mesmo passo quando o item aprovado é uma reação; params: reactContentParamsSchema. */
+export const CONTENT_REACT = 'zap:react';
 /**
  * Mensagem interna service worker -> content script (sessão 4.3): abre "Nova conversa", digita o número na pesquisa do painel, lê o
  * que o WhatsApp mostra para ele e fecha o painel sem clicar em nenhum resultado.
@@ -176,7 +178,7 @@ export interface SendMethods {
    * O send_draft da bridge: só passa com o bilhete do envio aprovado em andamento (e dentro do teto diário). Devolve o que vai ao
    * content script, com o texto da fila da extensão (nunca dos parâmetros do RPC).
    */
-  authorize(params: unknown): Promise<Outcome<SendDraftContentParams>>;
+  authorize(params: unknown): Promise<Outcome<SendDraftContentParams | ReactContentParams>>;
   /**
    * Sessão 4.4: o save_contact da bridge: só uma vez por envio, com o bilhete do envio em andamento, depois do send_draft dele, num
    * número novo com saveContact. Devolve o que vai ao content script, com o número e o nome da fila (nunca dos parâmetros do RPC).
@@ -249,7 +251,7 @@ export async function handleRequest(
   let message: { type: string; params?: unknown };
   let resultSchema: ResultParser;
   /** Só o send_draft: autoriza (e dá os parâmetros do content script) depois da aba e da trava. */
-  let sendAuthorize: (() => Promise<Outcome<SendDraftContentParams>>) | undefined;
+  let sendAuthorize: (() => Promise<Outcome<SendDraftContentParams | ReactContentParams>>) | undefined;
   /** Só o save_contact (sessão 4.4): autoriza (e dá os parâmetros do content script) depois da aba e da trava, como o send_draft. */
   let saveAuthorize: (() => Promise<Outcome<SaveContactContentParams>>) | undefined;
   /** Só o lookup_number (sessão 4.3): o número pedido (canônico), para contar no teto antes da aba e guardar a consulta depois. */
@@ -436,14 +438,14 @@ export async function handleRequest(
     if (!taken.ok) return err(req.id, ErrorCode.RATE_LIMITED, taken.message);
   }
   if (sendAuthorize) {
-    let authorized: Outcome<SendDraftContentParams>;
+    let authorized: Outcome<SendDraftContentParams | ReactContentParams>;
     try {
       authorized = await sendAuthorize();
     } catch {
       authorized = { ok: false, error: { code: ErrorCode.SEND_NOT_AUTHORIZED, message: NOT_AUTHORIZED_MESSAGE } };
     }
     if (!authorized.ok) return err(req.id, authorized.error.code, authorized.error.message);
-    message = { type: CONTENT_SEND_DRAFT, params: authorized.value };
+    message = { type: 'emoji' in authorized.value ? CONTENT_REACT : CONTENT_SEND_DRAFT, params: authorized.value };
   }
   if (saveAuthorize) {
     let authorized: Outcome<SaveContactContentParams>;

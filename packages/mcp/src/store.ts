@@ -381,6 +381,8 @@ export interface MessageStore {
   /** read.before: a leitura pediu as anteriores a uma mensagem (não chegou ao fim da conversa). */
   recordMessages(result: ReadMessagesResult, read?: ReadInfo): void;
   search(query: SearchQuery): SearchResult;
+  /** Sessão 4.12: a mensagem com esse id, como a última leitura a deixou; null se nunca foi lida. */
+  message(id: string): SearchHit | null;
   /**
    * Põe e tira etiquetas de um contato (um nome que o banco já conhece), numa transação só. Lança ContactError (BAD_REQUEST,
    * NOT_FOUND, AMBIGUOUS, TOO_MANY_TAGS) sem mudar nada.
@@ -820,6 +822,14 @@ class SqliteMessageStore implements MessageStore {
         ' ORDER BY m.sent_at IS NULL, m.sent_at DESC, m.last_read_at DESC, m.rowid DESC LIMIT ?',
     ).all(...params, limit) as unknown as MessageRow[];
     return { messages: rows.map(toHit), total };
+  }
+
+  message(id: string): SearchHit | null {
+    const row = this.stmt(
+      'SELECT m.id, c.name AS chat_name, m.from_me, m.author, m.date, m.time, m.text, m.media, m.quoted, m.edited, m.forwarded,' +
+        ' m.truncated, m.unsupported, m.first_read_at FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.id = ?',
+    ).get(id) as unknown as MessageRow | undefined;
+    return row ? toHit(row) : null;
   }
 
   /**

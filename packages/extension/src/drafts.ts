@@ -3,7 +3,7 @@ import {
   typedCleared,
 } from '@zap/shared';
 import type {
-  AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError,
+  AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError, ReactionTarget,
 } from '@zap/shared';
 import type { AcceptReply } from './connection';
 import type { TypingEnd } from './typingend';
@@ -38,6 +38,8 @@ export interface DraftEntry {
    * já estava na fila antes desta sessão. O cartão diz qual vale; editar o texto não muda o modo.
    */
   emojiConversion?: true;
+  /** Sessão 4.12: uma reação: text é o emoji, quote a mensagem, e aqui a mensagem como o cartão a mostra. Não se aceita nem se edita. */
+  reaction?: ReactionTarget;
   /**
    * Sessão 4.2: conversa nova com um contato salvo; chat é o nome do contato como o usuário disse ao Claude. O aceite e o envio abrem
    * a conversa pela pesquisa de "Nova conversa" (open_contact). Sem index nem quote.
@@ -128,8 +130,9 @@ const busyEntry = () => fail(ErrorCode.BUSY, 'Esse rascunho está sendo digitado
  * Uma conversa da fila: o nome (chatNameKey: só o FE0E/FE0F não conta) e o index (homônimas). Um número novo (sessão 4.3) tem chave
  * própria (o número canônico): nunca se confunde com uma conversa da lista cujo nome seja um número.
  */
-const chatKey = (d: { chat: string; index?: number | undefined; newNumber?: true | undefined }): string =>
-  d.newNumber ? JSON.stringify(['número', d.chat]) : JSON.stringify([chatNameKey(d.chat), d.index ?? null]);
+const chatKey = (d: { chat: string; index?: number | undefined; newNumber?: true | undefined; quote?: string | undefined; reaction?: ReactionTarget | undefined }): string =>
+  // Sessão 4.12: uma reação por mensagem, ao lado do rascunho da conversa: uma não substitui o outro.
+  d.reaction ? JSON.stringify(['reação', chatNameKey(d.chat), d.index ?? null, d.quote]) : d.newNumber ? JSON.stringify(['número', d.chat]) : JSON.stringify([chatNameKey(d.chat), d.index ?? null]);
 
 /** Explica por que um texto de rascunho não vale (sem repetir o texto). null: vale. */
 export function draftTextProblem(text: string): string | null {
@@ -186,6 +189,12 @@ export function emojiOf(e: { emojiConversion?: true | undefined }): { emojiConve
   return e.emojiConversion === true ? { emojiConversion: true } : {};
 }
 
+/** Sessão 4.12: a mensagem de uma reação, numa entrada que passa adiante (payload, aprovação, cancelamento). */
+export function reactionOf(e: { reaction?: ReactionTarget | undefined }): { reaction?: ReactionTarget } {
+  return e.reaction ? { reaction: { ...e.reaction } } : {};
+}
+const notReaction = () => fail(ErrorCode.BAD_REQUEST, 'Uma reação não se aceita nem se edita: use "Reagir" ou "Descartar".');
+
 /** Confere uma entrada lida do storage (pode ser de uma versão antiga ou estar estragada: descarta o que não serve). */
 function parseEntry(raw: unknown): DraftEntry | null {
   if (typeof raw !== 'object' || raw === null) return null;
@@ -197,6 +206,8 @@ function parseEntry(raw: unknown): DraftEntry | null {
     ...(r.quote !== undefined ? { quote: r.quote } : {}),
     // Sessão 2.7: um emojiConversion que não é true (estragado) faz o schema recusar a entrada.
     ...(r.emojiConversion !== undefined ? { emojiConversion: r.emojiConversion } : {}),
+    // Sessão 4.12: uma reação estragada faz o schema recusar a entrada: nunca vira uma mensagem só com o emoji.
+    ...(r.reaction !== undefined ? { reaction: r.reaction } : {}),
     // Um newChat que não é true (estragado) faz o schema recusar a entrada: nunca vira um rascunho de conversa da lista.
     ...(r.newChat !== undefined ? { newChat: r.newChat } : {}),
     // Sessão 4.3: newNumber estragado, sem o perfil, ou perfil sem newNumber: o schema recusa (a entrada sai; nunca vira um
@@ -245,7 +256,7 @@ export function parseDraftState(raw: { drafts?: unknown; lastAccept?: unknown })
 export function summarize(d: DraftEntry): DraftSummary {
   return {
     id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), status: d.status, length: d.text.length,
-    quoting: d.quote !== undefined, ...emojiOf(d), ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
+    quoting: d.quote !== undefined, ...(d.reaction ? { reaction: true as const } : {}), ...emojiOf(d), ...(d.newChat ? { newChat: true as const } : {}), ...(d.newNumber ? { newNumber: true as const } : {}),
     // Sessão 4.4: o nome veio de quem propôs (do usuário), não da tela.
     ...(d.newNumber && d.saveContact !== undefined ? { saveContact: d.saveContact } : {}),
     // Sessão 4.7: o usuário desmarcou o salvar no painel (o envio não salva).
@@ -264,7 +275,7 @@ export function summarize(d: DraftEntry): DraftSummary {
 export function payloadOf(d: DraftEntry): DraftPayload {
   return {
     chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...(d.quote !== undefined ? { quote: d.quote } : {}),
-    ...emojiOf(d),
+    ...emojiOf(d), ...reactionOf(d),
     ...(d.newChat ? { newChat: true as const } : {}),
     // newNumber vai sempre que a entrada o tem (sem o perfil, a bridge recusa o payload): nunca vira uma conversa da lista.
     ...(d.newNumber ? { newNumber: true as const } : {}),
@@ -697,6 +708,7 @@ export function createDraftQueue(opts: {
       const d = find(s, id);
       if (!d) return notFound();
       if (d.status === 'accepting') return busyEntry();
+      if (d.reaction) return notReaction();
       const parsed = draftTextSchema.safeParse(text);
       if (!parsed.success) return fail(ErrorCode.BAD_REQUEST, draftTextProblem(typeof text === 'string' ? text : '') ?? 'Texto inválido.');
       d.text = parsed.data;
@@ -760,6 +772,7 @@ export function createDraftQueue(opts: {
     accept: (id, send) => serial(async (s) => {
       const d = find(s, id);
       if (!d) return notFound();
+      if (d.reaction) return notReaction();
       if (activeId !== undefined || s.drafts.some((x) => x.status === 'accepting')) {
         return fail(ErrorCode.BUSY, 'Outro rascunho está sendo digitado agora; espere ele terminar.');
       }
@@ -837,7 +850,7 @@ export function createDraftQueue(opts: {
       const t = now();
       s.drafts = [...s.drafts, {
         id: entry.id, chat: entry.chat, ...(entry.index !== undefined ? { index: entry.index } : {}), text: entry.text,
-        ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...emojiOf(entry), ...(entry.newChat ? { newChat: true as const } : {}),
+        ...(entry.quote !== undefined ? { quote: entry.quote } : {}), ...emojiOf(entry), ...reactionOf(entry), ...(entry.newChat ? { newChat: true as const } : {}),
         ...(entry.newNumber ? { newNumber: true as const } : {}), ...(entry.newNumber && entry.profile ? { profile: { ...entry.profile } } : {}),
         ...(entry.newNumber && entry.saveContact !== undefined && entry.declinedContact === undefined ? { saveContact: entry.saveContact } : {}),
         // Sessão 4.7: volta com a mesma escolha (desmarcado continua desmarcado).

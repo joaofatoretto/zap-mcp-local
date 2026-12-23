@@ -39,7 +39,7 @@ export const FLOW_STEPS_BY_TOOL: Readonly<Record<string, number>> = {
   read_messages: 6, open_chat: 5, draft_reply: 8, list_chats: 1, triage_unread: 3, mark_unread: 1,
   // Sessão 2.3: o aceite do painel faz o mesmo fluxo do draft_reply (a bridge o roda com X-Zap-Tool accept_draft), com a
   // remarcação da conversa já aberta marcada (sessão 2.5; sem keep_read); propose_draft só põe o rascunho na fila (não age no WhatsApp).
-  accept_draft: 8, propose_draft: 1,
+  accept_draft: 8, propose_draft: 1, propose_reaction: 1,
   // Sessão 4.1: o envio aprovado no painel (a bridge o roda com X-Zap-Tool send_approved): o fluxo do rascunho (open_chat,
   // quote_message, type_draft, cancel_quote) e o send_draft.
   send_approved: 5,
@@ -188,6 +188,12 @@ export const ErrorCode = {
   SEND_MISMATCH: 'SEND_MISMATCH',
   /** send_draft (sessão 4.11): o WhatsApp abriu sugestões para o fim do texto e elas não fecharam; o Enter não foi apertado. */
   SEND_SUGGESTIONS_OPEN: 'SEND_SUGGESTIONS_OPEN',
+  /** Reação (sessão 4.12): a mensagem mudou, ou a barra de emojis não abriu ou não tinha o emoji. Nenhum emoji foi clicado. */
+  REACTION_FAILED: 'REACTION_FAILED',
+  /** Reação: o usuário já reagiu a essa mensagem com outro emoji, e o Zap não a troca. Nenhum emoji foi clicado. */
+  REACTION_EXISTS: 'REACTION_EXISTS',
+  /** Reação: o emoji foi clicado, mas algo falhou depois: não dá para saber se a reação ficou. */
+  REACTION_NOT_CONFIRMED: 'REACTION_NOT_CONFIRMED',
   /** O Enter foi apertado, mas a caixa não esvaziou a tempo: não dá para saber se a mensagem saiu. O usuário precisa conferir. */
   SEND_NOT_CONFIRMED: 'SEND_NOT_CONFIRMED',
   /** Sessão 4.10: a recarga da extensão perderia a fila do painel (a bridge não a guardou): nada foi recarregado. */
@@ -1156,6 +1162,8 @@ export const messageSchema = z.object({
   quoted: quotedMessageSchema.optional(),
   edited: z.literal(true).optional(),
   forwarded: z.literal(true).optional(),
+  /** Os emojis das reações que a mensagem mostra, sem repetir (sessão 4.12). O balão não diz quem reagiu. */
+  reactions: z.array(z.string()).optional(),
   /** O texto veio cortado ("Ler mais" na tela, que nunca é clicado, ou maior que o limite). */
   truncated: z.literal(true).optional(),
   /** Balão sem texto nem mídia reconhecida (apagada, chamada, aviso...). */
@@ -1413,8 +1421,11 @@ export const menuProbeParamsSchema = z.object({
   index: z.number().int().nonnegative().optional(),
   /** Só passa o ponteiro por cima da linha e devolve a estrutura dela (sem abrir menu). */
   hoverOnly: z.boolean().default(false),
-  /** Como abrir o menu da linha: pela seta que aparece ao passar o ponteiro (padrão) ou pelo botão direito. */
-  via: z.enum(['button', 'contextmenu']).optional(),
+  /**
+   * Como abrir o menu da linha: pela seta que aparece ao passar o ponteiro (padrão) ou pelo botão direito. reaction (target message,
+   * sessão 4.12): em vez do menu, o botão "Reagir" ao lado do balão; só abre e fecha a barra dos emojis, sem clicar em nenhum.
+   */
+  via: z.enum(['button', 'contextmenu', 'reaction']).optional(),
 }).strict();
 export const menuProbeResultSchema = z.object({
   target: z.enum(['row', 'header', 'message']),
@@ -1427,7 +1438,7 @@ export const menuProbeResultSchema = z.object({
   anchorExpanded: z.string().nullable().optional(),
   anchorExpandedAfter: z.string().nullable().optional(),
   escapeOn: z.string().optional(),
-  via: z.enum(['button', 'contextmenu']).optional(),
+  via: z.enum(['button', 'contextmenu', 'reaction']).optional(),
   addedRoots: z.number().int().optional(),
   closed: z.boolean(),
   headerSame: z.boolean(),
@@ -1752,6 +1763,34 @@ export const DRAFT_QUEUE_MAX = 20;
 /** id de um rascunho da fila (um UUID criado pelo service worker). */
 export const draftIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9-]+$/);
 
+// Reagir a uma mensagem (sessão 4.12) --------------------------------------------
+/** Os emojis da barra rápida do "Reagir" do WhatsApp Web (sonda de 2026-12-23). Só estes: o botão "+" nunca é clicado. */
+export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
+/** Um emoji sem o seletor de variação (FE0E/FE0F): o "❤" e o "❤️" são a mesma reação. */
+export const emojiKey = (s: string): string => s.replace(/[\u{FE0E}\u{FE0F}]/gu, '');
+/** O emoji da barra que corresponde a s, na grafia de REACTION_EMOJIS; null se não é um deles. */
+export function reactionEmoji(s: string): string | null {
+  return REACTION_EMOJIS.find((e) => emojiKey(e) === emojiKey(s.trim())) ?? null;
+}
+/** Quanto do texto da mensagem vai junto da reação: o que o cartão mostra e o que o clique confere. */
+export const REACTION_EXCERPT_MAX = 200;
+/**
+ * A mensagem a que a reação responde, como o read_messages a leu (texto de terceiros: o painel a mostra por textContent). O clique só
+ * acontece se a mensagem com esse id ainda conferir com isto.
+ */
+export const reactionTargetSchema = z.object({
+  fromMe: z.boolean(),
+  /** Quem mandou, quando se sabe; só para o cartão. */
+  author: z.string().min(1).max(CHAT_NAME_MAX).optional(),
+  /** O começo do texto (espaços juntados); vazio numa mídia sem legenda. */
+  text: z.string().max(REACTION_EXCERPT_MAX),
+  /** O tipo da mídia (media.kind), numa mensagem com mídia. */
+  media: z.string().min(1).max(40).optional(),
+}).strict();
+export type ReactionTarget = z.infer<typeof reactionTargetSchema>;
+/** O texto de uma mensagem na forma em que o alvo da reação é guardado e comparado. */
+export const reactionText = (s: string | null | undefined): string => (s ?? '').normalize('NFC').replace(/\s+/gu, ' ').trim();
+
 /**
  * O rascunho que o aceite digita: a conversa (o nome como o list_chats mostra, e o index para homônimas), o texto (as mesmas regras
  * do draft_reply) e, se ele responde a uma mensagem, o id dela (quote). Sem allowUnread: o aceite nunca abre conversa com contagem de não lidas (só a marcada com a bolinha, sem contagem, e devolve a marca no fim; sessão 2.5).
@@ -1761,6 +1800,11 @@ const draftPayloadFields = {
   index: z.number().int().nonnegative().optional(),
   text: draftTextSchema,
   quote: messageIdSchema.optional(),
+  /**
+   * Sessão 4.12: em vez de uma mensagem, uma reação: text é o emoji (um de REACTION_EMOJIS), quote é o id da mensagem e reaction, a
+   * mensagem como o usuário a vê no cartão. Nada é digitado; só o envio aprovado a põe (nunca o aceite).
+   */
+  reaction: reactionTargetSchema.optional(),
   /**
    * Sessão 2.7: true só quando os emoticons do texto podem virar emoji (a troca que o WhatsApp Web faz ao digitar). Ausente, o padrão: o
    * texto sai literal, como está. Só true existe: um valor estragado faz o schema recusar.
@@ -1789,10 +1833,17 @@ const draftPayloadFields = {
 function refineDraftTarget(
   d: {
     chat: string; index?: number | undefined; quote?: string | undefined; newChat?: true | undefined; newNumber?: true | undefined;
-    saveContact?: string | undefined;
+    saveContact?: string | undefined; text: string; reaction?: ReactionTarget | undefined; emojiConversion?: true | undefined;
   },
   ctx: z.RefinementCtx,
 ): void {
+  if (d.reaction !== undefined) {
+    const bad = (path: string, message: string): void => ctx.addIssue({ code: 'custom', path: [path], message });
+    if (d.quote === undefined) bad('quote', 'reação sem o id da mensagem');
+    if (!(REACTION_EMOJIS as readonly string[]).includes(d.text)) bad('text', 'o emoji não é um dos da barra de reações');
+    if (d.newChat !== undefined || d.newNumber !== undefined || d.emojiConversion !== undefined) bad('reaction', 'uma reação é só numa conversa da lista');
+    if (d.reaction.text === '' && d.reaction.media === undefined) bad('reaction', 'a mensagem não tem texto nem mídia para conferir');
+  }
   // A mensagem nunca repete o nome.
   if (d.saveContact !== undefined && d.newNumber !== true) {
     ctx.addIssue({ code: 'custom', path: ['saveContact'], message: 'saveContact só vale numa conversa nova com número' });
@@ -1895,6 +1946,15 @@ export const SYNC_CONTACT_PARAM_DESCRIPTION =
   'pediu. Sem save_contact, nada vai para a fila (BAD_REQUEST).';
 
 /** Entrada da tool propose_draft no MCP (snake_case como as outras; sem allow_unread: o aceite nunca abre conversa com contagem de não lidas). */
+/** Entrada da tool propose_reaction do MCP (sessão 4.12). */
+export const proposeReactionToolInputSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX).describe('Conversa da mensagem, como o list_chats ou o read_messages mostra.'),
+  index: z.number().int().nonnegative().optional().describe('Posição da conversa na lista (o index do list_chats), para homônimas.'),
+  message_id: z.string().describe('id da mensagem, como o read_messages devolveu.'),
+  emoji: z.string().min(1).max(16).describe('Um destes: ' + REACTION_EMOJIS.join(' ') + '.'),
+});
+export type ProposeReactionToolInput = z.infer<typeof proposeReactionToolInputSchema>;
+
 export const proposeDraftToolInputSchema = z.object({
   chat: draftReplyToolInputSchema.shape.chat,
   index: draftReplyToolInputSchema.shape.index,
@@ -1945,6 +2005,8 @@ export const draftSummarySchema = z.object({
   /** Tamanho do texto (caracteres). */
   length: z.number().int().nonnegative(),
   quoting: z.boolean(),
+  /** Sessão 4.12: uma reação a uma mensagem, e não uma mensagem. */
+  reaction: z.literal(true).optional(),
   /** Sessão 2.7: os emoticons podem virar emoji (ausente: o texto sai literal). */
   emojiConversion: z.literal(true).optional(),
   /** Conversa nova com um contato salvo (sessão 4.2). */
@@ -2062,6 +2124,18 @@ export const sendDraftContentParamsSchema = z.object({
   if (!d.quoting && d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote sem quoting' });
 });
 export type SendDraftContentParams = z.infer<typeof sendDraftContentParamsSchema>;
+/**
+ * Sessão 4.12: o que vai ao content script no lugar do de cima quando o item aprovado é uma reação. Tudo da fila da extensão, nunca do RPC.
+ */
+export const reactContentParamsSchema = z.object({
+  chat: z.string().min(1).max(CHAT_NAME_MAX),
+  id: messageIdSchema,
+  emoji: z.enum(REACTION_EMOJIS),
+  target: reactionTargetSchema,
+}).strict();
+export type ReactContentParams = z.infer<typeof reactContentParamsSchema>;
+/** Prazo da reação no content script (menos que os 30 s da bridge). */
+export const REACT_DEADLINE_MS = 25_000;
 export const sendDraftResultSchema = z.object({
   /** Título do cabeçalho da conversa em que o Enter foi apertado. */
   chat: z.string(),
@@ -2181,6 +2255,8 @@ export const sendSummarySchema = z.object({
   status: z.enum(SEND_STATUSES),
   length: z.number().int().nonnegative(),
   quoting: z.boolean(),
+  /** Sessão 4.12: uma reação a uma mensagem, e não uma mensagem. */
+  reaction: z.literal(true).optional(),
   /** Sessão 2.7: os emoticons podem virar emoji (ausente: o texto sai literal). */
   emojiConversion: z.literal(true).optional(),
   /** Conversa nova com um contato salvo (sessão 4.2). */

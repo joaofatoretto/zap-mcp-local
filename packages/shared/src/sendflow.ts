@@ -3,10 +3,10 @@
 // manda send_approved; o service worker só deixa o send_draft chegar ao content script com o bilhete do envio aprovado em andamento.
 // Sessão 4.4: com saveContact (só num número novo), depois do send_draft verificado, o save_contact com o mesmo bilhete; a falha
 // dele não é falha do envio (a mensagem já saiu): vai em contact. Sem dependências de Node.
-import { runDraftFlow, thrownError, typedCleared } from './draftflow';
+import { VERIFY_ROW_UNREAD_MESSAGE, runDraftFlow, thrownError, typedCleared } from './draftflow';
 import type { DraftRpc } from './draftflow';
-import { contactNameSchema, saveContactResultSchema } from './index';
-import type { ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, SaveContactOutcome, SendDraftResult, SendFlowOutcome } from './index';
+import { contactNameSchema, openChatResultSchema, saveContactResultSchema } from './index';
+import type { ErrorCodeValue, NumberProfile, OpenChatResult, ProtocolError, ReactionTarget, SaveContactOutcome, SendDraftResult, SendFlowOutcome } from './index';
 
 export interface SendFlowArgs {
   chat: string;
@@ -18,6 +18,8 @@ export interface SendFlowArgs {
    * da extensão, nunca daqui.
    */
   emojiConversion?: true | undefined;
+  /** Sessão 4.12: uma reação (text é o emoji, quote a mensagem). O que vai à aba sai da fila da extensão. */
+  reaction?: ReactionTarget | undefined;
   /** Bilhete de uso único do envio (o service worker o criou ao começar este envio). */
   ticket: string;
   /** Sessão 4.2: conversa nova com um contato salvo (open_contact no lugar do open_chat). */
@@ -47,6 +49,44 @@ const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
   // Sessão 4.3: o teto de envios a números novos, conferido no authorize, antes de ir à aba.
   'NEW_NUMBER_DAILY_CAP',
 ]);
+
+/** O mesmo para uma reação (sessão 4.12): estes códigos, o content script só dá antes de clicar num emoji. */
+const REACTION_REFUSED_BEFORE_CLICK: ReadonlySet<string> = new Set<ErrorCodeValue>([
+  'REACTION_FAILED', 'REACTION_EXISTS', 'MESSAGE_NOT_FOUND', 'CHAT_MISMATCH', 'CHAT_UNREAD',
+]);
+
+/**
+ * Uma reação aprovada (sessão 4.12): abre a conversa como o envio (sem allowUnread, com a linha conferida) e, no lugar de citar, digitar e
+ * apertar Enter, manda o mesmo último passo com o bilhete (send_draft): o service worker o autoriza (bilhete, conversa, tetos) e manda à
+ * aba a reação da fila dele. A caixa de texto nunca é tocada.
+ */
+async function runReactionFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<SendFlowOutcome> {
+  const fail = (stage: 'open' | 'send', error: ProtocolError, extra: Partial<Omit<SendFailure, 'ok' | 'stage' | 'error'>> = {}): SendFailure =>
+    ({ ok: false, stage, error, quote: 'none', ...extra });
+  if (args.newChat === true || args.newNumber === true || args.saveContact !== undefined || args.quote === undefined) {
+    return fail('open', { code: 'BAD_REQUEST', message: 'Uma reação é só a uma mensagem de uma conversa da lista. Nada foi aberto.' });
+  }
+  let o;
+  try {
+    o = await rpc('open_chat', { name: args.chat, ...(args.index === undefined ? {} : { index: args.index }), verifyRow: true });
+  } catch (err) {
+    return fail('open', thrownError(err), { unknown: true, thrown: true });
+  }
+  if (!o.ok) return fail('open', o.error, o.error.code === 'TIMEOUT' || o.error.code === 'EXTENSION_DISCONNECTED' ? { unknown: true } : {});
+  const opened = openChatResultSchema.safeParse(o.result);
+  if (!opened.success) return fail('open', { code: 'INVALID_RESPONSE', message: 'A abertura da conversa veio fora do formato. Nenhuma reação foi feita.' });
+  if (opened.data.unreadRow === true || opened.data.wasUnread === true) return fail('open', { code: 'CHAT_UNREAD', message: VERIFY_ROW_UNREAD_MESSAGE });
+  let r;
+  try {
+    r = await rpc('send_draft', { chat: opened.data.name, ticket: args.ticket });
+  } catch (err) {
+    return fail('send', thrownError(err), { unknown: true, thrown: true });
+  }
+  if (!r.ok) {
+    return fail('send', r.error, SEND_REFUSED_BEFORE_ENTER.has(r.error.code) || REACTION_REFUSED_BEFORE_CLICK.has(r.error.code) ? {} : { unknown: true });
+  }
+  return { ok: true, opened: opened.data, sent: r.result as SendDraftResult };
+}
 
 /**
  * Recusas do save_contact que com certeza vieram antes do clique em salvar (nada foi salvo). Qualquer outro erro (sem resposta,
@@ -91,6 +131,7 @@ async function saveContactStep(rpc: DraftRpc, chat: string, ticket: string): Pro
  * continua ok qualquer que seja o resultado do salvar (contact).
  */
 export async function runSendFlow(rpc: DraftRpc, args: SendFlowArgs): Promise<SendFlowOutcome> {
+  if (args.reaction !== undefined) return runReactionFlow(rpc, args);
   if (args.saveContact !== undefined) {
     // As mensagens nunca repetem o nome.
     if (args.newNumber !== true) {

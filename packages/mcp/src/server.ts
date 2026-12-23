@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
   NUMBER_LOOKUP_DAILY_CAP, SEND_DAILY_CAP, SEND_HOURLY_CAP, domProbeParamsSchema, downloadAudioToolInputSchema, draftReplyToolInputSchema, listChatsToolInputSchema,
-  lookupNumberToolInputSchema, markUnreadToolInputSchema, openChatToolInputSchema, proposeDraftToolInputSchema, readMessagesToolInputSchema,
+  lookupNumberToolInputSchema, markUnreadToolInputSchema, openChatToolInputSchema, proposeDraftToolInputSchema, proposeReactionToolInputSchema, readMessagesToolInputSchema,
   triageUnreadToolInputSchema,
 } from '@zap/shared';
 import type { BridgeClient } from './client';
@@ -13,7 +13,12 @@ import {
 import type { DownloadAudioDeps } from './tools';
 
 /** Trocas para os testes (o padrão são as dependências reais). */
+import { PROPOSE_REACTION_DESCRIPTION, proposeReactionHandler } from './reaction';
+import type { MessageLookup } from './reaction';
+
 export interface McpServerOptions {
+  /** Sessão 4.12: a mensagem que o Zap leu com esse id (o banco local). Sem ele, o propose_reaction recusa. */
+  messageById?: MessageLookup;
   /** Dependências do download_audio (pasta de downloads, pasta de configuração, relógio). */
   downloadAudioDeps?: () => DownloadAudioDeps;
   /** O Chrome do Zap está com a porta de depuração aberta? null sem dar para saber. Só o index.ts o passa (roda o PowerShell). */
@@ -103,7 +108,7 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
         'sempre limpa no fim; texto que já estava nela é apagado antes, e SEARCH_NOT_EMPTY se não der; sem chat, lê a que está aberta), ' +
         'da mais antiga para a mais nova: id, fromMe, author (recebidas), time (HH:MM), date (AAAA-MM-DD, no fuso do computador do usuário; ' +
         'ausente quando não dá para saber), text, media (marcador: tipo, duração, arquivo, enquete), ' +
-        'quoted (resposta citada), edited, forwarded, truncated. Sem before, as mais recentes; com before (um id já lido), as anteriores a ela, ' +
+        'quoted (resposta citada), edited, forwarded, reactions (os emojis das reações que o balão mostra), truncated. Sem before, as mais recentes; com before (um id já lido), as anteriores a ela, ' +
         'rolando o histórico para cima em ritmo humano (até ~20 s; chega rápido perto da before, então páginas seguidas custam parecido). stop diz por que parou: limit, top (começo do histórico), time, stalled ou hidden. ' +
         'Conversa com não lidas é recusada (CHAT_UNREAD) a não ser com allow_unread: true, só com autorização explícita do usuário para ela. ' +
         'Sem allow_unread a leitura nunca rola para baixo: se a conversa não estiver no fim, lê de onde a tela está para cima e devolve ' +
@@ -212,6 +217,11 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
       inputSchema: proposeDraftToolInputSchema.shape,
     },
     (args) => run('propose_draft', (c) => proposeDraftHandler(c, args, shown)),
+  );
+  server.registerTool(
+    'propose_reaction',
+    { description: PROPOSE_REACTION_DESCRIPTION, inputSchema: proposeReactionToolInputSchema.shape },
+    (args) => run('propose_reaction', (c) => proposeReactionHandler(c, args, opts.messageById ?? (async () => null))),
   );
   server.registerTool(
     'lookup_number',

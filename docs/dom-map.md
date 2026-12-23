@@ -220,6 +220,18 @@ Lido ao vivo pelo coordenador em 2026-12-22 (DevTools, conversa do usuário cons
 
 Como o `type_draft` lida (`draft.ts`, sessão 2.6): depois de cada quebra de linha, uma olhada curta e a leitura da linha nova. Vazia: segue. Com o marcador automático (o número seguinte ao da linha de cima, ou `• ` depois de uma linha `• `): se a linha do rascunho começa com esse marcador (o mesmo número; `- `, `* ` ou `• ` para o marcador), não o digita; senão (linha vazia, texto comum, outro número) dá mais uma quebra no item vazio para sair da lista, como uma pessoa, e confere a linha vazia. Qualquer outra coisa: para (`DRAFT_INTERRUPTED`, só contagens). A conferência da caixa (`draftMatches`, no shared) aceita, além dos emoticons, só `• ` no começo de uma linha onde o texto pedido tem `- ` ou `* ` na mesma linha. Um rascunho com uma linha só com o marcador (`2. `, `- `, `* ` ou `• `) antes de outra linha não tem como ficar na caixa (a quebra seguinte acaba a lista nesse item vazio): o `type_draft` recusa antes de tocar em qualquer coisa (`BAD_REQUEST`) e o cartão do painel avisa; o cartão também diz que `- `/`* ` aparecem como `•`. Nenhum seletor novo: tudo pelo texto do `readComposerText`.
 
+### Reagir a uma mensagem (sessão 4.12, `REACTION_SELECTORS`)
+
+Sonda de 2026-12-23 (`menu_probe` com `via: "reaction"`, conversa do usuário consigo mesmo, nenhum emoji clicado). O menu da mensagem agora abre só o menu de itens, sem a barra de emojis que abria junto em 2026-12-18.
+
+| Fato | Forma no DOM | Confiança |
+| --- | --- | --- |
+| Botão "Reagir" | `[data-testid=reaction-entry-point]` ao lado do balão, só com o ponteiro por cima | alta (visto) |
+| A barra | `div[role=dialog] div[role=menu]` num `[data-wa-app-portal]` fora da conversa: um `button[aria-pressed]` por emoji, com `img[alt=<emoji>]` (👍 ❤️ 😂 😮 😢 🙏), e um `button[aria-label="Reagir à mensagem"]` (mais emojis), sem `aria-pressed` | alta (visto) |
+| Fechar sem escolher | um Escape fecha a barra; a conversa continua aberta | alta (visto) |
+| `aria-pressed="true"` | o emoji com que o usuário já reagiu | suposto, a conferir com uma reação posta |
+| Reações no balão | `[data-testid=reaction-bubble]` com `img[alt=<emoji>]` | média (mapa da sessão 1.2) |
+
 ### Sugestões abertas pela caixa (sessão 4.11)
 
 Lido ao vivo em 2026-12-23 (`dom_probe` com a extensão, conversa do usuário consigo mesmo, textos inventados, nada enviado).

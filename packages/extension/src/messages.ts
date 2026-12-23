@@ -8,7 +8,7 @@ import { isRelativeDivider, numericDateToIso } from './dates';
 import { exclusive } from './lock';
 import { readHeaderTitle } from './openchat';
 import {
-  CONVERSATION_SELECTORS, messageDirection, messageMediaKind, parseAudioDuration, parseDateDivider, parsePrePlainText,
+  CONVERSATION_SELECTORS, REACTION_SELECTORS, messageDirection, messageMediaKind, parseAudioDuration, parseDateDivider, parsePrePlainText,
   UNREAD_DIVIDER_RE, parseUnreadCount, plainText, queryAllFirst, queryFirst, readAuthor, readDocument, readMessageMeta, readPoll,
   readVideoDuration,
 } from './selectors';
@@ -41,6 +41,8 @@ export interface RawMessage {
   quoted: Quoted | null;
   edited: boolean;
   forwarded: boolean;
+  /** Os emojis das reações no balão, sem repetir (sessão 4.12); ausente sem nenhuma. */
+  reactions?: string[];
   /** Há um separador de data logo antes desta linha (começa outro dia). */
   dividerBefore: boolean;
   /** A data ISO (AAAA-MM-DD) do separador ("HOJE", "ONTEM", dia da semana, DD/MM/AAAA...), ou null se não deu para saber. */
@@ -143,6 +145,9 @@ export function readMessageRow(row: Element): RawMessage | null {
       truncated = r.cut;
     }
   }
+  // Só emojis curtos: um alt fora disso não é uma reação.
+  const reactions = [...new Set(queryAllFirst(row, REACTION_SELECTORS.shownEmoji).map((i) => i.getAttribute('alt') ?? ''))]
+    .filter((e) => e !== '' && e.length <= 32 && !/[\p{L}\s]/u.test(e));
   // "Ler mais": o DOM só tem o começo do texto. Nunca clicar; só avisar.
   if (queryFirst(row, c.readMore)) truncated = true;
   return {
@@ -160,6 +165,7 @@ export function readMessageRow(row: Element): RawMessage | null {
     quoted: readQuoted(row),
     edited: meta?.edited ?? false,
     forwarded: queryFirst(row, c.forwarded) !== null,
+    ...(reactions.length > 0 ? { reactions } : {}),
   };
 }
 
@@ -302,6 +308,7 @@ export function finalizeMessages(raw: RawMessage[]): ChatMessage[] {
     if (r.quoted) m.quoted = r.quoted;
     if (r.edited) m.edited = true;
     if (r.forwarded) m.forwarded = true;
+    if (r.reactions) m.reactions = r.reactions;
     if (r.truncated) m.truncated = true;
     if (!r.text && !r.media) m.unsupported = true;
     out.push(m);

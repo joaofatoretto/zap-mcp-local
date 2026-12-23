@@ -878,7 +878,9 @@ describe('código-fonte do quote.ts e do quoteprobe.ts', () => {
 
   it('a sonda só clica na seta, no item escolhido por pickReplyItem e no "Cancelar"', () => {
     const clicks = [...quoteprobeSource.matchAll(/page\.click\(([^,)]+)/g)].map((m) => m[1]);
-    expect(clicks.sort()).toEqual(['button', 'button!', 'cancel', 'pick.item.el'].sort());
+    expect(clicks.sort()).toEqual(['button', 'button!', 'cancel', 'pick.item.el', 'react'].sort());
+    // Sessão 4.12: react é só o "Reagir" do balão, que abre a barra; a sonda nunca clica num emoji.
+    expect(quoteprobeSource).toContain('const react = queryFirst(row.el, REACTION_SELECTORS.button);');
     expect(quoteprobeSource).toContain("const button = page.cancelButton();");
     expect(quoteprobeSource).toContain('const cancel = page.cancelButton();');
     expect(quoteprobeSource).toContain('pickReplyItem(items)');

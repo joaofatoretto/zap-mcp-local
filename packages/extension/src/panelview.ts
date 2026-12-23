@@ -1,8 +1,9 @@
 import {
   DRAFT_TEXT_MAX, NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_CLICK_LOCK_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS,
-  SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, SEND_QUEUE_MAX, WHATSAPP_EMOTICONS, foldChatName, formatPhoneForDisplay, hasEmptyListItemInside,
+  SEND_FIRST_DELAY_MIN_MS, SEND_HOURLY_CAP, REACTION_EXCERPT_MAX, SEND_QUEUE_MAX, WHATSAPP_EMOTICONS, foldChatName, formatPhoneForDisplay, hasEmptyListItemInside,
   LITERAL_EMOTICONS_MAX, hasWhatsAppBullet, tooManyLiteralEmoticons, whatsAppEmoticonsIn,
 } from '@zap/shared';
+import type { ReactionTarget } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
@@ -138,6 +139,13 @@ export function sendTextStats(text: string): string {
 /** Link: http(s)://, www., algo como dominio.tld/caminho ou um domínio solto com um sufixo comum (o WhatsApp também o vira link). */
 const LINK_RE =
   /https?:\/\/|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|br|io|me|ly|gl|co|app|dev|info|xyz|link|site|online|shop|store|biz|tv|us|uk|pt|gov|edu)\b/i;
+/** Sessão 4.12: a dica do botão "Reagir". */
+export const REACTION_HINT = 'Põe esta reação na mensagem, como uma pessoa, em alguns segundos. Quem está na conversa a vê.';
+/** Os tipos de mídia de uma mensagem a que se reage (media.kind); os que faltam saem como "mídia". */
+const MEDIA_LABELS: Readonly<Record<string, string>> = {
+  image: 'foto', video: 'vídeo', album: 'fotos ou vídeos', audio: 'mensagem de voz', document: 'documento', sticker: 'figurinha', link: 'link', poll: 'enquete',
+};
+
 /** Linha que parece em branco: só espaços, caracteres invisíveis de formatação ou "brancos" que não são espaço (braille, Hangul). */
 const isBlankLine = (l: string): boolean => l.replace(/[\s\p{Cf}\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}]/gu, '') === '';
 
@@ -290,7 +298,7 @@ const numberCapped = (view: SendsView): boolean => {
 
 /** O estado de um envio da fila, em poucas palavras (a contagem regressiva muda a cada segundo). */
 export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRecord | null, now: number): string {
-  if (e.status === 'sending') return 'Enviando…';
+  if (e.status === 'sending') return e.reaction ? 'Reagindo…' : 'Enviando…';
   if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
@@ -772,7 +780,58 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     }
   }
 
+  /**
+   * Sessão 4.12: a reação e a mensagem a que ela responde (texto de terceiros, só por textContent), no cartão do rascunho e no do envio.
+   */
+  function reactionBox(emoji: string, t: ReactionTarget): HTMLElement {
+    const box = el('div', 'reaction');
+    box.append(el('p', 'reply-tag', 'Reagir com ' + emoji + ' a esta mensagem:'), el('p', 'reaction-who', t.fromMe ? 'Você' : t.author ?? 'Quem mandou não foi lido'));
+    const what = [t.media !== undefined ? '[' + (MEDIA_LABELS[t.media] ?? 'mídia') + ']' : '', t.text === '' ? '' : t.text + (t.text.length >= REACTION_EXCERPT_MAX ? '…' : '')];
+    box.append(el('div', 'text', what.filter((x) => x !== '').join(' ')));
+    return box;
+  }
+
+  /** O cartão de uma reação: só "Reagir" (aprova, com as mesmas travas do Enviar) e "Descartar". */
+  function buildReactionRow(d: DraftEntry & { reaction: ReactionTarget }): HTMLElement {
+    const row = el('article', 'draft' + (d.status === 'failed' ? ' is-failed' : ''));
+    const head = el('div', 'draft-head');
+    head.append(el('span', 'chat', chatLabel(d)));
+    if (d.index !== undefined) head.append(el('span', 'chat-index', 'nº ' + (d.index + 1)));
+    head.append(el('time', 'when', formatWhen(d.createdAt, now())));
+    row.append(head, reactionBox(d.text, d.reaction));
+    appendWarnings(row, d, false);
+    for (const n of sendNotes(sendsView(), data.conn, now())) row.append(el('p', 'send-note', n));
+    const actions = el('div', 'actions');
+    if (ui.confirmDiscard === d.id) {
+      actions.append(
+        el('span', 'confirm', 'Descartar esta reação?'),
+        button('Descartar', 'btn danger', () => void discard(d.id)),
+        button('Manter', 'btn', () => {
+          ui.confirmDiscard = null;
+          render();
+        }),
+      );
+    } else {
+      const approving = ui.approving === d.id;
+      const go = button(approving ? 'Aprovando…' : 'Reagir', 'btn send', () => void approveSend(d));
+      go.title = REACTION_HINT;
+      if (approving) go.disabled = true;
+      else if (sendsView().sends.length >= SEND_QUEUE_MAX) {
+        go.disabled = true;
+        go.title = SEND_QUEUE_FULL_REASON;
+      }
+      if (focusNext?.id === d.id && focusNext.what === 'send') focusEl = go;
+      actions.append(go, button('Descartar', 'btn quiet', () => {
+        ui.confirmDiscard = d.id;
+        render();
+      }));
+    }
+    row.append(actions);
+    return row;
+  }
+
   function buildRow(d: DraftEntry, block: string | null): HTMLElement {
+    if (d.reaction) return buildReactionRow({ ...d, reaction: d.reaction });
     const accepting = d.status === 'accepting' || ui.starting === d.id;
     const row = el('article', 'draft' + (d.status === 'failed' ? ' is-failed' : '') + (accepting ? ' is-accepting' : ''));
     const head = el('div', 'draft-head');
@@ -933,7 +992,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const editing = ui.editing?.id === d.id;
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
-        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.emojiConversion === true,
+        d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.emojiConversion === true, d.reaction ?? null,
         d.declinedContact ?? null, d.contactKeptOff === true, d.syncContact === false,
         ui.savingContact?.id === d.id ? ui.savingContact.save : null, d.text, d.error, d.createdAt, editing,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
@@ -988,8 +1047,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     }
     // Sessão 4.7: o usuário desmarcou o salvar no rascunho: o envio não salva.
     else if (e.newNumber && e.declinedContact !== undefined) row.append(el('p', 'new-chat-line save-contact-off', SEND_CONTACT_DECLINED_LINE));
-    if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
-    row.append(el('div', 'text', e.text));
+    if (e.reaction) row.append(reactionBox(e.text, e.reaction));
+    else {
+      if (e.quote !== undefined) row.append(el('p', 'reply-tag', '↩ Responde a uma mensagem'));
+      row.append(el('div', 'text', e.text));
+    }
     // Sessão 2.7: o mesmo modo que o cartão do rascunho mostrou quando o usuário aprovou.
     const emoticonMode = emoticonModeNote(e.text, e.emojiConversion === true);
     if (emoticonMode !== null) row.append(el('p', 'send-note emoticon-mode', emoticonMode));
@@ -1011,7 +1073,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const actions = el('div', 'actions');
       if (ui.confirmDiscardSend === e.id) {
         actions.append(
-          el('span', 'confirm', 'Descartar este envio? A mensagem não sai e não volta aos rascunhos.'),
+          el('span', 'confirm', e.reaction ? 'Descartar esta reação? Ela não é feita e não volta aos rascunhos.' : 'Descartar este envio? A mensagem não sai e não volta aos rascunhos.'),
           button('Descartar', 'btn danger', () => void sendAction(e.id, PANEL_DISCARD_SEND)),
           button('Manter', 'btn', () => {
             ui.confirmDiscardSend = null;
@@ -1020,7 +1082,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         );
       } else {
         const cancel = button('Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
-        cancel.title = 'Não envia: a mensagem volta para os rascunhos.';
+        cancel.title = e.reaction ? 'Não reage: a reação volta para os rascunhos.' : 'Não envia: a mensagem volta para os rascunhos.';
         actions.append(cancel, button('Descartar', 'btn quiet', () => {
           ui.confirmDiscardSend = e.id;
           render();
@@ -1078,7 +1140,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.emojiConversion === true, e.text, e.error, e.approvedAt,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.emojiConversion === true, e.reaction ?? null, e.text, e.error, e.approvedAt,
         ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);

@@ -1010,6 +1010,24 @@ export const MESSAGE_MENU_SELECTORS = {
   menuItem: entry('[role="menuitem"]'),
 } as const;
 
+/**
+ * Reações (sessão 4.12, sonda de 2026-12-23 na conversa consigo mesmo; a dos balões, da sessão 1.2). O "Reagir" do balão abre, fora da
+ * conversa, div[role=dialog] > … > div[role=menu] com um button[aria-pressed] por emoji rápido (img[alt=<emoji>]; aria-pressed=true: o usuário
+ * já reagiu com ele) e um último button, sem aria-pressed ("Reagir à mensagem", mais emojis), que nunca é clicado. Um Escape fecha a barra.
+ */
+export const REACTION_SELECTORS = {
+  /** Relativo à linha da mensagem: o botão "Reagir" ao lado do balão, que só existe com o ponteiro por cima dele. */
+  button: entry('[data-testid="reaction-entry-point"]'),
+  /** A barra dos emojis rápidos, na página inteira. */
+  bar: entry('[role="dialog"] [role="menu"]'),
+  /** Relativos à barra: um emoji, e a imagem dele. */
+  option: entry('button[aria-pressed]'),
+  optionEmoji: entry('img[alt]'),
+  /** Relativos à linha da mensagem: as reações que o balão mostra, e cada emoji delas. */
+  shown: entry('[data-testid="reaction-bubble"]'),
+  shownEmoji: entry('[data-testid="reaction-bubble"] img[alt]'),
+} as const;
+
 /** O elemento clicável em volta de um ícone achado por seletor (closest): um button ou um [role=button]. */
 export const CLICKABLE_SELECTOR = 'button, [role="button"]';
 

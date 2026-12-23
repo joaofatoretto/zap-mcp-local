@@ -1980,3 +1980,71 @@ describe('sessão 2.7: o modo dos emoticons na fila de envios', () => {
     expect(sends.map((e) => [e.id, e.emojiConversion])).toEqual([['a', undefined], ['b', true]]);
   });
 });
+
+describe('reações aprovadas (sessão 4.12)', () => {
+  const SEEN = 'Mensagem secreta inventada';
+  const reaction = { chat: 'Fulana Teste', text: '❤️', quote: 'MSG1', reaction: { fromMe: false, author: 'Fulana', text: SEEN } };
+  async function reacting(s: ReturnType<typeof setup>) {
+    await s.drafts.propose(reaction);
+    const a = await s.sends.approve('d1', '❤️');
+    if (!a.ok) throw new Error('approve');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    const r = await s.sends.tick(s.ctx());
+    return { ticket: s.calls.at(-1)!.ticket, draft: s.calls.at(-1)!.draft, done: r.started!.done };
+  }
+
+  it('fica ao lado do rascunho da conversa; uma por mensagem; não se aceita nem se edita', async () => {
+    const s = setup();
+    expect((await s.drafts.propose(reaction)).ok).toBe(true);
+    expect(await s.drafts.propose({ chat: 'Fulana Teste', text: SECRET })).toMatchObject({ ok: true, value: { queued: 2 } });
+    expect(await s.drafts.propose({ ...reaction, quote: 'MSG2' })).toMatchObject({ ok: true, value: { queued: 3 } });
+    expect(await s.drafts.propose({ ...reaction, text: '👍' })).toMatchObject({ ok: true, value: { queued: 3, replaced: true } });
+    const id = (await s.drafts.state()).drafts.find((d) => d.text === '👍')!.id;
+    expect(await s.drafts.edit(id, 'oi')).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await s.drafts.accept(id, async () => { throw new Error('nunca'); })).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(s.drafts.busy()).toBe(false);
+    const list = await s.drafts.summaries();
+    expect(list.drafts.filter((d) => d.reaction)).toHaveLength(2);
+    expect(JSON.stringify(list)).not.toContain(SEEN);
+  });
+
+  it('o último passo autorizado é a reação da fila, nunca um texto para enviar; conta no teto e o bilhete vale uma vez', async () => {
+    const s = setup();
+    const { ticket, draft, done } = await reacting(s);
+    expect(draftPayloadSchema.safeParse(draft).success).toBe(true);
+    expect(draft).toMatchObject({ reaction: reaction.reaction });
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toEqual({
+      ok: true, value: { chat: 'Fulana Teste', id: 'MSG1', emoji: '❤️', target: reaction.reaction },
+    });
+    expect(dayCount(s)).toBe(1);
+    expect(await s.sends.authorize({ chat: 'Fulana Teste', ticket })).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
+    s.reply({ ok: true, outcome: okOutcome() });
+    await done;
+    expect((await s.sends.state()).sends).toEqual([]);
+  });
+
+  it('cancelar a devolve como reação; estragada no storage, sai da fila em vez de virar mensagem', async () => {
+    const s = setup();
+    await s.drafts.propose(reaction);
+    await s.sends.approve('d1', '❤️');
+    expect((await s.sends.cancel('d1')).ok).toBe(true);
+    expect((await s.drafts.state()).drafts).toMatchObject([{ text: '❤️', quote: 'MSG1', reaction: reaction.reaction }]);
+    const entry = { id: 'x1', ...reaction, status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0 };
+    expect(parseSendState({ sends: [entry] }).sends).toHaveLength(1);
+    expect(parseSendState({ sends: [{ ...entry, reaction: { text: 1 } }, { ...entry, id: 'x2', quote: undefined }] }).sends).toEqual([]);
+  });
+
+  it('recusada antes do clique: diz por quê, sem falar em texto na caixa nem em citação; não conferida: a fila para', async () => {
+    const s = setup();
+    const { done } = await reacting(s);
+    s.reply({ ok: true, outcome: { ok: false, stage: 'send', quote: 'none', error: { code: 'REACTION_EXISTS', message: 'Você já reagiu.' } } });
+    await done;
+    const failed = (await s.sends.state()).sends[0]!;
+    expect(failed.error).toEqual({ code: 'REACTION_EXISTS', message: 'Você já reagiu.' });
+    const u = setup();
+    const v = await reacting(u);
+    u.reply({ ok: true, outcome: okOutcome(false) });
+    await v.done;
+    expect((await u.sends.state()).halted).toMatchObject({ code: SEND_UNVERIFIED, message: expect.stringContaining('A reação em') });
+  });
+});

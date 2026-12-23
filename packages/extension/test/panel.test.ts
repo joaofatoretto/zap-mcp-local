@@ -1564,3 +1564,27 @@ describe('painel: sem sincronizar com o celular (syncContact false, sessão 4.9)
     expect(m.root.querySelector('.send-item .save-contact-no-sync')).toBeNull();
   });
 });
+
+describe('painel: reações (sessão 4.12)', () => {
+  const target = { fromMe: false, author: 'Fulana', text: '<b>Oi</b> ❤️' };
+  const reactionDraft = draft({ id: 'r1', text: '❤️', quote: 'MSG1', reaction: target });
+  it('mostra o emoji e a mensagem (como texto) e só "Reagir" e "Descartar"; o clique aprova com o emoji mostrado', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [reactionDraft] });
+    await m.panel.refresh();
+    const row = m.root.querySelector('.draft')!;
+    expect(row.textContent).toContain('Reagir com ❤️ a esta mensagem:');
+    expect(row.querySelector('.reaction-who')!.textContent).toBe('Fulana');
+    expect(row.querySelector('.text')!.textContent).toBe('<b>Oi</b> ❤️');
+    expect(row.querySelector('b')).toBeNull();
+    const buttons = [...row.querySelectorAll('button')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Reagir', 'Descartar']);
+    buttons[0]!.click();
+    await new Promise((r) => setTimeout(r));
+    expect(m.sent.find((x) => x.type === PANEL_APPROVE_SEND)).toMatchObject({ id: 'r1', text: '❤️' });
+  });
+  it('a minha mensagem e uma mídia sem legenda', async () => {
+    const m = mount({ conn: conn('connected'), drafts: [draft({ text: '👍', quote: 'MSG2', reaction: { fromMe: true, text: '', media: 'audio' } })] });
+    await m.panel.refresh();
+    expect(m.root.querySelector('.reaction')!.textContent).toBe('Reagir com 👍 a esta mensagem:Você[mensagem de voz]');
+  });
+});
