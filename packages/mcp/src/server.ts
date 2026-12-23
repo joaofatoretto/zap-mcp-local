@@ -18,6 +18,8 @@ export interface McpServerOptions {
   downloadAudioDeps?: () => DownloadAudioDeps;
   /** O Chrome do Zap está com a porta de depuração aberta? null sem dar para saber. Só o index.ts o passa (roda o PowerShell). */
   chromeDebugPort?: () => Promise<boolean | null>;
+  /** O aviso de que este MCP é de um build anterior ao do disco (sessão 4.10, ownbuild.ts). Só o index.ts o passa. */
+  outdatedNotice?: (always?: boolean) => string | undefined;
 }
 
 /**
@@ -27,14 +29,16 @@ export interface McpServerOptions {
  * nunca lança e leva no máximo CALL_END_TIMEOUT_MS.
  */
 export async function runToolCall(
-  client: BridgeClient, tool: string, handler: (call: BridgeClient) => Promise<CallToolResult>,
+  client: BridgeClient, tool: string, handler: (call: BridgeClient) => Promise<CallToolResult>, outdatedNotice?: McpServerOptions['outdatedNotice'],
 ): Promise<CallToolResult> {
   const call = client.forCall(tool);
   try {
     const result = await handler(call);
     // Sessão 0.7: a bridge subiu agora, reiniciou ou ficou desatualizada. Um bloco à parte, fora do conteúdo do WhatsApp.
-    const notice = call.bridgeNotice?.(tool === 'bridge_status');
-    return notice === undefined ? result : { ...result, content: [...result.content, { type: 'text', text: notice }] };
+    // Sessão 4.10: e este MCP ficou atrás do build do disco.
+    const always = tool === 'bridge_status';
+    const notices = [call.bridgeNotice?.(always), outdatedNotice?.(always)].filter((n) => n !== undefined);
+    return notices.length === 0 ? result : { ...result, content: [...result.content, ...notices.map((text) => ({ type: 'text' as const, text }))] };
   } finally {
     await call.endCall();
   }
@@ -45,7 +49,7 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
   const server = new McpServer({ name: 'zap', version: '0.1.0' }, { instructions: SERVER_INSTRUCTIONS });
   /** Os números que o lookup_number desta conexão mostrou ao usuário (sessão 4.10). */
   const shown = new ShownNumbers();
-  const run = (tool: string, handler: (call: BridgeClient) => Promise<CallToolResult>) => runToolCall(client, tool, handler);
+  const run = (tool: string, handler: (call: BridgeClient) => Promise<CallToolResult>) => runToolCall(client, tool, handler, opts.outdatedNotice);
   server.registerTool(
     'ping',
     { description: 'Testa a ponte inteira (MCP, bridge, extensão, aba do WhatsApp Web) e devolve o resultado com o tempo de ida e volta em ms.' },

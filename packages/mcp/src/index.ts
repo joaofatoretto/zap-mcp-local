@@ -1,14 +1,20 @@
+import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { resolveConfigDir, resolvePort } from '@zap/shared/node';
 import { cleanupAudioDirInBackground } from './audiofiles';
 import { BridgeSupervisor, autostartEnabled } from './bridgeup';
 import { registerOrganizeTools } from './organize';
 import { RecordingBridgeClient } from './recording';
+import { createOutdatedNotice } from './ownbuild';
 import { registerSearchTool } from './search';
 import { createMcpServer } from './server';
 import { createStoreProvider, resolveDbPath } from './store';
 import { defaultDownloadAudioDeps } from './tools';
 import { chromeDebugPort, zapRepoRoot } from './whatsapp';
+
+/** Posto pelo build.mjs: 'zap-build:' e o hash deste bundle. */
+declare const __ZAP_BUILD__: string | undefined;
+const build = typeof __ZAP_BUILD__ === 'string' ? __ZAP_BUILD__.slice('zap-build:'.length) : 'dev';
 
 // stdout é do protocolo MCP: nada de console.log aqui.
 const configDir = resolveConfigDir();
@@ -25,6 +31,7 @@ const client = new RecordingBridgeClient({ port, configDir, supervisor }, store)
 // responder, o bridge_status diz que não sabe em vez de segurar a resposta.
 const server = createMcpServer(client, {
   chromeDebugPort: () => chromeDebugPort({ timeoutMs: 5_000 }),
+  outdatedNotice: createOutdatedNotice(build, fileURLToPath(import.meta.url)),
   downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }),
 });
 registerSearchTool(server, store);

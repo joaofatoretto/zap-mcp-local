@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
+import { BUILD_DEFINE, writeStamped } from '../../scripts/stamp-build.mjs';
 
-await build({
+const { outputFiles } = await build({
   entryPoints: { index: 'src/index.ts', report: 'src/report-main.ts', chrome: 'src/chrome-main.ts' },
   outdir: 'dist',
   bundle: true,
@@ -10,4 +11,7 @@ await build({
   external: ['@modelcontextprotocol/sdk', '@modelcontextprotocol/sdk/*'],
   sourcemap: true,
   logLevel: 'info',
+  define: BUILD_DEFINE,
+  write: false,
 });
+writeStamped(outputFiles, 'index.js', '');
