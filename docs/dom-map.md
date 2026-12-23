@@ -229,8 +229,8 @@ Sonda de 2026-12-23 (`menu_probe` com `via: "reaction"`, conversa do usuário co
 | Botão "Reagir" | `[data-testid=reaction-entry-point]` ao lado do balão, só com o ponteiro por cima | alta (visto) |
 | A barra | `div[role=dialog] div[role=menu]` num `[data-wa-app-portal]` fora da conversa: um `button[aria-pressed]` por emoji, com `img[alt=<emoji>]` (👍 ❤️ 😂 😮 😢 🙏), e um `button[aria-label="Reagir à mensagem"]` (mais emojis), sem `aria-pressed` | alta (visto) |
 | Fechar sem escolher | um Escape fecha a barra; a conversa continua aberta | alta (visto) |
-| `aria-pressed="true"` | o emoji com que o usuário já reagiu | suposto, a conferir com uma reação posta |
-| Reações no balão | `[data-testid=reaction-bubble]` com `img[alt=<emoji>]` | média (mapa da sessão 1.2) |
+| `aria-pressed="true"` | o emoji com que o usuário já reagiu; o clique nele tira a reação, e a dos outros fica | alta (visto num grupo) |
+| Reações no balão | `button[data-testid=reaction-bubble]` (o `aria-label` traz os emojis e o total) com um `reaction-bubble-item` e `img[alt=<emoji>]` por emoji diferente, e a contagem quando há mais de uma | alta (visto num grupo) |
 
 ### Sugestões abertas pela caixa (sessão 4.11)
 
