@@ -29,3 +29,7 @@ Como opção, o próprio MCP transcreve a mensagem de voz baixada com o Whisper 
 
 ## Registro da sessão
 <!-- Adicionado pelo Claude ao fim da sessão: data, o que foi feito, decisões, próximos passos. -->
+
+### 2026-12-22 — Claude
+
+**Pendências do épico 5 para esta sessão (2026-12-22):** (1) no `read_messages`, as mensagens de voz mais recentes de uma conversa vieram sem duração (o `download_audio` devolveu a duração certa): ler a duração delas como nas outras; (2) conferir com um áudio novo, mandado por alguém de confiança, se o "Baixar" marca o áudio como ouvido para quem mandou (a T4 da 5.2), antes de transcrever em série.
