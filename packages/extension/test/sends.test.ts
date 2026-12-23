@@ -1,4 +1,4 @@
-import { draftPayloadSchema, saveContactContentParamsSchema } from '@zap/shared';
+import { DRAFT_QUEUE_MAX, draftPayloadSchema, saveContactContentParamsSchema } from '@zap/shared';
 import type { SaveContactOutcome } from '@zap/shared';
 import {
   NEW_NUMBER_DAILY_CAP, SEND_APPROVAL_TTL_MS, SEND_DAILY_CAP, SEND_DAY_START_HOUR, SEND_FIRST_DELAY_MAX_MS, SEND_FIRST_DELAY_MIN_MS, SEND_GAP_MAX_MS, SEND_GAP_MIN_MS,
@@ -11,7 +11,7 @@ import type { SendReply } from '../src/connection';
 import { createDraftQueue } from '../src/drafts';
 import type { DraftState } from '../src/drafts';
 import {
-  CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, nextSendDayStart,
+  CONTACT_NOT_SAVED, CONTACT_SAVE_MAYBE, SEND_EXPIRED, SEND_LOST, SEND_STOPPED, SEND_UNVERIFIED, STALE_SEND_MS, contactFailure, createSendQueue, nextSendDayStart,
   capKey, parseCountRecord, parseSendState, sendDay, sendFailure, sentNotice, sha256Hex,
 } from '../src/sends';
 import type { SendCountRecord, SendState, TickContext } from '../src/sends';
@@ -19,6 +19,11 @@ import type { SendCountRecord, SendState, TickContext } from '../src/sends';
 // Dados inventados.
 const T0 = new Date(2026, 2, 12, 15, 30).getTime();
 const SECRET = 'Oi segredo, tudo bem?';
+
+/** Enche a fila de rascunhos com outras conversas. */
+async function fillDrafts(drafts: ReturnType<typeof createDraftQueue>): Promise<void> {
+  for (let i = 0; i < DRAFT_QUEUE_MAX; i++) expect(await drafts.propose({ chat: 'Conversa inventada ' + i, text: 'oi' })).toMatchObject({ ok: true });
+}
 
 function setup(opts: {
   sends?: unknown; count?: unknown; failCountSave?: boolean; failSendSave?: () => boolean; digest?: (salt: string, key: string) => Promise<string>;
@@ -876,7 +881,7 @@ describe('fila de envios: parada no primeiro erro', () => {
 });
 
 describe('fila de envios: cancelar, descartar e list_sends', () => {
-  it('cancelar volta aos rascunhos como pending com o mesmo id; conflito de conversa: erro e o envio fica', async () => {
+  it('cancelar volta aos rascunhos como pending com o mesmo id; conflito de conversa: erro, e o envio fica, parado', async () => {
     const s = setup();
     await approved(s);
     expect(await s.sends.cancel('d1')).toEqual({ ok: true, value: { cancelled: true } });
@@ -887,7 +892,50 @@ describe('fila de envios: cancelar, descartar e list_sends', () => {
     await s.sends.approve('d1', SECRET);
     await s.drafts.propose({ chat: 'Fulana Teste', text: 'outro' });
     expect(await s.sends.cancel('d1')).toMatchObject({ ok: false, error: { code: 'BUSY' } });
-    expect((await s.sends.state()).sends.map((e) => e.id)).toEqual(['d1']);
+    expect((await s.sends.state()).sends).toMatchObject([{ id: 'd1', status: 'failed', error: { code: SEND_STOPPED } }]);
+  });
+
+  // Sessão 4.14: sem lugar nos rascunhos, a mensagem aprovada não sai mesmo assim.
+  it.each([
+    ['já há um rascunho da conversa', 'BUSY', 'Já há um rascunho dessa conversa'],
+    ['a fila de rascunhos está cheia', 'DRAFT_QUEUE_FULL', 'A fila de rascunhos está cheia'],
+  ])('cancelar quando %s: o envio para, o erro diz por quê, os outros seguem e ele volta quando houver lugar', async (_n, code, why) => {
+    const s = setup();
+    await approved(s);
+    if (code === 'BUSY') await s.drafts.propose({ chat: 'Fulana Teste', text: 'outro' });
+    else await fillDrafts(s.drafts);
+    const r = await s.sends.cancel('d1');
+    expect(r).toMatchObject({ ok: false, error: { code } });
+    if (r.ok) throw new Error('cancel');
+    expect(r.error.message).toContain('O envio parou: a mensagem não vai sair, mas não voltou aos rascunhos. ' + why);
+    expect(r.error.message).not.toContain(SECRET);
+    const st = await s.sends.state();
+    expect(st.sends).toMatchObject([{ id: 'd1', text: SECRET, status: 'failed', error: { code: SEND_STOPPED } }]);
+    expect(st.halted).toBeUndefined();
+    // Guardado assim: um service worker novo também não o envia.
+    expect(s.sendSaves.at(-1)!.sends[0]).toMatchObject({ id: 'd1', status: 'failed' });
+    s.advance(SEND_FIRST_DELAY_MAX_MS + SEND_GAP_MAX_MS);
+    expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
+    expect(s.calls).toEqual([]);
+    // De novo, ainda sem lugar: o mesmo erro, e continua parado.
+    expect(await s.sends.cancel('d1')).toEqual(r);
+    const other = (await s.drafts.state()).drafts[0]!;
+    await s.drafts.discard(other.id);
+    expect(await s.sends.cancel('d1')).toEqual({ ok: true, value: { cancelled: true } });
+    expect((await s.sends.state()).sends).toEqual([]);
+    expect((await s.drafts.state()).drafts.at(-1)).toMatchObject({ id: 'd1', text: SECRET, status: 'pending' });
+  });
+
+  it('cancelar sem lugar um que já tinha falhado: o erro da falha fica, e a resposta não diz que ele não saiu', async () => {
+    const s = setup();
+    const { done } = await started(s);
+    s.reply({ ok: false, code: 'TIMEOUT' });
+    await done;
+    const before = (await s.sends.state()).sends[0]!;
+    await s.drafts.propose({ chat: 'Fulana Teste', text: 'outro' });
+    const r = await s.sends.cancel('d1');
+    expect(r).toMatchObject({ ok: false, error: { code: 'BUSY', message: expect.stringMatching(/^Este envio já estava parado e não voltou aos rascunhos\. /) } });
+    expect((await s.sends.state()).sends[0]).toMatchObject({ status: 'failed', error: before.error });
   });
 
   it('descartar (approved ou failed); sending não se cancela nem descarta', async () => {
@@ -1224,6 +1272,28 @@ describe('fila de envios: número novo (newNumber, sessão 4.3)', () => {
     expect(await s.sends.cancel(id)).toEqual({ ok: true, value: { cancelled: true } });
     expect((await s.drafts.state()).drafts).toMatchObject([{ id, chat: UK, newNumber: true, profile: PROFILE, status: 'pending' }]);
     expect(await s.sends.newNumbers()).toEqual([]);
+  });
+
+  // Sessão 4.14. Uma proposta com número é barrada com um envio desses na fila: o conflito só vem de uma corrida (o restore a imita).
+  it.each([
+    ['o mesmo número já nos rascunhos', 'BUSY', UK],
+    ['outro número nos rascunhos', 'NEW_NUMBER_BUSY', UK2],
+    ['a fila cheia', 'DRAFT_QUEUE_FULL', null],
+  ])('cancelar sem lugar (%s): o envio para e nada sai', async (_n, code, chat) => {
+    const s = setupN();
+    const id = await approveNumber(s);
+    if (chat === null) await fillDrafts(s.drafts);
+    else await s.drafts.restore({ id: 'd99', chat, text: TEXT, newNumber: true, profile: { title: chat }, status: 'pending', createdAt: T0, updatedAt: T0 });
+    const r = await s.sends.cancel(id);
+    expect(r).toMatchObject({ ok: false, error: { code, message: expect.stringContaining('a mensagem não vai sair') } });
+    expect(JSON.stringify(r)).not.toMatch(/7700|900123|900456/);
+    expect((await s.sends.state()).sends).toMatchObject([{ id, newNumber: true, profile: PROFILE, status: 'failed', error: { code: SEND_STOPPED } }]);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect((await s.sends.tick(s.ctx)).started).toBeUndefined();
+    expect(s.calls).toEqual([]);
+    await s.drafts.discard((await s.drafts.state()).drafts[0]!.id);
+    expect(await s.sends.cancel(id)).toMatchObject({ ok: true });
+    expect((await s.drafts.state()).drafts.at(-1)).toMatchObject({ id, chat: UK, newNumber: true, profile: PROFILE });
   });
 
   it('authorize compara os dígitos do título (ou o título do perfil confirmado), não o nome dobrado', async () => {
@@ -2032,6 +2102,24 @@ describe('reações aprovadas (sessão 4.12)', () => {
     const entry = { id: 'x1', ...reaction, status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0 };
     expect(parseSendState({ sends: [entry] }).sends).toHaveLength(1);
     expect(parseSendState({ sends: [{ ...entry, reaction: { text: 1 } }, { ...entry, id: 'x2', quote: undefined }] }).sends).toEqual([]);
+  });
+
+  it.each([['já há um pedido para a mesma mensagem', 'BUSY'], ['a fila está cheia', 'DRAFT_QUEUE_FULL']])('cancelar quando %s: a reação não é feita', async (_n, code) => {
+    const s = setup();
+    await s.drafts.propose(reaction);
+    await s.sends.approve('d1', '❤️');
+    if (code === 'BUSY') await s.drafts.propose({ ...reaction, text: '👍' });
+    else await fillDrafts(s.drafts);
+    const r = await s.sends.cancel('d1');
+    expect(r).toMatchObject({ ok: false, error: { code, message: expect.stringContaining('O envio parou: a reação não vai ser feita, mas o pedido não voltou aos rascunhos. ') } });
+    if (code === 'BUSY') expect(r).toMatchObject({ error: { message: expect.stringContaining('reação a essa mensagem') } });
+    expect(JSON.stringify(r)).not.toContain(SEEN);
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
+    expect(s.calls).toEqual([]);
+    await s.drafts.discard((await s.drafts.state()).drafts[0]!.id);
+    expect(await s.sends.cancel('d1')).toMatchObject({ ok: true });
+    expect((await s.drafts.state()).drafts.at(-1)).toMatchObject({ text: '❤️', quote: 'MSG1', reaction: reaction.reaction });
   });
 
   it('recusada antes do clique: diz por quê, sem falar em texto na caixa nem em citação; não conferida: a fila para', async () => {

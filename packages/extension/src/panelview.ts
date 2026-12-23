@@ -318,7 +318,7 @@ export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRe
     const doubt = e.uncertain ? 'a ' + (progress.sent + 1) + 'ª pode ter saído' : '';
     return (stopped ? 'Parada por você' : 'Parou no meio') + ': ' + [gone, doubt].filter((x) => x !== '').join('; ');
   }
-  if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
+  if (e.status === 'failed') return stopped ? 'Cancelado: não sai' : e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
   if (e.newNumber && numberCapped(view)) return 'Teto de números novos atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
@@ -1211,7 +1211,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
           }),
         );
       } else {
-        const cancel = button(e.sent ? (e.status === 'approved' ? 'Parar: voltar o resto aos rascunhos' : 'Voltar o resto aos rascunhos') : 'Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
+        // Sessão 4.14: já cancelado, mas sem lugar nos rascunhos naquela hora: o botão só tenta voltá-lo.
+        const stopped = e.error?.code === SEND_STOPPED;
+        const cancel = button(e.sent ? (e.status === 'approved' ? 'Parar: voltar o resto aos rascunhos' : 'Voltar o resto aos rascunhos') : stopped ? 'Voltar aos rascunhos' : 'Cancelar envio', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
         cancel.title = e.sent ? 'As que já saíram ficam na conversa; as que faltam voltam para os rascunhos, para você aprovar de novo ou não.' : e.reaction ? 'Nada muda na mensagem: o pedido volta para os rascunhos.' : 'Não envia: a mensagem volta para os rascunhos.';
         actions.append(cancel, button('Descartar', 'btn quiet', () => {
           ui.confirmDiscardSend = e.id;

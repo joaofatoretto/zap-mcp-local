@@ -936,14 +936,16 @@ export function createDraftQueue(opts: {
     restore: (entry) => serial(async (s) => {
       const key = chatKey(entry);
       if (s.drafts.some((d) => d.id === entry.id || chatKey(d) === key)) {
-        return fail(ErrorCode.BUSY, 'Já há um rascunho dessa conversa no painel; descarte ou resolva aquele antes de cancelar este envio.');
+        return fail(ErrorCode.BUSY, entry.reaction
+          ? 'Já há um pedido de reação a essa mensagem nos rascunhos; descarte ou resolva aquele para este poder voltar.'
+          : 'Já há um rascunho dessa conversa no painel; descarte ou resolva aquele para este poder voltar.');
       }
       // Uma conversa nova com número de cada vez (sessão 4.3).
       if (entry.newNumber && s.drafts.some((d) => d.newNumber)) {
-        return fail(ErrorCode.NEW_NUMBER_BUSY, 'Já há uma conversa nova com número nos rascunhos; descarte ou resolva aquela antes de cancelar este envio.');
+        return fail(ErrorCode.NEW_NUMBER_BUSY, 'Já há uma conversa nova com número nos rascunhos; descarte ou resolva aquela para esta poder voltar.');
       }
       if (s.drafts.length >= DRAFT_QUEUE_MAX) {
-        return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila de rascunhos está cheia (' + DRAFT_QUEUE_MAX + '); aceite ou descarte algum antes de cancelar este envio.');
+        return fail(ErrorCode.DRAFT_QUEUE_FULL, 'A fila de rascunhos está cheia (' + DRAFT_QUEUE_MAX + '); aceite ou descarte algum para este poder voltar.');
       }
       const t = now();
       s.drafts = [...s.drafts, {

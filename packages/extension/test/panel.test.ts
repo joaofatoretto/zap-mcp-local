@@ -1022,6 +1022,22 @@ describe('painel: avisos do texto que vai sair (revisão de segurança)', () => 
     expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Cancelar envio', 'Descartar']);
     expect((m.root.querySelector('.halt') as HTMLElement).hidden).toBe(true);
   });
+
+  it('cancelado sem lugar nos rascunhos (sessão 4.14): diz que não sai e por quê, e o botão passa a "Voltar aos rascunhos"', async () => {
+    const why = 'O envio parou: a mensagem não vai sair, mas não voltou aos rascunhos. Já há um rascunho dessa conversa no painel.';
+    const m = mount({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem()] }) }, (msg) => {
+      if (msg.type !== PANEL_CANCEL_SEND) return { ok: true };
+      m.setSnap({ conn: conn('connected'), drafts: [], sends: sendsView({ sends: [sendItem({ status: 'failed', error: { code: 'SEND_STOPPED', message: 'Você cancelou este envio: a mensagem não saiu.' } })] }) });
+      return { ok: false, error: { code: 'BUSY', message: why } };
+    });
+    await m.panel.refresh();
+    m.buttons('Cancelar envio')[0]!.click();
+    await settle();
+    const row = m.root.querySelector('.send-item')!;
+    expect(row.querySelector('.send-state')!.textContent).toBe('Cancelado: não sai');
+    expect([...row.querySelectorAll('.error')].map((x) => x.textContent)).toEqual(['Você cancelou este envio: a mensagem não saiu.', why]);
+    expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Voltar aos rascunhos', 'Descartar']);
+  });
 });
 
 describe('painel: conversa nova com um contato salvo (newChat, sessão 4.2)', () => {

@@ -52,7 +52,7 @@ export const SEND_RELOADED = 'SEND_RELOADED';
 /** Código local: a mensagem saiu (o Enter foi apertado e a caixa esvaziou), mas não apareceu na conversa como esperado. */
 export const SEND_UNVERIFIED = 'SEND_UNVERIFIED';
 
-/** Código local (sessão 4.13): o usuário parou a sequência no meio. Não para a fila. */
+/** Código local: o usuário parou a sequência no meio (sessão 4.13), ou cancelou um envio que não coube nos rascunhos (4.14). Não para a fila. */
 export const SEND_STOPPED = 'SEND_STOPPED';
 
 export interface SendEntry {
@@ -234,7 +234,8 @@ export interface SendQueue {
   approve(id: unknown, text: unknown, save?: unknown): Promise<QueueResult<{ approved: true; notBefore: number }>>;
   /**
    * Volta o envio (approved ou failed) à fila de rascunhos como pending. Sessão 4.13: de uma sequência, só o que ainda não saiu (com a dúvida,
-   * maybeSent, se não dá para saber da primeira); com uma mensagem dela saindo agora, para depois dela.
+   * maybeSent, se não dá para saber da primeira); com uma mensagem dela saindo agora, para depois dela. Sessão 4.14: sem lugar nos rascunhos,
+   * dá erro, mas o envio para (failed, SEND_STOPPED) e não sai mais.
    */
   cancel(id: unknown): Promise<QueueResult<{ cancelled: true }>>;
   /** Tira o envio (approved ou failed) da fila. */
@@ -525,6 +526,13 @@ export function sequenceProgress(e: Pick<SendEntry, 'text' | 'more' | 'sent' | '
     ...(left === 0 ? [] : [left === 1 ? 'falta 1, que não saiu' : 'faltam ' + left + ', que não saíram']),
   ].join('; ');
   return parts.charAt(0).toUpperCase() + parts.slice(1) + '.';
+}
+/** Sessão 4.14: o cancelar parou o envio, mas ele não coube nos rascunhos. De um que falhou por outro motivo, não diz se a mensagem saiu. */
+function notRestored(e: SendEntry): string {
+  if (e.error?.code !== SEND_STOPPED) return 'Este envio já estava parado e não voltou aos rascunhos.';
+  if (progressOf(e)) return 'A sequência parou e o resto não vai sair, mas não voltou aos rascunhos.';
+  return e.reaction ? 'O envio parou: a reação não vai ser feita, mas o pedido não voltou aos rascunhos.'
+    : 'O envio parou: a mensagem não vai sair, mas não voltou aos rascunhos.';
 }
 const REPLIED = 'Chegou mensagem nova na conversa no meio da sequência, então o resto não saiu. Leia a conversa antes de mandar o que falta.';
 const RELOADED_MIDWAY =
@@ -1248,15 +1256,19 @@ export function createSendQueue(opts: {
         createdAt: e.createdAt, updatedAt: e.updatedAt,
       });
       if (!r.ok) {
-        // Sessão 4.13: sem lugar nos rascunhos (já há um dessa conversa, ou a fila está cheia), a sequência para do mesmo jeito.
-        if (e.status === 'approved' && progressOf(e)) {
+        // Sessões 4.13 e 4.14: sem lugar nos rascunhos (já há um dessa conversa, ou a fila está cheia), o envio para do mesmo jeito: fica
+        // aqui, sem aprovação, até voltar aos rascunhos ou ser descartado.
+        if (e.status === 'approved') {
           e.status = 'failed';
-          e.error = { code: SEND_STOPPED, message: 'Você parou a sequência. ' + sequenceProgress(e) };
+          e.error = {
+            code: SEND_STOPPED,
+            message: progressOf(e) ? 'Você parou a sequência. ' + sequenceProgress(e)
+              : e.reaction ? 'Você cancelou este pedido: nada mudou na mensagem.' : 'Você cancelou este envio: a mensagem não saiu.',
+          };
           e.updatedAt = now();
           await save(s);
-          return { ok: false, error: { code: r.error.code, message: 'A sequência parou e o resto não vai sair, mas não voltou aos rascunhos. ' + r.error.message } };
         }
-        return r;
+        return fail(r.error.code, notRestored(e) + ' ' + r.error.message);
       }
       s.sends = s.sends.filter((x) => x !== e);
       await save(s);

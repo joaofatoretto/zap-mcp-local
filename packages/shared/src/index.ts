@@ -2007,9 +2007,9 @@ export const proposeDraftToolInputSchema = z.object({
   /** Sessão 4.13: uma sequência de mensagens curtas (o handler confere: text ou messages). */
   messages: z.array(z.string().min(1).max(DRAFT_TEXT_MAX)).min(1).max(SEQUENCE_MAX_MESSAGES).optional().describe(
     'No lugar de text: várias mensagens curtas para a mesma conversa, na ordem em que saem (até ' + SEQUENCE_MAX_MESSAGES + ', e no máximo ' + DRAFT_TEXT_MAX +
-    ' caracteres somadas). Prefira messages quando o texto ficaria longo para uma conversa: divida como uma pessoa faria no WhatsApp, uma ideia ' +
+    ' caracteres somadas). Recomendado sempre que o texto tem mais de uma ideia: dividir é mais natural do que um bloco só. Divida como uma pessoa faria no WhatsApp, uma ideia ' +
     'por mensagem (o cumprimento, o assunto, a pergunta), cada uma fazendo sentido sozinha, sem numerar, sem cortar uma frase no meio e sem ' +
-    'partir o que já é curto. Uma lista, um endereço ou um texto que a pessoa vai copiar ficam inteiros numa mensagem. O usuário vê todas no ' +
+    'partir o que já é curto. Uma lista, um endereço ou um texto que a pessoa vai copiar ficam inteiros numa mensagem. O tamanho e a divisão devem seguir o padrão do usuário: como ele costuma escrever para essa pessoa. O usuário vê todas no ' +
     'painel, pode editar ou tirar cada uma, e aprova com um clique; se alguém responder no meio, o resto não sai. quote vale só para a ' +
     'primeira. Não vale com new_number; e se há outra conversa com o mesmo nome (index), prefira text: a sequência pararia depois da primeira.',
   ),

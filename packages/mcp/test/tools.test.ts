@@ -977,6 +977,7 @@ describe('draft_reply', () => {
     const tool = tools['draft_reply'];
     expect(tool).toBeDefined();
     expect(tool.description).toContain('SEM ENVIAR');
+    expect(tool.description).toContain('use o propose_draft com messages');
     expect(tool.description).toContain('DRAFT_EXISTS');
     expect(tool.description).toContain('CHAT_UNREAD');
     expect(tool.description).toContain('Shift+Enter');
