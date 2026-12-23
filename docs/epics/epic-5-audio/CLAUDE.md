@@ -14,6 +14,7 @@ O Claude consegue lidar com as mensagens de voz do WhatsApp: o Zap baixa o áudi
 
 1. [Sessão 5.1 — Transcrição local opcional](./session-5.1-transcricao-local-opcional.md)
 2. [Sessão 5.2 — Baixar mensagens de voz](./session-5.2-baixar-mensagens-de-voz.md)
+3. [Sessão 5.3 — Buscar nas transcrições](./session-5.3-buscar-nas-transcricoes.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->

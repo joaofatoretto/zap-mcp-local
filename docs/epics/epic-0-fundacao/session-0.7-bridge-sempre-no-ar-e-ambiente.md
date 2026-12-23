@@ -17,7 +17,7 @@ A bridge do Zap fica no ar sem ninguém lembrar de subir nem de reiniciar depois
 - [x] **T2 — Reiniciar a bridge depois de um merge.** Uma bridge antiga rodando com o @zap/shared novo causou uma falha ao vivo em 2026-12-22; detectar a versão (hash do build) e avisar ou reiniciar sozinha quando o dist mudar.
 - [x] **T3 — Aba do WhatsApp descartada.** Quando o Chrome descarta a aba do WhatsApp, a extensão diz NO_WHATSAPP_TAB e o open_whatsapp abriria outra (que toma a sessão): código de erro próprio ou recarregar a aba descartada.
 - [x] **T4 — pnpm chrome e launchclaim.** pnpm chrome também confere o -Running com a bridge fora do ar; scripts/zap-chrome.mjs deixa de importar packages/mcp/src/launchclaim.ts direto (módulo compartilhado ou build).
-- [ ] **T5 — Chrome do Zap sem porta de depuração.** Em 2026-12-22 o Chrome do Zap foi reiniciado com --remote-debugging-port=9333 para as sondas; fora do desenvolvimento ele volta a abrir sem a porta (qualquer processo local poderia controlá-lo).
+- [x] **T5 — Chrome do Zap sem porta de depuração.** Em 2026-12-22 o Chrome do Zap foi reiniciado com --remote-debugging-port=9333 para as sondas; fora do desenvolvimento ele volta a abrir sem a porta (qualquer processo local poderia controlá-lo).
 - [x] **T6 — Ferramenta de sonda pelo DevTools no repositório.** Levar o helper de CDP (conectar, ler, clicar, digitar, sem emulação de tema) da pasta temporária do Windows para scripts/dev, com as regras: só desenvolvimento, nunca o Playwright no Chrome do Zap (ele troca o tema da página).
 
 ## Detalhes
@@ -135,3 +135,11 @@ Branch `worktree-session-0-7`, 7 commits, com rebase sobre a main `2cac4fa` (já
 **Para o usuário**
 - Confirmar a escolha da T1 (o MCP sobe a bridge). Para usar um serviço do Jarvis no lugar: `ZAP_BRIDGE_AUTOSTART=off` no `zap` de cada `.mcp.json` e registrar `pnpm bridge` como serviço; aí o Zap só avisa depois de um build, não reinicia.
 - Reabrir as sessões do Claude Code que estavam abertas (ou reconectar o `/mcp`): o MCP antigo não vê as reservas novas nem sobe a bridge.
+
+### 2026-12-23 — Claude
+
+**Fim dos testes ao vivo (2026-12-23, coordenador): T5 feita e T2 conferida.**
+
+- **T5:** fechei o Chrome do Zap pelo próprio navegador (sem matar processo) e o `open_whatsapp` o reabriu em 6 s: `opened`, `ping` pronto, `chromeDebugPort: false`, e a porta 9333 recusa conexão.
+- **T2:** depois do build da 4.10, o primeiro `ping` trocou sozinho a bridge antiga (subida pelo MCP) pela do disco em 3,4 s, com a nota no resultado, a extensão reconectada e uma bridge só no ar.
+- Fica aberta só a T1: a sua confirmação de que o MCP sobe a bridge.

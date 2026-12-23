@@ -27,3 +27,7 @@ Quando o texto aprovado termina com algo que abre um painel de sugestões do Wha
 
 ## Registro da sessão
 <!-- Adicionado pelo Claude ao fim da sessão: data, o que foi feito, decisões, próximos passos. -->
+
+### 2026-12-23 — Claude
+
+**Pendência acrescentada (2026-12-23, da sessão 4.10):** um envio recusado logo antes do Enter por outro motivo (teto, aba escondida) ainda deixa o texto inteiro na caixa, com aviso, como desde a 4.1. A limpeza nova da 4.10 (`clear_draft` só com a caixa exatamente igual, depois de fechar o bilhete) poderia cobrir esse caso também.

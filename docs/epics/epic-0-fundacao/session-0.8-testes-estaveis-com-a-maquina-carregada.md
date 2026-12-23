@@ -26,3 +26,7 @@ A suíte passa também com a CPU ocupada por outras sessões, sem afrouxar o que
 
 ## Registro da sessão
 <!-- Adicionado pelo Claude ao fim da sessão: data, o que foi feito, decisões, próximos passos. -->
+
+### 2026-12-23 — Claude
+
+**Atualização (2026-12-23):** a sessão 0.7 já deu 60 s de prazo ao teste "orçamento: os puxões..." do messages-scroll (leva uns 4 s com a máquina livre). Falta o do findsearch e a procura de outros lentos.
