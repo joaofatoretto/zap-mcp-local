@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, ErrorCode } from '@zap/shared';
+import { DEFAULT_PORT, ErrorCode, Method } from '@zap/shared';
 import { Connection } from './connection';
 import type { ConnectionStatus, SocketLike } from './connection';
 import { DRAFTS_KEY, LAST_ACCEPT_KEY, createDraftQueue } from './drafts';
@@ -8,12 +8,23 @@ import { CONN_STATUS_KEY, handlePanelMessage, isPanelSender } from './panelapi';
 import { NUMBER_CHECKS_KEY, NUMBER_LOOKUP_COUNT_KEY, createNumberChecks } from './numberchecks';
 import { NEW_NUMBER_COUNT_KEY, SEND_COUNT_KEY, SEND_QUEUE_KEY, createSendQueue } from './sends';
 import type { ConnStatusRecord, PanelDeps } from './panelapi';
+import { createQueueKeeper } from './queuekeeper';
+import type { KeyValueStore } from './queuekeeper';
 import { createExtensionLimiter } from './ratelimit';
 import { createSendScheduler } from './scheduler';
 
+/** Ações em andamento nas abas do WhatsApp (sessão 4.10): com alguma, a extensão não se recarrega. */
+let tabActions = 0;
 const tabsApi: TabsApi = {
   query: (url) => chrome.tabs.query({ url }),
-  sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
+  async sendMessage(tabId, message) {
+    tabActions++;
+    try {
+      return await chrome.tabs.sendMessage(tabId, message);
+    } finally {
+      tabActions--;
+    }
+  },
   async wake(tabId) {
     // Pôr a aba na frente (na janela dela, sem trazer a janela) já faz o Chrome recarregá-la. Se ela já era a ativa, isso não muda nada:
     // aí recarrega. Nenhuma das duas chamadas precisa da permissão "tabs".
@@ -37,11 +48,34 @@ const limiter = createExtensionLimiter({
   },
 });
 
+const area = (a: chrome.storage.StorageArea): KeyValueStore => ({
+  get: async (key) => (await a.get(key))[key],
+  set: (items) => a.set(items),
+  remove: (key) => a.remove(key),
+});
+/** A fila do painel numa recarga da extensão (sessão 4.10): selada na memória da bridge, e o aviso do que se perdeu. */
+const keeper = createQueueKeeper({
+  local: area(chrome.storage.local),
+  session: area(chrome.storage.session),
+  // A de envios primeiro: aprovar e cancelar passam pela de rascunhos de dentro dela.
+  snapshot: async () => ({ sends: await sends.snapshot(), drafts: await queue.state(), checks: await numbers.snapshot() }),
+  async adopt(raw) {
+    await numbers.adopt(raw.checks);
+    return { sends: await sends.adopt(raw.sends), drafts: await queue.adopt(raw.drafts) };
+  },
+  busy: () => tabActions > 0 || sends.busy() || queue.busy(),
+  link: () => (conn.getStatus().state !== 'connected' ? 'offline' : conn.canKeepQueue() ? 'ready' : 'unable'),
+  keep: (ref, blob) => conn.keepQueue(ref, blob),
+  take: (ref) => conn.takeQueue(ref),
+  reload: () => void setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
+});
+
 /** O status publicado para o painel (storage.session, chave connStatus), com desde quando está nesse estado. */
 let connRecord: ConnStatusRecord | null = null;
 function publishStatus(s: ConnectionStatus): void {
   connRecord = { ...s, since: connRecord?.state === s.state ? connRecord.since : Date.now() };
   void chrome.storage.session.set({ [CONN_STATUS_KEY]: connRecord }).catch(() => {});
+  if (s.state === 'connected') void keeper.settle().catch(() => {});
   // Conectou (ou caiu): o agendador de envios olha de novo.
   void kickSends();
 }
@@ -70,8 +104,12 @@ const queue = createDraftQueue({
   numbers,
   sendNumbers: () => sends.newNumbers(),
   store: {
-    load: () => chrome.storage.session.get([DRAFTS_KEY, LAST_ACCEPT_KEY]),
+    async load() {
+      await keeper.ready();
+      return chrome.storage.session.get([DRAFTS_KEY, LAST_ACCEPT_KEY]);
+    },
     async save(s) {
+      keeper.noteDrafts(s);
       if (s.lastAccept) await chrome.storage.session.set({ [DRAFTS_KEY]: s.drafts, [LAST_ACCEPT_KEY]: s.lastAccept });
       else {
         await chrome.storage.session.set({ [DRAFTS_KEY]: s.drafts });
@@ -88,8 +126,14 @@ const queue = createDraftQueue({
  */
 const sends = createSendQueue({
   store: {
-    load: async () => (await chrome.storage.session.get(SEND_QUEUE_KEY))[SEND_QUEUE_KEY],
-    save: (s) => chrome.storage.session.set({ [SEND_QUEUE_KEY]: s }),
+    async load() {
+      await keeper.ready();
+      return (await chrome.storage.session.get(SEND_QUEUE_KEY))[SEND_QUEUE_KEY];
+    },
+    save(s) {
+      keeper.noteSends(s);
+      return chrome.storage.session.set({ [SEND_QUEUE_KEY]: s });
+    },
   },
   countStore: {
     load: async () => (await chrome.storage.local.get(SEND_COUNT_KEY))[SEND_COUNT_KEY],
@@ -113,9 +157,17 @@ const conn = new Connection({
     };
   },
   createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
-  handleRequest: (req) =>
-    handleRequest(req, tabsApi, {
-      scheduleReload: () => setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
+  handleRequest: async (req) => {
+    // Depois de uma recarga, a fila de antes volta antes de qualquer proposta ou leitura dela.
+    if (req.method !== Method.reload_extension) await keeper.settle().catch(() => {});
+    if (keeper.closing()) {
+      return {
+        type: 'response', id: req.id, ok: false,
+        error: { code: ErrorCode.BUSY, message: 'A extensão está se recarregando; tente de novo em alguns segundos. Nada foi feito.' },
+      };
+    }
+    return handleRequest(req, tabsApi, {
+      reload: (force) => keeper.reload(force),
       drafts: draftMethods,
       // Sessão 4.4: o save_contact passa pela mesma fila (authorizeSave), com o bilhete do envio em andamento.
       sends: {
@@ -124,7 +176,8 @@ const conn = new Connection({
         noteNumberOpened: (number, name) => sends.noteNumberOpened(number, name),
       },
       numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
-    }, limiter),
+    }, limiter);
+  },
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as number),
@@ -148,7 +201,8 @@ const conn = new Connection({
  */
 const scheduler = createSendScheduler({
   sends,
-  getStatus: () => conn.getStatus(),
+  // Com uma recarga decidida, nenhum envio começa.
+  getStatus: () => (keeper.closing() ? { state: 'idle' } : conn.getStatus()),
   acceptBusy: () => queue.busy(),
   sendApproved: (ticket, draft) => conn.sendApproved(ticket, draft),
   now: () => Date.now(),
@@ -163,6 +217,7 @@ async function startAccept(id: unknown): Promise<{ ok: true; value: { started: t
   if (conn.getStatus().state !== 'connected') {
     return { ok: false, error: { code: ErrorCode.EXTENSION_NOT_CONNECTED, message: 'A extensão não está conectada à bridge; aceite quando ela conectar.' } };
   }
+  if (keeper.closing()) return { ok: false, error: { code: ErrorCode.BUSY, message: 'A extensão está se recarregando; aceite de novo em alguns segundos.' } };
   const r = await queue.accept(id, (draft) => conn.sendAcceptDraft(draft));
   if (!r.ok) return r;
   // Terminado o aceite, um envio que esperava pode começar.
@@ -189,6 +244,7 @@ const panelDeps: PanelDeps = {
   },
   sends,
   onSendsChanged: () => void kickSends(),
+  keeper,
 };
 
 /** O alarme acorda o service worker (setTimeout não) e reconecta se preciso. */
@@ -201,6 +257,7 @@ function ensureAlarm(): void {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) {
     void conn.ensureConnected();
+    void keeper.settle().catch(() => {});
     void kickSends();
   }
 });

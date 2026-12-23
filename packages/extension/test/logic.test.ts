@@ -4,6 +4,7 @@ import { createSendQueue } from '../src/sends';
 import { CONTENT_DOWNLOAD_AUDIO, CONTENT_SAVE_CONTACT, CONTENT_CHECK_NEW_CHAT, CONTENT_LOOKUP_NUMBER, CONTENT_OPEN_NUMBER, CONTENT_SEND_DRAFT, CONTENT_CANCEL_QUOTE, isNoReceiverError, CONTENT_CLEAR_DRAFT, CONTENT_LIST_CHATS, CONTENT_MARK_UNREAD, CONTENT_OPEN_CHAT, CONTENT_OPEN_CONTACT, CONTENT_OPEN_SELF_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_READ_MESSAGES, CONTENT_TYPE_DRAFT, answerPing, backoffDelay, ensureContentScripts, handleRequest, isTrustedHello } from '../src/logic';
 import type { DraftMethods, NumberMethods, SendMethods, TabsApi } from '../src/logic';
 
+const noReload = async () => ({ ok: true as const, value: { reloading: true as const } });
 const req = (method: string) => ({ type: 'request' as const, id: 'r1', method });
 const tabs = (over: Partial<TabsApi>): TabsApi => ({
   query: async () => [{ id: 7 }],
@@ -489,12 +490,18 @@ describe('handleRequest: quote_message e cancel_quote', () => {
 
 describe('handleRequest: reload_extension', () => {
   it('responde antes e agenda o reload, sem tocar nas abas', async () => {
-    let scheduled = 0;
+    const scheduled: boolean[] = [];
     const res = await handleRequest(req('reload_extension'), tabs({ query: async () => { throw new Error('não deveria'); } }), {
-      scheduleReload: () => { scheduled++; },
+      reload: async (force) => { scheduled.push(force); return { ok: true, value: { reloading: true, kept: { drafts: 1, sends: 0 } } }; },
     });
-    expect(res).toEqual({ type: 'response', id: 'r1', ok: true, result: { reloading: true } });
-    expect(scheduled).toBe(1);
+    expect(res).toEqual({ type: 'response', id: 'r1', ok: true, result: { reloading: true, kept: { drafts: 1, sends: 0 } } });
+    expect(scheduled).toEqual([false]);
+  });
+  it('a recusa (ação em andamento, fila que se perderia) volta como erro; parâmetros estranhos não recarregam', async () => {
+    const refuse = { reload: async () => ({ ok: false as const, error: { code: 'BUSY', message: 'ocupada' } }) };
+    expect(await handleRequest(req('reload_extension'), tabs({}), refuse)).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    const never = { reload: async () => { throw new Error('não deveria'); } };
+    expect(await handleRequest({ ...req('reload_extension'), params: { force: 1 } }, tabs({}), never)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
   });
   it('sem controle da extensão (ex.: testes antigos), é método desconhecido', async () => {
     const res = await handleRequest(req('reload_extension'), tabs({ query: async () => [] }));
@@ -537,7 +544,7 @@ describe('handleRequest: fila de rascunhos do painel', () => {
     accept: async (id) => (calls.push(['accept', id]), id === 'd1' ? { ok: true, value: { started: true } } : { ok: false, error: { code: 'DRAFT_NOT_FOUND', message: 'x' } }),
     discard: async (id) => (calls.push(['discard', id]), { ok: true, value: { discarded: true } }),
   };
-  const control = { scheduleReload: () => { throw new Error('não'); }, drafts };
+  const control = { reload: async () => { throw new Error('não'); }, drafts };
   const limiter = { take: async () => { throw new Error('não conta na trava'); } };
   const r = (method: string, params?: unknown) => ({ type: 'request' as const, id: 'q1', method, ...(params === undefined ? {} : { params }) });
 
@@ -562,7 +569,7 @@ describe('handleRequest: fila de rascunhos do painel', () => {
   });
 
   it('a fila que lança vira INTERNAL', async () => {
-    const broken = { scheduleReload: () => {}, drafts: { ...drafts, list: async () => { throw new Error('segredo'); } } };
+    const broken = { reload: noReload, drafts: { ...drafts, list: async () => { throw new Error('segredo'); } } };
     const res = await handleRequest(r('list_drafts'), noTabs, broken);
     expect(res).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
     expect(JSON.stringify(res)).not.toContain('segredo');
@@ -593,7 +600,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
 
   it('sem a fila de envios: SEND_NOT_AUTHORIZED, nada vai à aba', async () => {
     expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), noTabs)).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
-    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), noTabs, { scheduleReload: () => {} }))
+    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), noTabs, { reload: noReload }))
       .toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
   });
 
@@ -607,7 +614,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
     const { sends, authorized } = sendsFake(true);
     const limiter = { take: async () => { throw new Error('não deveria contar'); } };
     for (const p of [{ chat: 'Fulana Teste', ticket, text: 'texto do rpc' }, { chat: 'Fulana Teste' }, { chat: 'Fulana Teste', ticket: 'curto' }]) {
-      const res = await handleRequest(r('send_draft', p), noTabs, { scheduleReload: () => {}, sends }, limiter);
+      const res = await handleRequest(r('send_draft', p), noTabs, { reload: noReload, sends }, limiter);
       expect(res).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
       expect(JSON.stringify(res)).not.toContain('texto do rpc');
     }
@@ -616,7 +623,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
 
   it('authorize roda depois da aba e da trava: sem aba ou com a trava recusando, o bilhete e o teto não são gastos', async () => {
     const { sends, authorized } = sendsFake(true);
-    const control = { scheduleReload: () => {}, sends };
+    const control = { reload: noReload, sends };
     expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ query: async () => [] }), control))
       .toMatchObject({ ok: false, error: { code: 'NO_WHATSAPP_TAB' } });
     expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }),
@@ -630,7 +637,7 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
     const limiter = { take: async () => (order.push('trava'), { ok: true as const }) };
     const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }),
       tabs({ query: async () => (order.push('aba'), [{ id: 7 }]), sendMessage: async () => { throw new Error('não deveria'); } }),
-      { scheduleReload: () => {}, sends: { ...sends, authorize: async (p) => (order.push('authorize'), sends.authorize(p)) } }, limiter);
+      { reload: noReload, sends: { ...sends, authorize: async (p) => (order.push('authorize'), sends.authorize(p)) } }, limiter);
     expect(res).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
     expect(JSON.stringify(res)).not.toContain(ticket);
     expect(order).toEqual(['aba', 'trava', 'authorize']);
@@ -642,21 +649,21 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
     let sent: unknown;
     const taken: (string | undefined)[] = [];
     const limiter = { take: async (m?: string) => (taken.push(m), { ok: true as const }) };
-    const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), { ...sentOk, extra: 1 }) }), { scheduleReload: () => {}, sends }, limiter);
+    const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), { ...sentOk, extra: 1 }) }), { reload: noReload, sends }, limiter);
     expect(sent).toEqual({ type: CONTENT_SEND_DRAFT, params: { chat: 'Fulana Teste', text: 'texto da fila', quoting: true, emojiConversion: false, quote: 'XYZ123QUOTE01' } });
     expect(taken).toEqual(['send_draft']);
     expect(res).toEqual({ type: 'response', id: 's1', ok: true, result: sentOk });
     for (const bad of [{ ...sentOk, sent: false }, { chat: 'Fulana Teste' }, { ...sentOk, tabHidden: false }]) {
-      expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => bad }), { scheduleReload: () => {}, sends }))
+      expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => bad }), { reload: noReload, sends }))
         .toMatchObject({ error: { code: 'INVALID_RESPONSE' } });
     }
-    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'SEND_MISMATCH', message: 'x' } }) }), { scheduleReload: () => {}, sends }))
+    expect(await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'SEND_MISMATCH', message: 'x' } }) }), { reload: noReload, sends }))
       .toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
   });
 
   it('uma aba só: passa para a próxima só quando ninguém recebeu; outra falha no meio é CONTENT_SCRIPT_UNAVAILABLE na hora', async () => {
     const { sends } = sendsFake(true);
-    const control = { scheduleReload: () => {}, sends };
+    const control = { reload: noReload, sends };
     const two = async () => [{ id: 1, active: true }, { id: 2 }];
     let tried: number[] = [];
     const noReceiver = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({
@@ -687,9 +694,9 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
 
   it('authorize que lança: SEND_NOT_AUTHORIZED; list_sends que lança: INTERNAL', async () => {
     const sends: SendMethods = { authorize: async () => { throw new Error('segredo'); }, list: async () => { throw new Error('segredo'); } };
-    const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }), { scheduleReload: () => {}, sends });
+    const res = await handleRequest(r('send_draft', { chat: 'Fulana Teste', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }), { reload: noReload, sends });
     expect(res).toMatchObject({ ok: false, error: { code: 'SEND_NOT_AUTHORIZED' } });
-    const list = await handleRequest(r('list_sends'), noTabs, { scheduleReload: () => {}, sends });
+    const list = await handleRequest(r('list_sends'), noTabs, { reload: noReload, sends });
     expect(list).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
     expect(JSON.stringify([res, list])).not.toContain('segredo');
   });
@@ -697,9 +704,9 @@ describe('handleRequest: send_draft e list_sends (sessão 4.1)', () => {
   it('list_sends: sem aba e sem contar; parâmetros: BAD_REQUEST; sem a fila: UNKNOWN_METHOD', async () => {
     const { sends } = sendsFake(true);
     const limiter = { take: async () => { throw new Error('não conta'); } };
-    expect(await handleRequest(r('list_sends'), noTabs, { scheduleReload: () => {}, sends }, limiter))
+    expect(await handleRequest(r('list_sends'), noTabs, { reload: noReload, sends }, limiter))
       .toEqual({ type: 'response', id: 's1', ok: true, result: { sends: [], today: { day: '2026-03-12', count: 2, cap: 50 } } });
-    expect(await handleRequest(r('list_sends', { x: 1 }), noTabs, { scheduleReload: () => {}, sends }, limiter)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    expect(await handleRequest(r('list_sends', { x: 1 }), noTabs, { reload: noReload, sends }, limiter)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
     expect(await handleRequest(r('list_sends'), noTabs)).toMatchObject({ ok: false, error: { code: 'UNKNOWN_METHOD' } });
   });
 });
@@ -718,7 +725,7 @@ describe('handleRequest: lookup_number e open_number (sessão 4.3)', () => {
       record: async (n, p) => void recorded.push([n, p]),
       ...over,
     };
-    return { numbers, order, recorded, control: { scheduleReload: () => {}, numbers } };
+    return { numbers, order, recorded, control: { reload: noReload, numbers } };
   }
 
   it('lookup_number: aba, trava, teto do dia (antes da aba), content script, resultado validado e guardado', async () => {
@@ -759,7 +766,7 @@ describe('handleRequest: lookup_number e open_number (sessão 4.3)', () => {
 
   it('lookup_number sem o registro de consultas: recusa sem tocar nas abas', async () => {
     expect(await handleRequest(rq('lookup_number', { number: UK }), noTabs)).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
-    expect(await handleRequest(rq('lookup_number', { number: UK }), noTabs, { scheduleReload: () => {} })).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
+    expect(await handleRequest(rq('lookup_number', { number: UK }), noTabs, { reload: noReload })).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
   });
 
   it('só guarda um resultado válido e do número pedido; erros do content script passam sem guardar', async () => {
@@ -865,11 +872,11 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), noTabs)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
     const { authorizeSave: _a, ...withoutSave } = sendsFake(true).sends;
     void _a;
-    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), noTabs, { scheduleReload: () => {}, sends: withoutSave }, limiter))
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), noTabs, { reload: noReload, sends: withoutSave }, limiter))
       .toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
     const { sends, asked } = sendsFake(true);
     for (const p of [{ chat: '+44 7700 900123' }, { chat: '+44 7700 900123', ticket, number: '+447700900999', name: 'Outro Nome' }, { chat: '+44 7700 900123', ticket: 'curto' }]) {
-      const res = await handleRequest(rq('save_contact', p), noTabs, { scheduleReload: () => {}, sends }, limiter);
+      const res = await handleRequest(rq('save_contact', p), noTabs, { reload: noReload, sends }, limiter);
       expect(res, JSON.stringify(p)).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
       expect(JSON.stringify(res)).not.toMatch(/Outro Nome|900999|ticket-/);
     }
@@ -883,7 +890,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     const limiter = { take: async (m?: string) => (order.push('trava'), taken.push(m), { ok: true as const }) };
     const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }),
       tabs({ query: async () => (order.push('aba'), [{ id: 7 }]), sendMessage: async () => { throw new Error('não deveria tocar a aba'); } }),
-      { scheduleReload: () => {}, sends: { ...sends, authorizeSave: async (p) => (order.push('authorizeSave'), sends.authorizeSave!(p)) } }, limiter);
+      { reload: noReload, sends: { ...sends, authorizeSave: async (p) => (order.push('authorizeSave'), sends.authorizeSave!(p)) } }, limiter);
     expect(res).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
     expect(JSON.stringify(res)).not.toContain(ticket);
     expect(order).toEqual(['aba', 'trava', 'authorizeSave']);
@@ -893,7 +900,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
 
   it('sem aba ou com a trava recusando: a vez de salvar não é gasta', async () => {
     const { sends, asked } = sendsFake(true);
-    const control = { scheduleReload: () => {}, sends };
+    const control = { reload: noReload, sends };
     expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ query: async () => [] }), control))
       .toMatchObject({ ok: false, error: { code: 'NO_WHATSAPP_TAB' } });
     expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }),
@@ -904,21 +911,21 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
   it('autorizado: manda à aba a conversa, o número e o nome da fila (não do RPC) e confere o resultado', async () => {
     const { sends } = sendsFake(true);
     let sent: unknown;
-    const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), saved) }), { scheduleReload: () => {}, sends });
+    const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async (_id, m) => ((sent = m), saved) }), { reload: noReload, sends });
     expect(sent).toEqual({ type: CONTENT_SAVE_CONTACT, params: { chat: '+44 7700 900123', number: UK, name: NAME, sync: true } });
     expect(CONTENT_SAVE_CONTACT).toBe('zap:saveContact');
     expect(res).toEqual({ type: 'response', id: 'c1', ok: true, result: saved });
     for (const bad of [{ saved: false, name: NAME }, { saved: true }, { saved: true, name: '' }]) {
-      expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => bad }), { scheduleReload: () => {}, sends }))
+      expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => bad }), { reload: noReload, sends }))
         .toMatchObject({ ok: false, error: { code: 'INVALID_RESPONSE' } });
     }
-    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'CONTACT_EXISTS', message: 'x' } }) }), { scheduleReload: () => {}, sends }))
+    expect(await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => ({ ok: false, error: { code: 'CONTACT_EXISTS', message: 'x' } }) }), { reload: noReload, sends }))
       .toMatchObject({ ok: false, error: { code: 'CONTACT_EXISTS' } });
   });
 
   it('authorizeSave que lança: CONTACT_SAVE_NOT_AUTHORIZED; uma aba só (falha no meio é CONTENT_SCRIPT_UNAVAILABLE "não dá para saber")', async () => {
     const throwing: SendMethods = { ...sendsFake(true).sends, authorizeSave: async () => { throw new Error('segredo'); } };
-    const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }), { scheduleReload: () => {}, sends: throwing });
+    const res = await handleRequest(rq('save_contact', { chat: '+44 7700 900123', ticket }), tabs({ sendMessage: async () => { throw new Error('não deveria'); } }), { reload: noReload, sends: throwing });
     expect(res).toMatchObject({ ok: false, error: { code: 'CONTACT_SAVE_NOT_AUTHORIZED' } });
     expect(JSON.stringify(res)).not.toContain('segredo');
     const { sends } = sendsFake(true);
@@ -929,7 +936,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
         tried.push(id);
         throw new Error('The message port closed before a response was received.');
       },
-    }), { scheduleReload: () => {}, sends });
+    }), { reload: noReload, sends });
     expect(tried).toEqual([1]);
     expect(closed).toMatchObject({ ok: false, error: { code: 'CONTENT_SCRIPT_UNAVAILABLE', message: expect.stringContaining('não dá para saber se o contato foi salvo') } });
   });
@@ -957,7 +964,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
       t += 60_000;
       const drafted: unknown[] = [];
       if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: (_tk, d) => (drafted.push(d), new Promise(() => {})) })).started) throw new Error('tick');
-      const control = { scheduleReload: () => {}, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
+      const control = { reload: noReload, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
       const seen: { type: string; params?: unknown }[] = [];
       const tab = tabs({
         sendMessage: async (_id, m) => {
@@ -1018,7 +1025,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
       if (start) await tick();
       const notes: unknown[] = [];
       const control = {
-        scheduleReload: () => {},
+        reload: noReload,
         sends: {
           authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries(),
           noteNumberOpened: (n: string, name: string) => (notes.push([n, name]), queue.noteNumberOpened(n, name)),
@@ -1096,7 +1103,7 @@ describe('handleRequest: save_contact (sessão 4.4)', () => {
     const drafted: unknown[] = [];
     if (!(await queue.tick({ connected: true, acceptBusy: () => false, send: (_tk, d) => (drafted.push(d), new Promise(() => {})) })).started) throw new Error('tick');
     expect(drafted).toEqual([{ chat: UK, text: TEXT, newNumber: true, profile: PROFILE }]);
-    const control = { scheduleReload: () => {}, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
+    const control = { reload: noReload, sends: { authorize: (x: unknown) => queue.authorize(x), authorizeSave: (x: unknown) => queue.authorizeSave(x), list: () => queue.summaries() } };
     const seen: { type: string }[] = [];
     const tab = tabs({
       sendMessage: async (_id, m) => {

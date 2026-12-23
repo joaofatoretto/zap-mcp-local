@@ -52,6 +52,16 @@ describe('handlePanelMessage', () => {
     expect(await handlePanelMessage({ type: PANEL_DISCARD, id: 'd1' }, d)).toEqual({ ok: true });
     expect(await handlePanelMessage({ type: PANEL_DISCARD, id: 'd1' }, d)).toMatchObject({ ok: false, error: { code: 'DRAFT_NOT_FOUND' } });
   });
+  it('com uma recarga da extensão decidida (sessão 4.10), só a leitura vale: nada é aprovado nem mudado', async () => {
+    const d = deps();
+    await d.queue.propose({ chat: 'Fulana Teste', text: 'oi' });
+    d.keeper = { closing: () => true, notice: async () => undefined, dismissNotice: async () => {} };
+    for (const type of [PANEL_APPROVE_SEND, PANEL_ACCEPT, PANEL_EDIT, PANEL_DISCARD]) {
+      expect(await handlePanelMessage({ type, id: 'd1', text: 'oi' }, d)).toMatchObject({ ok: false, error: { code: 'BUSY' } });
+    }
+    expect(await handlePanelMessage({ type: PANEL_GET }, d)).toMatchObject({ ok: true, snapshot: { drafts: [{ id: 'd1' }], sends: { sends: [] } } });
+    expect(d.accepted).toEqual([]);
+  });
   it('dismiss: dispensa o aviso de um rascunho que falhou; id que não existe é recusado', async () => {
     const d = deps();
     await d.queue.propose({ chat: 'Fulana Teste', text: 'oi' });

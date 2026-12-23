@@ -120,7 +120,7 @@ export interface DraftStore {
 export type QueueResult<T> = { ok: true; value: T } | { ok: false; error: ProtocolError };
 
 const fail = (code: string, message: string): { ok: false; error: ProtocolError } => ({ ok: false, error: { code, message } });
-const notFound = () => fail(ErrorCode.DRAFT_NOT_FOUND, 'Esse rascunho não está mais na fila (já foi aceito ou descartado).');
+const notFound = () => fail(ErrorCode.DRAFT_NOT_FOUND, 'Esse rascunho não está mais na fila (já foi aprovado, aceito ou descartado).');
 const busyEntry = () => fail(ErrorCode.BUSY, 'Esse rascunho está sendo digitado agora; espere o aceite terminar.');
 
 /**
@@ -429,6 +429,12 @@ export function acceptedNotice(last: LastAccept): string {
   return last.remark ? base + ' ' + REMARK_SENTENCES[last.remark] : base;
 }
 
+/** O aceite que estava em andamento quando a extensão reiniciou. */
+const lostAcceptError = (): ProtocolError => ({
+  code: ACCEPT_LOST,
+  message: 'O aceite foi interrompido (a extensão reiniciou no meio) e não dá para saber como terminou. ' + CHECK_BOX,
+});
+
 export interface DraftQueue {
   /**
    * Põe um rascunho na fila (propose_draft). Um por conversa (nome + index): substitui o pendente (ou que falhou) dessa conversa; o
@@ -486,6 +492,12 @@ export interface DraftQueue {
   take(
     id: unknown, expectedText: unknown, check?: (d: DraftEntry) => ProtocolError | null, expectedSave?: unknown,
   ): Promise<QueueResult<DraftEntry>>;
+  /**
+   * Sessão 4.10: põe de volta os rascunhos que atravessaram uma recarga da extensão (queuekeeper.ts), conferidos como os do storage. Um
+   * que estava sendo digitado volta como falha, com o aviso de conferir a caixa. Nunca substitui nem repete um que já está na fila.
+   * Devolve quantos voltaram.
+   */
+  adopt(raw: unknown): Promise<number>;
   /** Devolve à fila, como pending e com o mesmo id, um envio cancelado. Já há rascunho dessa conversa ou a fila está cheia: erro. */
   restore(entry: DraftEntry): Promise<QueueResult<{ restored: true }>>;
 }
@@ -540,10 +552,7 @@ export function createDraftQueue(opts: {
     for (const d of s.drafts) {
       if (d.status === 'accepting' && d.id !== activeId && t - d.updatedAt > STALE_ACCEPT_MS) {
         d.status = 'failed';
-        d.error = {
-          code: ACCEPT_LOST,
-          message: 'O aceite foi interrompido (a extensão reiniciou no meio) e não dá para saber como terminou. ' + CHECK_BOX,
-        };
+        d.error = lostAcceptError();
         d.updatedAt = t;
         changed = true;
       }
@@ -779,6 +788,20 @@ export function createDraftQueue(opts: {
       s.drafts = s.drafts.filter((x) => x !== d);
       await save(s);
       return { ok: true, value: { ...d } };
+    }),
+
+    adopt: (raw) => serial(async (s) => {
+      const from = parseDraftState((raw ?? {}) as { drafts?: unknown; lastAccept?: unknown });
+      let n = 0;
+      for (const d of from.drafts) {
+        const taken = s.drafts.some((x) => x.id === d.id || chatKey(x) === chatKey(d) || (d.newNumber && x.newNumber));
+        if (taken || s.drafts.length >= DRAFT_QUEUE_MAX) continue;
+        s.drafts.push(d.status === 'accepting' ? { ...d, status: 'failed', error: lostAcceptError(), updatedAt: now() } : d);
+        n++;
+      }
+      if (!s.lastAccept && from.lastAccept) s.lastAccept = from.lastAccept;
+      await save(s);
+      return n;
     }),
 
     restore: (entry) => serial(async (s) => {

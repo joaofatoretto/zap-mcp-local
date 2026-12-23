@@ -47,6 +47,10 @@ export interface NumberChecks {
   record(number: string, profile: NumberProfile): Promise<void>;
   /** O perfil de uma consulta desse número feita há no máximo NUMBER_CHECK_TTL_MS, ou undefined. */
   find(number: string): Promise<NumberProfile | undefined>;
+  /** Sessão 4.10: as consultas ainda válidas, para atravessar uma recarga da extensão (queuekeeper.ts). */
+  snapshot(): Promise<NumberCheck[]>;
+  /** Sessão 4.10: põe de volta as consultas de antes da recarga, com a hora de cada uma (a validade não recomeça). */
+  adopt(raw: unknown): Promise<void>;
   /** As consultas de hoje e o teto (só números). */
   lookupsToday(): Promise<{ day: string; count: number; cap: number }>;
 }
@@ -152,6 +156,18 @@ export function createNumberChecks(opts: { store: NumberCheckStore; countStore: 
       const t = now();
       const hit = (await loadChecks()).filter((c) => c.number === number && fresh(c, t)).at(-1);
       return hit ? { ...hit.profile } : undefined;
+    }),
+
+    snapshot: () => serial(async () => {
+      const t = now();
+      return (await loadChecks()).filter((c) => fresh(c, t));
+    }),
+
+    adopt: (raw) => serial(async () => {
+      const t = now();
+      const have = (await loadChecks()).filter((c) => fresh(c, t));
+      const back = parseNumberChecks(raw).filter((c) => fresh(c, t) && !have.some((h) => h.number === c.number));
+      if (back.length > 0) await opts.store.save([...back, ...have].slice(-NUMBER_CHECKS_MAX));
     }),
 
     lookupsToday: () => serial(async () => {

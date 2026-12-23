@@ -4,14 +4,14 @@ import {
   pingResultSchema, readMessagesParamsSchema, readMessagesResultSchema, typeDraftParamsSchema, typeDraftResultSchema,
   clearDraftParamsSchema, clearDraftResultSchema, openSelfChatParamsSchema, openSelfChatResultSchema, openContactParamsSchema, openContactResultSchema,
   menuProbeParamsSchema, menuProbeResultSchema, markUnreadParamsSchema, markUnreadResultSchema, markReadParamsSchema, markReadResultSchema,
-  quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction,
+  quoteMessageParamsSchema, quoteMessageResultSchema, cancelQuoteParamsSchema, cancelQuoteResultSchema, isCountedAction, reloadExtensionParamsSchema,
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
   searchProbeParamsSchema, searchProbeResultSchema, checkNewChatParamsSchema, checkNewChatResultSchema,
   lookupNumberParamsSchema, lookupNumberResultSchema, openNumberParamsSchema, openNumberResultSchema,
   saveContactParamsSchema, saveContactResultSchema, downloadAudioParamsSchema, downloadAudioResultSchema,
 } from '@zap/shared';
 import type {
-  DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, RequestMessage,
+  DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, ReloadExtensionResult, RequestMessage,
   ResponseMessage, SaveContactContentParams, SendDraftContentParams,
 } from '@zap/shared';
 import { probeDom } from './probe';
@@ -146,8 +146,11 @@ interface ResultParser {
 
 /** O que o service worker pode fazer consigo mesmo (injetável para os testes). */
 export interface ExtensionControl {
-  /** Agenda chrome.runtime.reload() para logo depois da resposta sair. */
-  scheduleReload(): void;
+  /**
+   * reload_extension: agenda chrome.runtime.reload() para logo depois da resposta sair, com a fila do painel guardada (sessão 4.10,
+   * queuekeeper.ts), ou recusa.
+   */
+  reload(force: boolean): Promise<Outcome<ReloadExtensionResult>>;
   /** Fila de rascunhos do painel (sessão 2.3): atendida aqui no service worker, sem aba do WhatsApp. */
   drafts?: DraftMethods;
   /** Fila de envios aprovados (sessão 4.1): autoriza o send_draft e atende o list_sends. Sem ela, nenhum send_draft passa. */
@@ -253,8 +256,10 @@ export async function handleRequest(
   let openedNumber: string | undefined;
   if (req.method === Method.reload_extension && control) {
     // Usado pelo deploy (deploy:win): a extensão relê os arquivos do disco sem ninguém abrir chrome://extensions.
-    control.scheduleReload();
-    return { type: 'response', id: req.id, ok: true, result: { reloading: true } };
+    const params = reloadExtensionParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para reload_extension (só force, opcional).');
+    const r = await control.reload(params.data.force === true);
+    return r.ok ? { type: 'response', id: req.id, ok: true, result: r.value } : err(req.id, r.error.code, r.error.message);
   }
   if (req.method === Method.wake_tab) return wakeTab(req, tabs);
   if (DRAFT_METHODS.has(req.method) && control?.drafts) return handleDraftRequest(req, control.drafts);

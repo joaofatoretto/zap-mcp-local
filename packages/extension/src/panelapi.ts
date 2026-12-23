@@ -1,6 +1,8 @@
+import { ErrorCode } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
 import type { ConnectionStatus } from './connection';
 import type { DraftEntry, DraftQueue, LastAccept } from './drafts';
+import type { QueueKeeper, QueueNotice } from './queuekeeper';
 import type { SendQueue, SendsView } from './sends';
 
 /**
@@ -31,6 +33,9 @@ export const PANEL_RESUME_SENDS = 'zap:panel:resume_sends';
  */
 export const PANEL_SET_SAVE_CONTACT = 'zap:panel:set_save_contact';
 
+/** Sessão 4.10: dispensa o aviso do que se perdeu ou voltou numa recarga da extensão. */
+export const PANEL_DISMISS_QUEUE_NOTICE = 'zap:panel:dismiss_queue_notice';
+
 /** Chave do chrome.storage.session com o status da conexão (o painel reage por storage.onChanged). */
 export const CONN_STATUS_KEY = 'connStatus';
 
@@ -45,6 +50,8 @@ export interface PanelSnapshot {
   lastAccept?: LastAccept;
   /** A fila de envios aprovados, com o texto, e a contagem de hoje (sessão 4.1). */
   sends?: SendsView;
+  /** Sessão 4.10: o que se perdeu ou voltou numa recarga da extensão (só contagens). */
+  queueNotice?: QueueNotice;
 }
 
 export type PanelReply = { ok: true; snapshot?: PanelSnapshot } | { ok: false; error: ProtocolError };
@@ -71,6 +78,8 @@ export interface PanelDeps {
   sends: SendQueue;
   /** A fila de envios mudou pelo painel: o agendador olha de novo. */
   onSendsChanged?(): void;
+  /** Sessão 4.10 (queuekeeper.ts): o aviso da recarga, e se uma recarga já foi decidida (aí nenhuma ação do painel vale). */
+  keeper?: Pick<QueueKeeper, 'notice' | 'dismissNotice' | 'closing'>;
 }
 
 function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: ProtocolError }): PanelReply {
@@ -87,15 +96,23 @@ function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: Pro
 export async function handlePanelMessage(message: unknown, deps: PanelDeps): Promise<PanelReply | undefined> {
   if (typeof message !== 'object' || message === null) return undefined;
   const m = message as { type?: unknown; id?: unknown; text?: unknown; save?: unknown };
+  if (m.type !== PANEL_GET && deps.keeper?.closing()) {
+    // A cópia da fila já saiu: uma mudança agora se perderia.
+    return { ok: false, error: { code: ErrorCode.BUSY, message: 'A extensão está se recarregando; tente de novo em alguns segundos. Nada mudou.' } };
+  }
   switch (m.type) {
     case PANEL_GET: {
       const s = await deps.queue.state();
       const sends = await deps.sends.state();
+      const queueNotice = await deps.keeper?.notice().catch(() => undefined);
       return {
         ok: true,
-        snapshot: { conn: deps.getConn(), drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}), sends },
+        snapshot: { conn: deps.getConn(), drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}), sends, ...(queueNotice ? { queueNotice } : {}) },
       };
     }
+    case PANEL_DISMISS_QUEUE_NOTICE:
+      await deps.keeper?.dismissNotice();
+      return { ok: true };
     case PANEL_APPROVE_SEND:
       // Sessão 4.7: com a escolha do salvar contato que o cartão mostrou (só num rascunho com nome proposto).
       return sendsChanged(deps, await deps.sends.approve(m.id, m.text, m.save));

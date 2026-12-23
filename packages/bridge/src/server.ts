@@ -2,7 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
-  AUTH_TIMEOUT_MS, CALL_END_PATH, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
+  AUTH_TIMEOUT_MS, QUEUE_KEEP_MS, CALL_END_PATH, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
   REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, SAVE_CONTACT_RPC_TIMEOUT_MS, TOOL_HEADER, TOOL_NAME_PATTERN, WS_PATH, Method, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds,
   rpcRequestSchema, runDraftFlow, runRemarkFlow, runSendFlow, sendTicketSchema,
 } from '@zap/shared';
@@ -38,6 +38,8 @@ export interface BridgeOptions {
   auditPath?: string;
   /** Tamanho em que o log de auditoria gira para audit.log.1 (padrão 5 MB). */
   auditMaxBytes?: number;
+  /** Quanto a bridge guarda a fila selada do painel durante uma recarga da extensão (padrão QUEUE_KEEP_MS). */
+  queueKeepMs?: number;
   /** Tempos da remarcação no fim do aceite do painel (padrão: 3 s de espera e 2 remarcações a mais; testes trocam o sleep). */
   remarkTiming?: Partial<RemarkTiming>;
   /** Quem é esta bridge (sessão 0.7): o build, o checkout e se foi o Zap que a subiu. Padrão: 'dev', sem checkout, à mão. */
@@ -115,6 +117,15 @@ export function createBridge(options: BridgeOptions): Bridge {
   let stopping = false;
   let boundPort = options.port;
   let current: WebSocket | null = null;
+  /**
+   * Sessão 4.10: a fila do painel, selada pela extensão, enquanto ela se recarrega (keep_queue, take_queue). Texto opaco: nunca é lido,
+   * logado nem alcançável pelo /rpc. Só na memória: um por vez, entregue uma vez só, apagado depois de QUEUE_KEEP_MS.
+   */
+  let keptQueue: { ref: string; blob: string; timer: NodeJS.Timeout } | null = null;
+  const dropKeptQueue = (): void => {
+    if (keptQueue) clearTimeout(keptQueue.timer);
+    keptQueue = null;
+  };
   const pending = new Map<string, Pending>();
 
   const hostAllowed = (host: string | undefined): boolean =>
@@ -391,7 +402,9 @@ export function createBridge(options: BridgeOptions): Bridge {
       return sendJson(res, 403, fail(ErrorCode.FORBIDDEN, 'Esta bridge foi subida à mão: só quem a subiu a reinicia.'));
     }
     if (parsed.data.build !== self.build) return sendJson(res, 409, fail('BRIDGE_CHANGED', 'A bridge no ar já é de outro build.'));
-    if (stopping || panelFlowBusy || activeRpcs > 0 || pending.size > 0 || limiter.openCalls() > 0) {
+    // Sessão 4.10: com a fila do painel guardada (a extensão está se recarregando), trocar de build agora a perderia.
+    const holdingQueue = keptQueue !== null && parsed.data.by === 'auto';
+    if (stopping || panelFlowBusy || activeRpcs > 0 || pending.size > 0 || limiter.openCalls() > 0 || holdingQueue) {
       return sendJson(res, 409, fail(ErrorCode.BUSY, 'Há uma ação em andamento; a bridge continua no ar.'));
     }
     stopping = true;
@@ -651,7 +664,7 @@ export function createBridge(options: BridgeOptions): Bridge {
             old.close(CLOSE_REPLACED, 'replaced');
             log('conexão antiga substituída');
           }
-          ws.send(JSON.stringify({ type: 'auth_ok' } satisfies BridgeMessage));
+          ws.send(JSON.stringify({ type: 'auth_ok', keepsQueue: true } satisfies BridgeMessage));
           log('extensão conectada');
         } else {
           log('auth recusada');
@@ -674,6 +687,19 @@ export function createBridge(options: BridgeOptions): Bridge {
       } else if (msg.type === 'send_approved') {
         // Só da conexão atual. Nenhum caminho do /rpc chega aqui: o envio só começa por esta mensagem da extensão.
         if (ws === current) sendApproved(ws, msg.id, msg.ticket, msg.draft).catch(() => {});
+      } else if (msg.type === 'keep_queue') {
+        if (ws !== current) return;
+        dropKeptQueue();
+        const timer = setTimeout(dropKeptQueue, options.queueKeepMs ?? QUEUE_KEEP_MS);
+        timer.unref();
+        keptQueue = { ref: msg.ref, blob: msg.blob, timer };
+        ws.send(JSON.stringify({ type: 'keep_queue_result', id: msg.id, kept: true } satisfies BridgeMessage));
+      } else if (msg.type === 'take_queue') {
+        if (ws !== current) return;
+        // Uma vez só: apagado antes de sair. Outro ref não leva nada nem apaga o que está guardado.
+        const blob = keptQueue?.ref === msg.ref ? keptQueue.blob : undefined;
+        if (blob !== undefined) dropKeptQueue();
+        ws.send(JSON.stringify({ type: 'take_queue_result', id: msg.id, ...(blob === undefined ? {} : { blob }) } satisfies BridgeMessage));
       }
       // keepalive e auth repetido: nada a fazer.
     });
@@ -709,6 +735,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       });
     },
     async close() {
+      dropKeptQueue();
       for (const p of pending.values()) {
         clearTimeout(p.timer);
         p.settle(fail(ErrorCode.EXTENSION_DISCONNECTED, 'Bridge encerrada.'));

@@ -121,6 +121,22 @@ describe('POST /bridge/stop', () => {
     }
   });
 
+  it('com a fila do painel guardada (sessão 4.10), não troca sozinha de build até a extensão pegá-la; o usuário pode parar', async () => {
+    const s = await setup();
+    const ext = await connectExt(s.port);
+    ext.ws.send(JSON.stringify({ type: 'auth', token: s.token, version: '1' }));
+    await ext.next();
+    const ref = 'a'.repeat(32);
+    ext.ws.send(JSON.stringify({ type: 'keep_queue', id: 'k1', ref, blob: 'c2VsYWRv' }));
+    await ext.next();
+    expect((await s.stop()).json.error.code).toBe('BUSY');
+    ext.ws.send(JSON.stringify({ type: 'take_queue', id: 't1', ref }));
+    await ext.next();
+    ext.ws.send(JSON.stringify({ type: 'keep_queue', id: 'k2', ref, blob: 'c2VsYWRv' }));
+    await ext.next();
+    expect((await s.stop({ build: SELF.build, by: 'user' })).status).toBe(200);
+  });
+
   it('uma chamada de tool aberta segura a parada até o fim dela', async () => {
     const s = await setup();
     await fakeExtension(s.port, s.token);

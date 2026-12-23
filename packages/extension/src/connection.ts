@@ -37,6 +37,11 @@ export type SendReply =
   | { ok: true; outcome: SendFlowOutcome }
   | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' | 'INVALID_RESPONSE' };
 
+/** Sessão 4.10: a bridge guardou (keep_queue) ou devolveu (take_queue; sem blob, ela não o tem mais) a fila selada do painel. */
+export type QueueReply = { ok: true; blob?: string } | { ok: false; code: 'NOT_CONNECTED' | 'DISCONNECTED' | 'TIMEOUT' };
+/** Prazo de cada um dos dois pedidos: a bridge só guarda ou devolve um texto da memória. */
+export const QUEUE_TIMEOUT_MS = 5_000;
+
 /** Depois de ser substituída por outra instância, não reconecta sozinha por este tempo. */
 export const REPLACED_COOLDOWN_MS = 5 * 60_000;
 
@@ -78,6 +83,10 @@ export class Connection {
   private readonly pendingAccepts = new Map<string, { settle(reply: AcceptReply): void; timer: unknown }>();
   /** send_approved mandados esperando o send_approved_result, pelo id da mensagem. */
   private readonly pendingSends = new Map<string, { settle(reply: SendReply): void; timer: unknown }>();
+  /** keep_queue e take_queue esperando a resposta (sessão 4.10). */
+  private readonly pendingQueue = new Map<string, { settle(reply: QueueReply): void; timer: unknown }>();
+  /** A bridge desta conexão sabe guardar a fila (auth_ok com keepsQueue). */
+  private keepsQueue = false;
   private _status: ConnectionStatus = { state: 'idle', attempt: 0 };
 
   constructor(private readonly deps: ConnectionDeps) {}
@@ -120,6 +129,23 @@ export class Connection {
     return this.startFlow(this.pendingSends, timeoutMs, (id) => ({ type: 'send_approved', id, ticket, draft }));
   }
 
+  /** Conectada a uma bridge que guarda a fila do painel durante uma recarga (sessão 4.10). */
+  canKeepQueue(): boolean {
+    return this.status.state === 'connected' && this.keepsQueue;
+  }
+
+  /** Deixa a fila selada com a bridge (nunca com uma que não diz que sabe guardá-la: ela fecharia a conexão). */
+  keepQueue(ref: string, blob: string): Promise<QueueReply> {
+    if (!this.canKeepQueue()) return Promise.resolve({ ok: false, code: 'NOT_CONNECTED' });
+    return this.startFlow(this.pendingQueue, QUEUE_TIMEOUT_MS, (id) => ({ type: 'keep_queue', id, ref, blob }));
+  }
+
+  /** Pede de volta a fila selada; a bridge a entrega uma vez só. */
+  takeQueue(ref: string): Promise<QueueReply> {
+    if (!this.canKeepQueue()) return Promise.resolve({ ok: false, code: 'NOT_CONNECTED' });
+    return this.startFlow(this.pendingQueue, QUEUE_TIMEOUT_MS, (id) => ({ type: 'take_queue', id, ref }));
+  }
+
   /** Um fluxo do painel pela conexão atual: um id novo, o prazo e a espera da resposta com o mesmo id. */
   private startFlow<R extends { ok: boolean }>(
     pending: Map<string, { settle(reply: R | { ok: false; code: 'NOT_CONNECTED' | 'TIMEOUT' }): void; timer: unknown }>,
@@ -152,6 +178,7 @@ export class Connection {
   private failPendingAccepts(): void {
     for (const p of [...this.pendingAccepts.values()]) p.settle({ ok: false, code: 'DISCONNECTED' });
     for (const p of [...this.pendingSends.values()]) p.settle({ ok: false, code: 'DISCONNECTED' });
+    for (const p of [...this.pendingQueue.values()]) p.settle({ ok: false, code: 'DISCONNECTED' });
   }
 
   /** (Re)inicia agora, descartando conexão, espera e quarentena anteriores. */
@@ -226,6 +253,7 @@ export class Connection {
       if (!parsed.success) return;
       const msg = parsed.data;
       if (msg.type === 'auth_ok') {
+        this.keepsQueue = msg.keepsQueue === true;
         this.status = { state: 'connected', attempt: 0 };
         this.keepaliveTimer = this.deps.setInterval(() => {
           try { socket.send(JSON.stringify({ type: 'keepalive' })); } catch { /* o close cuida */ }
@@ -246,6 +274,10 @@ export class Connection {
         if (!pending) return;
         const outcome = sendFlowOutcomeSchema.safeParse(msg.outcome);
         pending.settle(outcome.success ? { ok: true, outcome: outcome.data } : { ok: false, code: 'INVALID_RESPONSE' });
+      } else if (msg.type === 'keep_queue_result') {
+        this.pendingQueue.get(msg.id)?.settle({ ok: true });
+      } else if (msg.type === 'take_queue_result') {
+        this.pendingQueue.get(msg.id)?.settle({ ok: true, ...(msg.blob === undefined ? {} : { blob: msg.blob }) });
       } else if (this.status.state === 'connected') {
         void this.deps.handleRequest(msg).then((res) => {
           if (gen === this.gen) socket.send(JSON.stringify(res));

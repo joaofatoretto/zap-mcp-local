@@ -44,6 +44,8 @@ export const STALE_SEND_MS = SEND_STALE_MS;
 export const SEND_LOST = 'SEND_LOST';
 /** Código local: a aprovação venceu (SEND_APPROVAL_TTL_MS, ou virou o dia) sem a mensagem sair. Não para a fila. */
 export const SEND_EXPIRED = 'SEND_EXPIRED';
+/** Código local (sessão 4.10): a extensão se recarregou com o envio aprovado e ainda não enviado; a aprovação não sobrevive. Não para a fila. */
+export const SEND_RELOADED = 'SEND_RELOADED';
 /** Código local: a mensagem saiu (o Enter foi apertado e a caixa esvaziou), mas não apareceu na conversa como esperado. */
 export const SEND_UNVERIFIED = 'SEND_UNVERIFIED';
 
@@ -215,6 +217,14 @@ export interface SendQueue {
   resume(): Promise<QueueResult<{ resumed: true }>>;
   /** Com o texto: só para o painel. */
   state(): Promise<SendsView>;
+  /** Sessão 4.10: a fila como ela fica guardada, com o texto e sem bilhete nenhum: só para o queuekeeper.ts selar antes de uma recarga. */
+  snapshot(): Promise<SendState>;
+  /**
+   * Sessão 4.10: põe de volta os envios que atravessaram uma recarga da extensão, conferidos como os do storage. Nenhum volta aprovado: um
+   * approved vira failed (SEND_RELOADED; o usuário o volta aos rascunhos e aprova de novo) e um sending, incerto, com a fila parada
+   * (SEND_LOST). Uma parada e os intervalos continuam valendo. Nunca repete um que já está na fila. Devolve quantos voltaram.
+   */
+  adopt(raw: unknown): Promise<number>;
   /** Sem o texto nem o bilhete (list_sends). */
   summaries(): Promise<ListSendsResult>;
   /** O send_draft que a bridge mandou: só com o bilhete do envio em andamento; conta no teto antes de liberar. */
@@ -412,6 +422,8 @@ function targetOf(e: {
 const CHECK_CHAT = 'Confira a conversa no WhatsApp antes de retomar.';
 const UNKNOWN_SENT = 'Não dá para saber se a mensagem saiu; confira a conversa antes de retomar.';
 const NOTHING_SENT = 'Nada foi enviado.';
+const RELOADED_MESSAGE =
+  'A extensão se recarregou antes de a mensagem sair: a aprovação não vale mais e nada foi enviado. Se ainda quiser, clique em "Cancelar envio" para voltá-la aos rascunhos e aprove de novo.';
 const TYPED_LEFT = 'O texto pode ter ficado na caixa, sem ser enviado: apague ou envie você mesmo.';
 const QUOTE_LEFT = 'Ficou uma citação na caixa: cancele-a no X da faixa acima da caixa de texto.';
 const QUOTE_CANCELLED = 'A resposta (citação) que o Zap tinha posto na caixa foi cancelada.';
@@ -675,15 +687,20 @@ export function createSendQueue(opts: {
     let changed = false;
     for (const e of s.sends) {
       if (e.status === 'sending' && e.id !== active?.id && t - e.updatedAt > STALE_SEND_MS) {
-        e.status = 'failed';
-        e.error = { code: SEND_LOST, message: 'O envio foi interrompido (a extensão reiniciou no meio). ' + UNKNOWN_SENT };
-        e.updatedAt = t;
-        s.halted = { code: SEND_LOST, message: e.error.message, at: t };
-        s.lastSend = { chat: e.chat, ok: false, code: SEND_LOST, at: t };
+        loseSend(s, e, t);
         changed = true;
       }
     }
     return changed;
+  }
+
+  /** Um envio interrompido no meio: incerto, e a fila para. */
+  function loseSend(s: SendState, e: SendEntry, t: number): void {
+    e.status = 'failed';
+    e.error = { code: SEND_LOST, message: 'O envio foi interrompido (a extensão reiniciou no meio). ' + UNKNOWN_SENT };
+    e.updatedAt = t;
+    s.halted = { code: SEND_LOST, message: e.error.message, at: t };
+    s.lastSend = { chat: e.chat, ok: false, code: SEND_LOST, at: t };
   }
 
   async function save(s: SendState): Promise<void> {
@@ -1031,6 +1048,33 @@ export function createSendQueue(opts: {
     }),
 
     state: () => serial(async (s) => ({ ...copy(s), sends: await annotate(s), today: await today(), newNumbers: await numbersToday() })),
+
+    snapshot: () => serial((s) => copy(s)),
+
+    adopt: (raw) => serial(async (s) => {
+      const from = parseSendState(raw);
+      const t = now();
+      let n = 0;
+      if (!s.halted && from.halted) s.halted = from.halted;
+      if (!s.lastSend && from.lastSend) s.lastSend = from.lastSend;
+      s.nextSendAt = Math.max(s.nextSendAt ?? 0, from.nextSendAt ?? 0);
+      s.nextSameChatAt = Math.max(s.nextSameChatAt ?? 0, from.nextSameChatAt ?? 0);
+      for (const e of from.sends) {
+        const taken = s.sends.some((x) => x.id === e.id || (e.newNumber && x.newNumber));
+        if (taken || s.sends.length >= SEND_QUEUE_MAX) continue;
+        delete e.hourHeldUntil;
+        if (e.status === 'sending') loseSend(s, e, t);
+        else if (e.status === 'approved') {
+          e.status = 'failed';
+          e.error = { code: SEND_RELOADED, message: RELOADED_MESSAGE };
+          e.updatedAt = t;
+        }
+        s.sends.push(e);
+        n++;
+      }
+      await save(s);
+      return n;
+    }),
 
     summaries: () => serial(async (s) => ({
       sends: (await annotate(s)).map(summarizeSend),

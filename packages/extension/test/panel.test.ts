@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DraftEntry } from '../src/drafts';
 import {
-  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
+  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_DISMISS_QUEUE_NOTICE, PANEL_EDIT, PANEL_GET, PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
 } from '../src/panelapi';
 import type { SendEntry, SendsView } from '../src/sends';
 import type { ConnStatusRecord, PanelSnapshot } from '../src/panelapi';
@@ -53,6 +53,25 @@ function mount(snapshot: PanelSnapshot, reply: (m: { type: string; [k: string]: 
   };
 }
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+describe('painel: aviso da recarga da extensão (sessão 4.10)', () => {
+  it('diz o que se perdeu, só com contagens, até o usuário dispensar; esperando a bridge, sem botão', async () => {
+    const lost = { state: 'done' as const, at: NOW, restored: { drafts: 0, sends: 0 }, lost: { drafts: 2, sends: 1 } };
+    const m = mount({ conn: conn('connected'), drafts: [], queueNotice: { state: 'waiting', at: NOW, drafts: 2, sends: 1 } });
+    await m.panel.refresh();
+    const box = () => [...m.root.querySelectorAll('.notice')].find((n) => !(n as HTMLElement).hidden) as HTMLElement | undefined;
+    expect(box()!.textContent).toContain('trazendo de volta 2 rascunhos e 1 envio');
+    expect((box()!.querySelector('button') as HTMLButtonElement).hidden).toBe(true);
+    m.setSnap({ conn: conn('connected'), drafts: [], queueNotice: lost });
+    await m.panel.refresh();
+    expect(box()!.textContent).toContain('perdeu 2 rascunhos e 1 envio');
+    m.setSnap({ conn: conn('connected'), drafts: [] });
+    (box()!.querySelector('button') as HTMLButtonElement).click();
+    await settle();
+    expect(m.sent.some((s) => s.type === PANEL_DISMISS_QUEUE_NOTICE)).toBe(true);
+    expect(box()).toBeUndefined();
+  });
+});
 
 describe('painel: status', () => {
   it('cada estado tem rótulo e, fora do conectado, uma explicação', () => {

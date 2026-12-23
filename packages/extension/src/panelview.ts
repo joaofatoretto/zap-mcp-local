@@ -7,11 +7,12 @@ import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
 import {
-  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_EDIT, PANEL_GET,
+  PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_DISMISS_QUEUE_NOTICE, PANEL_EDIT, PANEL_GET,
   PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
 } from './panelapi';
-import { SEND_EXPIRED, gapUntil, sentNotice } from './sends';
+import { SEND_EXPIRED, SEND_RELOADED, gapUntil, sentNotice } from './sends';
 import type { SendEntry, SendsView } from './sends';
+import { queueNoticeText } from './queuekeeper';
 import type { ConnStatusRecord, PanelReply, PanelSnapshot } from './panelapi';
 
 /**
@@ -290,7 +291,7 @@ const numberCapped = (view: SendsView): boolean => {
 /** O estado de um envio da fila, em poucas palavras (a contagem regressiva muda a cada segundo). */
 export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRecord | null, now: number): string {
   if (e.status === 'sending') return 'Enviando…';
-  if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : 'Falhou';
+  if (e.status === 'failed') return e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
   if (e.newNumber && numberCapped(view)) return 'Teto de números novos atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
@@ -453,6 +454,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     render();
   }));
 
+  // Sessão 4.10: o que se perdeu ou voltou numa recarga da extensão (só contagens). Fica até o usuário dispensar.
+  const queueNotice = el('div', 'notice notice-warn');
+  queueNotice.setAttribute('role', 'status');
+  const queueNoticeLine = el('p', 'notice-text');
+  const queueNoticeOk = button('Ok', 'notice-close', () => void dismissQueueNotice());
+  queueNotice.append(queueNoticeLine, queueNoticeOk);
+
   // Envios aprovados (sessão 4.1): aviso do último envio, faixas de parada e de teto, e a fila.
   const sendNotice = el('div', 'notice');
   sendNotice.setAttribute('role', 'status');
@@ -498,7 +506,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
     'da conversa, para você revisar e enviar no WhatsApp.');
   const main = el('main', 'body');
-  main.append(notice, sendNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
+  main.append(notice, sendNotice, queueNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
   root.replaceChildren(header, main, footer);
 
   /**
@@ -638,6 +646,11 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     const problem = replyError(reply);
     if (problem === null) ui.sendErrors.delete(id);
     else ui.sendErrors.set(id, problem);
+    await refresh();
+  }
+
+  async function dismissQueueNotice(): Promise<void> {
+    await api.send({ type: PANEL_DISMISS_QUEUE_NOTICE }).catch(() => undefined);
     await refresh();
   }
 
@@ -822,6 +835,13 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     statusDetail.textContent = view.detail ?? '';
     statusDetail.hidden = !view.detail;
     if (view.options) statusDetail.append(' ', optionsBtn);
+  }
+
+  function renderQueueNotice(): void {
+    const n = data.queueNotice;
+    queueNotice.hidden = n === undefined;
+    queueNoticeLine.textContent = n ? queueNoticeText(n) : '';
+    queueNoticeOk.hidden = n?.state !== 'done';
   }
 
   function renderNotice(): void {
@@ -1035,7 +1055,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   function layoutSignature(): string {
     const view = sendsView();
     return JSON.stringify([
-      statusDetail.hidden, statusDetail.textContent,
+      statusDetail.hidden, statusDetail.textContent, queueNotice.hidden, queueNoticeLine.textContent,
       notice.hidden, noticeText.textContent, sendNotice.hidden, sendNoticeText.textContent,
       halt.hidden, haltText.textContent, haltError.hidden, haltError.textContent, capBanner.hidden, capBanner.textContent,
       sendsBox.hidden, sendsWait.hidden, sendsWait.textContent,
@@ -1061,6 +1081,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
 
   function render(): void {
     renderStatus();
+    renderQueueNotice();
     renderNotice();
     renderSendNotice();
     renderSends();

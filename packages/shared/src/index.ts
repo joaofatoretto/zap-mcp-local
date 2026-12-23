@@ -188,6 +188,8 @@ export const ErrorCode = {
   SEND_MISMATCH: 'SEND_MISMATCH',
   /** O Enter foi apertado, mas a caixa não esvaziou a tempo: não dá para saber se a mensagem saiu. O usuário precisa conferir. */
   SEND_NOT_CONFIRMED: 'SEND_NOT_CONFIRMED',
+  /** Sessão 4.10: a recarga da extensão perderia a fila do painel (a bridge não a guardou): nada foi recarregado. */
+  QUEUE_NOT_KEPT: 'QUEUE_NOT_KEPT',
   /** Fila de envios do painel cheia (SEND_QUEUE_MAX): nada foi aprovado. */
   SEND_QUEUE_FULL: 'SEND_QUEUE_FULL',
   /** Fila de envios: nenhum envio com esse id (já saiu, foi cancelado ou descartado). */
@@ -341,7 +343,16 @@ export const wakeTabResultSchema = z.object({ woken: z.boolean() });
 export type WakeTabResult = z.infer<typeof wakeTabResultSchema>;
 
 /** Resposta do reload_extension: a extensão responde e se recarrega logo depois (lendo os arquivos novos do disco). */
-export const reloadExtensionResultSchema = z.object({ reloading: z.literal(true) });
+export const reloadExtensionResultSchema = z.object({
+  reloading: z.literal(true),
+  /** Sessão 4.10: quantos rascunhos e envios do painel ficaram guardados (selados) na bridge para voltar depois da recarga. */
+  kept: z.object({ drafts: z.number().int().nonnegative(), sends: z.number().int().nonnegative() }).optional(),
+});
+/**
+ * Sessão 4.10: sem force, a extensão não se recarrega se a fila do painel fosse se perder (QUEUE_NOT_KEPT). force: recarrega assim mesmo
+ * (o painel avisa quantos se perderam). Um aceite, um envio ou uma digitação em andamento recusa sempre (BUSY).
+ */
+export const reloadExtensionParamsSchema = z.object({ force: z.literal(true).optional() }).strict();
 export type ReloadExtensionResult = z.infer<typeof reloadExtensionResultSchema>;
 export type MethodName = (typeof Method)[keyof typeof Method];
 
@@ -376,7 +387,11 @@ export const authMessageSchema = z.object({
   token: z.string().min(1),
   version: z.string().min(1),
 });
-export const authOkMessageSchema = z.object({ type: z.literal('auth_ok') });
+export const authOkMessageSchema = z.object({
+  type: z.literal('auth_ok'),
+  /** Sessão 4.10: esta bridge atende keep_queue e take_queue (uma anterior fecharia a conexão ao recebê-los). */
+  keepsQueue: z.literal(true).optional(),
+});
 export const requestMessageSchema = z.object({
   type: z.literal('request'),
   id: z.string().min(1),
@@ -452,6 +467,27 @@ export const sendApprovedResultMessageSchema = z.object({
   outcome: z.unknown(),
 });
 
+/**
+ * Sessão 4.10: a fila do painel atravessa uma recarga da extensão guardada na memória da bridge, selada (AES-GCM, com uma chave que só a
+ * extensão tem; queuekeeper.ts): para a bridge é um texto opaco, que ela não sabe ler, mudar nem aprovar. Só pela conexão autenticada da
+ * extensão, nunca pelo /rpc nem no log de auditoria; um por vez, entregue uma vez só e apagado depois de QUEUE_KEEP_MS.
+ */
+export const QUEUE_KEEP_MS = 5 * 60_000;
+/** Tamanho máximo do texto selado (as duas filas cheias dão ~640 mil caracteres em base64). */
+export const QUEUE_BLOB_MAX = 900_000;
+/** Nome de um texto guardado: aleatório, um por recarga. */
+export const queueRefSchema = z.string().regex(/^[0-9a-f]{32}$/);
+export const queueBlobSchema = z.string().min(1).max(QUEUE_BLOB_MAX).regex(/^[A-Za-z0-9+/=]+$/);
+export const keepQueueMessageSchema = z.object({
+  type: z.literal('keep_queue'), id: z.string().min(1).max(64), ref: queueRefSchema, blob: queueBlobSchema,
+});
+export const takeQueueMessageSchema = z.object({ type: z.literal('take_queue'), id: z.string().min(1).max(64), ref: queueRefSchema });
+export const keepQueueResultMessageSchema = z.object({ type: z.literal('keep_queue_result'), id: z.string().min(1).max(64), kept: z.literal(true) });
+/** Sem blob: a bridge não tem mais esse texto (reiniciou, passou do prazo ou já o entregou). */
+export const takeQueueResultMessageSchema = z.object({
+  type: z.literal('take_queue_result'), id: z.string().min(1).max(64), blob: queueBlobSchema.optional(),
+});
+
 /** Mensagens que a extensão envia para a bridge. */
 export const extensionMessageSchema = z.union([
   authMessageSchema,
@@ -460,10 +496,13 @@ export const extensionMessageSchema = z.union([
   keepaliveMessageSchema,
   acceptDraftMessageSchema,
   sendApprovedMessageSchema,
+  keepQueueMessageSchema,
+  takeQueueMessageSchema,
 ]);
 /** Mensagens que a bridge envia para a extensão. */
 export const bridgeMessageSchema = z.union([
   authOkMessageSchema, requestMessageSchema, acceptDraftResultMessageSchema, sendApprovedResultMessageSchema,
+  keepQueueResultMessageSchema, takeQueueResultMessageSchema,
 ]);
 
 export type AuthMessage = z.infer<typeof authMessageSchema>;
