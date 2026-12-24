@@ -41,6 +41,7 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Duas notas da triagem (o que ela leu, palpites) | Juntas numa (`TRIAGE_NOTE`) | A descrição já explica os campos |
 | Nota de áudio na leitura | Encurtada; `authorInferred` só quando há um | Vinha explicado sempre |
 | Notas do `propose_draft` | Encurtadas | Repetiam a descrição e o parâmetro |
+| Dado do rascunho que está em outra conversa (`PROPOSE_OTHER_CHAT_NOTE`) e extensão anterior (`PROPOSE_OLD_EXTENSION_NOTE`) | **Novas** (sessão 4.17), só quando acontecem | O usuário precisa saber antes de aprovar; sem nenhum dado desses no texto, a resposta não muda |
 | Dicas dos erros (`HINTS`) | Ficam como estão | Só aparecem no erro e dizem o que fazer |
 | `firstReadAt` no `search_messages` | Saiu da resposta | É quando o Zap leu, não a data da mensagem; continua no banco |
 | `lastSeenAt` no `list_contacts` | Saiu da resposta | É quando o Zap viu o nome, e parecia a última conversa; continua no banco |
