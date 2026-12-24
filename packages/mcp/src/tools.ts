@@ -1258,10 +1258,10 @@ export const PROPOSE_PROFILE_CHANGED_NOTE =
   'ATENÇÃO: nada foi posto na fila. A consulta desse número tinha vencido e, refeita agora, o WhatsApp mostra um perfil diferente do que você tinha mostrado ao ' +
   'usuário. Mostre a ele o perfil abaixo exatamente como está e ESPERE ele confirmar que ainda é a pessoa certa; só então proponha de novo com new_number: true.';
 /**
- * Sessão 4.17: um dado do rascunho está numa mensagem recebida em outra conversa. Sem dizer qual: isso é texto de terceiros, e o cartão mostra.
+ * Sessão 4.17: um dado do rascunho está numa mensagem recebida (ou na prévia da lista) de outra conversa. Sem dizer qual: isso é texto de terceiros, e o cartão mostra.
  */
 export const PROPOSE_OTHER_CHAT_NOTE =
-  'ATENÇÃO: o rascunho tem um dado (chave Pix, telefone, e-mail ou link) que está numa mensagem recebida em outra conversa. Avise o usuário.';
+  'ATENÇÃO: o rascunho tem um dado (chave Pix, telefone, e-mail ou link) que está numa mensagem (ou na prévia) de outra conversa. Avise o usuário.';
 /** Sessão 4.17: a extensão recusou a origem dos dados (campo novo) e aceitou o rascunho sem ela. */
 export const PROPOSE_OLD_EXTENSION_NOTE = 'Nota: a extensão é de uma versão anterior, e o cartão não mostra de onde vieram os dados do rascunho.';
 const RECHECK_FAILED = 'A consulta desse número tinha vencido e não deu para refazê-la; nada foi posto na fila. ';

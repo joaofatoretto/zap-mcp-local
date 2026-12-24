@@ -56,29 +56,38 @@ function fold(s: string): { text: string; from: number[]; to: number[] } {
 /** DDDs do Brasil. */
 const DDD = '(?:1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9])';
 const PHONE_SEP = '[ .\\-]{0,3}';
-/** Um número não começa nem acaba no meio de outro (data, valor, hora, código com letras), nem é um valor em dinheiro. */
-const NUM_START = '(?<![\\p{L}\\p{N}_])(?<!\\p{N}[.,/:\\-])(?<!\\$ ?)';
-const NUM_END = '(?![\\p{L}\\p{N}_])(?![.,/:\\-]\\p{N})';
+/** O que as pessoas colam na frente de uma chave ("pix11900001234"). */
+const LABEL = '(?<=pix|cpf|cnpj|chave|aleat[oó]ria|tel|telefone|cel|celular|fone|fixo|whats|whatsapp|zap|contato|n[uú]mero)';
+/**
+ * Um número não começa nem acaba no meio de outro nem de um código com letras (o _ do itálico não conta), nem é um valor em dinheiro. Um número
+ * curto grudado por . , / : ou - é parte de uma data, um valor ou uma hora, menos no começo da linha ("1-", o item de uma lista).
+ */
+const NUM_START = '(?:' + LABEL + '|(?<![\\p{L}\\p{N}]_?))(?<!(?<!^|[\\d\\-])\\d{1,4}[.,/:\\-])(?<!\\$ ?)';
+const NUM_END = '(?!_?[\\p{L}\\p{N}])(?![.,/:\\-]\\d{1,4}(?![\\d\\-]))';
 /** A pontuação da frase que pode ficar colada no fim de um endereço. */
-const TRAILING = '[.,;:!?\'"*_~)\\]}>…»”’]';
+const TRAILING = '[.,;:!?\'"`*_~)\\]}>…»”’]';
 
-const PIX_CODE_RE = /000201[^\n]{0,600}?br\.gov\.bcb\.pix(?:[^\n]{0,900}?6304[0-9a-f]{4}(?![0-9a-z])|[^\n]{0,900})/giu;
-const URL_RE = /(?<![\p{L}\p{N}])(?:https?:\/\/|www\.)[^\s<>"]+/giu;
-const EMAIL_RE = /(?<![a-z0-9._%+\-])[a-z0-9._%+\-]{1,64}@(?:[a-z0-9\-]{1,63}\.){1,8}[a-z]{2,24}(?![a-z0-9\-])/giu;
+const PIX_CODE_RE = /000201[^\n]{0,600}?br\.gov\.bcb\.pix(?:[^\n]{0,900}?6304[0-9a-f]{4}|[^\n]{0,900})/giu;
+const URL_RE = /(?:https?:\/\/|(?<![\p{L}\p{N}])www\.)[^\s<>"]+/giu;
+/** Começa numa letra ou num dígito: o _ e o * da formatação ficam de fora. */
+const EMAIL_RE = /(?<![\p{L}\p{N}][._%+\-]?)[\p{L}\p{N}][\p{L}\p{N}._%+\-]{0,63}@(?:[\p{L}\p{N}\-]{1,63}\.){1,8}[a-z]{2,24}(?![\p{L}\p{N}])/giu;
 /** Um domínio sem http: com um sufixo comum, ou qualquer um seguido de "/" (o WhatsApp também o vira link). */
-const DOMAIN_RE =
-  /(?<![\p{L}\p{N}@.\-])(?:[\p{L}\p{N}\-]{1,63}\.){1,8}(?:(?:com|net|org|br|io|me|ly|gl|co|app|dev|info|xyz|link|site|online|shop|store|biz|tv|us|uk|pt|gov|edu)(?![\p{L}\p{N}])|[a-z]{2,24}(?=\/))(?::\d{1,5})?(?:[/?#][^\s<>"]*)?/giu;
-const RANDOM_KEY_RE = /(?<![0-9a-z\-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z\-])/giu;
-/** O CNPJ novo (2026) também tem letras; os dois últimos são sempre dígitos. */
-const CNPJ_RE = new RegExp(NUM_START + '[0-9A-Z]{2}[ .]?[0-9A-Z]{3}[ .]?[0-9A-Z]{3}[ /]{0,3}[0-9A-Z]{4}[ \\-]{0,3}\\d{2}' + NUM_END, 'gu');
-const CPF_RE = new RegExp(NUM_START + '\\d{3}[ .]?\\d{3}[ .]?\\d{3}[ \\-]{0,3}\\d{2}' + NUM_END, 'gu');
-const BR_PHONE_RE = new RegExp(
-  NUM_START + '(?:\\+?55' + PHONE_SEP + ')?\\(?0?(' + DDD + ')\\)?' + PHONE_SEP + '(9[ .\\-]?\\d{4}|[2-5]\\d{3})' + PHONE_SEP + '(\\d{4})' + NUM_END, 'gu',
+const SUFFIX = '(?:com|net|org|br|io|me|ly|gl|co|app|dev|info|xyz|link|site|online|shop|store|biz|tv|us|uk|pt|gov|edu)';
+const DOMAIN_RE = new RegExp(
+  '(?<![\\p{L}\\p{N}@.\\-])(?:[\\p{L}\\p{N}\\-]{1,63}\\.){1,8}(?:' + SUFFIX + '(?![\\p{L}\\p{N}])|[a-z]{2,24}(?=/))(?::\\d{1,5})?(?:[/?#][^\\s<>"]*)?', 'giu',
 );
-const FOREIGN_PHONE_RE = new RegExp(NUM_START + '\\+\\d{1,3}(?:[ .\\-]{0,2}\\(?\\d{2,}\\)?){1,5}' + NUM_END, 'gu');
-const TOLL_FREE_RE = new RegExp(NUM_START + '0[38]00[ .\\-]?\\d{3}[ .\\-]?\\d{3,4}' + NUM_END, 'gu');
+const RANDOM_KEY_RE = /(?:(?<=pix|chave|aleat[oó]ria)|(?<![0-9a-z\-]))[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z\-])/giu;
+/** O CNPJ novo (2026) também tem letras; os dois últimos são sempre dígitos. */
+const CNPJ_RE = new RegExp(NUM_START + '[0-9A-Z]{2}[ .]?[0-9A-Z]{3}[ .]?[0-9A-Z]{3}[ /]{0,3}[0-9A-Z]{4}[ \\-]{0,3}\\d{2}' + NUM_END, 'gimu');
+const CPF_RE = new RegExp(NUM_START + '\\d{3}[ .]?\\d{3}[ .]?\\d{3}[ \\-]{0,3}\\d{2}' + NUM_END, 'gimu');
+const BR_PHONE_RE = new RegExp(
+  NUM_START + '(?:\\+?55' + PHONE_SEP + ')?(?:\\(0?(' + DDD + ')\\)|0?(' + DDD + '))' + PHONE_SEP + '(9[ .\\-]?\\d{4}|[2-5]\\d{3})' + PHONE_SEP + '(\\d{4})' +
+    NUM_END + '(?! \\d{4}(?![\\d\\-]))', 'gimu',
+);
+const FOREIGN_PHONE_RE = new RegExp(NUM_START + '\\+\\d{1,3}(?:[ .\\-]{0,2}\\(?\\d{2,}\\)?){1,5}' + NUM_END, 'gimu');
+const TOLL_FREE_RE = new RegExp(NUM_START + '0[38]00[ .\\-]?\\d{3}[ .\\-]?\\d{3,4}' + NUM_END, 'gimu');
 /** Sem DDD: celular (9 dígitos, com ou sem hífen) ou fixo (só com hífen). */
-const LOCAL_PHONE_RE = new RegExp(NUM_START + '(9[ .]?\\d{4}|[2-5]\\d{3}(?=-))[ .\\-]?(\\d{4})' + NUM_END, 'gu');
+const LOCAL_PHONE_RE = new RegExp(NUM_START + '(9[ .]?\\d{4}|[2-5]\\d{3}(?=-))[ .\\-]?(\\d{4})' + NUM_END + '(?! ?(?:reais|mil)(?!\\p{L}))', 'gimu');
 
 const digitsOf = (s: string): string => s.replace(/\D/g, '');
 
@@ -114,7 +123,16 @@ function trimLink(s: string): string {
   while (TRAILING_RE.test(out) && !(out.endsWith(')') && out.includes('('))) out = out.slice(0, -1);
   return out;
 }
-const linkKey = (s: string): string => s.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+/** O domínio em minúsculas; o caminho como está (num encurtador, "AbC" e "aBc" são links diferentes). */
+const linkKey = (s: string): string =>
+  s.normalize('NFC').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/^[^/?#]*/, (host) => host.toLowerCase()).replace(/\/+$/, '');
+
+const GLUED_WORD_RE = new RegExp('(?<=\\.' + SUFFIX + ')\\.(?!' + SUFFIX + '$)[a-z]{3,}$', 'iu');
+/** "fulano@exemplo.com.Obrigado": a palavra colada depois do ponto não é do endereço. */
+function readEmail(found: string): Read {
+  const s = found.replace(GLUED_WORD_RE, '');
+  return { kind: 'email', key: s.normalize('NFC').toLowerCase(), length: s.length };
+}
 
 /** length: o tamanho do trecho, quando é menor que o casado. null: parecia, mas não é. */
 type Read = { kind: TextDataKind; key: string; length?: number } | null;
@@ -128,14 +146,15 @@ function readLink(found: string): Read {
 const FINDERS: readonly { re: RegExp; read(m: RegExpMatchArray): Read }[] = [
   { re: PIX_CODE_RE, read: (m) => ({ kind: 'pix_code', key: m[0].replace(/\s+/g, '').toLowerCase(), length: m[0].trimEnd().length }) },
   { re: URL_RE, read: (m) => readLink(m[0]) },
-  { re: EMAIL_RE, read: (m) => ({ kind: 'email', key: m[0].toLowerCase() }) },
+  { re: EMAIL_RE, read: (m) => readEmail(m[0]) },
   { re: DOMAIN_RE, read: (m) => readLink(m[0]) },
   { re: RANDOM_KEY_RE, read: (m) => ({ kind: 'random_key', key: m[0].replaceAll('-', '').toLowerCase() }) },
   {
     re: CNPJ_RE,
     read: (m) => {
-      const c = m[0].replace(/[^0-9A-Z]/g, '');
-      const ok = /\d/.test(c.slice(0, 12)) && (/^.{2}\..{3}\..{3}\/.{4}-\d\d$/.test(m[0]) || cnpjValid(c));
+      const c = m[0].replace(/[^0-9a-z]/gi, '');
+      // Sem formato, as letras têm que ser maiúsculas: uma palavra não é um CNPJ.
+      const ok = /\d/.test(c.slice(0, 12)) && (/^.{2}\..{3}\..{3}\/.{4}-\d\d$/.test(m[0]) || (c === c.toUpperCase() && cnpjValid(c)));
       return ok ? { kind: 'cnpj', key: c.toLowerCase() } : null;
     },
   },
@@ -143,8 +162,8 @@ const FINDERS: readonly { re: RegExp; read(m: RegExpMatchArray): Read }[] = [
   {
     re: BR_PHONE_RE,
     read: (m) => {
-      if (isYearRange(m[2]!, m[3]!)) return null;
-      const key = m[1]! + digitsOf(m[2]!) + m[3]!;
+      if (isYearRange(m[3]!, m[4]!)) return null;
+      const key = (m[1] ?? m[2]!) + digitsOf(m[3]!) + m[4]!;
       return { kind: /^\d{11}$/.test(m[0]) && cpfValid(key) ? 'cpf_or_phone' : 'phone', key };
     },
   },
@@ -154,7 +173,7 @@ const FINDERS: readonly { re: RegExp; read(m: RegExpMatchArray): Read }[] = [
     re: FOREIGN_PHONE_RE,
     read: (m) => {
       const d = digitsOf(m[0]);
-      return d.length >= 8 && d.length <= 15 ? { kind: 'phone', key: '+' + d } : null;
+      return d.length >= 9 && d.length <= 15 ? { kind: 'phone', key: '+' + d } : null;
     },
   },
   {
@@ -187,6 +206,8 @@ export function findTextData(text: string): TextDatum[] {
 
 /** Uma mensagem pronta para comparar com vários dados. */
 export interface PreparedText {
+  /** Como findTextData o lê (numa transcrição, com o "arroba" e o "ponto" já trocados). */
+  text: string;
   lower: string;
   /** Só letras e dígitos: a peneira rápida, antes da comparação exata. */
   compact: string;
@@ -195,12 +216,11 @@ export interface PreparedText {
 
 /** voice: é uma transcrição (o Whisper põe vírgulas entre os dígitos e escreve "arroba" e "ponto"). */
 export function prepareText(text: string, voice = false): PreparedText {
-  let lower = text.normalize('NFKC').replace(INVISIBLE_ALL_RE, '').replace(DASH_ALL_RE, '-').toLowerCase();
-  if (voice) lower = lower.replace(/\s*\barroba\b\s*/g, '@').replace(/\s+ponto\s+/g, '.');
-  return { lower, compact: lower.replace(/[^\p{L}\p{N}]/gu, ''), voice };
+  const heard = voice ? text.replace(/\s{0,3}\barroba\b\s{0,3}/gi, '@').replace(/\s{1,3}ponto\s{1,3}/gi, '.') : text;
+  const lower = heard.normalize('NFKC').replace(INVISIBLE_ALL_RE, '').replace(DASH_ALL_RE, '-').toLowerCase();
+  return { text: heard, lower, compact: lower.replace(/[^\p{L}\p{N}]/gu, ''), voice };
 }
 
-const escapeRe = (s: string): string => s.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
 /** Os caracteres da chave com até três separadores entre eles. */
 const spaced = (s: string, sep: string): string => [...s].join(sep + '{0,3}');
 /** Um telefone do Brasil com DDD: a mensagem pode trazê-lo sem o DDD. */
@@ -213,8 +233,8 @@ function digitPattern(d: Pick<TextDatum, 'kind' | 'key'>, sep: string): RegExp {
   if (core.length >= 10) {
     // Também dentro de um número maior: com o 55 na frente, num Pix copia e cola ou num wa.me.
     forms.push(spaced(core, sep));
-    // Sem DDD, mas não com outro DDD.
-    if (hasAreaCode(d)) forms.push('(?<!\\d)(?<!\\d\\d' + sep + '{1,3})' + spaced(core.slice(2), sep) + '(?!\\d)');
+    // Sem DDD, mas não com outro DDD na frente, na mesma linha ("(21) 9...", "DDD 21, 9..."; o 12 de "24/12 9..." não é um).
+    if (hasAreaCode(d)) forms.push('(?<!\\d)(?<!(?<!\\d|\\d[.,/:\\-])0?' + DDD + '[ .,:)\\-]{0,6})' + spaced(core.slice(2), sep) + '(?!\\d)');
   } else {
     forms.push('(?<!\\d)(?:(?:55' + sep + '{0,3})?0?' + DDD + sep + '{0,3})?' + spaced(core, sep) + '(?!\\d)');
   }
@@ -225,10 +245,9 @@ function digitPattern(d: Pick<TextDatum, 'kind' | 'key'>, sep: string): RegExp {
 export function dataMatcher(d: Pick<TextDatum, 'kind' | 'key'>): (m: PreparedText) => boolean {
   if (d.kind === 'pix_code') return (m) => m.lower.includes('br.gov.bcb.pix') && m.lower.replace(/\s+/g, '').includes(d.key);
   if (d.kind === 'email' || d.kind === 'link') {
-    const re = d.kind === 'email'
-      ? new RegExp('(?<![a-z0-9._%+\\-])' + escapeRe(d.key) + '(?![a-z0-9\\-]|\\.[a-z0-9])', 'u')
-      : new RegExp('(?:^|://|[^\\p{L}\\p{N}@.\\-/]|(?<![\\p{L}\\p{N}.\\-])www\\.)' + escapeRe(d.key) + '/*' + TRAILING + '*(?:\\s|[<"]|$)', 'u');
-    return (m) => m.lower.includes(d.key) && re.test(m.lower);
+    // O endereço é o que findTextData acha na mensagem, com a mesma normalização. A peneira: o maior pedaço que ela não muda.
+    const sieve = (d.key.toLowerCase().match(/[a-z0-9]+/g) ?? []).reduce((a, b) => (b.length > a.length ? b : a), '');
+    return (m) => m.lower.includes(sieve) && findTextData(m.text).some((x) => x.key === d.key);
   }
   const written = digitPattern(d, '[\\s.\\-()/]');
   const spoken = digitPattern(d, '[\\s.,\\-()/]');

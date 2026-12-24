@@ -42,13 +42,13 @@ export function findOrigins(store: MessageStore, texts: readonly string[], targe
     checked: true,
     items: wanted.map(({ key, here, hit }): DataOrigin => {
       if (!hit) return { key, from: 'none' };
-      const voice = hit.voice ? { voice: true as const } : {};
-      if (here) return { key, from: 'here', ...voice };
+      const where = { ...(hit.voice ? { voice: true as const } : {}), ...(hit.preview ? { preview: true as const } : {}) };
+      if (here) return { key, from: 'here', ...where };
       const chat = hit.chat.slice(0, CHAT_NAME_MAX);
       const date = hit.sentAt?.slice(0, 10);
       return {
         key, from: 'other', ...(chat ? { chat } : {}), ...(hit.author && hit.author !== hit.chat ? { author: hit.author.slice(0, CHAT_NAME_MAX) } : {}),
-        ...(date ? { date } : {}), ...voice,
+        ...(date ? { date } : {}), ...where,
       };
     }),
   };

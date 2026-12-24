@@ -1904,6 +1904,8 @@ export const dataOriginSchema = z.object({
   author: z.string().min(1).max(CHAT_NAME_MAX).optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   voice: z.literal(true).optional(),
+  /** Só na prévia da conversa na lista: o Zap não leu a mensagem inteira. */
+  preview: z.literal(true).optional(),
 }).strict();
 export type DataOrigin = z.infer<typeof dataOriginSchema>;
 /** Quantos dados de um rascunho a proposta confere; os que passarem aparecem no cartão como não conferidos. */

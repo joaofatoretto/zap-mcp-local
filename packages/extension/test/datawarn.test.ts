@@ -30,10 +30,11 @@ describe('dataWarnings', () => {
       text: 'E-mail fulano@exemplo.com (pode ser chave Pix). Está numa mensagem recebida em OUTRA conversa. Só envie se foi você quem quis passar isso aqui.',
     }]);
     expect(one(EMAIL, { checked: true, items: [{ key: EMAIL, from: 'other', voice: true }] })[0]).toMatchObject({ level: 'other', text: expect.stringContaining('mensagem de voz recebida em OUTRA') });
+    expect(one(EMAIL, { checked: true, items: [{ key: EMAIL, from: 'other', preview: true }] })[0]).toMatchObject({ level: 'other', text: expect.stringContaining('Está na prévia da lista, em OUTRA conversa.') });
     expect(one(EMAIL, { checked: true, items: [{ key: EMAIL, from: 'here' }] })).toEqual([{ level: 'here', text: 'E-mail fulano@exemplo.com (pode ser chave Pix). Está numa mensagem recebida nesta conversa.' }]);
     expect(one(EMAIL, { checked: true, items: [{ key: EMAIL, from: 'here' }] }, true)[0]!.text).toContain('(ou em outra com o mesmo nome)');
-    expect(one(EMAIL, { checked: true, items: [{ key: EMAIL, from: 'none' }] })[0]).toMatchObject({ level: 'unknown', text: expect.stringContaining('Não está em nenhuma mensagem recebida que o Zap já leu') });
-    expect(one(EMAIL, { checked: false })[0]).toMatchObject({ level: 'unknown', text: expect.stringContaining('Não deu para conferir de onde veio: o Zap está sem o banco local') });
+    expect(one(EMAIL, { checked: true, items: [{ key: EMAIL, from: 'none' }] })[0]).toMatchObject({ level: 'unknown', text: expect.stringContaining('Na hora da proposta, não estava no que o Zap leu das mensagens recebidas') });
+    expect(one(EMAIL, { checked: false })[0]).toMatchObject({ level: 'unknown', text: expect.stringContaining('Não deu para conferir de onde veio: o Zap ficou sem acesso ao banco local') });
     // Um rascunho de antes desta sessão, ou de um MCP anterior.
     expect(one(EMAIL)[0]).toMatchObject({ level: 'unknown', text: expect.stringContaining('O Zap não conferiu de onde veio.') });
   });
@@ -52,7 +53,7 @@ describe('dataWarnings', () => {
     const { data, notes } = dataWarnings('exemplo.test/x, 11 90000-1234, 11144477735 e FULANO@exemplo.com', origins);
     expect(data.map((d) => d.level)).toEqual(['here', 'unknown', 'unknown', 'other']);
     expect(notes.map((n) => n.level)).toEqual(['other', 'unknown', 'here']);
-    expect(notes[1]!.text).toContain('Telefone 11 90000-1234; CPF 11144477735 (pode ser chave Pix). Não estão em nenhuma');
+    expect(notes[1]!.text).toContain('Telefone 11 90000-1234; CPF 11144477735 (pode ser chave Pix). Na hora da proposta, não estavam no que o Zap leu');
   });
 
   it('um dado que entrou na edição: diz que não foi conferido, nunca que não está em nenhuma mensagem', () => {

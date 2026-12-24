@@ -43,12 +43,13 @@ interface Origin {
 function originOf(key: string, origins: DataOrigins | undefined, sameName: boolean): Origin {
   const came = (many: boolean): string => (many ? 'vieram' : 'veio');
   if (!origins) return { level: 'unknown', say: (many) => 'O Zap não conferiu de onde ' + came(many) + '.' + ASK };
-  if (!origins.checked) return { level: 'unknown', say: (many) => 'Não deu para conferir de onde ' + came(many) + ': o Zap está sem o banco local.' + ASK };
+  if (!origins.checked) return { level: 'unknown', say: (many) => 'Não deu para conferir de onde ' + came(many) + ': o Zap ficou sem acesso ao banco local.' + ASK };
   const o: DataOrigin | undefined = origins.items.find((x) => x.key === key);
   // Entrou numa edição (ou passou do máximo da proposta).
   if (!o) return { level: 'unknown', say: (many) => 'O Zap não conferiu de onde ' + came(many) + ': ele só confere na hora em que o Claude propõe o texto.' + ASK };
-  if (o.from === 'none') return { level: 'unknown', say: (many) => (many ? 'Não estão' : 'Não está') + ' em nenhuma mensagem recebida que o Zap já leu.' + ASK };
-  const where = (many: boolean): string => (many ? 'Estão' : 'Está') + (o.voice ? ' numa mensagem de voz recebida ' : ' numa mensagem recebida ');
+  if (o.from === 'none') return { level: 'unknown', say: (many) => 'Na hora da proposta, não ' + (many ? 'estavam' : 'estava') + ' no que o Zap leu das mensagens recebidas.' + ASK };
+  const where = (many: boolean): string =>
+    (many ? 'Estão' : 'Está') + (o.preview ? ' na prévia da lista, ' : o.voice ? ' numa mensagem de voz recebida ' : ' numa mensagem recebida ');
   if (o.from === 'here') return { level: 'here', say: (many) => where(many) + 'nesta conversa' + (sameName ? ' (ou em outra com o mesmo nome)' : '') + '.' };
   const from = [
     ...(o.chat === undefined ? [] : ['Conversa: ' + short(o.chat)]), ...(o.author === undefined ? [] : ['de ' + short(o.author)]),

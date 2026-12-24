@@ -87,7 +87,12 @@ describe('findOrigins', () => {
   it('também na prévia da lista (uma não lida que o Zap só viu ali)', () => {
     const row = { name: 'Bruno Exemplo', index: 0, time: '10:00', preview: 'manda no 11 90000-1234' };
     store.recordChatList({ chats: [row], total: 1, scanned: 1, stop: 'end' });
-    expect(items('(11) 90000-1234')).toEqual([{ key: '11900001234', from: 'other', chat: 'Bruno Exemplo' }]);
+    expect(items('(11) 90000-1234')).toEqual([{ key: '11900001234', from: 'other', chat: 'Bruno Exemplo', preview: true }]);
+    // O rascunho na caixa e uma reação mostram na lista um texto que pode ser do próprio usuário.
+    for (const preview of ['Rascunho: manda no 11 90000-1234', 'Reagiu com 👍 a: "11 90000-1234"', 'Você reagiu com ❤️ a "11 90000-1234"']) {
+      store.recordChatList({ chats: [{ ...row, preview }], total: 1, scanned: 1, stop: 'end' });
+      expect(items('(11) 90000-1234'), preview).toMatchObject([{ from: 'none' }]);
+    }
     store.recordChatList({ chats: [{ ...row, fromMe: true }], total: 1, scanned: 1, stop: 'end' });
     expect(items('(11) 90000-1234')).toMatchObject([{ from: 'none' }]);
   });

@@ -34,6 +34,17 @@ describe('findTextData', () => {
     ['site.io/', 'link', 'site.io/', 'site.io'],
     ['veja exemplo.com hoje', 'link', 'exemplo.com', 'exemplo.com'],
     ['chama em wa.me/5511900001234', 'link', 'wa.me/5511900001234', 'wa.me/5511900001234'],
+    ['bit.ly/AbC', 'link', 'bit.ly/AbC', 'bit.ly/AbC'],
+    ['veja fulano@gmail.com-Banco Inventado', 'email', 'fulano@gmail.com', 'fulano@gmail.com'],
+    ['pix fulano@gmail.com.Obrigado', 'email', 'fulano@gmail.com', 'fulano@gmail.com'],
+    ['joão@exemplo.com', 'email', 'joão@exemplo.com', 'joão@exemplo.com'],
+    ['Linkhttps://exemplo.test', 'link', 'https://exemplo.test', 'exemplo.test'],
+    ['pix11900001234', 'phone', '11900001234', '11900001234'],
+    ['CPF111.444.777-35', 'cpf', '111.444.777-35', '11144477735'],
+    ['1-11144477735', 'cpf', '11144477735', '11144477735'],
+    ['(11900001234', 'phone', '11900001234', '11900001234'],
+    ['chave' + UUID, 'random_key', UUID, UUID.replaceAll('-', '')],
+    [BRCODE + 'Obrigado', 'pix_code', BRCODE, BRCODE.replace(/\s/g, '').toLowerCase()],
     ['pix-segurança.com', 'link', 'pix-segurança.com', 'pix-segurança.com'],
   ])('%s: %s', (text, kind, value, key) => {
     const [d, ...rest] = findTextData(text);
@@ -46,6 +57,19 @@ describe('findTextData', () => {
     // DDD 11, celular; dos 100 finais, só um fecha os dígitos verificadores de CPF.
     const both = Array.from({ length: 100 }, (_, i) => '119876543' + String(i).padStart(2, '0')).filter((t) => findTextData(t)[0]?.kind === 'cpf_or_phone');
     expect(both).toHaveLength(1);
+  });
+
+  it.each(['*', '_', '~', '"', '```'])('a formatação do WhatsApp em volta (%s) não esconde nada', (mark) => {
+    for (const datum of ['111.444.777-35', '11144477735', '11.222.333/0001-81', '(11) 90000-1234', '+55 11 90000-1234', '90000-1234', '0800 123 4567', 'fulano@exemplo.com', UUID, BRCODE,
+      'https://exemplo.test/x', 'exemplo.com']) {
+      expect(findTextData('pix ' + mark + datum + mark + ' ok').map((d) => d.value), mark + datum).toEqual([datum]);
+    }
+  });
+
+  it('dois números grudados por / ou vírgula', () => {
+    expect(kinds('11900001234/11900005678')).toEqual([['phone', '11900001234'], ['phone', '11900005678']]);
+    expect(kinds('11900001234,11900005678')).toHaveLength(2);
+    expect(kinds('(11) 3000-1234/3000-5678')).toEqual([['phone', '(11) 3000-1234'], ['phone', '3000-5678']]);
   });
 
   it('caracteres invisíveis, de largura total e traços diferentes não escondem o dado, e o trecho é o do texto original', () => {
@@ -68,6 +92,8 @@ describe('findTextData', () => {
     'das 14:00 às 18:30', 'CEP 01310-100', 'pedido 12345678', 'pedido 123456', 'protocolo 202612241430', 'nota 11144477734', 'placa ABC1D23',
     'código AB11900001234', '1.2.3', 'versão 10.20.30', 'fim de frase. Outra frase', 'obrigado.Até amanhã', 'e/ou', 'nota 9.5/10', '3x de 150,00',
     '1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11', 'arroba @fulano', 'apto 1203 bloco 4', '100% de 2000', 'ABCDEFGHIJKL12', '000.000', '00000000000',
+    'aluguel de 2350-2780 reais', '+10 000 000', 'processo 0001234-56.2024.8.26.0100', '34191.79001 01043.510047 91020.150008 8 84410026000', 'cartão 5555 4444 3333 1111',
+    'EAN 7891234567895', '12/11 90/2026', '1.234.567,89', 'R$1.500,00/mês', '10/12/2026-15/12/2026', 'Rua 7, 123, ap 45', '1. leite\n2. pão\n3. café',
   ])('não é um dado: %s', (text) => {
     expect(findTextData(text)).toEqual([]);
   });
@@ -80,6 +106,13 @@ describe('findTextData', () => {
 });
 
 describe('dataMatcher', () => {
+  it('tudo o que findTextData acha num texto está nesse texto', () => {
+    const text = 'pix _11900001234_, 111.444.777-35; 11.222.333/0001-81 fulano@exemplo.com–Banco\n1-90000-9999 www.Exemplo.test/A?b=C👍 ' + UUID + '\n' + BRCODE + 'fim +1 555 010 1234';
+    const data = findTextData(text);
+    expect(data.map((d) => d.kind)).toEqual(['phone', 'cpf', 'cnpj', 'email', 'phone', 'link', 'random_key', 'pix_code', 'phone']);
+    for (const d of data) expect(dataMatcher(d)(prepareText(text)), d.value).toBe(true);
+  });
+
   const has = (datum: string, message: string, voice = false): boolean => dataMatcher(findTextData(datum)[0]!)(prepareText(message, voice));
 
   it.each([
@@ -92,12 +125,17 @@ describe('dataMatcher', () => {
     ['fulano@exemplo.com', 'Pix: FULANO@exemplo.com.'], [UUID, 'chave ' + UUID.toUpperCase()], [UUID, BRCODE],
     [BRCODE, 'copia e cola:\n' + BRCODE], [BRCODE, BRCODE.replace('FULANO INVENTA', 'FULANO\nINVENTA')],
     ['https://exemplo.test/x', 'exemplo.test/x/'], ['exemplo.test/x', 'veja (https://www.Exemplo.test/x), tá?'], ['exemplo.com', '*exemplo.com*'],
+    ['(11) 90000-1234', 'Rua A 45\n90000-1234'], ['(11) 90000-1234', 'Fulano 2026\n90000-1234'], ['(11) 90000-1234', 'em 24/12 90000-1234'], ['(11) 90000-1234', 'desde 2020. 90000-1234'],
+    ['exemplo.com', 'exemplo.com👍'], ['exemplo.com', 'exemplo.com,Fulano'], ['exemplo.com', '/exemplo.com|'], ['exemplo.com', 'exemplo.com–Fulano'],
+    ['fulano@exemplo.com', '…fulano@exemplo.com'], ['fulano@exemplo.com', '_fulano@exemplo.com_'], ['fulano@gmail.com', 'fulano@gmail.com.Obrigado'],
+    ['https://exemplo.test/a…½ﬁ?x', 'https://exemplo.test/a…½ﬁ?x'], ['exemplo.com/promoção', 'exemplo.com/promoção'.normalize('NFD')],
   ])('%s está em: %s', (datum, message) => {
     expect(has(datum, message)).toBe(true);
   });
 
   it.each([
-    ['111.444.777-35', '111.444.777-36'], ['111.444.777-35', '111, 444, 777, 35'], ['(11) 90000-1234', '(21) 90000-1234'], ['(11) 90000-1234', '190000-12345'],
+    ['111.444.777-35', '111.444.777-36'], ['111.444.777-35', '111, 444, 777, 35'], ['(11) 90000-1234', '(21) 90000-1234'], ['(11) 90000-1234', 'DDD 21, 90000-1234'], ['(11) 90000-1234', '21: 90000-1234'],
+    ['(11) 90000-1234', '(21)    90000-1234'], ['bit.ly/AbCd', 'bit.ly/aBcD'], ['(11) 90000-1234', '190000-12345'],
     ['90000-1234', '190000-1234'], ['3456-1234', '13456-1234'], ['fulano@exemplo.com', 'outrofulano@exemplo.com'], ['fulano@exemplo.com', 'fulano@exemplo.com.br'],
     ['exemplo.com', 'exemplo.com/pagar'], ['exemplo.com', 'golpe-exemplo.com'], ['exemplo.com', 'sub.exemplo.com'], ['exemplo.com', 'fulano@exemplo.com'],
     ['exemplo.com', 'exemplo.com.br'], ['exemplo.test/x', 'exemplo.test/xy'], [UUID, UUID.replace('1b2c', '1b2d')], [BRCODE, BRCODE.replace('AB12', 'AB13')],

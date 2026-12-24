@@ -412,8 +412,8 @@ export interface MessageStore {
   saveTranscript(chat: string, messageId: string, transcript: Transcript): boolean;
   /**
    * Sessão 4.17: passa por visit cada texto recebido que o Zap leu e que pode ter uma chave, um telefone, um e-mail ou um link (tem dígito,
-   * "@" ou "."): as mensagens, as transcrições delas e a prévia de cada conversa na lista. As enviadas pelo usuário ficam de fora; uma
-   * sem direção conhecida entra.
+   * "@" ou "."): as mensagens, as transcrições delas e a prévia de cada conversa na lista (preview). As enviadas pelo usuário ficam de
+   * fora, e também a prévia de um rascunho ou de uma reação, que não é uma mensagem; uma sem direção conhecida entra.
    */
   eachReceived(visit: (m: ReceivedText) => void): void;
   /** Sessão 4.17: as conversas guardadas com esse nome, sem diferenciar maiúsculas nem acentos. */
@@ -431,7 +431,12 @@ export interface ReceivedText {
   sentAt?: string;
   /** É a transcrição de uma mensagem de voz. */
   voice?: true;
+  /** É a prévia da conversa na lista. */
+  preview?: true;
 }
+
+/** A prévia de um rascunho na caixa ou de uma reação ("Reagiu com 👍 a: ..."), que mostram um texto que pode ser do usuário. */
+const NOT_A_MESSAGE_RE = /^\s*(?:(?:rascunho|draft)\s*:|.{0,80}?\b(?:reagiu|reagi|reacted)\b.{1,20}\b(?:a|to)\s*:?\s*["“])/iu;
 
 export interface StoreOptions {
   /** Relógio dos campos *_at (testes). */
@@ -1186,16 +1191,17 @@ class SqliteMessageStore implements MessageStore {
   eachReceived(visit: (m: ReceivedText) => void): void {
     const maybe = (column: string): string => '(' + column + " GLOB '*[0-9@.]*' OR " + column + " LIKE '%arroba%')";
     const received = '(m.from_me IS NULL OR m.from_me = 0)';
-    const sql = 'SELECT c.name AS chat, m.author, m.sent_at, m.text, 0 AS voice FROM messages m JOIN chats c ON c.id = m.chat_id' +
+    const sql = "SELECT c.name AS chat, m.author, m.sent_at, m.text, 'text' AS kind FROM messages m JOIN chats c ON c.id = m.chat_id" +
       ' WHERE ' + received + ' AND ' + maybe('m.text') +
-      ' UNION ALL SELECT c.name, m.author, m.sent_at, t.text, 1 FROM transcripts t JOIN messages m ON m.id = t.message_id JOIN chats c ON c.id = m.chat_id' +
+      " UNION ALL SELECT c.name, m.author, m.sent_at, t.text, 'voice' FROM transcripts t JOIN messages m ON m.id = t.message_id JOIN chats c ON c.id = m.chat_id" +
       ' WHERE ' + received + ' AND ' + maybe('t.text') +
-      ' UNION ALL SELECT name, list_sender, NULL, list_preview, 0 FROM chats WHERE list_from_me = 0 AND ' + maybe('list_preview');
+      " UNION ALL SELECT name, list_sender, NULL, list_preview, 'preview' FROM chats WHERE list_from_me = 0 AND " + maybe('list_preview');
     for (const raw of this.stmt(sql).iterate()) {
-      const r = raw as unknown as { chat: string; author: string | null; sent_at: string | null; text: string; voice: number };
+      const r = raw as unknown as { chat: string; author: string | null; sent_at: string | null; text: string; kind: 'text' | 'voice' | 'preview' };
+      if (r.kind === 'preview' && NOT_A_MESSAGE_RE.test(r.text)) continue;
       visit({
         chat: r.chat, text: r.text, ...(r.author ? { author: r.author } : {}), ...(r.sent_at !== null ? { sentAt: r.sent_at } : {}),
-        ...(r.voice === 1 ? { voice: true as const } : {}),
+        ...(r.kind === 'text' ? {} : { [r.kind]: true as const }),
       });
     }
   }
