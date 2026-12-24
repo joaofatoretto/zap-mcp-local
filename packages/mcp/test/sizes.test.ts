@@ -60,7 +60,7 @@ const RESPONSE_MAX: Record<string, [total: number, notes: number]> = {
   quarantine_message: [450, 310],
   'delete_message (sem confirm)': [900, 620],
   'delete_message (confirmado)': [320, 200],
-  restore_message: [270, 190],
+  restore_message: [330, 250],
   'restore_message (lista de 1)': [670, 430],
   tag_contact: [570, 410],
   set_contact_note: [610, 410],

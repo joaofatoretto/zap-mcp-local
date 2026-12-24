@@ -130,5 +130,5 @@ Três tools novas somam 2595 caracteres ao cliente que carrega tudo (de 31613 pa
 | quarantine_message | 408 (269) |
 | delete_message (sem confirm) | 855 (575) |
 | delete_message (confirmado) | 277 (155) |
-| restore_message | 231 (144) |
+| restore_message | 291 (204) |
 | restore_message (lista de 1) | 630 (390) |

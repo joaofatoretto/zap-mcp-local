@@ -211,6 +211,119 @@ describe('quarentena', () => {
     expect(bytes()).not.toContain('premio-inventado');
   });
 
+  describe('a linha da lista', () => {
+    const B = 'Segunda mensagem inventada do mesmo minuto, com a palavra raposafalsa';
+    const both = [msg('M1', { time: '09:00' }), msg('A', { text: GOLPE, time: '10:05' }), msg('B', { text: B, time: '10:05' })];
+
+    it('duas do mesmo minuto: a cópia guardada é só a da própria mensagem', () => {
+      store.recordMessages(read(both));
+      store.recordChatList(list(row({ preview: B })));
+      store.quarantine('A', 'golpe');
+      expect(store.waitingForReply({ days: 0 }).chats).toHaveLength(1);
+      expect(dump(['chats']).chats).toMatchObject([{ list_preview: B }]);
+      expect(store.eraseMessage('B').wiped).toBe(true);
+      expect(bytes()).not.toContain('raposafalsa');
+      store.recordChatList(list(row({ preview: B })));
+      expect(bytes()).not.toContain('raposafalsa');
+      store.restoreMessage('A');
+      expect(JSON.stringify(dump())).not.toContain('raposafalsa');
+    });
+
+    it('com as duas em quarentena, recuperar uma não mostra a outra', () => {
+      store.recordMessages(read(both));
+      store.recordChatList(list(row({ preview: B })));
+      store.quarantine('A', 'golpe');
+      store.quarantine('B', 'golpe');
+      store.restoreMessage('A');
+      expect(JSON.stringify([store.waitingForReply({ days: 0 }), store.search({})])).not.toContain('raposafalsa');
+      store.restoreMessage('B');
+      expect(dump(['chats']).chats).toMatchObject([{ list_preview: B, last_msg_id: 'B' }]);
+    });
+
+    it('outra mensagem do mesmo minuto continua na lista e nas pendências; uma parecida só perde a prévia', () => {
+      store.recordMessages(read([msg('M3', { text: GOLPE, time: '10:05' })]));
+      store.quarantine('M3', 'golpe');
+      store.recordChatList(list(row({ preview: 'Pode me ligar hoje?' })));
+      expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ preview: 'Pode me ligar hoje?' }]);
+      store.recordChatList(list(row({ preview: 'Link: ' + GOLPE })));
+      const [waiting] = store.waitingForReply({ days: 0 }).chats;
+      expect(waiting).toMatchObject({ since: '2026-12-10T10:05' });
+      expect(waiting!.preview).toBeUndefined();
+    });
+
+    it('uma mensagem de voz: a linha some das pendências, e a de texto do mesmo minuto não', () => {
+      store.recordMessages(read([mine('M1', { time: '09:00' }), msg('V', { text: undefined, media: { kind: 'audio', duration: '0:12' }, time: '10:05' })]));
+      store.recordChatList(list(row({ preview: '0:12', media: true })));
+      store.quarantine('V', 'golpe');
+      expect(store.waitingForReply({ days: 0 }).total).toBe(0);
+      store.recordChatList(list(row({ preview: '0:12', media: true })));
+      expect(store.waitingForReply({ days: 0 }).total).toBe(0);
+      store.recordChatList(list(row({ preview: 'Ouviu?' })));
+      expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ preview: 'Ouviu?' }]);
+    });
+
+    it.each(['quarantined', 'erased'] as const)('a conversa mudou de nome (%s): a prévia não volta com o nome novo', (state) => {
+      store.recordMessages(read(CONVERSA));
+      store.recordChatList(list(row()));
+      if (state === 'quarantined') store.quarantine('M3', 'golpe');
+      else {
+        store.eraseMessage('M3');
+        // Sem o texto, é a leitura com o nome novo que diz a hora da apagada.
+        store.recordMessages(read(CONVERSA, { chat: 'Ana Nova' }));
+      }
+      store.recordChatList(list(row({ name: 'Ana Nova' })));
+      expect(JSON.stringify(dump(['chats', 'messages']))).not.toContain('premio-inventado');
+    });
+
+    it('outra pessoa que mandou o mesmo texto continua nas pendências depois de apagar', () => {
+      store.recordMessages(read([msg('M3', { text: GOLPE, time: '10:05' })]));
+      store.recordChatList(list(row(), row({ name: 'Bruno Teste' })));
+      store.eraseMessage('M3');
+      expect(store.waitingForReply({ days: 0 }).chats.map((c) => c.chat)).toEqual(['Bruno Teste']);
+      clock = new Date(2026, 11, 11, 12, 0, 0);
+      store.recordChatList(list(row({ name: 'Bruno Teste', time: 'ontem' })));
+      expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ chat: 'Bruno Teste', preview: GOLPE }]);
+    });
+
+    it('apagada sem data, ou uma hora que não dá para ler: a prévia não é gravada', () => {
+      clock = new Date(2026, 11, 11, 12, 0, 0);
+      store.recordMessages(read([msg('M1', { date: '2026-12-11', time: '11:00' }), msg('M3', { text: GOLPE, date: undefined, time: undefined })]));
+      store.eraseMessage('M3');
+      for (const time of ['ontem', '11:50', 'sem hora']) {
+        store.recordChatList(list(row({ time })));
+        expect(JSON.stringify(dump(['chats'])), time).not.toContain('premio-inventado');
+      }
+      clock = new Date(2026, 11, 12, 12, 0, 0);
+      store.recordChatList(list(row({ time: '09:00', preview: 'Mensagem nova' })));
+      expect(dump(['chats']).chats).toMatchObject([{ list_preview: 'Mensagem nova', list_hold: null }]);
+    });
+  });
+
+  it('editada no WhatsApp depois de escondida: a citação e a prévia do texto novo também não passam', () => {
+    const novo = 'Agora o texto editado e outro, com a palavra lontrafalsa bem no meio';
+    store.recordMessages(read(CONVERSA));
+    store.quarantine('M3', 'golpe');
+    const reading = read([CONVERSA[0]!, msg('M3', { text: novo, time: '10:05', edited: true }), mine('M6', { time: '10:07', quoted: { author: CHAT, text: novo } })]);
+    store.recordMessages(reading);
+    expect(JSON.stringify(store.maskHidden(reading))).not.toContain('lontrafalsa');
+    store.recordChatList(list(row({ preview: novo })));
+    expect(JSON.stringify(dump(['chats', 'messages']))).not.toContain('lontrafalsa');
+    store.restoreMessage('M3');
+    expect(store.message('M3')).toMatchObject({ text: novo, edited: true });
+    expect(store.message('M6')!.quoted).toEqual({ author: CHAT, text: novo });
+  });
+
+  it('a última da conversa continua certa quando duas são recuperadas fora de ordem', () => {
+    const two = [msg('A', { time: '10:00' }), msg('B', { time: '10:00' })];
+    store.recordMessages(read(two));
+    store.quarantine('B', 'golpe');
+    store.recordMessages(read(two));
+    store.quarantine('A', 'golpe');
+    store.restoreMessage('B');
+    store.restoreMessage('A');
+    expect(dump(['chats']).chats).toMatchObject([{ last_msg_id: 'B' }]);
+  });
+
   it('travas: cada recusa deixa o banco igual', () => {
     const { fromMe: _fromMe, ...unknown } = msg('SEM');
     store.recordMessages(read([...CONVERSA, unknown, msg('J1'), msg('J2')]));
@@ -327,6 +440,18 @@ describe('apagar de vez', () => {
     await open().get();
     for (const s of ['zebrafalsa', 'girafafalsa']) expect(bytes()).not.toContain(s);
   });
+});
+
+it('um apagar de outro processo, feito durante a limpeza, continua pendente', async () => {
+  store.recordMessages(read(CONVERSA));
+  const other = raw();
+  const exec = DatabaseSync.prototype.exec;
+  vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+    exec.call(this, sql);
+    if (sql === 'VACUUM') other.prepare("UPDATE zap_state SET value = 'outro' WHERE key = 'wipe_pending'").run();
+  });
+  store.eraseMessage('M3');
+  expect(dump(['zap_state']).zap_state).toMatchObject([{ key: 'wipe_pending', value: 'outro' }]);
 });
 
 describe('um MCP de antes, com o banco já aberto', () => {

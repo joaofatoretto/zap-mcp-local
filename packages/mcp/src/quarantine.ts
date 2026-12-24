@@ -62,9 +62,9 @@ export const ERASED_NOTE =
 export const NOT_WIPED_WARNING =
   'ATENÇÃO: não deu para limpar o arquivo do banco agora (outro processo o usava?), e restos do texto podem continuar nele. O Zap termina a limpeza sozinho na próxima vez ' +
   'que abrir o banco ou que uma destas tools mudar uma mensagem.';
-export const RESTORED_NOTE = 'Nota: a mensagem voltou para o banco local do Zap, com a transcrição e as cópias que ela tinha.';
+export const RESTORED_NOTE = 'Nota: a mensagem voltou para o banco local do Zap, com a transcrição e as citações dela.';
 export const UNBLOCKED_NOTE =
-  'Nota: ela tinha sido apagada de vez, então o conteúdo não volta. O bloqueio foi desfeito: o próximo read_messages que a mostrar a grava de novo.';
+  'Nota: ela tinha sido apagada de vez, então o conteúdo não volta. O bloqueio foi desfeito: o próximo read_messages que a mostrar a grava de novo (as citações dela em outras mensagens continuam escondidas).';
 export const QUARANTINE_LIST_NOTE = 'Nota: mensagens em quarentena no banco local do Zap; nada foi mudado.';
 
 const ERRORS: Record<HiddenErrorCode, string> = {

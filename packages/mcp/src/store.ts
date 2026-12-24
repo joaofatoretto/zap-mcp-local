@@ -856,7 +856,7 @@ class SqliteMessageStore implements MessageStore {
         if (seen.has(key)) continue;
         seen.add(key);
         const name = this.storedName(c.name, 'chats');
-        // Sessão 3.4: a última mensagem da linha é uma escondida (grava a linha sem ela) ou uma reação a uma (grava sem a prévia).
+        // Sessão 3.4: a última mensagem da linha é uma escondida (grava a linha sem ela) ou uma reação a uma, ou algo parecido (grava sem a prévia).
         const hides = anyHidden ? this.hidden.hidesListRow(name, c, at) : null;
         const shown = hides === 'row'
           ? { time: null, preview: null, sender: null, from_me: null, media: null }
@@ -1288,11 +1288,9 @@ class SqliteMessageStore implements MessageStore {
       " UNION ALL SELECT c.name, m.author, m.sent_at, t.text, 'voice' FROM transcripts t JOIN messages m ON m.id = t.message_id JOIN chats c ON c.id = m.chat_id" +
       ' WHERE ' + received + ' AND ' + maybe('t.text') +
       " UNION ALL SELECT name, list_sender, NULL, list_preview, 'preview' FROM chats WHERE list_from_me = 0 AND " + maybe('list_preview') +
-      // Sessão 3.4: as em quarentena contam (o cartão mostra só a origem, nunca o texto), com a transcrição e a prévia guardadas; as apagadas não estão aqui.
+      // Sessão 3.4: as em quarentena contam (o cartão mostra só a origem, nunca o texto), com a transcrição; as apagadas não estão aqui.
       " UNION ALL SELECT c.name, m.author, m.sent_at, m.text, 'text' FROM quarantined_messages m JOIN chats c ON c.id = m.chat_id WHERE " + maybe('m.text') +
-      " UNION ALL SELECT c.name, m.author, m.sent_at, m.transcript_text, 'voice' FROM quarantined_messages m JOIN chats c ON c.id = m.chat_id WHERE " + maybe('m.transcript_text') +
-      " UNION ALL SELECT c.name, json_extract(k.value, '$.list_sender'), NULL, json_extract(k.value, '$.list_preview'), 'preview' FROM quarantined_copies k" +
-      " JOIN chats c ON c.id = CAST(k.target AS INTEGER) WHERE k.kind = 'list' AND json_extract(k.value, '$.list_from_me') = 0 AND " + maybe("json_extract(k.value, '$.list_preview')");
+      " UNION ALL SELECT c.name, m.author, m.sent_at, m.transcript_text, 'voice' FROM quarantined_messages m JOIN chats c ON c.id = m.chat_id WHERE " + maybe('m.transcript_text');
     for (const raw of this.stmt(sql).iterate()) {
       const r = raw as unknown as { chat: string; author: string | null; sent_at: string | null; text: string; kind: 'text' | 'voice' | 'preview' };
       if (r.kind === 'preview' && NOT_A_MESSAGE_RE.test(r.text)) continue;

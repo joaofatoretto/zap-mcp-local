@@ -1,6 +1,7 @@
 // Mensagens escondidas do banco local (sessão 3.4): a quarentena (some das buscas, recuperável) e o apagar de vez. A mensagem sai da tabela
 // messages, então quem só lê messages (busca, pendências, relatório, também um MCP de um build anterior) já não a vê. Os textos são
 // comparados só aqui dentro: erros, contagens e estados nunca trazem conteúdo.
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import type { ChatListItem, ChatMessage, ReadMessagesResult } from '@zap/shared';
 import { listTimeToSentAt, localYmd, norm, sentAt } from './store';
@@ -117,17 +118,29 @@ function isQuoteOf(quoted: Quoted, chatId: number | null, t: Target): boolean {
   return chatId !== null && chatId === t.chatId && (quoted.author === undefined || t.author === null || norm(quoted.author) === norm(t.author));
 }
 
-/** A linha da lista mostra esta mensagem? 'day': só o dia bate (a lista já não mostra a hora). */
-function listRowShows(row: { at: string | null; preview: string; fromMe: boolean }, t: Target): 'yes' | 'day' | 'no' {
+/** Uma linha da lista de conversas; at como messages.sent_at (null: hora que não deu para ler). */
+interface ListRow {
+  at: string | null;
+  preview: string;
+  fromMe: boolean;
+  media: boolean;
+}
+
+/**
+ * A linha da lista mostra esta mensagem? 'text': a prévia é o texto dela. 'media': ela não tem texto, e a linha é uma mídia do mesmo minuto
+ * ('mediaDay': do mesmo dia, sem a hora). 'like': só parecida, na mesma hora, porque a lista pode escrever o texto de outro jeito.
+ */
+function listRowShows(row: ListRow, t: Target): 'text' | 'media' | 'mediaDay' | 'like' | null {
   const { at } = row;
-  const minutes = at !== null && t.sentAt !== null && at.length > 10 && t.sentAt.length > 10;
-  if (at !== null && t.sentAt !== null && (at.slice(0, 10) !== t.sentAt.slice(0, 10) || (minutes && at !== t.sentAt))) return 'no';
+  const dated = at !== null && t.sentAt !== null;
+  const minutes = dated && at.length > 10 && t.sentAt!.length > 10;
+  if (dated && (at.slice(0, 10) !== t.sentAt!.slice(0, 10) || (minutes && at !== t.sentAt))) return null;
   const preview = comparable(row.preview);
-  if (t.texts.some((x) => sameText(preview, x, t.truncated))) return 'yes';
-  if (t.fromMe !== null && row.fromMe !== t.fromMe) return 'no';
-  // No mesmo minuto, na dúvida, some: o que se perde é só o retrato da lista, até a próxima mensagem da conversa.
-  if (minutes) return 'yes';
-  return at !== null && t.sentAt !== null && t.texts.length === 0 ? 'day' : 'no';
+  if (t.texts.some((x) => sameText(preview, x, t.truncated))) return 'text';
+  if (!dated || (t.fromMe !== null && row.fromMe !== t.fromMe)) return null;
+  if (t.texts.length === 0) return row.media ? (minutes ? 'media' : 'mediaDay') : null;
+  const like = (x: string): boolean => preview.length >= 6 && x.length >= 6 && (preview.includes(x) || x.includes(preview) || preview.slice(0, 12) === x.slice(0, 12));
+  return t.texts.some(like) ? 'like' : null;
 }
 
 /** A prévia de uma reação ('Reagiu com 👍 a: "..."') traz o começo da mensagem que recebeu a reação. */
@@ -232,21 +245,31 @@ export class HiddenMessages {
         this.run('UPDATE ' + table + ' SET quoted = ? WHERE id = ?', HIDDEN_QUOTE_JSON, r.id);
       }
     }
-    for (const c of this.all<ListCopy & { id: number }>('SELECT id, list_time, list_preview, list_sender, list_from_me, list_media, last_listed_at FROM chats WHERE list_time IS NOT NULL')) {
-      const at = listTimeToSentAt(c.list_time!, new Date(c.last_listed_at!));
-      const preview = c.list_preview ?? '';
-      const shows = listRowShows({ at, preview, fromMe: c.list_from_me === 1 }, t);
-      // Noutra linha (a conversa mudou de nome, ou é uma homônima) só um texto que identifica a mensagem sozinho.
-      const mine = c.id === t.chatId
-        ? shows === 'yes' || (shows === 'day' && !this.newerKnown(c.id, t.sentAt!))
-        : shows === 'yes' && comparable(preview).length >= LONG_TEXT && t.texts.some((x) => sameText(comparable(preview), x, t.truncated));
-      const reaction = !mine && isReactionTo(preview, t) && (c.id === t.chatId || t.texts.some((x) => x.length >= LONG_TEXT));
-      if (!mine && !reaction) continue;
-      const { id: chatId, ...copy } = c;
-      this.keep(id, 'list', String(chatId), JSON.stringify(copy));
-      this.run('UPDATE chats SET list_preview = NULL' + (mine ? ', list_time = NULL, list_sender = NULL, list_from_me = NULL, list_media = NULL' : '') + ' WHERE id = ?', chatId);
+    for (const { id: chatId, ...copy } of this.all<ListCopy & { id: number }>(
+      'SELECT id, list_time, list_preview, list_sender, list_from_me, list_media, last_listed_at FROM chats WHERE list_time IS NOT NULL AND list_preview IS NOT NULL',
+    )) {
+      const row = { at: listTimeToSentAt(copy.list_time!, new Date(copy.last_listed_at!)), preview: copy.list_preview!, fromMe: copy.list_from_me === 1, media: copy.list_media === 1 };
+      const hides = this.hides(chatId, row, t);
+      if (hides === null) continue;
+      if (hides.copy) this.keep(id, 'list', String(chatId), JSON.stringify(copy));
+      this.run('UPDATE chats SET list_preview = NULL' + (hides.row ? ', list_time = NULL, list_sender = NULL, list_from_me = NULL, list_media = NULL' : '') + ' WHERE id = ?', chatId);
     }
     return this.copies(id);
+  }
+
+  /**
+   * O que sai de uma linha da lista por causa desta mensagem: a linha inteira (row) ou só a prévia. copy: a prévia é mesmo o texto dela, e pode
+   * ser guardada para o recuperar; na dúvida não se guarda, porque seria o texto de outra mensagem, talvez apagada.
+   */
+  private hides(chatId: number | null, row: ListRow, t: Target): { row: boolean; copy: boolean } | null {
+    const shows = listRowShows(row, t);
+    const reaction = isReactionTo(row.preview, t);
+    // Noutra linha (a conversa mudou de nome) só um texto que identifica a mensagem sozinho, e só a prévia: pode ser outra pessoa que mandou o mesmo.
+    if (chatId === null || chatId !== t.chatId) return (shows === 'text' || reaction) && t.texts.some((x) => x.length >= LONG_TEXT) && comparable(row.preview).length >= LONG_TEXT ? { row: false, copy: true } : null;
+    if (shows === 'text') return { row: true, copy: true };
+    if (reaction) return { row: false, copy: true };
+    if (shows === 'media' || (shows === 'mediaDay' && !this.newerKnown(chatId, t.sentAt!))) return { row: true, copy: false };
+    return shows === 'like' ? { row: false, copy: false } : null;
   }
 
   private keep(id: string, kind: 'quote' | 'list', target: string, value: string): void {
@@ -276,17 +299,21 @@ export class HiddenMessages {
       }
       copies = this.copies(id);
       const row = this.get<{ chat_id: number; sent_at: string | null; first_read_at: string }>('SELECT chat_id, sent_at, first_read_at FROM quarantined_messages WHERE id = ?', id)!;
-      // Sem o texto, só a hora diz que uma linha da lista ainda mostra a mensagem apagada: ela fica na conversa, sem o id e sem conteúdo.
-      const at = row.sent_at ?? localYmd(new Date(row.first_read_at));
-      this.run(
-        "UPDATE chats SET list_hold = max(coalesce(list_hold, ''), ?) WHERE id = ? OR id IN (SELECT CAST(target AS INTEGER) FROM quarantined_copies WHERE message_id = ? AND kind = 'list')",
-        at, row.chat_id, id,
-      );
+      this.hold(row.chat_id, row.sent_at, row.first_read_at);
       this.run("DELETE FROM quarantined_copies WHERE kind = 'quote' AND target = ?", id);
       this.run('DELETE FROM quarantined_messages WHERE id = ?', id);
-      this.run("INSERT OR REPLACE INTO zap_state (key, value) VALUES ('wipe_pending', '1')");
+      this.run("INSERT OR REPLACE INTO zap_state (key, value) VALUES ('wipe_pending', ?)", randomUUID());
     });
     return { ...copies, wiped: this.retryWipe() };
+  }
+
+  /**
+   * Sem o texto, só a hora diz que uma linha da lista ainda mostra a mensagem apagada: ela fica na conversa, sem o id e sem conteúdo. Sem o
+   * minuto, fica o último dia em que ela pode ter sido enviada, com "~".
+   */
+  private hold(chatId: number, sent: string | null, firstReadAt: string): void {
+    const at = sent !== null && sent.length > 10 ? sent : (sent ?? localYmd(new Date(firstReadAt))) + '~';
+    this.run("UPDATE chats SET list_hold = max(coalesce(list_hold, ''), ?) WHERE id = ?", at, chatId);
   }
 
   /**
@@ -295,7 +322,9 @@ export class HiddenMessages {
    */
   retryWipe(): boolean {
     try {
-      if (!this.get("SELECT 1 FROM zap_state WHERE key = 'wipe_pending'")) return true;
+      // O valor é um por apagar: um que outro processo fizer durante esta limpeza continua pendente.
+      const pending = this.get<{ value: string }>("SELECT value FROM zap_state WHERE key = 'wipe_pending'");
+      if (!pending) return true;
       this.ctx.db.exec('PRAGMA busy_timeout = 2000');
       try {
         // Sem arquivo temporário com o resto do banco.
@@ -303,7 +332,7 @@ export class HiddenMessages {
         this.ctx.db.exec('VACUUM');
         const r = this.ctx.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number };
         if (r.busy !== 0) return false;
-        this.run("DELETE FROM zap_state WHERE key = 'wipe_pending'");
+        this.run("DELETE FROM zap_state WHERE key = 'wipe_pending' AND value = ?", pending.value);
         return true;
       } finally {
         this.ctx.db.exec('PRAGMA busy_timeout = 250');
@@ -355,7 +384,14 @@ export class HiddenMessages {
           );
         }
       }
-      if (q.was_last === 1) this.run('UPDATE chats SET last_msg_id = ? WHERE id = ?', id, q.chat_id);
+      // Se a última de agora é mais nova (outra recuperada antes), ela continua.
+      if (q.was_last === 1) {
+        this.run(
+          'UPDATE chats SET last_msg_id = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages l JOIN messages q ON q.id = ? WHERE l.id = chats.last_msg_id' +
+            ' AND (l.sent_at > q.sent_at OR (l.sent_at = q.sent_at AND l.rowid > q.rowid)))',
+          id, q.chat_id, id,
+        );
+      }
       result = 'restored';
     });
     this.retryWipe();
@@ -377,12 +413,13 @@ export class HiddenMessages {
     return this.all<TargetRow>('SELECT id, chat_id, from_me, author, sent_at, text, media, truncated FROM quarantined_messages').map(targetOfRow);
   }
 
-  /** As em quarentena e as apagadas que esta leitura mostra (o conteúdo delas só existe aqui, na memória). */
+  /** As em quarentena e, como esta leitura as mostra, as escondidas que estão nela (editadas depois, ou apagadas: aí o texto só existe aqui, na memória). */
   private readingTargets(chatId: number | null, messages: ChatMessage[], states: Map<string, HiddenState>): Target[] {
-    const erased = messages.filter((m) => states.get(m.id) === 'erased').map((m): Target => ({
+    const shown = messages.filter((m) => states.has(m.id)).map((m): Target => ({
+      ...(states.get(m.id) === 'quarantined' ? { id: m.id } : {}),
       chatId, fromMe: m.fromMe ?? null, author: m.author ?? null, sentAt: sentAt(m.date, m.time), texts: textsOf(m.text, m.media), truncated: m.truncated === true,
     }));
-    return [...this.targets(), ...erased];
+    return [...this.targets(), ...shown];
   }
 
   private statesOf(messages: ChatMessage[]): Map<string, HiddenState> {
@@ -399,8 +436,19 @@ export class HiddenMessages {
     if (!this.any()) return null;
     const states = this.statesOf(messages);
     const targets = this.readingTargets(chatId, messages, states);
-    // A conversa pode ter mudado de nome: como nas outras mensagens, vale a da leitura atual.
-    for (const [id, s] of states) if (s === 'quarantined') this.run('UPDATE quarantined_messages SET chat_id = ? WHERE id = ?', chatId, id);
+    // A conversa pode ter mudado de nome, e a mensagem pode ter sido editada: como nas outras, vale a leitura atual (menos um texto cortado).
+    for (const m of messages) {
+      const s = states.get(m.id);
+      if (s === 'quarantined') {
+        this.run('UPDATE quarantined_messages SET chat_id = ? WHERE id = ?', chatId, m.id);
+        if (m.text !== undefined && m.truncated !== true) {
+          this.run('UPDATE quarantined_messages SET text = ?, text_norm = ?, truncated = NULL, edited = coalesce(?, edited) WHERE id = ?', m.text, norm(m.text), m.edited ? 1 : null, m.id);
+        }
+      } else if (s === 'erased' && m === messages.at(-1)) {
+        // Só a última pode estar na lista. Numa conversa que mudou de nome, a espera passa para o nome novo aqui.
+        this.hold(chatId, sentAt(m.date, m.time), this.ctx.now().toISOString());
+      }
+    }
     return {
       state: (id) => states.get(id) ?? null,
       keepQuote: (m) => {
@@ -417,37 +465,34 @@ export class HiddenMessages {
   }
 
   /**
-   * A linha da lista mostra uma mensagem escondida dessa conversa ('row': gravada sem a hora, a prévia e quem mandou) ou uma reação a ela
-   * ('preview': só sem a prévia)? O retrato de uma em quarentena fica guardado para o recuperar. Uma linha mais nova que a apagada encerra
-   * a espera por ela (list_hold); de uma reação, sem o texto da apagada para comparar, a prévia nunca é gravada durante a espera.
+   * A linha da lista mostra uma mensagem escondida ('row': gravada sem a hora, a prévia e quem mandou), ou uma reação a ela ou, na dúvida, algo
+   * parecido ('preview': só sem a prévia)? O retrato de uma em quarentena fica guardado para o recuperar. De uma apagada só há a hora
+   * (list_hold): uma linha mais nova encerra a espera, e enquanto ela dura a prévia de uma reação nunca é gravada.
    */
   hidesListRow(name: string, item: ChatListItem, now: Date): 'row' | 'preview' | null {
     const chat = this.get<{ id: number; list_hold: string | null }>('SELECT id, list_hold FROM chats WHERE name = ?', name);
-    if (!chat) return null;
     const at = listTimeToSentAt(item.time, now);
-    const row = { at, preview: item.preview, fromMe: item.fromMe === true };
+    const row = { at, preview: item.preview, fromMe: item.fromMe === true, media: item.media === true };
     for (const t of this.targets()) {
-      if (t.chatId !== chat.id) continue;
-      const shows = listRowShows(row, t);
-      const mine = shows === 'yes' || (shows === 'day' && !this.newerKnown(chat.id, t.sentAt!));
-      if (!mine && !isReactionTo(item.preview, t)) continue;
-      this.keep(t.id!, 'list', String(chat.id), JSON.stringify({
-        list_time: item.time, list_preview: item.preview, list_sender: item.sender ?? null, list_from_me: item.fromMe ? 1 : 0, list_media: item.media ? 1 : 0,
-        last_listed_at: now.toISOString(),
-      } satisfies ListCopy));
-      return mine ? 'row' : 'preview';
+      const hides = this.hides(chat?.id ?? null, row, t);
+      if (hides === null) continue;
+      if (hides.copy && chat) {
+        this.keep(t.id!, 'list', String(chat.id), JSON.stringify({
+          list_time: item.time, list_preview: item.preview, list_sender: item.sender ?? null, list_from_me: item.fromMe ? 1 : 0, list_media: item.media ? 1 : 0,
+          last_listed_at: now.toISOString(),
+        } satisfies ListCopy));
+      }
+      return hides.row ? 'row' : 'preview';
     }
-    const hold = chat.list_hold;
-    if (hold === null) return null;
-    if (REACTION_RE.test(item.preview)) return 'preview';
-    if (at === null) return null;
+    const hold = chat?.list_hold ?? null;
+    if (!chat || hold === null) return null;
+    if (at === null || REACTION_RE.test(item.preview)) return 'preview';
     const [day, holdDay] = [at.slice(0, 10), hold.slice(0, 10)];
-    const minutes = at.length > 10 && hold.length > 10;
-    if (day > holdDay || (day === holdDay && minutes && at > hold)) {
-      this.run('UPDATE chats SET list_hold = NULL WHERE id = ?', chat.id);
-      return null;
-    }
-    return day === holdDay && (minutes ? at === hold : !this.newerKnown(chat.id, hold)) ? 'row' : null;
+    if (hold.endsWith('~') && day <= holdDay) return 'preview';
+    if (day < holdDay || (at.length > 10 && at < hold)) return null;
+    if (day === holdDay && (at.length > 10 ? at === hold : !this.newerKnown(chat.id, hold))) return 'row';
+    this.run('UPDATE chats SET list_hold = NULL WHERE id = ?', chat.id);
+    return null;
   }
 
   /**

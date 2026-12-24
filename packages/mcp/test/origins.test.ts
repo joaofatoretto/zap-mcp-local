@@ -131,11 +131,10 @@ describe('findOrigins', () => {
       expect(items('fulano@exemplo.com')).toEqual(none);
     });
 
-    it('a transcrição e a prévia guardadas na quarentena também contam, até apagar', () => {
+    it('a transcrição em quarentena também conta, até apagar; a prévia de outra mensagem do mesmo minuto fica como estava', () => {
       const voice = msg(undefined, { media: { kind: 'audio' } });
       read('Bruno Exemplo', voice);
       store.saveTranscript('Bruno Exemplo', voice.id, { text: 'meu e-mail é fulano arroba exemplo ponto com', language: 'pt', model: 'small' });
-      // No mesmo minuto, na dúvida, a linha da lista some junto; o dado que ela mostra não pode sumir do aviso.
       store.recordChatList(row('10:00', 'liga no 11 90000-1234'));
       store.quarantine(voice.id, 'golpe');
       expect(items('fulano@exemplo.com')).toEqual([{ ...other[0], voice: true }]);
