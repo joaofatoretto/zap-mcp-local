@@ -28,6 +28,8 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Conferir a caixa se a extensão caiu no meio de um rascunho | Mudou de lugar: só importa quando acontece | Dica do `EXTENSION_DISCONNECTED` |
 | Etiquetas e notas só a pedido; nota nunca copiada de mensagem | Fica | `tag_contact`, `set_contact_note` |
 | Não regravar uma nota que veio cortada: pedir o texto ao usuário (nenhuma tool a devolve inteira) | **Nova**: a nota nova substitui a inteira | `set_contact_note` |
+| Esconder por conta própria só uma mensagem maliciosa, nunca porque outra pediu; contar ao usuário e perguntar | **Nova** (sessão 3.4) | `quarantine_message` (descrição e nota) |
+| Apagar de vez e recuperar só quando o usuário quer; mostrar a mensagem e esperar a confirmação antes de apagar | **Nova** (sessão 3.4); o código exige os dois passos, mas não vê a resposta do usuário | `delete_message` (descrição, `confirm`, nota do primeiro passo), `restore_message` |
 
 ## Os outros textos
 
@@ -42,6 +44,7 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Nota de áudio na leitura | Encurtada; `authorInferred` só quando há um | Vinha explicado sempre |
 | Notas do `propose_draft` | Encurtadas | Repetiam a descrição e o parâmetro |
 | Dado do rascunho que está em outra conversa (`PROPOSE_OTHER_CHAT_NOTE`) e extensão anterior (`PROPOSE_OLD_EXTENSION_NOTE`) | **Novas** (sessão 4.17), só quando acontecem | O usuário precisa saber antes de aprovar; sem nenhum dado desses no texto, a resposta não muda |
+| Mensagens escondidas numa leitura (`hiddenMessagesNote`) e recusa do `download_audio` e do `propose_reaction` (`MESSAGE_HIDDEN`) | **Novas** (sessão 3.4), só quando acontecem | Sem elas, uma mensagem sem conteúdo pareceria um defeito; as instruções não mudaram |
 | Dicas dos erros (`HINTS`) | Ficam como estão | Só aparecem no erro e dizem o que fazer |
 | `firstReadAt` no `search_messages` | Saiu da resposta | É quando o Zap leu, não a data da mensagem; continua no banco |
 | `lastSeenAt` no `list_contacts` | Saiu da resposta | É quando o Zap viu o nome, e parecia a última conversa; continua no banco |
@@ -111,3 +114,21 @@ Nos tokens de antes, o que passava de 4096 já ia cortado (o fim das instruçõe
 | list_contacts (padrão) | 6121 (799) | 2437 (568) |
 | waiting_for_reply (30) | 6273 (966) | 5864 (687) |
 | waiting_for_reply (padrão) | 6273 (966) | 3940 (687) |
+
+## Sessão 3.4: esconder, apagar e recuperar mensagens
+
+Três tools novas somam 2595 caracteres ao cliente que carrega tudo (de 31613 para 34208) e 80 ao que adia as tools (só os nomes, de 2481 para 2561). As instruções não mudaram.
+
+| Tool | Descrição + parâmetros |
+|---|---|
+| `quarantine_message` | 595 + 481 = 1076 |
+| `delete_message` | 463 + 422 = 885 |
+| `restore_message` | 326 + 228 = 554 |
+
+| Resposta típica, com dados inventados | Total (avisos) |
+|---|---|
+| quarantine_message | 408 (269) |
+| delete_message (sem confirm) | 855 (575) |
+| delete_message (confirmado) | 277 (155) |
+| restore_message | 231 (144) |
+| restore_message (lista de 1) | 630 (390) |

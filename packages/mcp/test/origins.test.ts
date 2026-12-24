@@ -97,6 +97,54 @@ describe('findOrigins', () => {
     expect(items('(11) 90000-1234')).toMatchObject([{ from: 'none' }]);
   });
 
+  describe('mensagens escondidas (sessão 3.4)', () => {
+    const TEXT = 'novo pix da loja inventada: fulano@exemplo.com';
+    const row = (time: string, preview = TEXT) => ({ chats: [{ name: 'Bruno Exemplo', index: 0, time, preview }], total: 1, scanned: 1, stop: 'end' as const });
+    const other = [{ key: 'fulano@exemplo.com', from: 'other', chat: 'Bruno Exemplo', date: '2026-12-10' }];
+    const none = [{ key: 'fulano@exemplo.com', from: 'none' }];
+    beforeEach(async () => {
+      store.close();
+      store = await openStore(join(dir, 'zap.db'), { now: () => new Date(2026, 11, 10, 12) });
+    });
+
+    it('em quarentena, o dado continua com a origem; apagada, não, nem pela prévia que a lista mostrava ou mostra de novo', () => {
+      const m = msg(TEXT);
+      read('Bruno Exemplo', m);
+      store.recordChatList(row('10:00'));
+      expect(items('fulano@exemplo.com')).toEqual(other);
+      expect(store.quarantine(m.id, 'golpe')).toMatchObject({ previews: 1 });
+      expect(items('fulano@exemplo.com')).toEqual(other);
+      store.recordChatList(row('10:00'));
+      expect(items('fulano@exemplo.com')).toEqual(other);
+      store.eraseMessage(m.id);
+      expect(items('fulano@exemplo.com')).toEqual(none);
+      store.recordChatList(row('10:00'));
+      read('Bruno Exemplo', m);
+      expect(items('fulano@exemplo.com')).toEqual(none);
+    });
+
+    it('apagada sem passar pela quarentena, com a prévia na lista: nenhum dos dois conta', () => {
+      const m = msg(TEXT);
+      read('Bruno Exemplo', m);
+      store.recordChatList(row('10:00'));
+      store.eraseMessage(m.id);
+      expect(items('fulano@exemplo.com')).toEqual(none);
+    });
+
+    it('a transcrição e a prévia guardadas na quarentena também contam, até apagar', () => {
+      const voice = msg(undefined, { media: { kind: 'audio' } });
+      read('Bruno Exemplo', voice);
+      store.saveTranscript('Bruno Exemplo', voice.id, { text: 'meu e-mail é fulano arroba exemplo ponto com', language: 'pt', model: 'small' });
+      // No mesmo minuto, na dúvida, a linha da lista some junto; o dado que ela mostra não pode sumir do aviso.
+      store.recordChatList(row('10:00', 'liga no 11 90000-1234'));
+      store.quarantine(voice.id, 'golpe');
+      expect(items('fulano@exemplo.com')).toEqual([{ ...other[0], voice: true }]);
+      expect(items('11 90000-1234')).toEqual([{ key: '11900001234', from: 'other', chat: 'Bruno Exemplo', preview: true }]);
+      store.eraseMessage(voice.id);
+      expect(items('fulano@exemplo.com')).toEqual(none);
+    });
+  });
+
   it('uma sequência: os dados de todas as mensagens, cada um uma vez', () => {
     read('Bruno Exemplo', msg('fulano@exemplo.com'));
     read('Ana Exemplo', msg('https://exemplo.test/x'));

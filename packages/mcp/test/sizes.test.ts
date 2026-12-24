@@ -23,16 +23,19 @@ const TOOL_MAX: Record<string, number> = {
   lookup_number: 1350,
   tag_contact: 1250,
   set_contact_note: 1150,
+  quarantine_message: 1100,
   dom_probe: 950,
   mark_unread: 900,
   list_contacts: 900,
   list_chats: 900,
+  delete_message: 900,
   open_whatsapp: 800,
+  restore_message: 600,
   bridge_status: 250,
   ping: 150,
 };
 /** Tudo o que um cliente que não adia as tools carrega: instruções, nomes, descrições e parâmetros. */
-const TOTAL_MAX = 32_000;
+const TOTAL_MAX = 34_600;
 /** Cada resposta típica de responseSizes (dados inventados): [a resposta inteira, só as notas e o aviso antes do conteúdo]. */
 const RESPONSE_MAX: Record<string, [total: number, notes: number]> = {
   'list_chats (20)': [3150, 350],
@@ -54,6 +57,11 @@ const RESPONSE_MAX: Record<string, [total: number, notes: number]> = {
   'search_messages (padrão)': [4850, 610],
   'download_audio (transcrição guardada)': [1050, 720],
   propose_reaction: [870, 510],
+  quarantine_message: [450, 310],
+  'delete_message (sem confirm)': [900, 620],
+  'delete_message (confirmado)': [320, 200],
+  restore_message: [270, 190],
+  'restore_message (lista de 1)': [670, 430],
   tag_contact: [570, 410],
   set_contact_note: [610, 410],
   'list_contacts (50)': [3800, 600],
