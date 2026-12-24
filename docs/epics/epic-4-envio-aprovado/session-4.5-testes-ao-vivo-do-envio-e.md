@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 depends_on: [session-4.2, session-3.3]
 assignee: claude
+done_at: 2026-12-23T22:48:49-03:00
 ---
 # Sessão 4.5 — Testes ao vivo do envio e do banco local
 

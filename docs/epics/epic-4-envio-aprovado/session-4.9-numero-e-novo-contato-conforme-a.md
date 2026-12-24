@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 depends_on: [session-4.3, session-4.4]
 assignee: claude
+done_at: 2026-12-23T22:48:49-03:00
 ---
 # Sessão 4.9 — Número e Novo contato conforme a sonda ao vivo
 

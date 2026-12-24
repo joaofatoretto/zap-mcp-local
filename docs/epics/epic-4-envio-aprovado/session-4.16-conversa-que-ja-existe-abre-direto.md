@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: S
 assignee: claude
+done_at: 2026-12-23T22:48:49-03:00
 ---
 # Sessão 4.16 — Conversa que já existe abre direto da lista
 
