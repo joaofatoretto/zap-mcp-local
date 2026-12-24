@@ -942,6 +942,12 @@ export const CONTACT_INFO_SELECTORS = {
 } as const;
 
 /**
+ * O rótulo do botão do cabeçalho (CONTACT_INFO_SELECTORS.headerButton) numa conversa com uma pessoa (sessão 4.16; lido ao vivo em
+ * 2026-12-23: "Informações de contato"; num grupo, o mesmo botão diz "Dados do grupo"). O em inglês é suposição.
+ */
+export const PERSON_HEADER_LABELS: ReadonlySet<string> = new Set(['Informações de contato', 'Contact info']);
+
+/**
  * Menu da conversa (sessão 1.4): o menu da linha da lista (aberto pela seta, context-btn, que aparece quando o ponteiro passa por
  * cima da linha; o clique com o botão direito na linha é a alternativa) e o menu "Mais opções" do cabeçalho da conversa aberta. Os itens do menu são achados pelo texto fixo da interface (MENU_ITEM_LABELS).
  */

@@ -199,7 +199,7 @@ describe('runDraftFlow com newChat (sessões 4.2 e 4.6: conversa nova com um con
       const f = fakeRpc({ check_new_chat: checked(existing), open_contact: contact });
       const o = await runDraftFlow(f.rpc, newChat);
       expect(f.seen).toEqual([
-        { method: 'check_new_chat', params: { name: 'ana exemplo' } },
+        { method: 'check_new_chat', params: { name: 'ana exemplo', open: true } },
         { method: 'open_contact', params: { name: 'ana exemplo' } },
         { method: 'type_draft', params: { chat: 'Ana Exemplo', text: 'Oi, Ana!' } },
       ]);
@@ -216,12 +216,26 @@ describe('runDraftFlow com newChat (sessões 4.2 e 4.6: conversa nova com um con
       const f = fakeRpc({ check_new_chat: checked(true), open_contact: ok({ name: header, opened: true }) });
       const o = await runDraftFlow(f.rpc, { ...newChat, chat: asked });
       expect(f.seen).toEqual([
-        { method: 'check_new_chat', params: { name: asked } },
+        { method: 'check_new_chat', params: { name: asked, open: true } },
         { method: 'open_contact', params: { name: asked } },
         { method: 'type_draft', params: { chat: header, text: 'Oi, Ana!' } },
       ]);
       expect(o).toMatchObject({ ok: true, opened: { name: header, opened: true } });
     }
+  });
+
+  it('sessão 4.16: a conversa já existe e o check_new_chat a abriu: digita nela, sem open_contact', async () => {
+    for (const opened of [true, false]) {
+      const f = fakeRpc({ check_new_chat: ok({ existing: true, chat: 'Ana Exemplo', opened }), open_contact: contact });
+      const o = await runDraftFlow(f.rpc, newChat);
+      expect(f.methods()).toEqual(['check_new_chat', 'type_draft']);
+      expect(f.seen[1]).toMatchObject({ params: { chat: 'Ana Exemplo', text: 'Oi, Ana!' } });
+      expect(o).toMatchObject({ ok: true, opened: { name: 'Ana Exemplo', opened } });
+    }
+    // Outro nome aberto (não acontece): para antes de digitar.
+    const g = fakeRpc({ check_new_chat: ok({ existing: true, chat: 'Outra Pessoa', opened: true }), open_contact: contact });
+    expect(await runDraftFlow(g.rpc, newChat)).toMatchObject({ ok: false, stage: 'open', error: { code: 'CHAT_MISMATCH' }, opened: { name: 'Outra Pessoa' } });
+    expect(g.methods()).toEqual(['check_new_chat']);
   });
 
   it('sessão 4.5: uma não lida com o nome a menos do FE0F (o check_new_chat responde CHAT_UNREAD): para antes do open_contact', async () => {

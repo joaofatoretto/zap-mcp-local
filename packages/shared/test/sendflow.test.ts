@@ -250,7 +250,7 @@ describe('runSendFlow com newChat (sessões 4.2 e 4.6: conversa nova com um cont
       const f = fakeRpc({ check_new_chat: ok({ existing }), open_contact: contact });
       const o = await runSendFlow(f.rpc, newChat);
       expect(f.seen).toEqual([
-        { method: 'check_new_chat', params: { name: 'ana exemplo' } },
+        { method: 'check_new_chat', params: { name: 'ana exemplo', open: true } },
         { method: 'open_contact', params: { name: 'ana exemplo' } },
         { method: 'type_draft', params: { chat: 'Ana Exemplo', text: 'Oi, Ana!' } },
         { method: 'send_draft', params: { chat: 'Ana Exemplo', ticket: TICKET } },
@@ -333,7 +333,7 @@ describe('runDraftFlow com verifyRow (sessão 4.1)', () => {
     const g = fakeRpc({ check_new_chat: ok({ existing: false }), open_contact: ok({ name: 'Ana Exemplo', opened: true }) });
     await runDraftFlow(g.rpc, { chat: 'Ana Exemplo', text: 'Oi', newChat: true, verifyRow: true });
     expect(g.methods()).toEqual(['check_new_chat', 'open_contact', 'type_draft']);
-    expect(g.seen[0]).toEqual({ method: 'check_new_chat', params: { name: 'Ana Exemplo' } });
+    expect(g.seen[0]).toEqual({ method: 'check_new_chat', params: { name: 'Ana Exemplo', open: true } });
     expect(g.seen[1]).toEqual({ method: 'open_contact', params: { name: 'Ana Exemplo' } });
   });
 });

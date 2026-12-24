@@ -1,19 +1,20 @@
 // Conferência das não lidas antes de uma conversa nova (sessão 4.6): o método check_new_chat da bridge, o passo do aceite e do envio
 // com newChat que vem antes do open_contact. Procura o nome pela pesquisa da lista de conversas (a mesma digitação de pessoa do
-// findChatRow, sessão 1.6), lê os resultados e SEMPRE limpa a pesquisa; nunca clica numa linha, nunca abre conversa, nunca toca a
-// caixa de texto. Falha fechada: na dúvida (aba escondida, sem pesquisa, resultados que não vêm ou que não dá para conferir inteiros,
+// findChatRow, sessão 1.6), lê os resultados e SEMPRE limpa a pesquisa; nunca toca a caixa de texto. Com open (sessão 4.16), se achar
+// a conversa (lida, só ela com o nome) a abre dali e confere que é de uma pessoa; sem open, nunca clica numa linha. Falha fechada: na dúvida (aba escondida, sem pesquisa, resultados que não vêm ou que não dá para conferir inteiros,
 // pesquisa que não ficou limpa), o fluxo para antes do open_contact. As mensagens trazem só contagens, nunca nomes lidos da tela.
 // Não é tool do MCP.
-import { CHECK_NEW_CHAT_DEADLINE_MS, ErrorCode, checkNewChatParamsSchema, phoneDigits } from '@zap/shared';
+import { CHECK_NEW_CHAT_DEADLINE_MS, ErrorCode, checkNewChatParamsSchema, phoneDigits, sameChatName } from '@zap/shared';
+import { OPEN_MARK_SETTLE, clearOpenMark, markOpenedSettled } from './baseline';
 import type { CheckNewChatResult, ProtocolError } from '@zap/shared';
 import { domFilterPage } from './chatfilter';
-import { isUnread, realPace } from './chatlist';
+import { cleanText, isUnread, realPace } from './chatlist';
 import type { ChatRow, Pace } from './chatlist';
 import { preparedPage } from './listprep';
 import { exclusive } from './lock';
-import { FIND_SEARCH, domOpenChatPage, foldName, readyChatList, searchStateTail, typeSearchQuery } from './openchat';
-import type { FindChatRowPage, SearchInspection } from './openchat';
-import { ALL_FILTER_LABELS, UNREAD_FILTER_LABELS } from './selectors';
+import { FIND_SEARCH, clickFound, domOpenChatPage, foldName, readyChatList, searchStateTail, typeSearchQuery } from './openchat';
+import type { ChatRowHandle, FindChatRowPage, OpenChatPage, SearchInspection } from './openchat';
+import { ALL_FILTER_LABELS, CONTACT_INFO_SELECTORS, CONVERSATION_SELECTORS, PERSON_HEADER_LABELS, UNREAD_FILTER_LABELS, queryFirst } from './selectors';
 import { clearSearch, searchQuery, waitSearchResults } from './search';
 import type { ClearSearchResult, SearchEditor } from './search';
 
@@ -55,6 +56,8 @@ export const CHECK_MSG = {
   incomplete:
     'A pesquisa do WhatsApp mostrou mais conversas do que as desenhadas na tela: não dá para conferir todas as com esse nome.' + NOTHING_OPENED +
     ' Use o nome completo do contato como está salvo.',
+  /** Sessão 4.16: a conversa achada foi aberta, mas a pesquisa ficou com texto. */
+  notClearedOpen: 'Abri a conversa, mas a pesquisa do WhatsApp não ficou vazia: nada foi digitado na conversa.',
   notCleared: 'A conferência pela pesquisa terminou, mas a pesquisa do WhatsApp não ficou vazia: o contato não foi aberto.',
   // Sessão 4.3, check_new_chat {number}: as mesmas falhas, ditas para um número (nunca o número).
   unreadNumber: 'Já existe uma conversa com esse número com mensagens não lidas (vista na lista ou na pesquisa do WhatsApp).' + NOTHING_OPENED,
@@ -75,7 +78,7 @@ export const CHECK_MSG = {
  * Exatamente um: name (contato salvo, casa pelo nome dobrado) ou number (sessão 4.3: canônico, casa pelos dígitos e, com um title
  * sem forma de telefone, também pelo título do perfil confirmado, dobrado).
  */
-export type CheckNewChatOptions = ({ name: string; number?: undefined; title?: undefined } | { number: string; title?: string | undefined; name?: undefined }) & {
+export type CheckNewChatOptions = ({ name: string; open?: true | undefined; number?: undefined; title?: undefined } | { number: string; title?: string | undefined; name?: undefined; open?: undefined }) & {
   /** Prazo do método inteiro, contado do começo (padrão CHECK_NEW_CHAT_DEADLINE_MS). */
   deadlineMs?: number;
 };
@@ -87,7 +90,16 @@ export type CheckNewChatOptions = ({ name: string; number?: undefined; title?: u
 export type ActiveFilter = 'all' | 'unread' | 'other' | null;
 
 /** O que o check_new_chat precisa da página: a da busca de uma linha e o filtro ligado. Fácil de imitar nos testes. */
-export type CheckNewChatPage<E> = FindChatRowPage<E> & { activeFilter(): ActiveFilter };
+export type CheckNewChatPage<E> = FindChatRowPage<E> & {
+  activeFilter(): ActiveFilter;
+  /** Sessão 4.16, para abrir a conversa achada: a página do open_chat e se a conversa aberta é de uma pessoa (null: não dá para saber). */
+  opener?: { page: OpenChatPage<E>; person(): boolean | null };
+};
+
+/** Sessão 4.16: o mínimo de prazo para ainda clicar na conversa achada (olhar, clicar e ela carregar). */
+const OPEN_FOUND_MIN_MS = 4_000;
+/** E quanto esperar o cabeçalho dizer se é uma pessoa. */
+const PERSON_WAIT_MS = 1_500;
 
 /** A linha diz que há mensagem não lida: contagem, bolinha ou menção (@, que é de uma mensagem não lida). */
 function unreadItem(item: ChatRow['item']): boolean {
@@ -173,6 +185,34 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
     return again !== undefined && again.rows === 0 && again.total === null && again.emptyState === true && box.value() === query &&
       box.resultsSignature() === sig;
   };
+  /**
+   * Sessão 4.16: abre dos resultados a conversa achada (ou vê que ela já está aberta). Só se é a única linha com o nome fora de
+   * "Mensagens", com todas montadas: um contato com o mesmo nome, sem conversa, apareceria em outra seção. Um grupo com esse nome só se
+   * revela depois de aberto (ele está lido, nada se perde): aí, como sem essa certeza, quem chama segue por "Nova conversa".
+   */
+  const openFound = async (chats: readonly ChatRowHandle<E>[], elsewhere: number, seen: SearchInspection | undefined): Promise<CheckNewChatResult | Failure> => {
+    const existing = { existing: true };
+    const op = page.opener;
+    const [row] = chats;
+    if (!op || !row || chats.length !== 1 || elsewhere !== 1 || seen?.othersComplete !== true) return existing;
+    const until = deadline - FIND_SEARCH.clearReserveMs;
+    if (until - pace.now() < OPEN_FOUND_MIN_MS) return existing;
+    const current = op.page.headerTitle();
+    let name = current !== null && sameChatName(current, row.item.name) ? cleanText(current) : null;
+    const clicked = name === null;
+    if (name === null) {
+      const r = await clickFound(op.page, pace, { name: text, allowUnread: false }, {
+        row, viaSearch: true, restore: async () => {}, clearSearch: async () => null,
+        inResults: () => search.results().some((x) => x.el === row.el),
+      }, until, { hidden: false, titleMatches: (t) => foldName(t) === folded });
+      if ('ok' in r) return fail(r.error.code, r.error.code === ErrorCode.CHAT_UNREAD ? msg.unread : r.error.message);
+      name = r.name;
+    }
+    const personUntil = Math.min(pace.now() + PERSON_WAIT_MS, until);
+    while (op.person() === null && pace.now() < personUntil) await pace.sleep(100);
+    if (op.person() !== true) return existing;
+    return { existing: true, chat: name, opened: clicked, ...(page.isHidden() ? { tabHidden: true as const } : {}) };
+  };
   let verdict: CheckNewChatResult | Failure;
   try {
     // A digitação termina a tempo de sobrarem a espera dos resultados e a reserva da limpeza.
@@ -204,7 +244,7 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
         verdict = seen.total === 0 || (await emptyStateConfirmed(seen)) ? { existing: false } : fail(ErrorCode.SEARCH_INTERRUPTED, CHECK_MSG.noResults);
       }
       else if (!search.complete()) verdict = fail(ErrorCode.CHAT_AMBIGUOUS, msg.incomplete);
-      else verdict = { existing: named === 1 };
+      else verdict = opts.open === true && named === 1 ? await openFound(chats, elsewhere.length, seen) : { existing: named === 1 };
     }
   } catch (e) {
     // Exceção no meio: pode ter digitado; a limpeza só apaga o nosso texto (ou um começo dele).
@@ -216,7 +256,7 @@ export async function checkNewChat<E>(page: CheckNewChatPage<E>, pace: Pace, opt
   if (c === null || c.empty) return verdict;
   // A pesquisa não ficou vazia: falha fechada (o open_contact não roda), dizendo como a caixa ficou.
   if ('ok' in verdict) return fail(verdict.error.code, verdict.error.message + searchStateTail(c));
-  return fail(ErrorCode.CHAT_OPEN_FAILED, msg.notCleared + searchStateTail(c));
+  return fail(ErrorCode.CHAT_OPEN_FAILED, (verdict.chat === undefined ? msg.notCleared : CHECK_MSG.notClearedOpen) + searchStateTail(c));
 }
 
 /** O filtro ligado, pelos botões da fileira (só lê; nunca clica). Nenhum ou mais de um ligado, ou sem a fileira: null. */
@@ -225,6 +265,13 @@ export function readActiveFilter(chips: readonly { label: string; pressed: boole
   if (pressed.length !== 1) return null;
   const label = pressed[0]!.label;
   return ALL_FILTER_LABELS.has(label) ? 'all' : UNREAD_FILTER_LABELS.has(label) ? 'unread' : 'other';
+}
+
+/** A conversa aberta é de uma pessoa (true) ou de outra coisa, como um grupo (false), pelo botão do cabeçalho; null sem ele ou sem rótulo. */
+export function openedIsPerson(doc: Document): boolean | null {
+  const header = queryFirst(doc, CONVERSATION_SELECTORS.header);
+  const label = cleanText((header && queryFirst(header, CONTACT_INFO_SELECTORS.headerButton)?.getAttribute('aria-label')) ?? '');
+  return label === '' ? null : PERSON_HEADER_LABELS.has(label);
 }
 
 /** Resposta do content script ao check_new_chat (não é tool do MCP). Uma operação por aba de cada vez (BUSY). */
@@ -241,15 +288,28 @@ export async function answerCheckNewChat(
   }
   const target = 'number' in parsed.data
     ? { number: parsed.data.number, ...(parsed.data.title === undefined ? {} : { title: parsed.data.title }) }
-    : { name: parsed.data.name };
+    : { name: parsed.data.name, ...(parsed.data.open ? { open: true as const } : {}) };
+  const opens = 'open' in target;
   return exclusive(async () => {
+    // Marca de abertura do envio aprovado (baseline.ts), como no open_contact: apagada no começo, anotada só se a conversa ficou aberta.
+    if (opens) clearOpenMark();
+    const start = pace.now();
     // Sessão 4.5: a preparação da lista e só depois a página (a lista e o scroller); o tempo dela sai do prazo.
     const ready = await preparedPage(doc, pace, editor, () => domOpenChatPage(doc, editor),
       'A lista de conversas não está na página (o WhatsApp Web terminou de carregar?).' + NOTHING_OPENED);
     if ('ok' in ready) return fail(ready.error.code, ready.error.code === ErrorCode.CHAT_LIST_NOT_FOUND && ready.error.message.endsWith(NOTHING_OPENED)
       ? ready.error.message : CHECK_MSG.notReady + ready.error.message);
     const filters = domFilterPage(doc, pace);
-    const page: CheckNewChatPage<Element> = { ...ready.page, activeFilter: () => readActiveFilter(filters.chips()) };
-    return checkNewChat(page, pace, { ...target, deadlineMs: CHECK_NEW_CHAT_DEADLINE_MS - ready.spentMs });
+    const page: CheckNewChatPage<Element> = {
+      ...ready.page, activeFilter: () => readActiveFilter(filters.chips()), opener: { page: ready.page, person: () => openedIsPerson(doc) },
+    };
+    const r = await checkNewChat(page, pace, { ...target, deadlineMs: CHECK_NEW_CHAT_DEADLINE_MS - ready.spentMs });
+    if (!('ok' in r) && r.chat !== undefined) {
+      await markOpenedSettled(doc, r.chat, pace, {
+        fresh: r.opened === true, hidden: r.tabHidden === true || doc.visibilityState === 'hidden',
+        endBy: start + CHECK_NEW_CHAT_DEADLINE_MS + OPEN_MARK_SETTLE.overDeadlineMs,
+      });
+    }
+    return r;
   });
 }

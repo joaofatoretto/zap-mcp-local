@@ -359,7 +359,7 @@ describe('propose_draft pelo /rpc', () => {
 
 describe('aceite de uma conversa nova com um contato salvo (newChat, sessões 4.2 e 4.6)', () => {
   const contact = { check_new_chat: { ok: true, result: { existing: false } }, open_contact: { ok: true, result: { name: 'Ana Exemplo', opened: true } } };
-  const CHECK = { method: 'check_new_chat', params: { name: 'Ana Exemplo' } };
+  const CHECK = { method: 'check_new_chat', params: { name: 'Ana Exemplo', open: true } };
 
   it('o fluxo: check_new_chat {name}, open_contact {name} (nunca open_chat nem list_chats, sem allowUnread) e type_draft; contado e auditado com tool accept_draft', async () => {
     const s = await setup();

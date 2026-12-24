@@ -163,6 +163,11 @@ export interface SearchInspection {
    * Ausente nas páginas de teste que não o leem (vale como false).
    */
   emptyState?: boolean;
+  /**
+   * Sessão 4.16: todas as linhas de resultado fora de "Mensagens" estão montadas (o cabeçalho "Mensagens" veio depois delas, ou não falta
+   * linha nenhuma): dá para saber que nenhum contato com o mesmo nome ficou de fora. Ausente vale como false.
+   */
+  othersComplete?: boolean;
 }
 
 /**
@@ -656,7 +661,7 @@ async function verifyOpenRow<E>(
 const OPEN_AFTER_FIND_MS = CLICK_PACE.settleMs[1] + CLICK_PACE.hoverMs[1] + CLICK_PACE.pressMs[1] + MIN_WAIT_AFTER_CLICK_MS;
 
 /** O resto do open_chat depois de achar a linha (as conferências, o clique e a espera). */
-async function clickFound<E>(
+export async function clickFound<E>(
   page: OpenChatPage<E>, pace: Pace, opts: OpenChatOptions, found: FoundChatRow<E>, deadline: number,
   ctx: { hidden: boolean; titleMatches: (title: string) => boolean },
 ): Promise<OpenChatResult | Failure> {
@@ -864,7 +869,8 @@ function domChatSearch(doc: Document, editor?: SearchEditor): ChatSearchAccess<E
     results: () => readSearchResults(doc).chats,
     complete: () => readSearchResults(doc).complete,
     inspect: () => {
-      const rows = readSearchResults(doc).rows;
+      const view = readSearchResults(doc);
+      const rows = view.rows;
       const others = rows.filter((r) => !r.header && r.section !== 'messages');
       return {
         items: others.flatMap((r) => (r.read === null ? [] : [r.read.item])),
@@ -873,6 +879,7 @@ function domChatSearch(doc: Document, editor?: SearchEditor): ChatSearchAccess<E
         total: readChatTotal(doc),
         chatsHeader: rows.some((r) => r.header && r.section === 'chats'),
         emptyState: readSearchEmptyState(doc),
+        othersComplete: view.proof === 'rowcount' || view.proof === 'bottom' || rows.some((r) => r.header && r.section === 'messages'),
       };
     },
   };

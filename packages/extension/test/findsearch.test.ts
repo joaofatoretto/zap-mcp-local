@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { answerListChats, readChatRow } from '../src/chatlist';
 import type { Pace } from '../src/chatlist';
 import { MENU_AFTER_FIND_MS, answerMarkUnread, answerMenuProbe } from '../src/chatmenu';
+import { takeOpenMark } from '../src/baseline';
 import { CHECK_EMPTY_STATE_RECHECK_MS, CHECK_MSG, answerCheckNewChat, checkNewChat } from '../src/chatcheck';
 import { answerMarkRead } from '../src/markread';
 import { FIND_SEARCH, answerOpenChat, domOpenChatPage, openChat, readSearchResults, searchTypingWorstMs } from '../src/openchat';
@@ -1117,6 +1118,84 @@ describe('check_new_chat (sessão 4.6): as não lidas antes da conversa nova, pe
       expect(header()).toBe(before);
       cleared();
     }
+  });
+
+  describe('com open (sessão 4.16): a conversa achada é aberta dali', () => {
+    const openIt = (name: string) => answerCheckNewChat(document, { name, open: true }, fakePace(), fakeEditor(document));
+    const label = (s: string | null): void => {
+      const b = document.querySelector('[data-testid="conversation-info-header-button"]')!;
+      if (s === null) b.removeAttribute('aria-label');
+      else b.setAttribute('aria-label', s);
+    };
+    const PERSON = 'Informações de contato';
+
+    it('de uma pessoa: um clique na linha, uma pesquisa só, limpa no fim', async () => {
+      const log = installFakeWhatsApp();
+      label(PERSON);
+      expect(await openIt('zeca distante')).toEqual({ existing: true, chat: 'Zeca Distante', opened: true });
+      expect(clicks(log)).toEqual(['click:search', 'click:row:Zeca Distante', 'search:0']);
+      expect(header()).toBe('Zeca Distante');
+      cleared();
+      // A marca de abertura que o envio exige (baseline.ts), como a do open_contact.
+      expect(takeOpenMark()).toMatchObject({ chat: 'Zeca Distante' });
+    });
+
+    it('já aberta: nenhuma linha é clicada', async () => {
+      const log = installFakeWhatsApp();
+      label(PERSON);
+      document.querySelector('[data-testid="conversation-info-header-chat-title"]')!.textContent = 'Zeca Distante';
+      expect(await openIt('Zeca Distante')).toEqual({ existing: true, chat: 'Zeca Distante', opened: false });
+      onlySearch(log);
+      cleared();
+    });
+
+    it('um grupo com esse nome, ou sem saber o que é: sem chat (quem chama segue por "Nova conversa")', async () => {
+      for (const s of ['Dados do grupo', 'Rótulo inventado', null]) {
+        installFakeWhatsApp();
+        label(s);
+        expect(await openIt('Zeca Distante'), String(s)).toEqual({ existing: true });
+        cleared();
+      }
+    });
+
+    it('um contato com o mesmo nome em outra seção, ou linhas que faltam ver: nada é clicado', async () => {
+      const zeca = { spec: spec(FAR.find((r) => r.title === 'Zeca Distante')!) };
+      const cases: FakeOptions[] = [
+        { results: () => [{ label: 'Conversas', rows: [zeca] }, { label: 'Contatos', rows: [zeca] }, { label: 'Mensagens', rows: [zeca] }] },
+        { results: () => [{ label: 'Conversas', rows: [zeca] }, { label: 'Contatos', rows: [] }] },
+      ];
+      for (const o of cases) {
+        const log = installFakeWhatsApp(o);
+        label(PERSON);
+        const before = header();
+        expect(await openIt('Zeca Distante')).toEqual({ existing: true });
+        onlySearch(log);
+        expect(header()).toBe(before);
+        cleared();
+      }
+    });
+
+    it('não lida, homônimas ou nenhuma: como sem open, sem clicar em linha nenhuma', async () => {
+      for (const [name, r] of [
+        ['Yara Longe', { ok: false, error: { code: 'CHAT_UNREAD', message: CHECK_MSG.unread } }],
+        ['Xande Repetido', { ok: false, error: { code: 'CHAT_AMBIGUOUS', message: CHECK_MSG.homonyms(2) } }],
+        ['Ninguém Inventado', { existing: false }],
+      ] as const) {
+        const log = installFakeWhatsApp({ rowCountFromResults: true });
+        label(PERSON);
+        expect(await openIt(name), name).toEqual(r);
+        onlySearch(log);
+        cleared();
+      }
+    });
+
+    it('a conversa não abre depois do clique: CHAT_OPEN_FAILED, pesquisa limpa; open com number: BAD_REQUEST', async () => {
+      installFakeWhatsApp({ opens: false });
+      label(PERSON);
+      expect(await openIt('Zeca Distante')).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+      cleared();
+      expect(await answerCheckNewChat(document, { number: '+447700900123', open: true }, fakePace(), fakeEditor(document))).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    });
   });
 
   it('homônimas na seção "Conversas": CHAT_AMBIGUOUS, sem clicar, pesquisa limpa', async () => {

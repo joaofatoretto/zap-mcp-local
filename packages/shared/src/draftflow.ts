@@ -3,7 +3,7 @@
 // bridge roda): quem chama passa o rpc (cada passo é um RPC à extensão) e formata o resultado. Uma falha depois de abrir a conversa
 // traz opened (sessão 2.5), para quem chama devolver a marca de não lida (remarkflow.ts). Sem dependências de Node.
 import {
-  chatNameKey, checkNewChatResultSchema, contactNameSchema, draftTextSchema, e164Schema, messageIdSchema, numberProfileSchema,
+  chatNameKey, checkNewChatResultSchema, contactNameSchema, draftTextSchema, e164Schema, foldChatName, messageIdSchema, numberProfileSchema,
   openNumberResultSchema, phoneDigits, sameChatName, samePhone,
 } from './index';
 import type {
@@ -56,7 +56,7 @@ export interface DraftFlowArgs {
 
 /** Conversa nova: a conferência pela pesquisa (check_new_chat) ficou sem resposta. */
 export const CHECK_UNKNOWN_SENTENCE =
-  'Nenhuma conversa foi aberta nem digitada; confira se a caixa de pesquisa da lista do WhatsApp ficou vazia.';
+  'Nada foi digitado; confira se a caixa de pesquisa da lista do WhatsApp ficou vazia.';
 
 /**
  * Número novo: o cabeçalho aberto pelo open_number não tem o número nem o título do perfil confirmado, e o open_number não diz que
@@ -161,33 +161,47 @@ export async function runDraftFlow(rpc: DraftRpc, args: DraftFlowArgs): Promise<
   const allow = args.allowUnread === undefined ? {} : { allowUnread: args.allowUnread };
 
   const fresh = args.newChat === true || args.newNumber === true;
+  /** Sessão 4.16: a conversa com o contato já existia, e o check_new_chat a abriu dali mesmo. */
+  let found: OpenChatResult | undefined;
   if (fresh) {
     // Conversa nova (sessões 4.2 e 4.6; com número, 4.3): o open_contact só vê as não lidas de uma conversa que já existe se a
     // linha dela estiver montada na lista (cerca de uma tela), e o clique no contato abriria uma conversa com não lidas fora da tela. Antes dele, o
     // check_new_chat procura o nome pela pesquisa da lista, sem clicar em nada, e sempre a limpa: uma conversa com esse nome não lida
     // (em qualquer posição da lista) para o fluxo com CHAT_UNREAD; homônimas ou resultados que não dá para conferir inteiros, com
     // CHAT_AMBIGUOUS; aba em segundo plano, pesquisa com texto do usuário ou sem resultados a tempo, com o erro dele. Falha fechada:
-    // sem a resposta certa, nada é aberto. Lida ou nenhuma: segue para o open_contact.
+    // sem a resposta certa, nada é aberto. Nenhuma: segue para o open_contact. Sessão 4.16 (open): uma lida, só ela com o nome e de uma
+    // pessoa (não um grupo), ele já a abre dos resultados, com uma pesquisa só; sem essa certeza, segue para o open_contact como antes.
     // Com número (sessão 4.3), a mesma conferência: a pesquisa da lista com o número canônico, as linhas casadas pelos dígitos ou,
     // com um título de perfil que não é um número (uma conta comercial), também pelo título confirmado; e, pela pesquisa do número,
     // qualquer conversa não lida fora de "Mensagens" para o fluxo (falha fechada).
     const c = await step(
       'check_new_chat',
-      args.newNumber === true ? { number: args.chat, title: (args.profile as NumberProfile).title } : { name: args.chat },
+      args.newNumber === true ? { number: args.chat, title: (args.profile as NumberProfile).title } : { name: args.chat, open: true },
     );
     if (!c.ok) {
       // Sem resposta, a conferência pode ter ficado no meio: o que pode ter sobrado é o nome na pesquisa da lista (nada foi aberto).
       const unknown = c.thrown === true || UNKNOWN_CODES.has(c.error.code);
       return fail('open', unknown ? { ...c.error, message: c.error.message + ' ' + CHECK_UNKNOWN_SENTENCE } : c.error, thrown(c));
     }
-    if (!checkNewChatResultSchema.safeParse(c.result).success) {
+    const checked = checkNewChatResultSchema.safeParse(c.result);
+    if (!checked.success) {
       return fail('open', {
         code: 'INVALID_RESPONSE',
         message: 'A conferência das conversas não lidas pela pesquisa veio fora do formato: não dá para saber se a conversa já existe com não lidas. Nada foi aberto nem digitado.',
       });
     }
+    if (args.newChat === true && checked.data.chat !== undefined) {
+      const { chat, opened = false, tabHidden } = checked.data;
+      found = { name: chat, opened, ...(tabHidden ? { tabHidden } : {}) };
+      // Defesa em profundidade: o check_new_chat já confere o nome.
+      if (foldChatName(chat) !== foldChatName(args.chat)) {
+        return fail('open', { code: 'CHAT_MISMATCH', message: 'A conversa aberta não tem o nome do contato: nada foi digitado.' }, { opened: found });
+      }
+    }
   }
-  const o = args.newNumber === true
+  const o: Step = found !== undefined
+    ? { ok: true, result: found }
+    : args.newNumber === true
     ? await step('open_number', { number: args.chat, profile: args.profile })
     : args.newChat === true
     ? await step('open_contact', { name: args.chat })

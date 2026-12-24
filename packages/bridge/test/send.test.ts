@@ -380,7 +380,7 @@ describe('envio aprovado de uma conversa nova com um contato salvo (newChat, ses
     const res = await ext.send('n1', { chat: 'Ana Exemplo', text: SECRET_TEXT, newChat: true });
     expect(res.outcome).toEqual({ ok: true, opened: { name: 'Ana Exemplo', opened: true }, sent });
     expect(ext.seen).toEqual([
-      { method: 'check_new_chat', params: { name: 'Ana Exemplo' } },
+      { method: 'check_new_chat', params: { name: 'Ana Exemplo', open: true } },
       { method: 'open_contact', params: { name: 'Ana Exemplo' } },
       { method: 'type_draft', params: { chat: 'Ana Exemplo', text: SECRET_TEXT } },
       { method: 'send_draft', params: { chat: 'Ana Exemplo', ticket: TICKET } },

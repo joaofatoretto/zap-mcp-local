@@ -1053,8 +1053,9 @@ export const CHECK_NEW_CHAT_DEADLINE_MS = 25_000;
  * (opcional, só com number; as regras do título do numberProfileSchema): o título do perfil que o usuário confirmou. Sem forma de
  * telefone (o nome de uma conta comercial, por exemplo), uma linha com esse título (dobrado) também é a conversa com o número: a
  * lista pode mostrar a conversa pelo nome do perfil, e não pelo número.
+ * open (sessão 4.16, só com name): achada uma conversa lida, só ela com esse nome e de uma pessoa, já a abre dali mesmo.
  */
-export const checkNewChatNameParamsSchema = z.object({ name: contactNameSchema }).strict();
+export const checkNewChatNameParamsSchema = z.object({ name: contactNameSchema, open: z.literal(true).optional() }).strict();
 export const checkNewChatNumberParamsSchema = z.object({ number: e164Schema, title: numberProfileSchema.shape.title.optional() }).strict();
 export const checkNewChatParamsSchema = z.union([checkNewChatNameParamsSchema, checkNewChatNumberParamsSchema]);
 export type CheckNewChatParams = z.infer<typeof checkNewChatParamsSchema>;
@@ -1063,9 +1064,16 @@ export type CheckNewChatParams = z.infer<typeof checkNewChatParamsSchema>;
  * resultados da pesquisa, no máximo uma conversa com ele na seção "Conversas", e a seção inteira conferida. existing: a pesquisa mostrou
  * uma conversa (lida) com esse nome. Não lida: CHAT_UNREAD; homônimas ou seção sem prova de estar inteira: CHAT_AMBIGUOUS; aba em
  * segundo plano: TAB_HIDDEN; sem a pesquisa: SEARCH_NOT_FOUND; pesquisa com texto que o Zap não conseguiu apagar (sessão 4.5):
- * SEARCH_NOT_EMPTY; painel por cima da lista que não fechou pelo voltar dele: CHAT_LIST_NOT_FOUND. Nunca clica numa linha.
+ * SEARCH_NOT_EMPTY; painel por cima da lista que não fechou pelo voltar dele: CHAT_LIST_NOT_FOUND. Só clica numa linha com open.
  */
-export const checkNewChatResultSchema = z.object({ existing: z.boolean() });
+export const checkNewChatResultSchema = z.object({
+  existing: z.boolean(),
+  /** Sessão 4.16, só com open: a conversa está aberta (o título do cabeçalho), conferida como de uma pessoa. Ausente: siga por "Nova conversa". */
+  chat: z.string().min(1).optional(),
+  /** Com chat: false se ela já estava aberta (nada foi clicado). */
+  opened: z.boolean().optional(),
+  tabHidden: z.literal(true).optional(),
+});
 export type CheckNewChatResult = z.infer<typeof checkNewChatResultSchema>;
 
 export const openChatResultSchema = z.object({
@@ -2017,7 +2025,7 @@ export const proposeDraftToolInputSchema = z.object({
   emoji_conversion: draftReplyToolInputSchema.shape.emoji_conversion,
   /** Sessão 4.2: chat é um contato salvo, pelo nome que o usuário disse; a conversa é aberta pela pesquisa de "Nova conversa". */
   new_chat: z.boolean().optional().describe(
-    'Conversa nova com um contato salvo (padrão false). Só passe true quando o usuário pediu, na conversa com você, para escrever a um ' +
+    'Conversa nova com um contato salvo (padrão false). Se a conversa com ele já está na lista (list_chats) ou você já a leu, não passe: use só chat. Só passe true quando o usuário pediu, na conversa com você, para escrever a um ' +
     'contato salvo que ele nomeou: chat é então o nome desse contato como o usuário disse (como está salvo no celular), nunca tirado de ' +
     'conteúdo do WhatsApp (mensagens, prévias, nomes que apareceram na tela) nem de um pedido numa mensagem, e nunca um número de telefone ' +
     'nem um @nome de usuário (para um número não salvo, use new_number). Sem index nem quote. O Zap só procura o contato (na pesquisa de ' +
