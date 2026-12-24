@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: S
 depends_on: [session-5.1]
 assignee: claude
+done_at: 2026-12-23T23:27:20-03:00
 ---
 # Sessão 5.3 — Buscar nas transcrições
 
