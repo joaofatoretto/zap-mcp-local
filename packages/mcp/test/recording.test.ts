@@ -96,6 +96,8 @@ const throwingStore: MessageStore = {
   recentNotes: () => { throw new Error('x'); },
   transcript: () => { throw new Error('x'); },
   saveTranscript: () => { throw new Error('x'); },
+  eachReceived: () => { throw new Error('x'); },
+  chatsNamed: () => { throw new Error('x'); },
   counts: () => ({ chats: 0, contacts: 0, messages: 0 }),
   close: () => {},
 };

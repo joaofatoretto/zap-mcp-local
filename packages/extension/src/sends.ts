@@ -7,14 +7,14 @@ import {
   sendDraftParamsSchema, typedCleared,
 } from '@zap/shared';
 import type {
-  DraftPayload, ListSendsResult, NumberProfile, ProtocolError, ReactContentParams, ReactionTarget, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
+  DataOrigins, DraftPayload, ListSendsResult, NumberProfile, ProtocolError, ReactContentParams, ReactionTarget, SaveContactContentParams, SaveContactOutcome, SendDraftContentParams,
   SendStatus, SendSummary,
 } from '@zap/shared';
 import type { SendReply } from './connection';
 import type { TypingEnd } from './typingend';
 import {
   CONTACT_FAILURES, CONTACT_WHAT_TO_DO, NEW_CHAT_AMBIGUOUS, NEW_CHAT_AMBIGUOUS_WHAT_TO_DO, NEW_NUMBER_AMBIGUOUS, NEW_NUMBER_UNREAD, NUMBER_FAILURES, parseDeclined, parseSyncContact,
-  emojiOf, moreOf, parseMore, reactionOf, syncOf, textsOf,
+  emojiOf, moreOf, originsOf, parseMore, reactionOf, syncOf, textsOf,
 } from './drafts';
 import type { DraftEntry, DraftQueue, QueueResult } from './drafts';
 import { foldName } from './openchat';
@@ -106,6 +106,8 @@ export interface SendEntry {
    * nunca vai à bridge (o payloadOf não o leva).
    */
   syncContact?: false;
+  /** Sessão 4.17: do rascunho aprovado, só para voltar com ele se o envio for cancelado. */
+  dataOrigins?: DataOrigins;
   status: SendStatus;
   /** Por que falhou (pt-BR, sem o texto). */
   error?: ProtocolError;
@@ -360,7 +362,7 @@ function parseEntry(raw: unknown): SendEntry | null {
   if (sequence === null) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, ...sequence, ...choice, ...sync, status: r.status as SendStatus,
+    id: id.data, ...payload.data, ...sequence, ...choice, ...sync, ...originsOf(r), status: r.status as SendStatus,
     createdAt: r.createdAt as number, approvedAt: r.approvedAt as number, notBefore: r.notBefore as number, updatedAt: r.updatedAt as number,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
     ...(typeof r.hourHeldUntil === 'number' && Number.isFinite(r.hourHeldUntil) ? { hourHeldUntil: r.hourHeldUntil } : {}),
@@ -1251,7 +1253,7 @@ export function createSendQueue(opts: {
       const t = now();
       const entry: SendEntry = {
         id: d.id, chat: d.chat, ...(d.index !== undefined ? { index: d.index } : {}), text: d.text, ...moreOf(d.more),
-        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...emojiOf(d), ...reactionOf(d), ...targetOf(d), status: 'approved',
+        ...(d.quote !== undefined ? { quote: d.quote } : {}), ...emojiOf(d), ...reactionOf(d), ...targetOf(d), ...originsOf(d), status: 'approved',
         createdAt: d.createdAt, approvedAt: t, notBefore: t + between(SEND_FIRST_DELAY_MIN_MS, SEND_FIRST_DELAY_MAX_MS), updatedAt: t,
       };
       s.sends = [...s.sends, entry];
@@ -1271,7 +1273,7 @@ export function createSendQueue(opts: {
       const r = await opts.drafts.restore({
         id: e.id, chat: e.chat, ...(e.index !== undefined ? { index: e.index } : {}), text: e.text,
         ...moreOf(e.more), ...(e.uncertain ? { maybeSent: true as const } : {}),
-        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...emojiOf(e), ...reactionOf(e), ...targetOf(e), status: 'pending',
+        ...(e.quote !== undefined ? { quote: e.quote } : {}), ...emojiOf(e), ...reactionOf(e), ...targetOf(e), ...originsOf(e), status: 'pending',
         createdAt: e.createdAt, updatedAt: e.updatedAt,
       });
       if (!r.ok) {

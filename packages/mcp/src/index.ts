@@ -5,6 +5,7 @@ import { cleanupAudioDirInBackground } from './audiofiles';
 import { BridgeSupervisor, autostartEnabled } from './bridgeup';
 import { registerOrganizeTools } from './organize';
 import { RecordingBridgeClient } from './recording';
+import { createOriginLookup } from './origins';
 import { createOutdatedNotice } from './ownbuild';
 import { registerSearchTool } from './search';
 import { createMcpServer } from './server';
@@ -31,6 +32,7 @@ const client = new RecordingBridgeClient({ port, configDir, supervisor }, store)
 // responder, o bridge_status diz que não sabe em vez de segurar a resposta.
 const server = createMcpServer(client, {
   messageById: async (id) => (await store.get())?.message(id) ?? null,
+  dataOrigins: createOriginLookup(store),
   chromeDebugPort: () => chromeDebugPort({ timeoutMs: 5_000 }),
   outdatedNotice: createOutdatedNotice(build, fileURLToPath(import.meta.url)),
   downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }),

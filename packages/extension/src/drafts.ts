@@ -1,10 +1,10 @@
 import {
   SEQUENCE_MAX_MESSAGES, sequenceFits, sequenceMoreSchema,
-  DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, NUMBER_CHECK_TTL_MS, chatNameKey, contactNameSchema, draftIdSchema, draftPayloadSchema, draftTextSchema, proposeDraftParamsSchema,
+  DRAFT_QUEUE_MAX, DRAFT_STATUSES, DRAFT_TEXT_MAX, ErrorCode, NUMBER_CHECK_TTL_MS, chatNameKey, contactNameSchema, dataOriginsSchema, draftIdSchema, draftPayloadSchema, draftTextSchema, proposeDraftParamsSchema,
   typedCleared,
 } from '@zap/shared';
 import type {
-  AcceptRemark, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError, ReactionTarget,
+  AcceptRemark, DataOrigins, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError, ReactionTarget,
 } from '@zap/shared';
 import type { AcceptReply } from './connection';
 import type { TypingEnd } from './typingend';
@@ -91,6 +91,12 @@ export interface DraftEntry {
    * não mexe nele). Nunca vai à bridge (o payloadOf não o leva): o authorizeSave da fila de envios o põe no sync do content script.
    */
   syncContact?: false;
+  /**
+   * Sessão 4.17: de onde vieram a chave Pix, o telefone, o e-mail e o link do texto proposto, conferidos pelo MCP no banco local na hora da
+   * proposta (os nomes são texto de terceiros). Só para o aviso do cartão: editar o texto não muda isto, e um dado que não está aqui
+   * aparece como não conferido. Nunca vai à bridge no aceite nem no envio.
+   */
+  dataOrigins?: DataOrigins;
   status: DraftStatus;
   /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
   error?: ProtocolError;
@@ -200,6 +206,12 @@ export function emojiOf(e: { emojiConversion?: true | undefined }): { emojiConve
   return e.emojiConversion === true ? { emojiConversion: true } : {};
 }
 
+/** Sessão 4.17: a origem dos dados, numa entrada que passa adiante. Estragada, só ela sai: é um aviso, e o cartão diz que não conferiu. */
+export function originsOf(e: { dataOrigins?: unknown }): { dataOrigins?: DataOrigins } {
+  const parsed = e.dataOrigins === undefined ? undefined : dataOriginsSchema.safeParse(e.dataOrigins);
+  return parsed?.success ? { dataOrigins: parsed.data } : {};
+}
+
 /** Sessão 4.12: a mensagem de uma reação, numa entrada que passa adiante (payload, aprovação, cancelamento). */
 export function reactionOf(e: { reaction?: ReactionTarget | undefined }): { reaction?: ReactionTarget } {
   return e.reaction ? { reaction: { ...e.reaction } } : {};
@@ -260,7 +272,7 @@ function parseEntry(raw: unknown): DraftEntry | null {
   if (more === null || (r.maybeSent !== undefined && r.maybeSent !== true)) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, ...more, ...(r.maybeSent === true ? { maybeSent: true as const } : {}), ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}), ...sync,
+    id: id.data, ...payload.data, ...more, ...(r.maybeSent === true ? { maybeSent: true as const } : {}), ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}), ...sync, ...originsOf(r),
     status: r.status as DraftStatus, createdAt: r.createdAt, updatedAt: r.updatedAt,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
   };
@@ -957,7 +969,7 @@ export function createDraftQueue(opts: {
         // Sessão 4.7: volta com a mesma escolha (desmarcado continua desmarcado).
         ...(entry.newNumber && entry.declinedContact !== undefined ? { declinedContact: entry.declinedContact } : {}),
         // Sessão 4.9: e com o mesmo opt-out da sincronização.
-        ...syncOf(entry),
+        ...syncOf(entry), ...originsOf(entry),
         status: 'pending', createdAt: entry.createdAt, updatedAt: t,
       }];
       await save(s);

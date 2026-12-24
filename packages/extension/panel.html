@@ -228,6 +228,12 @@
       margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere;
       background: var(--warn-soft); color: var(--warn-ink); border-left: 3px solid var(--warn); font-weight: 600; font-size: 12.5px;
     }
+    /* Sessão 4.17: chave Pix, telefone, e-mail e link do texto, e de onde vieram; o mais forte é o que veio de outra conversa. */
+    .data-mark { background: var(--warn-soft); color: inherit; border-bottom: 2px solid var(--warn); border-radius: 2px; padding: 0 1px; }
+    .data-mark.is-here { background: var(--send-soft); border-bottom-color: var(--send); }
+    .data-mark.is-other { background: var(--bad-soft); border-bottom-color: var(--bad); font-weight: 650; }
+    .data-from { display: block; margin-top: 3px; font-weight: 500; }
+    .send-warn.data-note.is-other { background: var(--bad-soft); color: var(--bad-ink); border-left-color: var(--bad); border-left-width: 5px; }
     .send-note {
       margin: 6px 0 0; padding: 5px 8px; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere;
       background: var(--send-soft); color: var(--ink); border-left: 3px solid var(--send);

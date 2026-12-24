@@ -11,6 +11,7 @@ import {
   SEND_CONTACT_DECLINED_LINE, SEND_CONTACT_NO_SYNC_LINE,
   nameRepeatsProfile, saveContactChoiceLabel, saveContactLine,
 } from '../src/panelview';
+import { dataWarnings } from '../src/datawarn';
 import { LITERAL_EMOTICONS_MAX } from '@zap/shared';
 import {
   emoticonModeNote, NEW_CHAT_TAG, NEW_NUMBER_TAG, NEW_NUMBER_WARNING, SEND_CLICK_LOCK_MS, SEND_HINT, createPanel, describeStatus, formatWait, formatWhen, newChatLine, newNumberLine,
@@ -630,7 +631,8 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     const [row, plain] = [...m.root.querySelectorAll('.draft')];
     expect(row!.querySelector('.text')!.textContent).toBe(text);
     const warns = [...row!.querySelectorAll('.send-warn')].map((w) => w.textContent);
-    expect(warns).toEqual(sendTextWarnings(text).map((w) => 'Atenção: ' + w));
+    // Sessão 4.17: o link tem a nota dele (datawarn.ts), antes dos outros avisos.
+    expect(warns).toEqual([dataWarnings(text, undefined).notes[0]!.text, ...sendTextWarnings(text)].map((w) => 'Atenção: ' + w));
     expect(warns).toHaveLength(3);
     // Vêm antes dos botões (o Enviar).
     const all = [...row!.querySelectorAll('.send-warn, button')];
@@ -1007,15 +1009,9 @@ describe('painel: avisos do texto que vai sair (revisão de segurança)', () => 
     expect(sendTextWarnings('Itens:\n1. um\n2. ')).toEqual([]);
   });
 
-  it('avisos: link, 3+ linhas em branco seguidas, linhas em branco no começo ou no fim', () => {
+  it('avisos: 3+ linhas em branco seguidas, linhas em branco no começo ou no fim', () => {
     expect(sendTextWarnings('Oi, tudo bem?\n\nAté quinta.')).toEqual([]);
-    for (const t of ['veja https://exemplo.test/x', 'veja http://a.b', 'veja www.exemplo.test', 'veja exemplo.com.br/promo', 'site.io/']) {
-      expect(sendTextWarnings(t).join(' '), t).toMatch(/link/);
-    }
-    expect(sendTextWarnings('fim de frase. Outra frase')).toEqual([]);
-    // Domínio solto com sufixo comum (o WhatsApp também o vira link) e linhas "em branco" feitas de caracteres invisíveis.
-    expect(sendTextWarnings('veja exemplo.com hoje').join(' ')).toMatch(/link/);
-    expect(sendTextWarnings('obrigado.Até amanhã')).toEqual([]);
+    // O link é do datawarn.ts (sessão 4.17). Linhas "em branco" feitas de caracteres invisíveis também contam.
     const blank = String.fromCodePoint(0x2800);
     const zw = String.fromCodePoint(0x200b);
     expect(sendTextWarnings('oi\n' + blank + '\n' + zw + '\n' + blank + zw + '\nescondido').join(' ')).toMatch(/3 linhas em branco seguidas/);

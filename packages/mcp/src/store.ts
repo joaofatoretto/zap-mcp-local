@@ -410,8 +410,27 @@ export interface MessageStore {
   transcript(chat: string, messageId: string): Transcript | null;
   /** Guarda a transcrição (troca a que houver). Só de uma mensagem que o banco já tem nessa conversa: senão, false e nada muda. */
   saveTranscript(chat: string, messageId: string, transcript: Transcript): boolean;
+  /**
+   * Sessão 4.17: passa por visit cada texto recebido que o Zap leu e que pode ter uma chave, um telefone, um e-mail ou um link (tem dígito,
+   * "@" ou "."): as mensagens, as transcrições delas e a prévia de cada conversa na lista. As enviadas pelo usuário ficam de fora; uma
+   * sem direção conhecida entra.
+   */
+  eachReceived(visit: (m: ReceivedText) => void): void;
+  /** Sessão 4.17: as conversas guardadas com esse nome, sem diferenciar maiúsculas nem acentos. */
+  chatsNamed(name: string): string[];
   counts(): StoreCounts;
   close(): void;
+}
+
+/** Sessão 4.17: um texto recebido, para procurar de onde veio um dado do rascunho. */
+export interface ReceivedText {
+  chat: string;
+  text: string;
+  author?: string;
+  /** Como messages.sent_at. A prévia da lista não tem. */
+  sentAt?: string;
+  /** É a transcrição de uma mensagem de voz. */
+  voice?: true;
 }
 
 export interface StoreOptions {
@@ -1162,6 +1181,27 @@ class SqliteMessageStore implements MessageStore {
     this.stmt('INSERT OR REPLACE INTO transcripts (message_id, text, language, model, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(messageId, transcript.text, transcript.language, transcript.model, this.now().toISOString());
     return true;
+  }
+
+  eachReceived(visit: (m: ReceivedText) => void): void {
+    const maybe = (column: string): string => '(' + column + " GLOB '*[0-9@.]*' OR " + column + " LIKE '%arroba%')";
+    const received = '(m.from_me IS NULL OR m.from_me = 0)';
+    const sql = 'SELECT c.name AS chat, m.author, m.sent_at, m.text, 0 AS voice FROM messages m JOIN chats c ON c.id = m.chat_id' +
+      ' WHERE ' + received + ' AND ' + maybe('m.text') +
+      ' UNION ALL SELECT c.name, m.author, m.sent_at, t.text, 1 FROM transcripts t JOIN messages m ON m.id = t.message_id JOIN chats c ON c.id = m.chat_id' +
+      ' WHERE ' + received + ' AND ' + maybe('t.text') +
+      ' UNION ALL SELECT name, list_sender, NULL, list_preview, 0 FROM chats WHERE list_from_me = 0 AND ' + maybe('list_preview');
+    for (const raw of this.stmt(sql).iterate()) {
+      const r = raw as unknown as { chat: string; author: string | null; sent_at: string | null; text: string; voice: number };
+      visit({
+        chat: r.chat, text: r.text, ...(r.author ? { author: r.author } : {}), ...(r.sent_at !== null ? { sentAt: r.sent_at } : {}),
+        ...(r.voice === 1 ? { voice: true as const } : {}),
+      });
+    }
+  }
+
+  chatsNamed(name: string): string[] {
+    return (this.stmt('SELECT name FROM chats WHERE name_norm = ? ORDER BY id').all(norm(name)) as { name: string }[]).map((r) => r.name);
   }
 
   counts(): StoreCounts {

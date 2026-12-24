@@ -7,6 +7,7 @@ import type { ReactionTarget } from '@zap/shared';
 import type { NumberProfile, ProtocolError } from '@zap/shared';
 import { acceptedNotice, draftTextProblem, textsOf } from './drafts';
 import type { DraftEntry, LastAccept } from './drafts';
+import { dataWarnings } from './datawarn';
 import {
   PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_DISMISS_QUEUE_NOTICE, PANEL_EDIT, PANEL_GET,
   PANEL_REMOVE_PART, PANEL_RESOLVE_SENT, PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
@@ -136,9 +137,6 @@ export function sendTextStats(text: string): string {
   return n + (n === 1 ? ' caractere, ' : ' caracteres, ') + lines + (lines === 1 ? ' linha' : ' linhas');
 }
 
-/** Link: http(s)://, www., algo como dominio.tld/caminho ou um domínio solto com um sufixo comum (o WhatsApp também o vira link). */
-const LINK_RE =
-  /https?:\/\/|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|br|io|me|ly|gl|co|app|dev|info|xyz|link|site|online|shop|store|biz|tv|us|uk|pt|gov|edu)\b/i;
 /** Sessão 4.12: a dica do botão "Reagir". */
 export const REACTION_HINT = 'Põe esta reação na mensagem, como uma pessoa, em alguns segundos. Quem está na conversa a vê.';
 export const REACTION_REMOVE_HINT = 'Tira a sua reação dessa mensagem, como uma pessoa, em alguns segundos. As reações dos outros ficam.';
@@ -159,13 +157,12 @@ const MEDIA_LABELS: Readonly<Record<string, string>> = {
 const isBlankLine = (l: string): boolean => l.replace(/[\s\p{Cf}\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}]/gu, '') === '';
 
 /**
- * Avisos da confirmação do envio sobre o que pode passar despercebido no texto: link, várias linhas em branco seguidas (texto
- * escondido mais abaixo) e linhas em branco no começo ou no fim. emojiConversion (sessão 2.7): o modo do rascunho; sem ele, literal.
+ * Avisos da confirmação do envio sobre o que pode passar despercebido no texto: várias linhas em branco seguidas (texto escondido mais
+ * abaixo) e linhas em branco no começo ou no fim. O link é da sessão 4.17 (datawarn.ts), com a origem dele. emojiConversion (sessão 2.7): o modo do rascunho; sem ele, literal.
  */
 export function sendTextWarnings(text: string, emojiConversion = false): string[] {
   const out: string[] = [];
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  if (LINK_RE.test(text)) out.push('A mensagem tem um link: confira se foi você quem quis mandá-lo.');
   let run = 0;
   let maxRun = 0;
   for (const l of lines) {
@@ -888,7 +885,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         list.append(item);
         return;
       }
-      item.append(el('div', 'text', text));
+      const shown = textWithData(d, text);
+      item.append(shown.box, ...shown.notes);
       for (const w of sendTextWarnings(text, d.emojiConversion === true)) item.append(el('p', 'send-warn', 'Atenção: ' + w));
       const tools = el('div', 'sequence-tools');
       tools.append(el('span', 'send-stats', (i + 1) + ' de ' + all.length + ' · ' + sendTextStats(text)));
@@ -907,6 +905,31 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       list.append(item);
     });
     return list;
+  }
+
+  /**
+   * Sessão 4.17: o texto de uma mensagem do rascunho, com a chave Pix, o telefone, o e-mail e o link destacados, e as notas de onde cada um
+   * veio (os nomes são texto de terceiros: só textContent). Um texto sem nada disso é a caixa de sempre, sem notas.
+   */
+  function textWithData(d: DraftEntry, text: string): { box: HTMLElement; notes: HTMLElement[] } {
+    const { data, notes } = dataWarnings(text, d.dataOrigins, d.index !== undefined);
+    if (data.length === 0) return { box: el('div', 'text', text), notes: [] };
+    const box = el('div', 'text');
+    let at = 0;
+    for (const x of data) {
+      box.append(text.slice(at, x.start), el('mark', 'data-mark is-' + x.level, x.value));
+      at = x.end;
+    }
+    box.append(text.slice(at));
+    return {
+      box,
+      notes: notes.map((n) => {
+        const p = el('p', (n.level === 'here' ? 'send-note' : 'send-warn') + ' data-note is-' + n.level, n.level === 'here' ? n.text : 'Atenção: ' + n.text);
+        p.setAttribute('role', 'note');
+        if (n.from !== undefined) p.append(el('span', 'data-from', n.from));
+        return p;
+      }),
+    };
   }
 
   /** Sessão 4.13: a pergunta sobre a primeira mensagem de uma sequência que parou sem dar para saber se ela saiu. */
@@ -963,15 +986,16 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       row.append(buildEditor(d));
       return row;
     }
-    if (!d.more) row.append(el('div', 'text', d.text));
+    const shown = d.more ? null : textWithData(d, d.text);
+    if (shown) row.append(shown.box);
     appendWarnings(row, d, accepting);
     if (d.maybeSent) row.append(maybeSentBox(d));
     if (!accepting) {
       // Sessão 4.5: o Enviar aprova com um clique, então os avisos que a confirmação mostrava ficam no cartão, antes do botão: o que
       // pode passar despercebido no texto (link, linhas em branco) e quando ela sairia (parada, tetos, sem conexão).
       // O tamanho do que vai sair (caracteres e linhas), logo abaixo do texto inteiro, como a confirmação mostrava.
-      if (!d.more) {
-        row.append(el('p', 'send-stats', sendTextStats(d.text)));
+      if (shown) {
+        row.append(el('p', 'send-stats', sendTextStats(d.text)), ...shown.notes);
         for (const w of sendTextWarnings(d.text, d.emojiConversion === true)) row.append(el('p', 'send-warn', 'Atenção: ' + w));
       }
       const emoticonMode = emoticonModeNote(textsOf(d).join('\n'), d.emojiConversion === true);
@@ -1111,7 +1135,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       // O erro do editor não entra: ele se atualiza por dentro (refazer a linha tiraria o foco de quem digita).
       const sig = JSON.stringify([
         d.status, d.chat, d.index, d.quote, d.newChat === true, d.newNumber === true, d.profile ?? null, d.saveContact ?? null, d.emojiConversion === true, d.reaction ?? null,
-        d.declinedContact ?? null, d.contactKeptOff === true, d.syncContact === false,
+        d.declinedContact ?? null, d.contactKeptOff === true, d.syncContact === false, d.dataOrigins ?? null,
         ui.savingContact?.id === d.id ? ui.savingContact.save : null, d.text, d.more ?? null, d.maybeSent === true, d.error, d.createdAt, editing, editing ? ui.editing!.part ?? null : null,
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         editing ? null : d.newNumber ? [notesNumber, numbersToday] : notes, ui.approving === d.id, sendsFull,

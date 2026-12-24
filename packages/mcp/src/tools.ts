@@ -19,6 +19,7 @@ import {
 import type { DirSnapshot, DownloadsDirCache, MovedAudio } from './audiofiles';
 import { BridgeError } from './client';
 import type { BridgeClient } from './client';
+import type { OriginLookup } from './origins';
 import type { StoreProvider } from './store';
 import { TranscribeError, createTranscriber } from './transcribe';
 import type { Transcriber, Transcript } from './transcribe';
@@ -1256,6 +1257,13 @@ export const PROPOSE_RECHECKED_NOTE =
 export const PROPOSE_PROFILE_CHANGED_NOTE =
   'ATENÇÃO: nada foi posto na fila. A consulta desse número tinha vencido e, refeita agora, o WhatsApp mostra um perfil diferente do que você tinha mostrado ao ' +
   'usuário. Mostre a ele o perfil abaixo exatamente como está e ESPERE ele confirmar que ainda é a pessoa certa; só então proponha de novo com new_number: true.';
+/**
+ * Sessão 4.17: um dado do rascunho está numa mensagem recebida em outra conversa. Sem dizer qual: isso é texto de terceiros, e o cartão mostra.
+ */
+export const PROPOSE_OTHER_CHAT_NOTE =
+  'ATENÇÃO: o rascunho tem um dado (chave Pix, telefone, e-mail ou link) que está numa mensagem recebida em outra conversa. Avise o usuário.';
+/** Sessão 4.17: a extensão recusou a origem dos dados (campo novo) e aceitou o rascunho sem ela. */
+export const PROPOSE_OLD_EXTENSION_NOTE = 'Nota: a extensão é de uma versão anterior, e o cartão não mostra de onde vieram os dados do rascunho.';
 const RECHECK_FAILED = 'A consulta desse número tinha vencido e não deu para refazê-la; nada foi posto na fila. ';
 
 /** Dicas do propose_draft que trocam as gerais (o BUSY de lá é outro). */
@@ -1278,7 +1286,7 @@ const PROPOSE_HINTS: Record<string, string> = {
  * Põe um rascunho na fila do painel da extensão (propose_draft): não abre a conversa, não digita, não envia. O usuário revisa no
  * painel e aceita (o service worker pede à bridge o mesmo fluxo do draft_reply, sem allow_unread), edita ou descarta.
  */
-export async function proposeDraftHandler(client: BridgeClient, args: ProposeDraftToolInput, shown?: ShownNumbers): Promise<CallToolResult> {
+export async function proposeDraftHandler(client: BridgeClient, args: ProposeDraftToolInput, shown?: ShownNumbers, findOrigins?: OriginLookup): Promise<CallToolResult> {
   try {
     // Sessão 4.13: text (uma mensagem) ou messages (uma sequência); messages com uma só é o mesmo que text.
     if ((args.text === undefined) === (args.messages === undefined)) {
@@ -1386,7 +1394,18 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       // Sessão 4.9: só o opt-out vai (false); sincronizar é o padrão da extensão.
       ...(noSync ? { syncContact: false } : {}),
     };
-    let r = await client.rpc('propose_draft', params);
+    // Sessão 4.17: de onde veio cada chave Pix, telefone, e-mail ou link do texto, para o cartão. Um rascunho sem nenhum vai como sempre.
+    const dataOrigins = await findOrigins?.(messages, { chat, newNumber });
+    let oldExtension = false;
+    const propose = async () => {
+      if (!dataOrigins || oldExtension) return client.rpc('propose_draft', params);
+      const first = await client.rpc('propose_draft', { ...params, dataOrigins });
+      if (first.ok || first.error.code !== ErrorCode.BAD_REQUEST) return first;
+      // Uma extensão anterior recusa o campo novo: o aviso não pode impedir a proposta.
+      oldExtension = true;
+      return client.rpc('propose_draft', params);
+    };
+    let r = await propose();
     // Sessão 4.10: o usuário demorou mais que a validade da consulta (ou a extensão reiniciou). Refaz a consulta uma vez, só de um número
     // cujo perfil este MCP já mostrou, e só segue com o mesmo perfil; o teto do dia e o ritmo valem como em qualquer consulta.
     const known = newNumber && !r.ok && r.error.code === ErrorCode.NUMBER_NOT_CHECKED ? shown?.profile(chat) : undefined;
@@ -1399,7 +1418,7 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       if (!sameProfile(known, found.data.profile)) {
         return { ...untrusted({ number: found.data.number, profile: found.data.profile }, [PROPOSE_PROFILE_CHANGED_NOTE]), isError: true };
       }
-      r = await client.rpc('propose_draft', params);
+      r = await propose();
     }
     if (!r.ok) return errorText(r.error, PROPOSE_HINTS);
     const result = r.result as ProposeDraftResult;
@@ -1416,6 +1435,8 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       // Sessão 4.7: mantida desmarcada (com ou sem save_contact na chamada), a nota diz isso no lugar da do salvar.
       ...(result.keptContactOff ? [PROPOSE_KEPT_CONTACT_OFF_NOTE] : saveContact === undefined ? [] : [PROPOSE_SAVE_CONTACT_NOTE]),
       ...(noSync ? [PROPOSE_NO_SYNC_NOTE] : []),
+      ...(dataOrigins?.checked && dataOrigins.items.some((o) => o.from === 'other') ? [PROPOSE_OTHER_CHAT_NOTE] : []),
+      ...(oldExtension ? [PROPOSE_OLD_EXTENSION_NOTE] : []),
     ];
     // O nome da conversa veio da tela (list_chats; o de grupos é escolhido por terceiros): delimitado; as notas, nossas, ficam fora.
     return untrusted(result, notes);

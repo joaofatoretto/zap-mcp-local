@@ -1893,6 +1893,29 @@ export const sequenceMoreSchema = z.array(draftTextSchema).min(1).max(SEQUENCE_M
 export const sequenceFits = (texts: readonly string[]): boolean => texts.reduce((n, t) => n + t.length, 0) <= DRAFT_TEXT_MAX;
 
 /**
+ * Sessão 4.17: de onde veio um dado do rascunho (findTextData, pela key), procurado pelo MCP nas mensagens recebidas do banco local na hora
+ * da proposta. here: numa desta conversa; other: numa de outra (chat, author e date dizem qual: texto de terceiros, que o painel mostra por
+ * textContent); none: em nenhuma que o Zap leu. voice: estava na transcrição de uma mensagem de voz.
+ */
+export const dataOriginSchema = z.object({
+  key: z.string().min(1).max(DRAFT_TEXT_MAX),
+  from: z.enum(['here', 'other', 'none']),
+  chat: z.string().min(1).max(CHAT_NAME_MAX).optional(),
+  author: z.string().min(1).max(CHAT_NAME_MAX).optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  voice: z.literal(true).optional(),
+}).strict();
+export type DataOrigin = z.infer<typeof dataOriginSchema>;
+/** Quantos dados de um rascunho a proposta confere; os que passarem aparecem no cartão como não conferidos. */
+export const DATA_ORIGINS_MAX = 50;
+/** checked false: não deu para conferir (sem o banco local). Um dado que não está em items não foi conferido (entrou na edição). */
+export const dataOriginsSchema = z.union([
+  z.object({ checked: z.literal(false) }).strict(),
+  z.object({ checked: z.literal(true), items: z.array(dataOriginSchema).max(DATA_ORIGINS_MAX) }).strict(),
+]);
+export type DataOrigins = z.infer<typeof dataOriginsSchema>;
+
+/**
  * propose_draft: põe um rascunho na fila do painel. Não abre, não digita, não envia nada. Os campos do payload menos o profile: com
  * newNumber, o service worker exige uma consulta recente desse número (NUMBER_NOT_CHECKED) e anexa o perfil dela; quem propõe nunca
  * manda um perfil (um profile aqui é recusado).
@@ -1908,6 +1931,8 @@ export const proposeDraftParamsSchema = z.object({
   syncContact: z.literal(false).optional(),
   /** Sessão 4.13: as outras mensagens de uma sequência (text é a primeira). Não vale com newNumber nem numa reação. */
   more: sequenceMoreSchema.optional(),
+  /** Sessão 4.17: de onde vieram os dados do texto. Fora do draftPayloadSchema: só o painel usa, a bridge nunca precisa. */
+  dataOrigins: dataOriginsSchema.optional(),
 }).strict().superRefine((d, ctx) => {
   refineDraftTarget(d, ctx);
   if (d.more !== undefined) {
@@ -2120,6 +2145,7 @@ export * from './sendconfig';
 // Emoticons que o WhatsApp Web troca por emoji na caixa (sessão 4.5) e as comparações do texto da caixa.
 export * from './emoticons';
 export * from './lists';
+export * from './textdata';
 
 /** send_draft (bridge -> extensão; só do fluxo de envio da bridge): a conversa em que o texto foi digitado e o bilhete. */
 export const sendDraftParamsSchema = z.object({
