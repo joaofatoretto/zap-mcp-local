@@ -295,8 +295,57 @@ describe('quarentena', () => {
       }
       clock = new Date(2026, 11, 12, 12, 0, 0);
       store.recordChatList(list(row({ time: '09:00', preview: 'Mensagem nova' })));
-      expect(dump(['chats']).chats).toMatchObject([{ list_preview: 'Mensagem nova', list_hold: null }]);
+      expect(dump(['chats']).chats).toMatchObject([{ list_preview: 'Mensagem nova' }]);
     });
+  });
+
+  it('depois de uma mensagem mais nova, a apagada ainda não volta: nem por uma reação, nem se a mais nova sai do WhatsApp', () => {
+    store.recordMessages(read(CONVERSA));
+    store.eraseMessage('M3');
+    store.recordChatList(list(row({ time: '11:00', preview: 'Mensagem nova' })));
+    expect(dump(['chats']).chats).toMatchObject([{ list_preview: 'Mensagem nova' }]);
+    for (const r of [row({ time: '11:30', preview: 'Reagiu com 👍 a: "' + GOLPE + '"' }), row()]) {
+      store.recordChatList(list(r));
+      expect(bytes()).not.toContain('premio-inventado');
+    }
+    store.recordMessages(read([msg('E1', { time: '11:40', text: 'Outra apagada, com a palavra pinguimfalso' }), msg('E2', { time: '11:50' })]));
+    store.eraseMessage('E1');
+    store.eraseMessage('E2');
+    store.recordChatList(list(row({ time: '11:40', preview: 'Outra apagada, com a palavra pinguimfalso' })));
+    expect(bytes()).not.toContain('pinguimfalso');
+  });
+
+  it('o mesmo texto de duas pessoas no mesmo minuto: cada linha fica com a mensagem dela', () => {
+    store.recordMessages(read([msg('A1', { text: GOLPE, time: '10:05' })]));
+    store.recordMessages(read([msg('A2', { text: GOLPE, time: '10:05' })], { chat: 'Bruno Teste' }));
+    const both = list(row(), row({ name: 'Bruno Teste' }));
+    store.recordChatList(both);
+    store.quarantine('A1', 'golpe');
+    store.quarantine('A2', 'golpe');
+    expect(store.waitingForReply({ days: 0 }).total).toBe(0);
+    store.recordChatList(both);
+    expect(store.waitingForReply({ days: 0 }).total).toBe(0);
+    store.restoreMessage('A1');
+    expect(store.waitingForReply({ days: 0 }).chats.map((c) => c.chat)).toEqual([CHAT]);
+    expect(dump(['chats']).chats).toMatchObject([{ list_preview: GOLPE }, { list_preview: null }]);
+  });
+
+  it('duas apagadas e a conversa muda de nome: a espera fica com a mais nova', () => {
+    const two = [msg('E1', { time: '10:00' }), msg('E2', { time: '10:05', text: GOLPE })];
+    store.recordMessages(read(two));
+    store.eraseMessage('E1');
+    store.eraseMessage('E2');
+    store.recordMessages(read(two, { chat: 'Ana Nova' }));
+    store.recordChatList(list(row({ name: 'Ana Nova' })));
+    expect(bytes()).not.toContain('premio-inventado');
+  });
+
+  it('um texto curto numa conversa que mudou de nome some da linha antiga', () => {
+    store.recordMessages(read([msg('M1', { text: 'pix 119falso', time: '10:05' })]));
+    store.recordChatList(list(row({ preview: 'pix 119falso' })));
+    store.recordMessages(read([msg('M1', { text: 'pix 119falso', time: '10:05' })], { chat: 'Ana Nova' }));
+    expect(store.eraseMessage('M1').wiped).toBe(true);
+    expect(bytes()).not.toContain('119falso');
   });
 
   it('editada no WhatsApp depois de escondida: a citação e a prévia do texto novo também não passam', () => {
@@ -313,8 +362,8 @@ describe('quarentena', () => {
     expect(store.message('M6')!.quoted).toEqual({ author: CHAT, text: novo });
   });
 
-  it('a última da conversa continua certa quando duas são recuperadas fora de ordem', () => {
-    const two = [msg('A', { time: '10:00' }), msg('B', { time: '10:00' })];
+  it.each([['com data', {}], ['sem data', { date: undefined, time: undefined }]])('a última da conversa (%s) continua certa quando duas são recuperadas fora de ordem', (_name, when) => {
+    const two = [msg('A'), msg('B', when)];
     store.recordMessages(read(two));
     store.quarantine('B', 'golpe');
     store.recordMessages(read(two));
