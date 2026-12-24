@@ -17,7 +17,7 @@ O lookup_number, o open_number e o save_contact funcionam no WhatsApp Web real: 
 - [x] **T1 — Resultado do número.** lookup_number e open_number leem a linha solta (cell-frame-container) sob o cabeçalho Não está na sua lista de contatos do painel Nova conversa, com o mesmo rigor (uma linha, dígitos, perfil); seletores e dom-map.md.
 - [x] **T2 — Formulário Novo contato.** O save_contact abre o formulário pelo botão Adicionar aos contatos da linha do número (ou pela célula Novo contato), no drawer-right (save-contact-drawer): nome e sobrenome são editores lexical, telefone já preenchido com o país, a linha informativa do número no WhatsApp não é erro, salvar achado pelo texto; seletores e dom-map.md.
 - [x] **T3 — Sincronizar com o celular.** Liga o interruptor Sincronizar contato com celular antes de salvar (o objetivo da 4.4), conferindo o estado depois do clique; falha fechada se não der.
-- [ ] **T4 — Testes e teste ao vivo.** Fixtures novas a partir das sondas (só estrutura, dados inventados); depois do merge, teste ao vivo com o número real que o usuário pediu, do lookup ao envio e ao contato salvo.
+- [x] **T4 — Testes e teste ao vivo.** Fixtures novas a partir das sondas (só estrutura, dados inventados); depois do merge, teste ao vivo com o número real que o usuário pediu, do lookup ao envio e ao contato salvo.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
@@ -134,3 +134,9 @@ Evidência: pnpm -r build ok; pnpm -r typecheck ok; pnpm -r test: shared 210, br
 - **A T4 fica aberta por um detalhe:** o salvar rodou pelo DevTools, não pela extensão depois de um envio. Fecha no próximo envio a um número novo.
 
 **Evidência:** shared 229, bridge 179, extension 1766, mcp 644 (17 pulados), typecheck limpo; versão instalada.
+
+### 2026-12-23 — Claude
+
+**T4 feita ao vivo (2026-12-23), pela extensão, do começo ao fim**
+- Envio a um número novo, dado e aprovado pelo usuário, com salvar contato: `type_draft` e `send_draft` ok (`sent`, `verified`), `save_contact` ok (`saved`, `synced`) em 13 s, `contactSaved: true` no último envio. Uma mensagem só, fila limpa, sem parada.
+- Com isso, as duas correções do dia (conversa já aberta e nome preenchido) foram vistas ao vivo; a do nome preenchido, com outro número.

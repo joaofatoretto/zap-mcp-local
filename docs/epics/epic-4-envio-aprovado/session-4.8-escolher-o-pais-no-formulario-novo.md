@@ -17,7 +17,7 @@ O salvar contato funciona para números de outros países: quando o país do for
 - [x] **T1 — Mapear o seletor de país.** Sonda ao vivo do DOM (só estrutura) do seletor de país do formulário Novo contato: como abre, pesquisa, linhas com nome e código, como fecha; seletores em selectors.ts e dom-map.md.
 - [x] **T2 — Escolher o país.** Abrir o seletor, pesquisar e clicar no país do código do número (o mais longo que casa), conferindo que o formulário passou a mostrar esse código antes de digitar a parte nacional.
 - [x] **T3 — Códigos compartilhados e falha fechada.** Códigos com vários países (+1, +7, +44 e afins) com uma regra explícita e conferida; país não achado, mais de um candidato sem regra ou formulário que não mudou: nada é digitado nem salvo e o formulário é fechado.
-- [ ] **T4 — Testes.** Fixtures com números inventados de vários países; teste ao vivo só com o número de alguém de confiança presente, apagando o contato de teste depois.
+- [x] **T4 — Testes.** Fixtures com números inventados de vários países; teste ao vivo só com o número de alguém de confiança presente, apagando o contato de teste depois.
 
 ## Detalhes
 <!-- Por tarefa: critérios de aceite, casos de borda, caminhos de arquivos (bullets simples, não checkboxes). -->
@@ -86,3 +86,10 @@ Branch worktree-session-4-8, commits 8d662ac (troca de país), 98e84d0 (ajustes 
 - Para um número do Uruguai, o formulário aberto pela linha do número já veio com o país certo e a parte nacional preenchida: a troca de país nem foi preciso. O ensaio chegou ao botão de salvar com tudo conferido, e o formulário foi fechado sem salvar.
 - O apagar da pesquisa da lista de países tinha o mesmo defeito corrigido na 4.9 (`clearField`): só aparecia quando o primeiro termo não achava o país.
 - **T4 continua aberta:** falta um salvar de verdade com um número estrangeiro.
+
+### 2026-12-23 — Claude
+
+**T4 feita ao vivo (2026-12-23)**
+- Contato de um número do Uruguai salvo pela extensão depois do envio (`saved`, `synced`).
+- **Diferenças do plano:** a pedido do usuário, o número é de um negócio com WhatsApp público, não de alguém de confiança. O contato fica para o usuário apagar.
+- **Não visto ao vivo:** a troca de país dentro do salvar. O formulário já veio com o país do número, então ela não foi preciso; tem teste automático e o ensaio de 2026-12-22 na lista de países.
