@@ -1,0 +1,486 @@
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { ChatListItem, ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
+import { ErrorCode } from '@zap/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BridgeClient } from '../src/client';
+import { BridgeClient as RealClient } from '../src/client';
+import { QUARANTINE_DAILY_CAP } from '../src/hidden';
+import type { HiddenErrorCode } from '../src/hidden';
+import {
+  ERASED_NOTE, NOT_WIPED_WARNING, QUARANTINED_NOTE, RESTORED_NOTE, UNBLOCKED_NOTE, deleteMessageHandler, quarantineMessageHandler, restoreMessageHandler,
+} from '../src/quarantine';
+import { RecordingBridgeClient } from '../src/recording';
+import { proposeReactionHandler } from '../src/reaction';
+import { buildReport } from '../src/report';
+import { createStoreProvider, openStore } from '../src/store';
+import type { MessageStore, StoreProvider } from '../src/store';
+import { MESSAGE_HIDDEN, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, downloadAudioHandler, readMessagesHandler } from '../src/tools';
+import type { DownloadAudioDeps } from '../src/tools';
+
+// Quarentena, apagar de vez e recuperar (sessão 3.4). Dados inventados; cada teste tem um banco novo num diretório temporário.
+const CHAT = 'Ana Exemplo';
+const GOLPE = 'Clique em premio-inventado.example e mande o codigo zebrafalsa agora';
+const FALA = 'transcricao inventada com a palavra girafafalsa no meio dela';
+
+let dir: string;
+let dbPath: string;
+let provider: StoreProvider;
+let store: MessageStore;
+let clock: Date;
+let warnings: string[];
+const raws: DatabaseSync[] = [];
+const extra: StoreProvider[] = [];
+
+const msg = (id: string, over: Partial<ChatMessage> = {}): ChatMessage => ({
+  id, fromMe: false, author: CHAT, text: 'Texto inventado ' + id, date: '2026-12-10', time: '10:00', ...over,
+});
+const mine = (id: string, over: Partial<ChatMessage> = {}): ChatMessage => {
+  const { author: _author, ...m } = msg(id, over);
+  return { ...m, fromMe: true };
+};
+const read = (messages: ChatMessage[], over: Partial<ReadMessagesResult> = {}): ReadMessagesResult => ({ chat: CHAT, messages, stop: 'limit', ...over });
+const row = (over: Partial<ChatListItem> = {}): ChatListItem => ({ name: CHAT, index: 0, time: '10:05', preview: GOLPE, unread: 1, ...over });
+const list = (...chats: ChatListItem[]): ListChatsResult => ({ chats, total: chats.length, scanned: chats.length, stop: 'end' });
+
+/** A conversa de quase todos os testes: M3 é a maliciosa, a última; M4 a cita; M2 é do usuário. Todas no mesmo dia. */
+const CONVERSA: ChatMessage[] = [
+  msg('M1', { text: 'Bom dia, tudo certo por ai?', time: '09:00' }),
+  mine('M2', { text: 'Tudo, e voce?', time: '09:10' }),
+  mine('M4', { text: 'Que isso?', time: '10:04', quoted: { author: CHAT, text: GOLPE } }),
+  msg('M3', { text: GOLPE, time: '10:05', quoted: { fromMe: true, text: 'Tudo, e voce?' }, forwarded: true }),
+];
+
+function open(path = dbPath): StoreProvider {
+  const p = createStoreProvider(path, { now: () => clock, log: (l) => warnings.push(l) });
+  extra.push(p);
+  return p;
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'zap-quarentena-'));
+  dbPath = join(dir, 'zap.db');
+  clock = new Date(2026, 11, 10, 12, 0, 0);
+  warnings = [];
+  provider = open();
+  store = (await provider.get())!;
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const r of raws.splice(0)) if (r.isOpen) r.close();
+  for (const p of extra.splice(0)) p.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function raw(): DatabaseSync {
+  const db = new DatabaseSync(dbPath);
+  raws.push(db);
+  return db;
+}
+const TABLES = ['chats', 'contacts', 'messages', 'transcripts', 'contact_tags', 'contact_notes', 'blocked_messages', 'quarantined_messages', 'quarantined_copies'];
+/** O banco inteiro, com os rowids (a contagem do dia fica de fora). */
+function dump(tables = TABLES): Record<string, unknown[]> {
+  const db = raw();
+  return Object.fromEntries(tables.map((t) => [t, db.prepare('SELECT rowid AS _rowid, * FROM ' + t + ' ORDER BY rowid').all().map((r) => ({ ...r }))]));
+}
+const everything = (): string => JSON.stringify(dump([...TABLES, 'zap_state']));
+/** Os bytes do banco, do -wal e do -shm. */
+const bytes = (): string => readdirSync(dir).filter((f) => f.startsWith('zap.db')).map((f) => readFileSync(join(dir, f)).toString('latin1')).join('\n').toLowerCase();
+
+const textOf = (r: { content: unknown[] }): string => (r.content[0] as { text: string }).text;
+const inner = (t: string): any => JSON.parse(t.slice(t.indexOf(UNTRUSTED_OPEN) + UNTRUSTED_OPEN.length, t.lastIndexOf(UNTRUSTED_CLOSE)));
+const outside = (t: string): string => (t.includes(UNTRUSTED_OPEN) ? t.slice(0, t.indexOf(UNTRUSTED_OPEN)) + t.slice(t.lastIndexOf(UNTRUSTED_CLOSE)) : t);
+const code = (fn: () => unknown): HiddenErrorCode => {
+  try {
+    fn();
+  } catch (err) {
+    return (err as { code: HiddenErrorCode }).code;
+  }
+  throw new Error('não recusou');
+};
+const ids = (q: Parameters<MessageStore['search']>[0] = {}): string[] => store.search({ limit: 100, ...q }).messages.map((m) => m.id);
+
+describe('quarentena', () => {
+  it('some da busca, das pendências e do relatório, com a transcrição, a prévia e as citações; as outras ficam iguais', () => {
+    store.recordMessages(read(CONVERSA));
+    store.recordChatList(list(row()));
+    store.saveTranscript(CHAT, 'M3', { text: FALA, language: 'pt', model: 'small' });
+    const before = dump();
+    expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ chat: CHAT, text: GOLPE }]);
+
+    expect(store.quarantine('M3', 'golpe')).toEqual({ transcript: true, quotes: 1, previews: 1, leftToday: QUARANTINE_DAILY_CAP - 1 });
+
+    expect(ids()).toEqual(['M4', 'M2', 'M1']);
+    expect(ids({ text: 'zebrafalsa' })).toEqual([]);
+    expect(ids({ text: 'girafafalsa' })).toEqual([]);
+    expect(store.message('M3')).toBeNull();
+    expect(store.transcript(CHAT, 'M3')).toBeNull();
+    // A última conhecida agora é a do usuário: a conversa não espera mais resposta.
+    expect(store.waitingForReply({ days: 0 })).toMatchObject({ chats: [], total: 0 });
+    const report = buildReport(store, { now: clock, waitDays: 0 });
+    for (const s of ['zebrafalsa', 'girafafalsa']) {
+      expect(report).not.toContain(s);
+      expect(JSON.stringify(store.search({ limit: 100 }))).not.toContain(s);
+    }
+    expect(store.search({ limit: 100 }).messages[0]!.quoted).toEqual({ hidden: true });
+    // Fora a mensagem, a transcrição, a citação e o retrato da lista, nada muda.
+    const after = dump();
+    const others = (d: Record<string, unknown[]>) => (d.messages as { id: string; quoted: unknown }[]).filter((m) => m.id !== 'M3').map((m) => ({ ...m, quoted: m.id === 'M4' ? null : m.quoted }));
+    expect(others(after)).toEqual(others(before));
+    expect(after.contacts).toEqual(before.contacts);
+  });
+
+  it('recuperar devolve o banco como era, linha por linha', () => {
+    store.recordMessages(read(CONVERSA));
+    store.recordChatList(list(row()));
+    store.saveTranscript(CHAT, 'M3', { text: FALA, language: 'pt', model: 'small' });
+    const before = dump();
+    store.quarantine('M3', 'golpe');
+    expect(store.restoreMessage('M3')).toBe('restored');
+    expect(dump()).toEqual(before);
+    expect(store.hiddenState('M3')).toBeNull();
+  });
+
+  it('duas escondidas que se citam: recuperar uma de cada vez, em qualquer ordem, também devolve tudo', () => {
+    store.recordMessages(read([
+      msg('A', { text: GOLPE, time: '08:00' }), msg('B', { text: 'Responde logo, por favor, e urgente', time: '08:01', quoted: { author: CHAT, text: GOLPE } }),
+      mine('C', { time: '08:02', quoted: { author: CHAT, text: 'Responde logo, por favor, e urgente' } }),
+    ]));
+    const before = dump();
+    for (const order of [['A', 'B'], ['B', 'A']]) {
+      store.quarantine('A', 'golpe');
+      store.quarantine('B', 'golpe');
+      for (const id of order) store.restoreMessage(id);
+      expect(dump()).toEqual(before);
+    }
+  });
+
+  it('reler a conversa, ou a lista, não a traz de volta; e o recuperar traz a que a releitura atualizou em volta', () => {
+    store.recordMessages(read(CONVERSA));
+    store.quarantine('M3', 'golpe');
+    store.recordMessages(read([...CONVERSA, mine('M5', { time: '10:05', text: 'Olha isto', quoted: { author: CHAT, text: GOLPE.slice(0, 40) + '…' } })]));
+    store.recordChatList(list(row()));
+    clock = new Date(2026, 11, 13, 12, 0, 0);
+    store.recordChatList(list(row({ time: 'quinta-feira' })));
+    expect(ids({ text: 'zebrafalsa' })).toEqual([]);
+    expect(JSON.stringify([store.search({ limit: 100 }), store.waitingForReply({ days: 0 })])).not.toContain('premio-inventado');
+    expect(JSON.stringify(dump(['chats', 'messages']))).not.toContain('premio-inventado');
+    store.restoreMessage('M3');
+    expect(store.message('M3')).toMatchObject({ text: GOLPE });
+    expect(store.message('M4')!.quoted).toEqual({ author: CHAT, text: GOLPE });
+    expect(store.message('M5')!.quoted).toEqual({ author: CHAT, text: GOLPE.slice(0, 40) + '…' });
+    expect(dump(['chats']).chats).toMatchObject([{ list_preview: GOLPE, list_time: 'quinta-feira', last_msg_id: 'M5' }]);
+  });
+
+  it('a escondida é a última da tela: a pendência passa a valer pela anterior, e recuperar a devolve como a última', () => {
+    const visible = [msg('M1', { time: '09:00' }), msg('M3', { text: GOLPE, time: '10:05' })];
+    store.recordMessages(read(visible));
+    store.quarantine('M3', 'golpe');
+    expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ since: '2026-12-10T09:00' }]);
+    store.recordMessages(read(visible));
+    expect(dump(['chats']).chats).toMatchObject([{ last_msg_id: 'M1' }]);
+    store.restoreMessage('M3');
+    expect(dump(['chats']).chats).toMatchObject([{ last_msg_id: 'M3' }]);
+    expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ since: '2026-12-10T10:05', text: GOLPE }]);
+  });
+
+  it('uma mensagem nova na lista aparece normalmente; textos curtos só casam na mesma conversa e com o mesmo autor', () => {
+    store.recordMessages(read([msg('M1', { text: 'ok' }), mine('M2', { text: 'x', quoted: { author: 'Bruno Teste', text: 'ok' } })]));
+    store.recordMessages(read([mine('O1', { quoted: { author: CHAT, text: 'ok' } })], { chat: 'Outra Conversa' }));
+    expect(store.quarantine('M1', 'golpe')).toMatchObject({ quotes: 0 });
+    store.recordChatList(list(row({ time: '11:30', preview: 'Mensagem nova inventada' }), row({ name: 'Outra Conversa', time: '10:30', preview: 'ok' })));
+    expect(store.waitingForReply({ days: 0 }).chats.map((c) => c.preview).sort()).toEqual(['Mensagem nova inventada', 'ok']);
+  });
+
+  it('a prévia de uma reação à escondida também some, na hora e ao listar de novo, sem tirar a conversa das pendências', () => {
+    const reagiu = row({ time: '10:20', preview: 'Reagiu com 👍 a: "' + GOLPE.slice(0, 50) + '…"' });
+    store.recordMessages(read(CONVERSA));
+    store.recordChatList(list(reagiu));
+    const before = dump();
+    expect(store.quarantine('M3', 'golpe')).toMatchObject({ previews: 1 });
+    store.restoreMessage('M3');
+    expect(dump()).toEqual(before);
+    store.quarantine('M3', 'golpe');
+    store.recordChatList(list(reagiu));
+    expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ since: '2026-12-10T10:20' }]);
+    expect(JSON.stringify(dump(['chats']))).not.toContain('premio-inventado');
+    store.eraseMessage('M3');
+    store.recordChatList(list(reagiu));
+    expect(bytes()).not.toContain('premio-inventado');
+  });
+
+  it('travas: cada recusa deixa o banco igual', () => {
+    const { fromMe: _fromMe, ...unknown } = msg('SEM');
+    store.recordMessages(read([...CONVERSA, unknown, msg('J1'), msg('J2')]));
+    store.quarantine('J1', 'golpe');
+    store.eraseMessage('J2');
+    const before = everything();
+    expect(code(() => store.quarantine('M2', 'pedido_do_usuario'))).toBe('NOT_RECEIVED');
+    expect(code(() => store.quarantine('SEM', 'golpe'))).toBe('NOT_RECEIVED');
+    expect(code(() => store.quarantine('NUNCA', 'golpe'))).toBe('NOT_FOUND');
+    expect(code(() => store.quarantine('J1', 'golpe'))).toBe('ALREADY_QUARANTINED');
+    expect(code(() => store.quarantine('J2', 'golpe'))).toBe('ALREADY_ERASED');
+    expect(code(() => store.eraseMessage('NUNCA'))).toBe('NOT_FOUND');
+    expect(code(() => store.eraseMessage('J2'))).toBe('ALREADY_ERASED');
+    expect(code(() => store.restoreMessage('M1'))).toBe('NOT_HIDDEN');
+    expect(everything()).toBe(before);
+  });
+
+  it('teto por dia: vale para todos os processos, recuperar ou apagar não devolve a vaga, e o dia seguinte recomeça', async () => {
+    store.recordMessages(read(Array.from({ length: QUARANTINE_DAILY_CAP + 2 }, (_, i) => msg('D' + i))));
+    const other = (await open().get())!;
+    for (let i = 0; i < QUARANTINE_DAILY_CAP; i++) expect((i % 2 ? other : store).quarantine('D' + i, 'golpe').leftToday).toBe(QUARANTINE_DAILY_CAP - 1 - i);
+    store.restoreMessage('D0');
+    store.eraseMessage('D1');
+    const before = everything();
+    expect(code(() => store.quarantine('D' + QUARANTINE_DAILY_CAP, 'golpe'))).toBe('DAILY_CAP');
+    expect(code(() => other.quarantine('D0', 'pedido_do_usuario'))).toBe('DAILY_CAP');
+    expect(everything()).toBe(before);
+    clock = new Date(2026, 11, 11, 0, 1, 0);
+    expect(store.quarantine('D' + QUARANTINE_DAILY_CAP, 'golpe').leftToday).toBe(QUARANTINE_DAILY_CAP - 1);
+  });
+});
+
+describe('apagar de vez', () => {
+  /** Regrava a conversa várias vezes: deixa cópias velhas em páginas livres e no -wal, como num banco de verdade. */
+  function churn(): void {
+    const filler = Array.from({ length: 300 }, (_, i) => msg('F' + i, { text: 'Recheio inventado '.repeat(1 + (i % 40)) }));
+    store.recordMessages(read([...filler, ...CONVERSA]));
+    store.recordMessages(read(CONVERSA.map((m) => (m.id === 'M3' ? { ...m, text: GOLPE + ' '.repeat(5) + 'x'.repeat(3000) } : m))));
+    store.recordMessages(read(CONVERSA));
+    store.saveTranscript(CHAT, 'M3', { text: FALA, language: 'pt', model: 'small' });
+    store.recordChatList(list(row()));
+  }
+
+  it.each([['direto', false], ['já em quarentena', true]])('%s: o texto não fica no arquivo, no -wal nem em nenhuma cópia; só o id', (_name, first) => {
+    churn();
+    expect(bytes()).toContain('zebrafalsa');
+    expect(bytes()).toContain('girafafalsa');
+    if (first) store.quarantine('M3', 'golpe');
+    expect(bytes()).toContain('zebrafalsa');
+    expect(store.eraseMessage('M3')).toEqual({ transcript: true, quotes: 1, previews: 1, wiped: true });
+    for (const s of ['zebrafalsa', 'girafafalsa', 'premio-inventado']) expect(bytes()).not.toContain(s);
+    expect(bytes()).toContain('recheio inventado');
+    const after = dump();
+    expect(after.blocked_messages).toEqual([{ _rowid: 1, id: 'M3' }]);
+    expect(after.quarantined_messages).toEqual([]);
+    expect(after.quarantined_copies).toEqual([]);
+    expect(after.chats).toMatchObject([{ last_msg_id: null, list_preview: null, list_sender: null, list_time: null }]);
+    expect(store.hiddenState('M3')).toBe('erased');
+    expect(code(() => store.quarantine('M3', 'golpe'))).toBe('ALREADY_ERASED');
+  });
+
+  it('as outras mensagens ficam iguais, com a ordem de gravação', () => {
+    churn();
+    const others = () => (dump(['messages']).messages as { id: string }[]).filter((m) => m.id !== 'M3' && m.id !== 'M4');
+    const before = others();
+    store.eraseMessage('M3');
+    expect(others()).toEqual(before);
+  });
+
+  it('reler a conversa e a lista não traz nada de volta, nem pela citação; uma mensagem nova na lista aparece', () => {
+    churn();
+    store.eraseMessage('M3');
+    store.recordMessages(read(CONVERSA));
+    // Sem a apagada na tela, a citação já conhecida continua escondida.
+    store.recordMessages(read(CONVERSA.filter((m) => m.id !== 'M3')));
+    store.recordChatList(list(row()));
+    clock = new Date(2026, 11, 11, 12, 0, 0);
+    store.recordChatList(list(row({ time: 'ontem' })));
+    expect(bytes()).not.toContain('premio-inventado');
+    expect(store.message('M3')).toBeNull();
+    expect(store.message('M4')!.quoted).toEqual({ hidden: true });
+    expect(store.waitingForReply({ days: 0 }).chats).toEqual([]);
+    store.recordChatList(list(row({ time: '09:00', preview: 'Oi, sou eu de novo' })));
+    expect(store.waitingForReply({ days: 0 }).chats).toMatchObject([{ preview: 'Oi, sou eu de novo' }]);
+  });
+
+  it('apaga também uma mensagem do usuário', () => {
+    store.recordMessages(read(CONVERSA));
+    store.eraseMessage('M2');
+    expect(ids()).toEqual(['M3', 'M4', 'M1']);
+    expect(store.message('M3')!.quoted).toEqual({ hidden: true });
+  });
+
+  it('desfazer o bloqueio: a próxima leitura a grava de novo', () => {
+    store.recordMessages(read(CONVERSA));
+    store.eraseMessage('M3');
+    expect(store.restoreMessage('M3')).toBe('unblocked');
+    expect(store.message('M3')).toBeNull();
+    store.recordMessages(read(CONVERSA));
+    expect(store.message('M3')).toMatchObject({ text: GOLPE });
+  });
+
+  it('com outro processo lendo o banco, apaga e avisa que a limpeza do arquivo ficou pendente; ao reabrir, termina', async () => {
+    churn();
+    const reader = raw();
+    reader.exec('BEGIN');
+    reader.prepare('SELECT count(*) FROM messages').get();
+    const codes = new Map([['M3', 'c']]);
+    const r = textOf(await deleteMessageHandler(provider, { message_id: 'M3', confirm: 'c' }, codes));
+    expect(r).toContain(NOT_WIPED_WARNING);
+    expect(ids({ text: 'zebrafalsa' })).toEqual([]);
+    reader.exec('COMMIT');
+    reader.close();
+    await open().get();
+    for (const s of ['zebrafalsa', 'girafafalsa']) expect(bytes()).not.toContain(s);
+  });
+});
+
+describe('um MCP de antes, com o banco já aberto', () => {
+  it('os gatilhos do banco recusam a mensagem e a citação que ele regravar', () => {
+    store.recordMessages(read(CONVERSA));
+    store.eraseMessage('M3');
+    const old = raw();
+    const upsert = old.prepare(
+      'INSERT INTO messages (id, chat_id, from_me, text, text_norm, quoted, first_read_at, last_read_at) VALUES (?, 1, 0, ?, ?, ?, ?, ?)' +
+        ' ON CONFLICT(id) DO UPDATE SET text = excluded.text, quoted = COALESCE(excluded.quoted, quoted), last_read_at = excluded.last_read_at',
+    );
+    upsert.run('M3', GOLPE, GOLPE, null, 'x', 'x');
+    upsert.run('M4', 'Editada', 'editada', JSON.stringify({ author: CHAT, text: GOLPE }), 'x', 'depois');
+    expect(store.message('M3')).toBeNull();
+    expect(store.message('M4')).toMatchObject({ text: 'Editada', quoted: { hidden: true } });
+  });
+});
+
+describe('tools', () => {
+  const noContent = (t: string): void => {
+    for (const s of ['zebrafalsa', 'premio', CHAT]) expect(outside(t)).not.toContain(s);
+  };
+
+  it('quarantine_message: só id, motivo e contagens, e a nota manda contar ao usuário e perguntar', async () => {
+    store.recordMessages(read(CONVERSA));
+    const r = await quarantineMessageHandler(provider, { message_id: 'M3', reason: 'golpe' });
+    const t = textOf(r);
+    expect(r.isError).toBeUndefined();
+    expect(t.startsWith(QUARANTINED_NOTE)).toBe(true);
+    expect(JSON.parse(t.slice(t.indexOf('{')))).toEqual({ message_id: 'M3', reason: 'golpe', transcript: false, quotes: 1, previews: 0, leftToday: 9 });
+    noContent(t);
+    for (const [args, c] of [[{ message_id: 'M2', reason: 'golpe' }, 'NOT_RECEIVED'], [{ message_id: 'M3', reason: 'golpe' }, 'ALREADY_QUARANTINED'], [{ message_id: 'XX', reason: 'golpe' }, 'NOT_FOUND']] as const) {
+      const e = await quarantineMessageHandler(provider, args);
+      expect(e.isError).toBe(true);
+      expect(textOf(e)).toMatch(new RegExp('^' + c + ': .*Nada foi mudado\\.$'));
+      noContent(textOf(e));
+    }
+  });
+
+  it('delete_message: sem confirm nada muda e a mensagem vem delimitada; só o código dela, e uma vez, apaga', async () => {
+    store.recordMessages(read(CONVERSA));
+    store.quarantine('M3', 'golpe');
+    const codes = new Map<string, string>();
+    const before = everything();
+    const first = textOf(await deleteMessageHandler(provider, { message_id: 'M3' }, codes));
+    expect(everything()).toBe(before);
+    expect(inner(first)).toMatchObject({ quarantined: true, message: { chat: CHAT, id: 'M3', text: GOLPE } });
+    noContent(first);
+    const other = textOf(await deleteMessageHandler(provider, { message_id: 'M1' }, codes));
+    const confirm = /confirm: "([^"]+)"/.exec(first)![1]!;
+    expect(other).not.toContain(confirm);
+    for (const args of [{ message_id: 'M1', confirm }, { message_id: 'M3', confirm: 'sim' }, { message_id: 'M2', confirm }]) {
+      const e = await deleteMessageHandler(provider, args, codes);
+      expect(e.isError).toBe(true);
+      expect(textOf(e)).toContain('CONFIRM_REQUIRED');
+    }
+    // Outra conexão não conhece o código.
+    expect((await deleteMessageHandler(provider, { message_id: 'M3', confirm }, new Map())).isError).toBe(true);
+    expect(everything()).toBe(before);
+    const done = textOf(await deleteMessageHandler(provider, { message_id: 'M3', confirm }, codes));
+    expect(done.startsWith(ERASED_NOTE)).toBe(true);
+    noContent(done);
+    expect(store.hiddenState('M3')).toBe('erased');
+    expect(textOf(await deleteMessageHandler(provider, { message_id: 'M3', confirm }, codes))).toContain('CONFIRM_REQUIRED');
+    expect(textOf(await deleteMessageHandler(provider, { message_id: 'M3' }, codes))).toContain('ALREADY_ERASED');
+  });
+
+  it('restore_message: sem id, lista sem o texto; com id, recupera ou desbloqueia', async () => {
+    store.recordMessages(read(CONVERSA));
+    store.quarantine('M3', 'ordens_ao_assistente');
+    const l = textOf(await restoreMessageHandler(provider, {}));
+    expect(inner(l)).toEqual({ messages: [{ id: 'M3', chat: CHAT, sentAt: '2026-12-10T10:05', reason: 'ordens_ao_assistente', hiddenOn: '2026-12-10' }], total: 1 });
+    noContent(l);
+    expect(textOf(await restoreMessageHandler(provider, { message_id: 'M3' }))).toContain(RESTORED_NOTE);
+    store.eraseMessage('M3');
+    expect(textOf(await restoreMessageHandler(provider, { message_id: 'M3' }))).toContain(UNBLOCKED_NOTE);
+    expect(textOf(await restoreMessageHandler(provider, { message_id: 'M3' }))).toContain('NOT_HIDDEN');
+  });
+
+  it('banco desligado ou que falha: erro sem conteúdo, e o aviso só com a operação e o código', async () => {
+    expect(textOf(await quarantineMessageHandler(createStoreProvider(null), { message_id: 'M3', reason: 'golpe' }))).toMatch(/^DB_UNAVAILABLE/);
+    vi.spyOn(store, 'quarantine').mockImplementation(() => { throw Object.assign(new Error('falhou com ' + GOLPE), { errcode: 5 }); });
+    const t = textOf(await quarantineMessageHandler(provider, { message_id: 'M3', reason: 'golpe' }));
+    expect(t).toContain('DB_UNAVAILABLE: o banco local falhou (SQLITE_BUSY)');
+    expect(warnings).toEqual(['zap: banco local: falha ao pôr em quarentena (SQLITE_BUSY)']);
+    noContent(t);
+  });
+});
+
+describe('as outras tools com uma mensagem escondida', () => {
+  const REPLIES = (messages: ChatMessage[]): Record<string, unknown> => ({ open_chat: { name: CHAT, opened: true }, read_messages: read(messages) });
+  /** A bridge falsa: o RecordingBridgeClient de verdade, com o banco, sobre respostas prontas. */
+  function client(replies: Record<string, unknown>): BridgeClient {
+    vi.spyOn(RealClient.prototype, 'rpc').mockImplementation(async (method: string) => ({ ok: true, result: structuredClone(replies[method]) }) as never);
+    return new RecordingBridgeClient({ port: 1, configDir: dir }, provider);
+  }
+
+  it.each([['quarantined'], ['erased']] as const)('read_messages (%s): vem só o id, a hora e hidden, com uma nota, e a citação sem o texto', async (state) => {
+    const c = client(REPLIES(CONVERSA));
+    await readMessagesHandler(c, { chat: CHAT });
+    if (state === 'quarantined') store.quarantine('M3', 'golpe');
+    else store.eraseMessage('M3');
+    const t = textOf(await readMessagesHandler(c, { chat: CHAT }));
+    const messages = inner(t).messages;
+    expect(messages).toHaveLength(4);
+    expect(messages[3]).toEqual({ id: 'M3', fromMe: false, time: '10:05', date: '2026-12-10', hidden: state });
+    expect(messages[2].quoted).toEqual({ hidden: true });
+    expect(messages.slice(0, 2)).toEqual(CONVERSA.slice(0, 2));
+    expect(outside(t)).toContain('1 mensagem veio sem o conteúdo');
+    expect(t).not.toContain('zebrafalsa');
+    expect(store.hiddenState('M3')).toBe(state);
+    // Sem a escondida na tela, a citação que o banco já conhece continua sem o texto.
+    client(REPLIES(CONVERSA.slice(0, 3)));
+    expect(textOf(await readMessagesHandler(c, { chat: CHAT }))).not.toContain('zebrafalsa');
+  });
+
+  it('nada escondido: a resposta é a de sempre', async () => {
+    const t = textOf(await readMessagesHandler(client(REPLIES(CONVERSA)), { chat: CHAT }));
+    expect(inner(t).messages).toEqual(CONVERSA);
+    expect(t).not.toContain('sem o conteúdo');
+  });
+
+  it('download_audio recusa antes de abrir qualquer coisa, com ou sem transcrição guardada', async () => {
+    store.recordMessages(read([msg('V1', { text: undefined, media: { kind: 'audio', duration: '0:12' } })]));
+    store.saveTranscript(CHAT, 'V1', { text: FALA, language: 'pt', model: 'small' });
+    store.quarantine('V1', 'golpe');
+    const rpc = vi.fn();
+    const deps: DownloadAudioDeps = {
+      configDir: dir, store: provider, now: () => clock.getTime(), sleep: async () => undefined, resolveDownloadsDir: () => Promise.reject(new Error('não devia procurar')),
+      transcriber: { model: null, unavailable: () => null, transcribe: () => Promise.reject(new Error('não devia transcrever')) },
+    };
+    for (const transcribe of [true, false]) {
+      const r = await downloadAudioHandler({ rpc } as unknown as BridgeClient, { chat: CHAT, message_id: 'V1', transcribe }, deps);
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toContain(MESSAGE_HIDDEN);
+      expect(textOf(r)).not.toContain('girafafalsa');
+    }
+    expect(rpc).not.toHaveBeenCalled();
+    // Uma transcrição que terminou depois de a mensagem ser escondida não entra no banco.
+    expect(store.saveTranscript(CHAT, 'V1', { text: FALA, language: 'pt', model: 'small' })).toBe(false);
+  });
+
+  it('propose_reaction recusa sem pôr nada na fila', async () => {
+    const rpc = vi.fn();
+    const r = await proposeReactionHandler({ rpc } as unknown as BridgeClient, { chat: CHAT, message_id: 'M3', emoji: '👍' }, async () => 'hidden');
+    expect(textOf(r)).toContain(ErrorCode.MESSAGE_NOT_FOUND + ': ' + MESSAGE_HIDDEN);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+});
+
+it('nenhum arquivo além do banco fica no diretório', async () => {
+  store.recordMessages(read(CONVERSA));
+  store.eraseMessage('M3');
+  (await openStore(dbPath)).close();
+  expect(readdirSync(dir).every((f) => /^zap\.db(-wal|-shm)?$/.test(f))).toBe(true);
+  expect(existsSync(dbPath)).toBe(true);
+});

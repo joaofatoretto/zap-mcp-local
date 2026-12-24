@@ -25,7 +25,24 @@ export class RecordingBridgeClient extends BridgeClient {
   override async rpc(method: string, params?: unknown): Promise<RpcResponse> {
     const r = await super.rpc(method, params);
     if (r.ok && (method === 'list_chats' || method === 'read_messages')) await this.record(method, r.result, params);
-    return r;
+    return r.ok && method === 'read_messages' ? this.masked(r) : r;
+  }
+
+  /**
+   * Sessão 3.4: a leitura sem o conteúdo das mensagens escondidas. Sem banco, ou com uma falha dele, a resposta passa como veio: o banco
+   * nunca faz uma leitura falhar.
+   */
+  private async masked(r: Extract<RpcResponse, { ok: true }>): Promise<RpcResponse> {
+    try {
+      const store = await this.store.get();
+      const parsed = store ? readMessagesResultSchema.safeParse(r.result) : undefined;
+      if (!store || !parsed?.success) return r;
+      const result = store.maskHidden(parsed.data);
+      return result === parsed.data ? r : { ...r, result: { ...(r.result as object), messages: result.messages } };
+    } catch (err) {
+      this.store.warn('esconder mensagens da leitura', err);
+      return r;
+    }
   }
 
   /** Nunca lança: o banco é um extra e não pode fazer uma leitura falhar nem mudar a resposta dela. */

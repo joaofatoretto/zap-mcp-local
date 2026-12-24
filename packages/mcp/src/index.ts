@@ -4,6 +4,7 @@ import { resolveConfigDir, resolvePort } from '@zap/shared/node';
 import { cleanupAudioDirInBackground } from './audiofiles';
 import { BridgeSupervisor, autostartEnabled } from './bridgeup';
 import { registerOrganizeTools } from './organize';
+import { registerQuarantineTools } from './quarantine';
 import { RecordingBridgeClient } from './recording';
 import { createOriginLookup } from './origins';
 import { createOutdatedNotice } from './ownbuild';
@@ -31,7 +32,10 @@ const client = new RecordingBridgeClient({ port, configDir, supervisor }, store)
 // O download_audio guarda as transcrições no mesmo banco (sessão 5.1). Prazo curto na conferência da porta de depuração: com o Windows sem
 // responder, o bridge_status diz que não sabe em vez de segurar a resposta.
 const server = createMcpServer(client, {
-  messageById: async (id) => (await store.get())?.message(id) ?? null,
+  messageById: async (id) => {
+    const db = await store.get();
+    return db?.hiddenState(id) ? 'hidden' : db?.message(id) ?? null;
+  },
   dataOrigins: createOriginLookup(store),
   chromeDebugPort: () => chromeDebugPort({ timeoutMs: 5_000 }),
   outdatedNotice: createOutdatedNotice(build, fileURLToPath(import.meta.url)),
@@ -39,6 +43,7 @@ const server = createMcpServer(client, {
 });
 registerSearchTool(server, store);
 registerOrganizeTools(server, store);
+registerQuarantineTools(server, store);
 await server.connect(new StdioServerTransport());
 // Já no início, em segundo plano, para a extensão conectar antes da primeira tool; uma falha aparece na primeira chamada.
 supervisor.ensure().catch(() => undefined);

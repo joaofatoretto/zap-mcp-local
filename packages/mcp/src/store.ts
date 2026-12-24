@@ -6,10 +6,12 @@ import { dirname, isAbsolute, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { chatNameKey } from '@zap/shared';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
+import { HIDDEN_QUOTE_JSON, HiddenMessages } from './hidden';
+import type { EraseResult, HiddenState, QuarantineReason, QuarantineResult, QuarantinedItem } from './hidden';
 import type { Transcript } from './transcribe';
 
 /** Versão do esquema (PRAGMA user_version). */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 /** Texto de cada resultado da busca é cortado aqui (textCut: true). */
 export const SEARCH_TEXT_MAX = 1000;
 export const SEARCH_DEFAULT_LIMIT = 20;
@@ -418,6 +420,22 @@ export interface MessageStore {
   eachReceived(visit: (m: ReceivedText) => void): void;
   /** Sessão 4.17: as conversas guardadas com esse nome, sem diferenciar maiúsculas nem acentos. */
   chatsNamed(name: string): string[];
+  /**
+   * Sessão 3.4: esconde uma mensagem recebida, com a transcrição e as cópias dela (recuperável). Lança HiddenError (NOT_FOUND,
+   * NOT_RECEIVED, DAILY_CAP, ALREADY_QUARANTINED, ALREADY_ERASED) sem mudar nada.
+   */
+  quarantine(id: string, reason: QuarantineReason): QuarantineResult;
+  /** Apaga de vez uma mensagem, guardada ou em quarentena; fica só o id, bloqueado. Lança HiddenError (NOT_FOUND, ALREADY_ERASED). */
+  eraseMessage(id: string): EraseResult;
+  /** Recupera uma em quarentena ('restored') ou desbloqueia o id de uma apagada ('unblocked'). Lança HiddenError (NOT_HIDDEN). */
+  restoreMessage(id: string): 'restored' | 'unblocked';
+  hiddenState(id: string): HiddenState | null;
+  /** As em quarentena, a mais nova primeiro, sem o conteúdo. */
+  quarantined(limit: number): { items: QuarantinedItem[]; total: number };
+  /** Uma mensagem guardada ou em quarentena, com a transcrição, para o usuário confirmar o que vai apagar; null se não há. */
+  messageToErase(id: string): SearchHit | null;
+  /** A leitura sem o conteúdo das mensagens escondidas (o mesmo objeto quando não há nenhuma). */
+  maskHidden(result: ReadMessagesResult): ReadMessagesResult;
   counts(): StoreCounts;
   close(): void;
 }
@@ -527,8 +545,67 @@ CREATE TABLE IF NOT EXISTS transcripts (
 );
 `;
 
+// Versão 4 (sessão 3.4): mensagens escondidas (hidden.ts). blocked_messages: os ids que não podem voltar para messages, em quarentena ou
+// apagados de vez; de uma apagada só sobra o id. quarantined_messages: a mensagem inteira (as colunas de messages) com a transcrição.
+// quarantined_copies: as citações e as prévias tiradas junto, para recuperar. chats.list_hold: até quando (hora da mensagem apagada mais
+// nova) a prévia da lista ainda pode ser dela. Os gatilhos valem para qualquer processo com o banco aberto, também um MCP de antes.
+const SCHEMA_V4 = `
+CREATE TABLE IF NOT EXISTS blocked_messages (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS quarantined_messages (
+  id TEXT PRIMARY KEY REFERENCES blocked_messages(id) ON DELETE CASCADE,
+  msg_rowid INTEGER NOT NULL,
+  chat_id INTEGER NOT NULL REFERENCES chats(id),
+  contact_id INTEGER REFERENCES contacts(id),
+  from_me INTEGER,
+  author TEXT,
+  author_norm TEXT,
+  time TEXT,
+  date TEXT,
+  sent_at TEXT,
+  text TEXT,
+  text_norm TEXT,
+  media TEXT,
+  quoted TEXT,
+  edited INTEGER,
+  forwarded INTEGER,
+  truncated INTEGER,
+  unsupported INTEGER,
+  first_read_at TEXT NOT NULL,
+  last_read_at TEXT NOT NULL,
+  transcript_text TEXT,
+  transcript_language TEXT,
+  transcript_model TEXT,
+  transcript_created_at TEXT,
+  was_last INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  quarantined_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS quarantined_copies (
+  message_id TEXT NOT NULL REFERENCES quarantined_messages(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  target TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (message_id, kind, target)
+);
+CREATE TABLE IF NOT EXISTS zap_state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+ALTER TABLE chats ADD COLUMN list_hold TEXT;
+CREATE TRIGGER IF NOT EXISTS messages_blocked BEFORE INSERT ON messages
+WHEN EXISTS (SELECT 1 FROM blocked_messages WHERE id = NEW.id)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_keep_hidden_quote AFTER UPDATE OF quoted ON messages
+WHEN OLD.quoted = '{"hidden":true}' AND NEW.quoted IS NOT NULL AND NEW.quoted <> OLD.quoted
+BEGIN
+  UPDATE messages SET quoted = OLD.quoted WHERE id = NEW.id;
+END;
+`;
+
 /** Passos da migração: MIGRATIONS[v] leva o banco da versão v para v + 1. */
-const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+const MIGRATIONS: readonly string[] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
 
 // Os nomes conhecidos: conversas e autores, um por nome (o mesmo nome nas duas tabelas é um contato só).
 const KNOWN_NAMES = `
@@ -717,11 +794,16 @@ function toHit(row: MessageRow): SearchHit {
 
 class SqliteMessageStore implements MessageStore {
   private readonly statements = new Map<string, StatementSync>();
+  private readonly hidden: HiddenMessages;
 
   constructor(
     private readonly db: DatabaseSync,
     private readonly now: () => Date,
-  ) {}
+  ) {
+    this.hidden = new HiddenMessages({ db, now, stmt: (sql) => this.stmt(sql), transaction: (fn) => this.transaction(fn) });
+    // Um apagar de antes que não conseguiu limpar o arquivo (outro processo usava o banco).
+    this.hidden.retryWipe();
+  }
 
   private stmt(sql: string): StatementSync {
     let s = this.statements.get(sql);
@@ -761,21 +843,26 @@ class SqliteMessageStore implements MessageStore {
   }
 
   recordChatList(result: ListChatsResult): void {
-    const now = this.now().toISOString();
+    const at = this.now();
+    const now = at.toISOString();
     // A identidade da conversa é o nome como a lista mostra (o index é só a posição). Homônimas na mesma lista (também as que só
     // diferem pelo FE0E/FE0F) viram uma linha: fica o retrato da primeira (a mais acima, a de atividade mais recente).
     const seen = new Set<string>();
     this.transaction(() => {
+      const anyHidden = this.hidden.any();
       for (const c of result.chats) {
         const key = chatNameKey(c.name);
         if (seen.has(key)) continue;
         seen.add(key);
         const name = this.storedName(c.name, 'chats');
+        // Sessão 3.4: a última mensagem da linha é uma escondida (grava a linha sem ela) ou uma reação a uma (grava sem a prévia).
+        const hides = anyHidden ? this.hidden.hidesListRow(name, c, at) : null;
+        const shown = hides === 'row'
+          ? { time: null, preview: null, sender: null, from_me: null, media: null }
+          : { time: c.time, preview: hides === null ? c.preview : null, sender: nullable(c.sender), from_me: bool01(c.fromMe), media: bool01(c.media) };
         this.stmt(UPSERT_LISTED_CHAT).run({
-          name, name_norm: norm(name), now,
-          time: c.time, preview: c.preview, sender: nullable(c.sender), from_me: bool01(c.fromMe), unread: c.unread ?? 0,
+          name, name_norm: norm(name), now, ...shown, unread: c.unread ?? 0,
           marked_unread: bool01(c.markedUnread), muted: bool01(c.muted), pinned: bool01(c.pinned), mention: bool01(c.mention),
-          media: bool01(c.media),
         });
       }
     });
@@ -788,17 +875,21 @@ class SqliteMessageStore implements MessageStore {
     this.transaction(() => {
       const name = this.storedName(result.chat, 'chats');
       const chat = this.stmt(UPSERT_READ_CHAT).get({ name, name_norm: norm(name), now }) as { id: number };
-      for (const m of result.messages) this.recordMessage(chat.id, m, now);
+      // Sessão 3.4: uma mensagem escondida não volta para o banco, nem pela citação de outra.
+      const hidden = this.hidden.inReading(chat.id, result.messages);
+      const shown = hidden ? result.messages.filter((m) => hidden.state(m.id) === null) : result.messages;
+      for (const m of shown) this.recordMessage(chat.id, m, now, hidden?.keepQuote(m));
       // As mensagens vêm da mais antiga para a mais nova (readMessagesResultSchema): a última é a mais nova da tela. Só uma leitura
       // que chegou ao fim (sem before e sem notAtBottom) sabe qual é a mais nova da conversa; leitura vazia não muda nada.
-      const newest = result.messages.at(-1);
-      if (newest && read.before !== true && result.notAtBottom !== true) {
-        this.stmt('UPDATE chats SET last_msg_id = ? WHERE id = ?').run(newest.id, chat.id);
+      if (result.messages.length > 0 && read.before !== true && result.notAtBottom !== true) {
+        const newest = shown.at(-1);
+        if (newest) this.stmt('UPDATE chats SET last_msg_id = ? WHERE id = ?').run(newest.id, chat.id);
+        if (hidden) this.hidden.markLast(chat.id, result.messages.at(-1)!.id);
       }
     });
   }
 
-  private recordMessage(chatId: number, m: ChatMessage, now: string): void {
+  private recordMessage(chatId: number, m: ChatMessage, now: string, quoteHidden = false): void {
     // Sessão 5.2: um autor deduzido (authorInferred, não lido no balão nem no data-pre-plain-text) nunca vai para o banco: a
     // mensagem é gravada sem autor (e sem contato), e uma leitura que o leu de verdade o grava depois.
     const author = m.authorInferred === true ? undefined : m.author;
@@ -814,7 +905,7 @@ class SqliteMessageStore implements MessageStore {
       author: nullable(author), author_norm: author === undefined ? null : norm(author),
       time: nullable(m.time), date: nullable(m.date), sent_at: sentAt(m.date, m.time),
       text: nullable(m.text), text_norm: m.text === undefined ? null : norm(m.text),
-      media: json(m.media), quoted: json(m.quoted),
+      media: json(m.media), quoted: quoteHidden ? HIDDEN_QUOTE_JSON : json(m.quoted),
       edited: flag(m.edited), forwarded: flag(m.forwarded), truncated: flag(m.truncated), unsupported: flag(m.unsupported),
       now,
     };
@@ -1208,6 +1299,42 @@ class SqliteMessageStore implements MessageStore {
 
   chatsNamed(name: string): string[] {
     return (this.stmt('SELECT name FROM chats WHERE name_norm = ? ORDER BY id').all(norm(name)) as { name: string }[]).map((r) => r.name);
+  }
+
+  quarantine(id: string, reason: QuarantineReason): QuarantineResult {
+    return this.hidden.quarantine(id, reason);
+  }
+
+  eraseMessage(id: string): EraseResult {
+    return this.hidden.erase(id);
+  }
+
+  restoreMessage(id: string): 'restored' | 'unblocked' {
+    return this.hidden.restore(id);
+  }
+
+  hiddenState(id: string): HiddenState | null {
+    return this.hidden.state(id);
+  }
+
+  quarantined(limit: number): { items: QuarantinedItem[]; total: number } {
+    return this.hidden.list(limit);
+  }
+
+  messageToErase(id: string): SearchHit | null {
+    const cols = 'm.id, c.name AS chat_name, m.from_me, m.author, m.date, m.time, m.text, m.media, m.quoted, m.edited, m.forwarded, m.truncated, m.unsupported, m.first_read_at, ';
+    const row = (this.stmt(
+      'SELECT ' + cols + 't.text AS transcript_text, t.language AS transcript_language, t.model AS transcript_model FROM messages m' +
+        ' JOIN chats c ON c.id = m.chat_id LEFT JOIN transcripts t ON t.message_id = m.id WHERE m.id = ?',
+    ).get(id) ?? this.stmt(
+      'SELECT ' + cols + 'm.transcript_text, m.transcript_language, m.transcript_model FROM quarantined_messages m JOIN chats c ON c.id = m.chat_id WHERE m.id = ?',
+    ).get(id)) as unknown as MessageRow | undefined;
+    return row ? toHit(row) : null;
+  }
+
+  maskHidden(result: ReadMessagesResult): ReadMessagesResult {
+    const chat = this.stmt('SELECT id FROM chats WHERE name = ?').get(this.storedName(result.chat, 'chats')) as { id: number } | undefined;
+    return this.hidden.mask(chat?.id ?? null, result);
   }
 
   counts(): StoreCounts {

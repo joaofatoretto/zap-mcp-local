@@ -84,6 +84,38 @@ VALUES
    '{"kind":"image"}', NULL, NULL, 1, NULL, NULL, '2026-11-01T11:00:00.000Z', '2026-11-01T11:00:00.000Z');
 `;
 
+// Cópias literais dos passos 2 (sessão 3.2) e 3 (sessão 5.1), com uma linha em cada tabela nova.
+const V2_DDL = `
+CREATE TABLE IF NOT EXISTS contact_tags (
+  name TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  tag_norm TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (name, tag_norm)
+);
+CREATE INDEX IF NOT EXISTS contact_tags_tag ON contact_tags(tag_norm);
+CREATE TABLE IF NOT EXISTS contact_notes (
+  name TEXT PRIMARY KEY,
+  note TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+ALTER TABLE chats ADD COLUMN last_msg_id TEXT;
+INSERT INTO contact_tags VALUES ('Ana Exemplo', 'amigo', 'amigo', '2026-11-03T10:00:00.000Z');
+INSERT INTO contact_notes VALUES ('Ana Exemplo', 'Nota inventada', '2026-11-03T10:00:00.000Z');
+UPDATE chats SET last_msg_id = 'm2' WHERE id = 1;
+`;
+const V3_DDL = `
+CREATE TABLE IF NOT EXISTS transcripts (
+  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  language TEXT NOT NULL,
+  model TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+INSERT INTO transcripts VALUES ('g1', 'Fala inventada', 'pt', 'small', '2026-11-04T10:00:00.000Z');
+`;
+const V4_TABLES = ['blocked_messages', 'quarantined_messages', 'quarantined_copies', 'zap_state'];
+
 let dir: string;
 let dbPath: string;
 const opened: MessageStore[] = [];
@@ -125,8 +157,17 @@ function makeV1(): void {
   chmodSync(dbPath, 0o600);
 }
 
+/** Um banco versão 2 ou 3, como as sessões 3.2 e 5.1 deixavam. */
+function makeOld(v: 2 | 3): void {
+  makeV1();
+  const db = new DatabaseSync(dbPath);
+  db.exec(V2_DDL + (v === 3 ? V3_DDL : ''));
+  db.exec('PRAGMA user_version = ' + v);
+  db.close();
+}
+
 describe('migração do esquema', () => {
-  it('versão 1 com dados vira versão 3: tabelas novas, nada perdido, busca segue achando', async () => {
+  it('versão 1 com dados vira versão 4: tabelas novas, nada perdido, busca segue achando', async () => {
     makeV1();
     const before = raw();
     const rowsBefore = { chats: dump(before, 'chats'), contacts: dump(before, 'contacts'), messages: dump(before, 'messages') };
@@ -135,21 +176,23 @@ describe('migração do esquema', () => {
 
     const s = await open();
     const after = raw();
-    expect(version(after)).toBe(3);
-    expect(SCHEMA_VERSION).toBe(3);
+    expect(version(after)).toBe(4);
+    expect(SCHEMA_VERSION).toBe(4);
     const names = objects(after).map((o) => o.type + ':' + o.name);
     expect(names).toEqual([
       'index:contact_tags_tag', 'index:messages_chat_sent', 'index:messages_contact', 'index:messages_sent',
-      'table:chats', 'table:contact_notes', 'table:contact_tags', 'table:contacts', 'table:messages', 'table:transcripts',
+      'table:blocked_messages', 'table:chats', 'table:contact_notes', 'table:contact_tags', 'table:contacts', 'table:messages',
+      'table:quarantined_copies', 'table:quarantined_messages', 'table:transcripts', 'table:zap_state',
+      'trigger:messages_blocked', 'trigger:messages_keep_hidden_quote',
     ]);
-    // As tabelas da versão 1 ficam como eram (definição e linhas); chats só ganha a coluna last_msg_id, vazia.
+    // As tabelas da versão 1 ficam como eram (definição e linhas); chats só ganha as colunas last_msg_id e list_hold, vazias.
     for (const o of v1Objects.filter((x) => x.name !== 'chats')) expect(objects(after)).toContainEqual(o);
     const chatsCols = (after.prepare('PRAGMA table_info(chats)').all() as { name: string }[]).map((c) => c.name);
-    expect(chatsCols.at(-1)).toBe('last_msg_id');
-    expect(chatsCols).toHaveLength(18);
+    expect(chatsCols.slice(17)).toEqual(['last_msg_id', 'list_hold']);
     expect({ chats: dump(after, 'chats'), contacts: dump(after, 'contacts'), messages: dump(after, 'messages') }).toEqual({
-      ...rowsBefore, chats: (rowsBefore.chats as object[]).map((r) => ({ ...r, last_msg_id: null })),
+      ...rowsBefore, chats: (rowsBefore.chats as object[]).map((r) => ({ ...r, last_msg_id: null, list_hold: null })),
     });
+    for (const t of V4_TABLES) expect(dump(after, t), t).toEqual([]);
     expect(dump(after, 'contact_tags')).toEqual([]);
     expect(dump(after, 'contact_notes')).toEqual([]);
     const cols = (t: string): string[] => (after.prepare('PRAGMA table_info(' + t + ')').all() as { name: string }[]).map((c) => c.name);
@@ -179,23 +222,25 @@ describe('migração do esquema', () => {
     expect({ objects: objects(r2), chats: dump(r2, 'chats'), messages: dump(r2, 'messages'), v: version(r2) }).toEqual(snapshot);
   });
 
-  it('banco novo vai direto para a versão 3', async () => {
+  it('banco novo vai direto para a versão 4', async () => {
     await open();
     const db = raw();
-    expect(version(db)).toBe(3);
-    expect(objects(db).filter((o) => o.type === 'table').map((o) => o.name)).toEqual(['chats', 'contact_notes', 'contact_tags', 'contacts', 'messages', 'transcripts']);
+    expect(version(db)).toBe(4);
+    expect(objects(db).filter((o) => o.type === 'table').map((o) => o.name)).toEqual([
+      'blocked_messages', 'chats', 'contact_notes', 'contact_tags', 'contacts', 'messages', 'quarantined_copies', 'quarantined_messages', 'transcripts', 'zap_state',
+    ]);
   });
 
-  it('versão mais nova (4) é recusada (DB_VERSION_NEWER) e fica intacta', async () => {
+  it('versão mais nova (5) é recusada (DB_VERSION_NEWER) e fica intacta', async () => {
     makeV1();
     const db = raw();
-    db.exec('PRAGMA user_version = 4');
+    db.exec('PRAGMA user_version = 5');
     const snapshot = { objects: objects(db), messages: dump(db, 'messages') };
     db.close();
     chmodSync(dbPath, 0o644);
     await expect(openStore(dbPath)).rejects.toMatchObject({ code: 'DB_VERSION_NEWER' });
     const check = raw();
-    expect(version(check)).toBe(4);
+    expect(version(check)).toBe(5);
     expect({ objects: objects(check), messages: dump(check, 'messages') }).toEqual(snapshot);
     expect(statSync(dbPath).mode & 0o777).toBe(0o644);
   });
@@ -208,6 +253,43 @@ describe('migração do esquema', () => {
     const check = raw();
     expect(version(check)).toBe(0);
     expect(objects(check).map((o) => o.name)).toEqual(['coisa']);
+  });
+
+  it.each([2, 3] as const)('versão %i com dados vira versão 4 sem perder nenhuma linha, e a quarentena já funciona nela', async (v) => {
+    makeOld(v);
+    const tables = ['chats', 'contacts', 'messages', 'contact_tags', 'contact_notes', ...(v === 3 ? ['transcripts'] : [])];
+    const before = raw();
+    const rows = Object.fromEntries(tables.map((t) => [t, dump(before, t)]));
+    const defs = objects(before).filter((o) => o.name !== 'chats');
+    before.close();
+    const s = await open();
+    const after = raw();
+    expect(version(after)).toBe(4);
+    for (const o of defs) expect(objects(after)).toContainEqual(o);
+    const migrated = { ...rows, chats: (rows.chats as object[]).map((r) => ({ ...r, list_hold: null })) };
+    const now = (): object => Object.fromEntries(tables.map((t) => [t, dump(after, t)]));
+    expect(now()).toEqual(migrated);
+    s.quarantine('g1', 'golpe');
+    expect(s.message('g1')).toBeNull();
+    s.restoreMessage('g1');
+    expect(now()).toEqual(migrated);
+  });
+
+  it('uma falha no meio do passo 3→4 o desfaz inteiro: o banco fica na versão 3, com os dados, e a próxima abertura o termina', async () => {
+    makeOld(3);
+    const db = raw();
+    // Uma coluna com o nome da nova faz o ALTER falhar, depois de criadas as tabelas.
+    db.exec('ALTER TABLE chats ADD COLUMN list_hold TEXT');
+    const before = { objects: objects(db), messages: dump(db, 'messages'), transcripts: dump(db, 'transcripts') };
+    db.close();
+    await expect(openStore(dbPath)).rejects.toBeTruthy();
+    const check = raw();
+    expect(version(check)).toBe(3);
+    expect({ objects: objects(check), messages: dump(check, 'messages'), transcripts: dump(check, 'transcripts') }).toEqual(before);
+    check.exec('ALTER TABLE chats DROP COLUMN list_hold');
+    check.close();
+    expect((await open()).counts()).toEqual({ chats: 2, contacts: 2, messages: 3 });
+    expect(version(raw())).toBe(4);
   });
 
   it('uma falha no passo 1→2 desfaz só esse passo: o banco fica na versão 1, com os dados', async () => {

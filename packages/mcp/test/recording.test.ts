@@ -98,6 +98,13 @@ const throwingStore: MessageStore = {
   saveTranscript: () => { throw new Error('x'); },
   eachReceived: () => { throw new Error('x'); },
   chatsNamed: () => { throw new Error('x'); },
+  quarantine: () => { throw new Error('x'); },
+  eraseMessage: () => { throw new Error('x'); },
+  restoreMessage: () => { throw new Error('x'); },
+  hiddenState: () => { throw new Error('x'); },
+  quarantined: () => { throw new Error('x'); },
+  messageToErase: () => { throw new Error('x'); },
+  maskHidden: () => { throw new Error('falhou com Mensagem secreta inventada'); },
   counts: () => ({ chats: 0, contacts: 0, messages: 0 }),
   close: () => {},
 };

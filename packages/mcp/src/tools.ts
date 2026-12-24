@@ -676,6 +676,7 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
       ...(note ? [note] : []),
       ...(result.messages.length === 0 ? [emptyReadNote(result.notices)] : []),
       ...voiceMessagesNote(result),
+      ...hiddenMessagesNote(result),
     ]);
     const body = {
       ...result,
@@ -688,6 +689,16 @@ export async function readMessagesHandler(client: BridgeClient, args: ReadMessag
   } catch (err) {
     return failure(err);
   }
+}
+
+/** Sessão 3.4: mensagens que o Zap mostra sem o conteúdo (RecordingBridgeClient). */
+export function hiddenMessagesNote(result: Pick<ReadMessagesResult, 'messages'>): string[] {
+  const n = result.messages.filter((m) => 'hidden' in m).length;
+  if (n === 0) return [];
+  return [
+    'Nota: ' + (n === 1 ? '1 mensagem veio' : n + ' mensagens vieram') + ' sem o conteúdo (hidden: quarantined, em quarentena; erased, apagada do Zap). ' +
+      'Só a pedido do usuário, restore_message a libera para a próxima leitura.',
+  ];
 }
 
 /**
@@ -786,6 +797,19 @@ function sameDuration(shown: string | undefined, seconds: number): boolean | nul
   return Math.abs(expected - seconds) <= DURATION_TOLERANCE_S;
 }
 
+/** O motivo, sem conteúdo, de uma tool recusar uma mensagem em quarentena ou apagada (sessão 3.4). */
+export const MESSAGE_HIDDEN =
+  'essa mensagem está em quarentena ou foi apagada do Zap. Só se o usuário pedir, use restore_message antes.';
+
+async function isHidden(deps: DownloadAudioDeps, id: string): Promise<boolean> {
+  try {
+    return ((await deps.store?.get())?.hiddenState(id) ?? null) !== null;
+  } catch (err) {
+    deps.store?.warn('conferir a quarentena', err);
+    return false;
+  }
+}
+
 /** Uma transcrição guardada serve se o usuário não escolheu um modelo ou se foi feita com o escolhido (duas pastas de modelo não se distinguem). */
 async function cachedTranscript(deps: DownloadAudioDeps, args: DownloadAudioToolInput): Promise<Transcript | null> {
   // Com index há conversas homônimas, que o banco guarda como uma só: sem chave segura, sem banco.
@@ -861,6 +885,10 @@ export async function downloadAudioHandler(
 ): Promise<CallToolResult> {
   try {
     await cleanupAudioDir(deps.configDir, deps.now()).catch(() => undefined);
+    // Sessão 3.4: uma mensagem escondida não volta pelo áudio nem pela transcrição.
+    if (await isHidden(deps, args.message_id)) {
+      return text(ErrorCode.MESSAGE_NOT_FOUND + ': ' + MESSAGE_HIDDEN + ' Nada foi aberto nem clicado.', true);
+    }
     if (args.transcribe === true) {
       const why = deps.transcriber.unavailable();
       if (why) {

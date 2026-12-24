@@ -608,7 +608,8 @@ describe('download_audio com transcribe (sessão 5.1)', () => {
       const f = fakeClient({ open_chat: opened(), download_audio: chromeSaves(s.dl) });
       expect(unwrap(textOf((await downloadAudioHandler(f.client, args, s.deps)) as any)).inner.transcript.text).toBe(SPOKEN);
     }
-    expect(lines).toHaveLength(2);
+    // Uma linha por operação: conferir a quarentena, ler e gravar a transcrição.
+    expect(lines).toHaveLength(3);
     expect(lines.join()).not.toContain('Bruno');
     expect(lines.join()).not.toContain('inventado');
   });

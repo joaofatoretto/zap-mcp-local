@@ -6,10 +6,10 @@ import {
 import type { ProposeDraftResult, ProposeReactionToolInput, ReactionTarget } from '@zap/shared';
 import type { BridgeClient } from './client';
 import type { SearchHit } from './store';
-import { errorText, failure, text, untrusted } from './tools';
+import { MESSAGE_HIDDEN, errorText, failure, text, untrusted } from './tools';
 
-/** A mensagem com esse id, como o Zap a leu (o banco local); null se nunca a leu ou sem banco. */
-export type MessageLookup = (id: string) => Promise<SearchHit | null>;
+/** A mensagem com esse id, como o Zap a leu (o banco local); null se nunca a leu ou sem banco; 'hidden' se está escondida (sessão 3.4). */
+export type MessageLookup = (id: string) => Promise<SearchHit | 'hidden' | null>;
 
 export const PROPOSE_REACTION_DESCRIPTION =
   'Põe uma reação (emoji) a UMA mensagem na fila do painel do Zap, SEM ABRIR a conversa e SEM REAGIR: só o usuário aprova, com um clique em ' +
@@ -29,12 +29,13 @@ export async function proposeReactionHandler(client: BridgeClient, args: Propose
   const emoji = reactionEmoji(args.emoji);
   if (emoji === null) return refuse(ErrorCode.BAD_REQUEST, 'o emoji tem que ser um destes: ' + REACTION_EMOJIS.join(' ') + '.');
   if (!messageIdSchema.safeParse(args.message_id).success) return refuse(ErrorCode.BAD_REQUEST, 'message_id inválido (use o id de uma mensagem como o read_messages devolve).');
-  let hit: SearchHit | null;
+  let hit: SearchHit | 'hidden' | null;
   try {
     hit = await lookup(args.message_id);
   } catch {
     hit = null;
   }
+  if (hit === 'hidden') return refuse(ErrorCode.MESSAGE_NOT_FOUND, MESSAGE_HIDDEN);
   if (hit === null) {
     return refuse(ErrorCode.MESSAGE_NOT_FOUND, 'o Zap não tem essa mensagem no banco local, e o painel precisa mostrá-la ao usuário. Leia a conversa com read_messages e use um id devolvido agora.');
   }

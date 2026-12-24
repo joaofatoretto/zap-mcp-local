@@ -10,6 +10,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { ChatListItem, ChatMessage } from '@zap/shared';
 import type { BridgeClient } from '../src/client';
 import { listContactsHandler, registerOrganizeTools, setContactNoteHandler, tagContactHandler, waitingForReplyHandler } from '../src/organize';
+import { deleteMessageHandler, quarantineMessageHandler, registerQuarantineTools, restoreMessageHandler } from '../src/quarantine';
 import { proposeReactionHandler } from '../src/reaction';
 import { registerSearchTool, searchMessagesHandler } from '../src/search';
 import { createMcpServer } from '../src/server';
@@ -81,6 +82,7 @@ export async function textSizes(): Promise<TextSizes> {
     const server = createMcpServer(stub({}));
     registerSearchTool(server, provider);
     registerOrganizeTools(server, provider);
+    registerQuarantineTools(server, provider);
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'medida', version: '0.0.0' });
     await Promise.all([server.connect(a), client.connect(b)]);
@@ -129,10 +131,11 @@ const messages = (n: number): ChatMessage[] => Array.from({ length: n }, (_, i) 
 /** O tamanho das respostas típicas, com dados inventados. O número no nome é o de itens; sem número, o limite padrão da tool. */
 export async function responseSizes(): Promise<ResponseSize[]> {
   const out: ResponseSize[] = [];
-  const add = async (name: string, result: Promise<CallToolResult>): Promise<void> => {
+  /** plain: uma resposta sem nada do WhatsApp (só id, motivo e contagens), que vem sem o delimitador; o JSON é a última linha. */
+  const add = async (name: string, result: Promise<CallToolResult>, plain = false): Promise<void> => {
     const r = await result;
     const text = r.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
-    const open = text.indexOf(UNTRUSTED_OPEN);
+    const open = plain ? text.lastIndexOf('\n{') : text.indexOf(UNTRUSTED_OPEN);
     if (r.isError || open < 0) throw new Error('a resposta de ' + name + ' não veio como esperado');
     out.push({ name, total: text.length, notes: open, leftovers: /"tags":\[\]|"(firstReadAt|lastSeenAt)"/.test(text) });
   };
@@ -179,6 +182,13 @@ export async function responseSizes(): Promise<ResponseSize[]> {
       store.saveTranscript('Ana Exemplo', message(1).id, { text: pick(TEXTS, 3), language: 'pt', model: 'small' });
       await add('download_audio (transcrição guardada)', downloadAudioHandler(stub({}), { chat: 'Ana Exemplo', message_id: message(1).id, transcribe: true }, audioDeps(provider)));
       await add('propose_reaction', proposeReactionHandler(stub({ propose_draft: queued }), { chat: 'Ana Exemplo', message_id: message(1).id, emoji: '👍' }, async (id) => store.message(id)));
+      const target = message(2).id;
+      await add('quarantine_message', quarantineMessageHandler(provider, { message_id: target, reason: 'golpe' }), true);
+      await add('restore_message (lista de 1)', restoreMessageHandler(provider, {}));
+      const codes = new Map<string, string>();
+      await add('delete_message (sem confirm)', deleteMessageHandler(provider, { message_id: target }, codes));
+      await add('delete_message (confirmado)', deleteMessageHandler(provider, { message_id: target, confirm: codes.get(target)! }, codes), true);
+      await add('restore_message', restoreMessageHandler(provider, { message_id: target }), true);
     });
     await withStore(async (provider) => {
       const store = (await provider.get())!;

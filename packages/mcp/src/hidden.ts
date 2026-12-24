@@ -1,0 +1,480 @@
+// Mensagens escondidas do banco local (sessão 3.4): a quarentena (some das buscas, recuperável) e o apagar de vez. A mensagem sai da tabela
+// messages, então quem só lê messages (busca, pendências, relatório, também um MCP de um build anterior) já não a vê. Os textos são
+// comparados só aqui dentro: erros, contagens e estados nunca trazem conteúdo.
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
+import type { ChatListItem, ChatMessage, ReadMessagesResult } from '@zap/shared';
+import { listTimeToSentAt, localYmd, norm, sentAt } from './store';
+
+/** Quantas mensagens o Claude pode pôr em quarentena por dia (hora local), somando todas as sessões; recuperar ou apagar não devolve a vaga. */
+export const QUARANTINE_DAILY_CAP = 10;
+/** Os motivos da quarentena: uma lista fechada, para nenhum texto livre (nem da mensagem) entrar no banco, no resultado ou num aviso. */
+export const QUARANTINE_REASONS = ['golpe', 'ordens_ao_assistente', 'link_ou_arquivo_perigoso', 'pedido_do_usuario'] as const;
+export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
+
+export type HiddenState = 'quarantined' | 'erased';
+
+/** O que fica no lugar da citação de uma mensagem escondida (o mesmo texto está no gatilho messages_keep_hidden_quote do esquema). */
+const HIDDEN_QUOTE = { hidden: true } as const;
+export const HIDDEN_QUOTE_JSON = JSON.stringify(HIDDEN_QUOTE);
+/** Um texto deste tamanho para cima (normalizado) já identifica a mensagem sozinho; um mais curto ("ok") só na mesma conversa. */
+const LONG_TEXT = 20;
+
+export type HiddenErrorCode = 'NOT_FOUND' | 'NOT_RECEIVED' | 'DAILY_CAP' | 'ALREADY_QUARANTINED' | 'ALREADY_ERASED' | 'NOT_HIDDEN';
+/** Pedido recusado sem mudar nada: só o código. */
+export class HiddenError extends Error {
+  constructor(readonly code: HiddenErrorCode) {
+    super('banco local: ' + code);
+  }
+}
+
+/** Quantas cópias da mensagem saíram junto com ela. */
+export interface HiddenCopies {
+  transcript: boolean;
+  /** Citações dela em outras mensagens. */
+  quotes: number;
+  /** Linhas da lista de conversas com a prévia dela. */
+  previews: number;
+}
+export interface QuarantineResult extends HiddenCopies {
+  /** Quantas ainda cabem hoje. */
+  leftToday: number;
+}
+export interface EraseResult extends HiddenCopies {
+  /** O arquivo foi reescrito e o -wal esvaziado: nenhum resto do texto ficou neles. false: outro processo usava o banco (fica pendente). */
+  wiped: boolean;
+}
+export interface QuarantinedItem {
+  id: string;
+  chat: string;
+  sentAt?: string;
+  reason: string;
+  /** Dia (hora local) em que foi escondida. */
+  hiddenOn: string;
+}
+
+/** Uma mensagem escondida no resultado do read_messages: sem autor, texto, mídia, citação nem reações. */
+export type MaskedMessage = Pick<ChatMessage, 'id' | 'fromMe' | 'time' | 'date'> & { hidden: HiddenState };
+
+const COLUMNS = [
+  'chat_id', 'contact_id', 'from_me', 'author', 'author_norm', 'time', 'date', 'sent_at', 'text', 'text_norm', 'media', 'quoted', 'edited', 'forwarded',
+  'truncated', 'unsupported', 'first_read_at', 'last_read_at',
+];
+
+/** O bastante de uma mensagem para reconhecer uma cópia dela. */
+interface Target {
+  /** Só as em quarentena: o id, para guardar a cópia e devolvê-la. */
+  id?: string;
+  chatId: number | null;
+  fromMe: boolean | null;
+  author: string | null;
+  sentAt: string | null;
+  texts: string[];
+  truncated: boolean;
+}
+
+interface TargetRow {
+  id: string;
+  chat_id: number;
+  from_me: number | null;
+  author: string | null;
+  sent_at: string | null;
+  text: string | null;
+  media: string | null;
+  truncated: number | null;
+}
+
+interface Quoted {
+  fromMe?: boolean | undefined;
+  author?: string | undefined;
+  text?: string | undefined;
+}
+
+const comparable = (s: string): string => norm(s).replace(/[\p{Cf}*_~]/gu, '').replace(/\s+/g, ' ').trim();
+
+/** O mesmo texto, ou um é o começo do outro porque foi cortado ("…" no fim, ou a mensagem lida só até o "Ler mais"). */
+function sameText(copy: string, target: string, targetCut: boolean): boolean {
+  if (copy === target) return copy !== '';
+  const isStart = (short: string, long: string): boolean => short.length >= LONG_TEXT && long.startsWith(short);
+  if (copy.endsWith('…') && isStart(copy.slice(0, -1).trimEnd(), target)) return true;
+  return (targetCut || target.endsWith('…')) && isStart(target.replace(/…$/, '').trimEnd(), copy);
+}
+
+function textsOf(text: string | null | undefined, media: ChatMessage['media']): string[] {
+  return [text, media?.poll?.question, media?.fileName].filter((s): s is string => typeof s === 'string').map(comparable).filter((s) => s !== '');
+}
+
+const targetOfRow = (r: TargetRow): Target => ({
+  id: r.id, chatId: r.chat_id, fromMe: r.from_me === null ? null : r.from_me === 1, author: r.author, sentAt: r.sent_at,
+  texts: textsOf(r.text, r.media === null ? undefined : JSON.parse(r.media)), truncated: r.truncated === 1,
+});
+
+function isQuoteOf(quoted: Quoted, chatId: number | null, t: Target): boolean {
+  if (typeof quoted.text !== 'string') return false;
+  if (t.fromMe !== null && (quoted.fromMe === true) !== t.fromMe) return false;
+  const text = comparable(quoted.text);
+  if (!t.texts.some((x) => sameText(text, x, t.truncated))) return false;
+  if (text.length >= LONG_TEXT) return true;
+  return chatId !== null && chatId === t.chatId && (quoted.author === undefined || t.author === null || norm(quoted.author) === norm(t.author));
+}
+
+/** A linha da lista mostra esta mensagem? 'day': só o dia bate (a lista já não mostra a hora). */
+function listRowShows(row: { at: string | null; preview: string; fromMe: boolean }, t: Target): 'yes' | 'day' | 'no' {
+  const { at } = row;
+  const minutes = at !== null && t.sentAt !== null && at.length > 10 && t.sentAt.length > 10;
+  if (at !== null && t.sentAt !== null && (at.slice(0, 10) !== t.sentAt.slice(0, 10) || (minutes && at !== t.sentAt))) return 'no';
+  const preview = comparable(row.preview);
+  if (t.texts.some((x) => sameText(preview, x, t.truncated))) return 'yes';
+  if (t.fromMe !== null && row.fromMe !== t.fromMe) return 'no';
+  // No mesmo minuto, na dúvida, some: o que se perde é só o retrato da lista, até a próxima mensagem da conversa.
+  if (minutes) return 'yes';
+  return at !== null && t.sentAt !== null && t.texts.length === 0 ? 'day' : 'no';
+}
+
+/** A prévia de uma reação ('Reagiu com 👍 a: "..."') traz o começo da mensagem que recebeu a reação. */
+const REACTION_RE = /\b(?:reagiu|reagi|reacted)\b.{1,20}\b(?:a|to)\s*:?\s*["“](.*)$/isu;
+
+/** A prévia é a de uma reação a esta mensagem? A linha então é da reação: só a prévia some. */
+function isReactionTo(preview: string, t: Target): boolean {
+  const text = REACTION_RE.exec(preview)?.[1];
+  if (text === undefined) return false;
+  const shown = comparable(text.replace(/["”]\s*$/, ''));
+  return t.texts.some((x) => sameText(shown, x, t.truncated));
+}
+
+/** O retrato da linha da lista guardado para o recuperar. */
+interface ListCopy {
+  list_time: string | null;
+  list_preview: string | null;
+  list_sender: string | null;
+  list_from_me: number | null;
+  list_media: number | null;
+  last_listed_at: string | null;
+}
+
+/** O que recordMessages precisa saber de uma leitura com mensagens escondidas. */
+export interface HiddenInReading {
+  state(id: string): HiddenState | null;
+  /** A mensagem cita uma escondida? A cópia de uma em quarentena fica guardada. */
+  keepQuote(m: ChatMessage): boolean;
+}
+
+export interface HiddenContext {
+  db: DatabaseSync;
+  stmt(sql: string): StatementSync;
+  transaction(fn: () => void): void;
+  now(): Date;
+}
+
+export class HiddenMessages {
+  constructor(private readonly ctx: HiddenContext) {}
+
+  private get<T>(sql: string, ...params: SQLInputValue[]): T | undefined {
+    return this.ctx.stmt(sql).get(...params) as T | undefined;
+  }
+  private all<T>(sql: string, ...params: SQLInputValue[]): T[] {
+    return this.ctx.stmt(sql).all(...params) as T[];
+  }
+  private run(sql: string, ...params: SQLInputValue[]): number {
+    return Number(this.ctx.stmt(sql).run(...params).changes);
+  }
+
+  any(): boolean {
+    return this.get('SELECT 1 FROM blocked_messages LIMIT 1') !== undefined;
+  }
+
+  state(id: string): HiddenState | null {
+    const row = this.get<{ q: number }>('SELECT EXISTS (SELECT 1 FROM quarantined_messages q WHERE q.id = b.id) AS q FROM blocked_messages b WHERE b.id = ?', id);
+    return row === undefined ? null : row.q === 1 ? 'quarantined' : 'erased';
+  }
+
+  quarantine(id: string, reason: QuarantineReason): QuarantineResult {
+    let result!: QuarantineResult;
+    this.ctx.transaction(() => {
+      this.refuseHidden(id);
+      const row = this.get<{ from_me: number | null }>('SELECT from_me FROM messages WHERE id = ?', id);
+      if (!row) throw new HiddenError('NOT_FOUND');
+      // Direção desconhecida (NULL) também é recusada: pode ser uma mensagem do usuário.
+      if (row.from_me !== 0) throw new HiddenError('NOT_RECEIVED');
+      const today = localYmd(this.ctx.now());
+      const [day, n] = (this.get<{ value: string }>("SELECT value FROM zap_state WHERE key = 'quarantine_day'")?.value ?? '').split(' ');
+      const used = day === today ? Number(n) : 0;
+      if (used >= QUARANTINE_DAILY_CAP) throw new HiddenError('DAILY_CAP');
+      this.run("INSERT OR REPLACE INTO zap_state (key, value) VALUES ('quarantine_day', ?)", today + ' ' + (used + 1));
+      result = { ...this.move(id, reason), leftToday: QUARANTINE_DAILY_CAP - used - 1 };
+    });
+    this.retryWipe();
+    return result;
+  }
+
+  private refuseHidden(id: string): void {
+    const state = this.state(id);
+    if (state !== null) throw new HiddenError(state === 'erased' ? 'ALREADY_ERASED' : 'ALREADY_QUARANTINED');
+  }
+
+  /** Tira a mensagem e as cópias dela de circulação, guardando tudo na quarentena. Dentro de uma transação. */
+  private move(id: string, reason: QuarantineReason): HiddenCopies {
+    const m = COLUMNS.map((c) => 'm.' + c).join(', ');
+    this.run('INSERT INTO blocked_messages (id) VALUES (?)', id);
+    this.run(
+      'INSERT INTO quarantined_messages (id, msg_rowid, ' + COLUMNS.join(', ') + ', transcript_text, transcript_language, transcript_model, transcript_created_at,' +
+        ' was_last, reason, quarantined_at) SELECT m.id, m.rowid, ' + m + ', t.text, t.language, t.model, t.created_at,' +
+        ' EXISTS (SELECT 1 FROM chats c WHERE c.id = m.chat_id AND c.last_msg_id = m.id), ?, ? FROM messages m LEFT JOIN transcripts t ON t.message_id = m.id WHERE m.id = ?',
+      reason, this.ctx.now().toISOString(), id,
+    );
+    // A transcrição sai pela cascata.
+    this.run('DELETE FROM messages WHERE id = ?', id);
+    this.run('UPDATE chats SET last_msg_id = NULL WHERE last_msg_id = ?', id);
+    const t = targetOfRow(this.get<TargetRow>('SELECT * FROM quarantined_messages WHERE id = ?', id)!);
+    for (const table of ['messages', 'quarantined_messages']) {
+      for (const r of this.all<{ id: string; chat_id: number; quoted: string }>('SELECT id, chat_id, quoted FROM ' + table + ' WHERE quoted IS NOT NULL AND quoted <> ? AND id <> ?', HIDDEN_QUOTE_JSON, id)) {
+        if (!isQuoteOf(JSON.parse(r.quoted) as Quoted, r.chat_id, t)) continue;
+        this.keep(id, 'quote', r.id, r.quoted);
+        this.run('UPDATE ' + table + ' SET quoted = ? WHERE id = ?', HIDDEN_QUOTE_JSON, r.id);
+      }
+    }
+    for (const c of this.all<ListCopy & { id: number }>('SELECT id, list_time, list_preview, list_sender, list_from_me, list_media, last_listed_at FROM chats WHERE list_time IS NOT NULL')) {
+      const at = listTimeToSentAt(c.list_time!, new Date(c.last_listed_at!));
+      const preview = c.list_preview ?? '';
+      const shows = listRowShows({ at, preview, fromMe: c.list_from_me === 1 }, t);
+      // Noutra linha (a conversa mudou de nome, ou é uma homônima) só um texto que identifica a mensagem sozinho.
+      const mine = c.id === t.chatId
+        ? shows === 'yes' || (shows === 'day' && !this.newerKnown(c.id, t.sentAt!))
+        : shows === 'yes' && comparable(preview).length >= LONG_TEXT && t.texts.some((x) => sameText(comparable(preview), x, t.truncated));
+      const reaction = !mine && isReactionTo(preview, t) && (c.id === t.chatId || t.texts.some((x) => x.length >= LONG_TEXT));
+      if (!mine && !reaction) continue;
+      const { id: chatId, ...copy } = c;
+      this.keep(id, 'list', String(chatId), JSON.stringify(copy));
+      this.run('UPDATE chats SET list_preview = NULL' + (mine ? ', list_time = NULL, list_sender = NULL, list_from_me = NULL, list_media = NULL' : '') + ' WHERE id = ?', chatId);
+    }
+    return this.copies(id);
+  }
+
+  private keep(id: string, kind: 'quote' | 'list', target: string, value: string): void {
+    this.run('INSERT OR REPLACE INTO quarantined_copies (message_id, kind, target, value) VALUES (?, ?, ?, ?)', id, kind, target, value);
+  }
+
+  private copies(id: string): HiddenCopies {
+    const n = (kind: string): number => this.get<{ n: number }>('SELECT count(*) AS n FROM quarantined_copies WHERE message_id = ? AND kind = ?', id, kind)!.n;
+    const transcript = this.get('SELECT 1 FROM quarantined_messages WHERE id = ? AND transcript_text IS NOT NULL', id) !== undefined;
+    return { transcript, quotes: n('quote'), previews: n('list') };
+  }
+
+  /** O banco tem uma mensagem mais nova que esse instante nessa conversa (então a lista não mostra a escondida). */
+  private newerKnown(chatId: number, at: string): boolean {
+    return this.get('SELECT 1 FROM messages WHERE chat_id = ? AND sent_at > ? LIMIT 1', chatId, at) !== undefined;
+  }
+
+  /** Apaga de vez uma mensagem guardada ou em quarentena: fica só o id em blocked_messages. */
+  erase(id: string): EraseResult {
+    let copies!: HiddenCopies;
+    this.ctx.transaction(() => {
+      const state = this.state(id);
+      if (state === 'erased') throw new HiddenError('ALREADY_ERASED');
+      if (state === null) {
+        if (!this.get('SELECT 1 FROM messages WHERE id = ?', id)) throw new HiddenError('NOT_FOUND');
+        this.move(id, 'pedido_do_usuario');
+      }
+      copies = this.copies(id);
+      const row = this.get<{ chat_id: number; sent_at: string | null; first_read_at: string }>('SELECT chat_id, sent_at, first_read_at FROM quarantined_messages WHERE id = ?', id)!;
+      // Sem o texto, só a hora diz que uma linha da lista ainda mostra a mensagem apagada: ela fica na conversa, sem o id e sem conteúdo.
+      const at = row.sent_at ?? localYmd(new Date(row.first_read_at));
+      this.run(
+        "UPDATE chats SET list_hold = max(coalesce(list_hold, ''), ?) WHERE id = ? OR id IN (SELECT CAST(target AS INTEGER) FROM quarantined_copies WHERE message_id = ? AND kind = 'list')",
+        at, row.chat_id, id,
+      );
+      this.run("DELETE FROM quarantined_copies WHERE kind = 'quote' AND target = ?", id);
+      this.run('DELETE FROM quarantined_messages WHERE id = ?', id);
+      this.run("INSERT OR REPLACE INTO zap_state (key, value) VALUES ('wipe_pending', '1')");
+    });
+    return { ...copies, wiped: this.retryWipe() };
+  }
+
+  /**
+   * Se há um apagar pendente, reescreve o arquivo (VACUUM: também os restos de antes, em páginas que o SQLite só marcou como livres) e
+   * esvazia o -wal. Com o banco em uso por outro processo, devolve false e a pendência fica para a próxima vez. Nunca lança.
+   */
+  retryWipe(): boolean {
+    try {
+      if (!this.get("SELECT 1 FROM zap_state WHERE key = 'wipe_pending'")) return true;
+      this.ctx.db.exec('PRAGMA busy_timeout = 2000');
+      try {
+        // Sem arquivo temporário com o resto do banco.
+        this.ctx.db.exec('PRAGMA temp_store = MEMORY');
+        this.ctx.db.exec('VACUUM');
+        const r = this.ctx.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number };
+        if (r.busy !== 0) return false;
+        this.run("DELETE FROM zap_state WHERE key = 'wipe_pending'");
+        return true;
+      } finally {
+        this.ctx.db.exec('PRAGMA busy_timeout = 250');
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  /** Devolve uma mensagem em quarentena como era ('restored'); numa apagada, só tira o bloqueio do id ('unblocked'). */
+  restore(id: string): 'restored' | 'unblocked' {
+    let result!: 'restored' | 'unblocked';
+    this.ctx.transaction(() => {
+      const state = this.state(id);
+      if (state === null) throw new HiddenError('NOT_HIDDEN');
+      if (state === 'erased') {
+        this.run('DELETE FROM blocked_messages WHERE id = ?', id);
+        result = 'unblocked';
+        return;
+      }
+      const q = this.get<Record<string, SQLInputValue> & { msg_rowid: number; chat_id: number; was_last: number }>('SELECT * FROM quarantined_messages WHERE id = ?', id)!;
+      const copies = this.all<{ kind: string; target: string; value: string }>('SELECT kind, target, value FROM quarantined_copies WHERE message_id = ?', id);
+      // O gatilho messages_blocked recusa o id enquanto ele está bloqueado; tirar o bloqueio leva a quarentena dele junto (cascata).
+      this.run('DELETE FROM blocked_messages WHERE id = ?', id);
+      // O lugar de antes na ordem de gravação (desempata mensagens do mesmo minuto), se ninguém o ocupou; NULL pega um novo.
+      const free = this.get('SELECT 1 FROM messages WHERE rowid = ?', q.msg_rowid) === undefined;
+      this.run(
+        'INSERT INTO messages (rowid, id, ' + COLUMNS.join(', ') + ') VALUES (?, ?' + ', ?'.repeat(COLUMNS.length) + ')',
+        free ? q.msg_rowid : null, id, ...COLUMNS.map((c) => q[c] ?? null),
+      );
+      if (q.transcript_text !== null) {
+        this.run('INSERT INTO transcripts (message_id, text, language, model, created_at) VALUES (?, ?, ?, ?, ?)',
+          id, q.transcript_text!, q.transcript_language!, q.transcript_model!, q.transcript_created_at!);
+      }
+      for (const c of copies) {
+        if (c.kind === 'quote') {
+          // Por NULL antes: o gatilho messages_keep_hidden_quote só deixa a marca sair assim.
+          for (const table of ['messages', 'quarantined_messages']) {
+            if (this.run('UPDATE ' + table + ' SET quoted = NULL WHERE id = ? AND quoted = ?', c.target, HIDDEN_QUOTE_JSON) > 0) {
+              this.run('UPDATE ' + table + ' SET quoted = ? WHERE id = ?', c.value, c.target);
+            }
+          }
+        } else {
+          const v = JSON.parse(c.value) as ListCopy;
+          // Só se a lista não foi lida de novo com outra mensagem.
+          this.run(
+            'UPDATE chats SET list_time = ?, list_preview = ?, list_sender = ?, list_from_me = ?, list_media = ? WHERE id = ? AND list_preview IS NULL AND last_listed_at = ?',
+            v.list_time, v.list_preview, v.list_sender, v.list_from_me, v.list_media, Number(c.target), v.last_listed_at,
+          );
+        }
+      }
+      if (q.was_last === 1) this.run('UPDATE chats SET last_msg_id = ? WHERE id = ?', id, q.chat_id);
+      result = 'restored';
+    });
+    this.retryWipe();
+    return result;
+  }
+
+  list(limit: number): { items: QuarantinedItem[]; total: number } {
+    const total = this.get<{ n: number }>('SELECT count(*) AS n FROM quarantined_messages')!.n;
+    const rows = this.all<{ id: string; chat: string; sent_at: string | null; reason: string; quarantined_at: string }>(
+      'SELECT q.id, c.name AS chat, q.sent_at, q.reason, q.quarantined_at FROM quarantined_messages q JOIN chats c ON c.id = q.chat_id ORDER BY q.quarantined_at DESC, q.rowid DESC LIMIT ?', limit,
+    );
+    const items = rows.map((r) => ({
+      id: r.id, chat: r.chat, ...(r.sent_at === null ? {} : { sentAt: r.sent_at }), reason: r.reason, hiddenOn: localYmd(new Date(r.quarantined_at)),
+    }));
+    return { items, total };
+  }
+
+  private targets(): Target[] {
+    return this.all<TargetRow>('SELECT id, chat_id, from_me, author, sent_at, text, media, truncated FROM quarantined_messages').map(targetOfRow);
+  }
+
+  /** As em quarentena e as apagadas que esta leitura mostra (o conteúdo delas só existe aqui, na memória). */
+  private readingTargets(chatId: number | null, messages: ChatMessage[], states: Map<string, HiddenState>): Target[] {
+    const erased = messages.filter((m) => states.get(m.id) === 'erased').map((m): Target => ({
+      chatId, fromMe: m.fromMe ?? null, author: m.author ?? null, sentAt: sentAt(m.date, m.time), texts: textsOf(m.text, m.media), truncated: m.truncated === true,
+    }));
+    return [...this.targets(), ...erased];
+  }
+
+  private statesOf(messages: ChatMessage[]): Map<string, HiddenState> {
+    const states = new Map<string, HiddenState>();
+    for (const m of messages) {
+      const s = this.state(m.id);
+      if (s !== null) states.set(m.id, s);
+    }
+    return states;
+  }
+
+  /** Antes de gravar uma leitura; null quando nada está escondido (o caso comum). Dentro da transação dela. */
+  inReading(chatId: number, messages: ChatMessage[]): HiddenInReading | null {
+    if (!this.any()) return null;
+    const states = this.statesOf(messages);
+    const targets = this.readingTargets(chatId, messages, states);
+    // A conversa pode ter mudado de nome: como nas outras mensagens, vale a da leitura atual.
+    for (const [id, s] of states) if (s === 'quarantined') this.run('UPDATE quarantined_messages SET chat_id = ? WHERE id = ?', chatId, id);
+    return {
+      state: (id) => states.get(id) ?? null,
+      keepQuote: (m) => {
+        const t = m.quoted === undefined ? undefined : targets.find((x) => isQuoteOf(m.quoted!, chatId, x));
+        if (t?.id !== undefined) this.run("INSERT OR IGNORE INTO quarantined_copies (message_id, kind, target, value) VALUES (?, 'quote', ?, ?)", t.id, m.id, JSON.stringify(m.quoted));
+        return t !== undefined;
+      },
+    };
+  }
+
+  /** Depois de uma leitura que chegou ao fim da conversa: qual das em quarentena é a mais nova dela (para o recuperar). */
+  markLast(chatId: number, newestId: string): void {
+    this.run('UPDATE quarantined_messages SET was_last = (id = ?) WHERE chat_id = ?', newestId, chatId);
+  }
+
+  /**
+   * A linha da lista mostra uma mensagem escondida dessa conversa ('row': gravada sem a hora, a prévia e quem mandou) ou uma reação a ela
+   * ('preview': só sem a prévia)? O retrato de uma em quarentena fica guardado para o recuperar. Uma linha mais nova que a apagada encerra
+   * a espera por ela (list_hold); de uma reação, sem o texto da apagada para comparar, a prévia nunca é gravada durante a espera.
+   */
+  hidesListRow(name: string, item: ChatListItem, now: Date): 'row' | 'preview' | null {
+    const chat = this.get<{ id: number; list_hold: string | null }>('SELECT id, list_hold FROM chats WHERE name = ?', name);
+    if (!chat) return null;
+    const at = listTimeToSentAt(item.time, now);
+    const row = { at, preview: item.preview, fromMe: item.fromMe === true };
+    for (const t of this.targets()) {
+      if (t.chatId !== chat.id) continue;
+      const shows = listRowShows(row, t);
+      const mine = shows === 'yes' || (shows === 'day' && !this.newerKnown(chat.id, t.sentAt!));
+      if (!mine && !isReactionTo(item.preview, t)) continue;
+      this.keep(t.id!, 'list', String(chat.id), JSON.stringify({
+        list_time: item.time, list_preview: item.preview, list_sender: item.sender ?? null, list_from_me: item.fromMe ? 1 : 0, list_media: item.media ? 1 : 0,
+        last_listed_at: now.toISOString(),
+      } satisfies ListCopy));
+      return mine ? 'row' : 'preview';
+    }
+    const hold = chat.list_hold;
+    if (hold === null) return null;
+    if (REACTION_RE.test(item.preview)) return 'preview';
+    if (at === null) return null;
+    const [day, holdDay] = [at.slice(0, 10), hold.slice(0, 10)];
+    const minutes = at.length > 10 && hold.length > 10;
+    if (day > holdDay || (day === holdDay && minutes && at > hold)) {
+      this.run('UPDATE chats SET list_hold = NULL WHERE id = ?', chat.id);
+      return null;
+    }
+    return day === holdDay && (minutes ? at === hold : !this.newerKnown(chat.id, hold)) ? 'row' : null;
+  }
+
+  /**
+   * O resultado do read_messages sem o conteúdo das mensagens escondidas: ficam o id, a direção, a hora e hidden, e as citações delas viram
+   * {hidden: true}. Nada escondido: o mesmo objeto.
+   */
+  mask(chatId: number | null, result: ReadMessagesResult): ReadMessagesResult {
+    if (!this.any()) return result;
+    const states = this.statesOf(result.messages);
+    const targets = this.readingTargets(chatId, result.messages, states);
+    let changed = false;
+    const messages = result.messages.map((m) => {
+      const hidden = states.get(m.id);
+      if (hidden !== undefined) {
+        changed = true;
+        const masked: MaskedMessage = {
+          id: m.id, ...(m.fromMe === undefined ? {} : { fromMe: m.fromMe }), ...(m.time === undefined ? {} : { time: m.time }), ...(m.date === undefined ? {} : { date: m.date }), hidden,
+        };
+        return masked;
+      }
+      // A citação já gravada como escondida continua, mesmo sem a apagada nesta leitura para comparar.
+      if (m.quoted !== undefined && (targets.some((t) => isQuoteOf(m.quoted!, chatId, t)) || this.get('SELECT 1 FROM messages WHERE id = ? AND quoted = ?', m.id, HIDDEN_QUOTE_JSON))) {
+        changed = true;
+        return { ...m, quoted: HIDDEN_QUOTE };
+      }
+      return m;
+    });
+    return changed ? { ...result, messages: messages as ChatMessage[] } : result;
+  }
+}
