@@ -24,7 +24,6 @@ const TOOL_MAX: Record<string, number> = {
   tag_contact: 1250,
   set_contact_note: 1150,
   quarantine_message: 1100,
-  dom_probe: 950,
   mark_unread: 900,
   list_contacts: 900,
   list_chats: 900,
@@ -35,7 +34,7 @@ const TOOL_MAX: Record<string, number> = {
   ping: 150,
 };
 /** Tudo o que um cliente que não adia as tools carrega: instruções, nomes, descrições e parâmetros. */
-const TOTAL_MAX = 34_600;
+const TOTAL_MAX = 33_650;
 /** Cada resposta típica de responseSizes (dados inventados): [a resposta inteira, só as notas e o aviso antes do conteúdo]. */
 const RESPONSE_MAX: Record<string, [total: number, notes: number]> = {
   'list_chats (20)': [3150, 350],

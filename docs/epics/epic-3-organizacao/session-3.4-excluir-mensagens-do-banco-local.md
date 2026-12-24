@@ -84,3 +84,7 @@ Branch `worktree-session-3-4` (worktree `.claude/worktrees/session-3-4`), 4 comm
 - Dados do usuário: comparei o diff com o banco local, só contagens, e nada novo entrou.
 
 **Atenção:** o banco real sobe para a versão 4 na primeira vez que o MCP novo abrir. Uma sessão do Claude Code com o MCP antigo que abra o banco depois disso fica sem ele até ser reaberta.
+
+### 2026-12-24 — Claude (coordenador)
+
+**Decisão do usuário (2026-12-24):** o teto de 10 mensagens em quarentena por dia serve por agora, e o `delete_message` fica sem teto e valendo também para as mensagens do usuário.

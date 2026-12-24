@@ -162,9 +162,11 @@ describe('dom_probe', () => {
     expect(textOf(down as any)).toContain('pnpm bridge');
   });
 
-  it('o servidor MCP registra dom_probe, com aviso de que só há estrutura mascarada', async () => {
+  it('o servidor MCP só registra dom_probe no desenvolvimento, com aviso de que só há estrutura mascarada', async () => {
     const { client } = await start();
-    const server = createMcpServer(client) as any;
+    expect((createMcpServer(client) as any)._registeredTools['dom_probe']).toBeUndefined();
+    expect((createMcpServer(client) as any)._registeredTools['bridge_status']).toBeDefined();
+    const server = createMcpServer(client, { devTools: true }) as any;
     const tool = server._registeredTools['dom_probe'];
     expect(tool).toBeDefined();
     expect(tool.description).toContain('apenas estrutura mascarada');

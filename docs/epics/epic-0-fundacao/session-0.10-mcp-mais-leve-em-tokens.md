@@ -106,3 +106,11 @@ Comparei as descrições com o código e um revisor independente (sem ver as min
 **No WhatsApp real**, com o MCP novo e mostrando só a forma das respostas: `open_whatsapp`, `ping`, `bridge_status`, `list_chats`, `triage_unread`, `read_messages` (conversa já lida), `open_chat`, `search_messages`, `list_contacts` e `waiting_for_reply` funcionaram; uma conversa não lida foi recusada (`CHAT_UNREAD`). Logo depois do `open_whatsapp`, a lista ainda não tinha carregado (`CHAT_LIST_NOT_FOUND`); segundos depois, sim. Não testei ao vivo as que escrevem ou mudam algo (rascunhos, reação, número, marcar não lida, áudio, etiquetas e notas): só os testes.
 
 Tamanhos agora: instruções 2038, total 31613. `pnpm -r build`, `typecheck` e `test` passam (shared 383, bridge 179, extension 1791, mcp 676 e 17 pulados, já com a 4.17).
+
+### 2026-12-24 — Claude (coordenador)
+
+**Decisões do usuário (2026-12-24)**
+
+- Limites padrão novos (20, 20 e 30): ficam.
+- Texto sobre escrever no tom do usuário: fica inteiro no `draft_reply` e no `propose_draft`.
+- `dom_probe` e `bridge_status` só no desenvolvimento: sim, a não ser que o agente use alguma para conferir se está tudo certo. O `bridge_status` fica (diz se a bridge e a extensão estão no ar mesmo com o WhatsApp fechado, e sempre mostra os avisos de versão antiga e de porta de depuração; 228 caracteres). O `dom_probe` só mapeia seletores: agora só existe com `ZAP_DEV_TOOLS=1` no ambiente do MCP.

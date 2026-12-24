@@ -45,6 +45,7 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Notas do `propose_draft` | Encurtadas | Repetiam a descrição e o parâmetro |
 | Dado do rascunho que está em outra conversa (`PROPOSE_OTHER_CHAT_NOTE`) e extensão anterior (`PROPOSE_OLD_EXTENSION_NOTE`) | **Novas** (sessão 4.17), só quando acontecem | O usuário precisa saber antes de aprovar; sem nenhum dado desses no texto, a resposta não muda |
 | Mensagens escondidas numa leitura (`hiddenMessagesNote`) e recusa do `download_audio` e do `propose_reaction` (`MESSAGE_HIDDEN`) | **Novas** (sessão 3.4), só quando acontecem | Sem elas, uma mensagem sem conteúdo pareceria um defeito; as instruções não mudaram |
+| `dom_probe` | Só existe com `ZAP_DEV_TOOLS=1` | Só mapeia seletores; decisão do usuário (2026-12-24). O total de quem carrega tudo caiu de 34208 para 33269. O `bridge_status` fica: serve para conferir se está tudo no ar |
 | Dicas dos erros (`HINTS`) | Ficam como estão | Só aparecem no erro e dizem o que fazer |
 | `firstReadAt` no `search_messages` | Saiu da resposta | É quando o Zap leu, não a data da mensagem; continua no banco |
 | `lastSeenAt` no `list_contacts` | Saiu da resposta | É quando o Zap viu o nome, e parecia a última conversa; continua no banco |

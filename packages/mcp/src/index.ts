@@ -38,6 +38,7 @@ const server = createMcpServer(client, {
   },
   dataOrigins: createOriginLookup(store),
   chromeDebugPort: () => chromeDebugPort({ timeoutMs: 5_000 }),
+  devTools: process.env.ZAP_DEV_TOOLS === '1',
   outdatedNotice: createOutdatedNotice(build, fileURLToPath(import.meta.url)),
   downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }),
 });

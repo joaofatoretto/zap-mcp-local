@@ -556,7 +556,7 @@ Sessão 0.2:
 
 Sintoma: os testes seguem verdes (a fixture é antiga), mas um comando do épico 1 volta vazio, ou `queryFirst` devolve `null` numa aba real.
 
-1. **Achar a raiz.** Com a bridge no ar e uma aba do WhatsApp Web aberta, chame a ferramenta MCP `dom_probe` com `root: "body"` e `maxDepth` baixo (6 a 8) para ver se `#app` ainda existe. Depois sonde por parte: `app` (tudo, profundidade 30), `pane-side` (lista; use `collapseRepeats: false` e `maxNodes` alto para ver as linhas), `main` (com uma conversa aberta, `collapseRepeats: false`) e `footer`.
+1. **Achar a raiz.** Com a bridge no ar e uma aba do WhatsApp Web aberta, chame a ferramenta MCP `dom_probe` (só com `ZAP_DEV_TOOLS=1` no ambiente do MCP) com `root: "body"` e `maxDepth` baixo (6 a 8) para ver se `#app` ainda existe. Depois sonde por parte: `app` (tudo, profundidade 30), `pane-side` (lista; use `collapseRepeats: false` e `maxNodes` alto para ver as linhas), `main` (com uma conversa aberta, `collapseRepeats: false`) e `footer`.
 2. **Comparar** com este documento: procure primeiro os `data-testid`, `role`, `data-icon` e `aria-*` listados acima. Os testids costumam sobreviver; as classes `x...` sempre mudam e não servem.
 3. **Atualizar `packages/extension/src/selectors.ts`**: mude o primário e deixe o antigo como alternativa por um tempo. Se uma zona pessoal nova aparecer em claro na sonda (nomes, textos), acrescente-a a `PERSONAL_ZONE_SELECTOR` **antes** de salvar qualquer resultado.
 4. **Atualizar a fixture** `test/fixtures/whatsapp-2026-12.ts` (ou criar `whatsapp-AAAA-MM.ts` e apontar os testes para ela), com a estrutura nova e dados inventados. Rode `pnpm --filter @zap/extension test`: a tabela `SCOPES` do teste obriga a cobrir toda entrada nova.

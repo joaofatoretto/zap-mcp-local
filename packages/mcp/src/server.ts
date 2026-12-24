@@ -26,6 +26,8 @@ export interface McpServerOptions {
   downloadAudioDeps?: () => DownloadAudioDeps;
   /** O Chrome do Zap está com a porta de depuração aberta? null sem dar para saber. Só o index.ts o passa (roda o PowerShell). */
   chromeDebugPort?: () => Promise<boolean | null>;
+  /** Registra também o dom_probe, que só serve para mapear seletores (ZAP_DEV_TOOLS=1). Fora do desenvolvimento, só pesaria no contexto do agente. */
+  devTools?: boolean;
   /** O aviso de que este MCP é de um build anterior ao do disco (sessão 4.10, ownbuild.ts). Só o index.ts o passa. */
   outdatedNotice?: (always?: boolean) => string | undefined;
 }
@@ -63,7 +65,7 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
     { description: 'Testa a ponte inteira (MCP, bridge, extensão, aba do WhatsApp Web) e o tempo de ida e volta.' },
     () => run('ping', (c) => pingHandler(c)),
   );
-  server.registerTool(
+  if (opts.devTools) server.registerTool(
     'dom_probe',
     {
       description:
