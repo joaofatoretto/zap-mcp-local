@@ -109,7 +109,6 @@ describe('search_messages', () => {
     expect(first).toEqual({
       // Gravada com a data antiga (28/11/2026): sai em ISO.
       chat: 'Ana Exemplo', id: 'a1', fromMe: false, author: 'Ana Exemplo', date: '2026-11-28', time: '09:00', text: 'Reunião de AÇÃO amanhã',
-      firstReadAt: '2026-12-01T10:00:01.000Z',
     });
     const [mine] = body(await searchMessagesHandler(provider, { from_me: true })).messages;
     expect(mine.author).toBeUndefined();
@@ -207,7 +206,6 @@ describe('search_messages nas transcrições (sessão 5.3)', () => {
     expect(textOf(r)).not.toContain(TRANSCRIPT_NOTE);
     expect(body(r).messages).toEqual([{
       chat: 'Ana Exemplo', id: 'a1', fromMe: false, author: 'Ana Exemplo', date: '2026-11-28', time: '09:00', text: 'Reunião de AÇÃO amanhã',
-      firstReadAt: '2026-12-01T10:00:01.000Z',
     }]);
     // Uma mensagem de voz não transcrita aparece pelos outros filtros, como antes.
     const voices = body(await searchMessagesHandler(provider, { since: '2026-12-02' })).messages;

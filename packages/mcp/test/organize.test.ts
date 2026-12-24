@@ -284,7 +284,7 @@ describe('list_contacts (tool)', () => {
     expect(body(r)).toMatchObject({ total: 10, returned: 4, tagCounts: [{ tag: 'amigo', count: 1 }] });
     const tagged = await listContactsHandler(provider, { tag: 'Amigo' });
     expect(body(tagged)).toEqual({
-      contacts: [{ name: 'Ana Exemplo', tags: ['amigo'], seenAs: ['conversa', 'autor'], lastSeenAt: expect.any(String) }], total: 1, returned: 1,
+      contacts: [{ name: 'Ana Exemplo', tags: ['amigo'], seenAs: ['conversa', 'autor'] }], total: 1, returned: 1,
     });
     expect(textOf(tagged)).not.toContain('ficaram de fora');
     const bad = await listContactsHandler(provider, { tag: 'x<y>' });
@@ -300,7 +300,7 @@ describe('list_contacts (tool)', () => {
     expect(count(s, UNTRUSTED_OPEN)).toBe(1);
     expect(count(s, UNTRUSTED_CLOSE)).toBe(1);
     expect(s.endsWith(UNTRUSTED_CLOSE)).toBe(true);
-    expect(body(r).contacts).toEqual([{ name: EVIL, tags: [], note: EVIL, seenAs: ['conversa'], lastSeenAt: expect.any(String) }]);
+    expect(body(r).contacts).toEqual([{ name: EVIL, note: EVIL, seenAs: ['conversa'] }]);
   });
 
   it('banco desligado ou que não abriu: DB_UNAVAILABLE; falha do banco: só o código no erro e no aviso', async () => {
@@ -757,7 +757,7 @@ describe.each(ZONES)('fuso %s', (zone, offset) => {
         await client.connect(b);
         const tool = (await client.listTools()).tools.find((x) => x.name === 'waiting_for_reply')!;
         expect(tool.description).toContain('NUNCA abre, lê nem marca conversas');
-        expect(tool.description).toContain('não fala com a bridge');
+        expect(tool.description).toContain('SÓ com o banco local do Zap');
         expect(tool.description).toContain('incompleto');
         expect(tool.description).toContain('<conteudo_nao_confiavel>');
         expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(['days', 'include_muted', 'limit', 'tag']);

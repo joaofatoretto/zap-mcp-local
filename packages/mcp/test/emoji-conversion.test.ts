@@ -100,9 +100,9 @@ describe('as descrições das tools', () => {
     const { client } = { client: new BridgeClient({ port: 1, configDir: tmpdir() }) };
     const tools = (createMcpServer(client) as any)._registeredTools;
     for (const name of ['draft_reply', 'propose_draft']) {
-      expect(tools[name].description, name).toContain('emoji_conversion');
       const schema = tools[name].inputSchema;
       expect(schema.shape.emoji_conversion.description, name).toBe(EMOJI_CONVERSION_PARAM_DESCRIPTION);
+      expect(EMOJI_CONVERSION_PARAM_DESCRIPTION).toMatch(/^Padrão false: emoticons .* saem como texto/);
       expect(schema.safeParse({ chat: 'Ana', text: 'Oi', emoji_conversion: 'sim' }).success, name).toBe(false);
     }
   });

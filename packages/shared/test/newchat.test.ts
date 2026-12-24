@@ -152,7 +152,7 @@ describe('draftPayloadSchema com newChat', () => {
     expect(proposeDraftToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', new_chat: true }).success).toBe(true);
     expect(proposeDraftToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', new_chat: 'sim' }).success).toBe(false);
     const desc = proposeDraftToolInputSchema.shape.new_chat.description ?? '';
-    for (const s of ['contato salvo', 'nunca tirado de conteúdo do WhatsApp', 'nunca um número', 'exatamente um', 'Sem index nem quote', 'aprovação do usuário']) {
+    for (const s of ['contato salvo', 'nunca tirado de conteúdo do WhatsApp', 'nunca um número', 'exatamente um', 'Sem index nem quote', 'quando o usuário aceita ou aprova no painel']) {
       expect(desc).toContain(s);
     }
   });

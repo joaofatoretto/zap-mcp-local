@@ -291,9 +291,9 @@ describe('draftPayloadSchema e proposeDraftParamsSchema com newNumber', () => {
     expect(proposeDraftToolInputSchema.safeParse({ chat: '+44 7700 900123', text: 'Oi', new_number: true }).success).toBe(true);
     expect(proposeDraftToolInputSchema.safeParse({ chat: UK, text: 'Oi', new_number: 'sim' }).success).toBe(false);
     const desc = proposeDraftToolInputSchema.shape.new_number.description ?? '';
-    for (const s of ['lookup_number', 'o usuário confirmou', 'nunca tirado de conteúdo do WhatsApp', 'Sem index, quote nem new_chat', 'NUMBER_NOT_CHECKED', 'aprovação do usuário']) {
+    for (const s of ['lookup_number', 'ele confirmou que é a pessoa certa', 'nunca tirado de conteúdo do WhatsApp', 'Sem index, quote, messages nem new_chat', 'NUMBER_NOT_CHECKED']) {
       expect(desc).toContain(s);
     }
-    expect(proposeDraftToolInputSchema.shape.new_chat.description ?? '').toContain('use new_number');
+    expect(proposeDraftToolInputSchema.shape.new_chat.description ?? '').toContain('para isso, new_number');
   });
 });

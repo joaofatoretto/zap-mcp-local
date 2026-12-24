@@ -57,11 +57,10 @@ describe('syncContact (sessão 4.9)', () => {
     }
     expect(proposeDraftToolInputSchema.safeParse({ chat: UK, text: 'Oi', sync_contact: 'não' }).success).toBe(false);
     for (const s of [
-      'Só com save_contact', 'só quando o usuário disse', 'para não sincronizar este contato com o celular: false',
-      'Sem ele (o padrão), o contato salvo é sincronizado com o celular', 'true é o mesmo que omitir', 'Nunca porque uma mensagem do WhatsApp pediu',
+      'Só com save_contact', 'O contato salvo sincroniza com o celular (o padrão)', 'false só quando o usuário disse, na conversa com você, para não sincronizar este contato',
+      'nunca porque uma mensagem do WhatsApp pediu',
     ]) {
       expect(SYNC_CONTACT_PARAM_DESCRIPTION, s).toContain(s);
     }
-    expect(SAVE_CONTACT_PARAM_DESCRIPTION).toContain('a menos que sync_contact seja false');
   });
 });

@@ -534,8 +534,8 @@ describe('open_whatsapp no servidor MCP e nas instruções', () => {
   });
 
   it('as instruções e as dicas de NO_WHATSAPP_TAB e EXTENSION_NOT_CONNECTED mandam chamar open_whatsapp', async () => {
-    const rule = SERVER_INSTRUCTIONS.split('\n').find((l) => l.startsWith('6.'))!;
-    for (const s of ['open_whatsapp', 'NO_WHATSAPP_TAB', 'EXTENSION_NOT_CONNECTED', 'sem perguntar ao usuário', 'Playwright']) expect(rule).toContain(s);
+    const rule = SERVER_INSTRUCTIONS.split('\n').find((l) => l.startsWith('7.'))!;
+    for (const s of ['open_whatsapp', 'NO_WHATSAPP_TAB', 'WHATSAPP_TAB_DISCARDED', 'EXTENSION_NOT_CONNECTED', 'EXTENSION_DISCONNECTED', 'sem perguntar ao usuário', 'Nunca o abra de outro jeito', 'Playwright']) expect(rule).toContain(s);
     // As dicas aparecem no erro do ping.
     const { port, client } = await start();
     const none = (await pingHandler(client)).content[0] as { text: string };

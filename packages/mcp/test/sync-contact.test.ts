@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
-  PROPOSE_KEPT_CONTACT_OFF_NOTE, PROPOSE_NO_SYNC_NOTE, PROPOSE_SAVE_CONTACT_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, proposeDraftHandler,
+  PROPOSE_KEPT_CONTACT_OFF_NOTE, PROPOSE_NO_SYNC_NOTE, PROPOSE_SAVE_CONTACT_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, proposeDraftHandler,
 } from '../src/tools';
 
 // Sessão 4.9 no MCP: o parâmetro sync_contact do propose_draft, o opt-out da sincronização com o celular do contato salvo (decisão do
@@ -73,7 +73,7 @@ describe('propose_draft com sync_contact (sessão 4.9)', () => {
     expect(before).toContain(PROPOSE_NO_SYNC_NOTE);
     expect(after).toBe('');
     expect(before).not.toContain(NAME);
-    for (const s of ['não sincroniza com o celular', 'Por padrão todo contato salvo sincroniza', 'só passe false quando o usuário disse']) {
+    for (const s of ['não sincroniza com o celular', 'o cartão do painel diz isso']) {
       expect(PROPOSE_NO_SYNC_NOTE, s).toContain(s);
     }
   });
@@ -85,7 +85,7 @@ describe('propose_draft com sync_contact (sessão 4.9)', () => {
       expect(unwrap(textOf(r)).before).not.toContain(PROPOSE_NO_SYNC_NOTE);
       expect(seen.at(-1)!.params).toEqual({ chat: NUMBER, text: 'Oi', newNumber: true, saveContact: NAME });
     }
-    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('sync_contact: false só quando ele disse para não sincronizar este contato');
+    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('sincroniza com o celular (o padrão)');
   });
 
   it('sync_contact sem save_contact: BAD_REQUEST sem RPC e sem repetir nome nem número', async () => {
@@ -114,12 +114,10 @@ describe('propose_draft com sync_contact (sessão 4.9)', () => {
     expect(before).not.toContain(PROPOSE_SAVE_CONTACT_NOTE);
   });
 
-  it('o parâmetro, a descrição da tool e a regra 2 das instruções dizem o padrão e o opt-out', async () => {
+  it('o parâmetro diz o padrão e o opt-out', async () => {
     const { client } = await fakeBridge(() => queued());
     const tool = (createMcpServer(client) as any)._registeredTools['propose_draft'];
     expect(tool.inputSchema.shape.sync_contact.description).toBe(SYNC_CONTACT_PARAM_DESCRIPTION);
-    expect(tool.description).toContain('O contato salvo sincroniza com o celular (o padrão); sync_contact: false só quando o usuário disse para não sincronizar aquele contato.');
-    const rule = SERVER_INSTRUCTIONS.split('\n').find((l) => l.startsWith('2.'))!;
-    expect(rule).toContain('O contato salvo sincroniza com o celular; sync_contact: false só quando o usuário disse para não sincronizar aquele contato.');
+    expect(SYNC_CONTACT_PARAM_DESCRIPTION).toMatch(/sincroniza com o celular \(o padrão\); false só quando o usuário disse, na conversa com você, para não sincronizar este contato/);
   });
 });

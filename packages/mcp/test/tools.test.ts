@@ -10,7 +10,7 @@ import {
   DRAFT_NOTE, DRAFT_NOT_QUOTING_NOTE, DRAFT_QUOTING_NOTE, DRAFT_UNKNOWN_NOTE, QUOTE_CANCELLED_NOTE, QUOTE_KEPT_NOTE, QUOTE_UNKNOWN_NOTE, KEEP_READ_COUNT_NOTE, KEEP_READ_NOTE, KEEP_READ_UNMARKED_NOTE, REMARK_OK_NOTE, UNREAD_ROW_NOTE,
   GREEN_DOT_NOTE, KEEP_READ_UNCONFIRMED_NOTE, KEEP_READ_UNFOCUSED_NOTE, MARK_UNREAD_UNCONFIRMED_NOTE, REMARK_UNCONFIRMED_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, bridgeStatusHandler, domProbeHandler, draftReplyHandler,
   escapeJsonForTags, listChatsHandler, markUnreadHandler, openChatHandler, pingHandler, readMessagesHandler, keepReadFailedNote, remarkFailedWarning, remarkTiming, remarkedChats, triageUnreadHandler,
-  TRIAGE_HINTS_NOTE, TRIAGE_FILTERED_NOTE, TRIAGE_FILTER_FALLBACK_NOTES, TRIAGE_NO_FILTER_NOTE, FILTER_RESTORE_FAILED_NOTE, TRIAGE_HIDDEN_NOTE,
+  TRIAGE_FILTERED_NOTE, TRIAGE_FILTER_FALLBACK_NOTES, TRIAGE_NO_FILTER_NOTE, FILTER_RESTORE_FAILED_NOTE, TRIAGE_HIDDEN_NOTE, TRIAGE_NOTE,
 } from '../src/tools';
 import { createMcpServer } from '../src/server';
 
@@ -217,6 +217,14 @@ describe('list_chats', () => {
     expect(await notes()).toContain('tempo máximo');
     stop = 'end';
     expect(await notes()).not.toContain('Nota:');
+  });
+
+  it('nextIndex não vai na resposta (só a triagem o usa)', async () => {
+    const { port, client } = await start();
+    await probeExtension(port, bridge!.token, () => ({ ok: true, result: { ...listResult, stop: 'time', nextIndex: 2 } }));
+    const { inner } = unwrap(textOf((await listChatsHandler(client)) as any));
+    expect(inner).not.toHaveProperty('nextIndex');
+    expect(inner).toMatchObject({ total: listResult.total, stop: 'time' });
   });
 
   it('tabHidden: a nota manda deixar a aba visível', async () => {
@@ -457,7 +465,7 @@ describe('triage_unread', () => {
     expect(ext.seen[0]).toMatchObject({ method: 'list_chats', params: { unreadOnly: true, limit: 200 } });
     const { before, inner } = unwrap(textOf(r as any));
     expect(before).toContain('nenhuma conversa foi aberta');
-    expect(before).toContain(TRIAGE_HINTS_NOTE);
+    expect(before).toContain(TRIAGE_NOTE);
     const t = inner as { toReply: { name: string }[]; waiting: { name: string }[]; complete: boolean; unreadMessages: number };
     expect(t.toReply.map((c) => c.name)).toEqual(['Equipe Inventada', 'Ana Exemplo']);
     expect(t.waiting.map((c) => c.name)).toEqual(['Bruno Teste']);
@@ -489,7 +497,9 @@ describe('triage_unread', () => {
     ]);
     expect(t).toMatchObject({ likelyNoiseChats: 3, shown: 4 });
     // As notas (nossas) ficam antes do delimitador; depois dele, nada.
-    expect(before).toContain('palpites heurísticos');
+    expect(before).toContain('noise e reply são palpites');
+    expect(before).toContain('a decisão final é sua');
+    expect(before).toContain('só com autorização explícita do usuário');
     expect(before).toContain('allow_unread');
     expect(before).toContain('bolinha verde');
     expect(after.trim()).toBe('');
@@ -1414,7 +1424,7 @@ describe('mark_unread e a devolução das não lidas (sessão 1.4)', () => {
 
   it('a bolinha verde sem contagem: na nota da remarcação e na do mark_unread que clicou (não na de alreadyUnread)', async () => {
     expect(GREEN_DOT_NOTE).toContain('bolinha verde');
-    expect(GREEN_DOT_NOTE).toContain('perde a contagem');
+    expect(GREEN_DOT_NOTE).toContain('sem o número de não lidas');
     expect(REMARK_OK_NOTE).toContain(GREEN_DOT_NOTE);
     expect(REMARK_UNCONFIRMED_NOTE).toContain(GREEN_DOT_NOTE);
     const { port, client } = await start();
@@ -1673,7 +1683,6 @@ describe('mark_unread e a devolução das não lidas (sessão 1.4)', () => {
     // Sessão 2.5: o draft_reply também devolve a marca no fim e tem keep_read.
     expect(tools.draft_reply.description).toContain('keep_read');
     expect(tools.draft_reply.description).toContain('remarkedUnread');
-    expect(tools.draft_reply.description).toContain('unconfirmed');
     expect(tools.draft_reply.inputSchema.shape.keep_read.description).toContain('usuário pediu');
   });
 });

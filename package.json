@@ -13,6 +13,7 @@
     "bridge": "node packages/bridge/dist/cli.js",
     "bridge:status": "node packages/bridge/dist/cli.js --status",
     "bridge:stop": "node packages/bridge/dist/cli.js --stop",
+    "measure:mcp": "node --disable-warning=ExperimentalWarning packages/mcp/measure.mjs",
     "report": "node --disable-warning=ExperimentalWarning packages/mcp/dist/report.js",
     "chrome": "node packages/mcp/dist/chrome.js",
     "dev:chrome": "node scripts/dev/chrome-debug.mjs"

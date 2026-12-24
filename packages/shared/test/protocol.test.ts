@@ -258,7 +258,7 @@ describe('type_draft, clear_draft e draft_reply', () => {
     expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'Oi', index: 3, allow_unread: true }).success).toBe(true);
     expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana' }).success).toBe(false);
     expect(draftReplyToolInputSchema.safeParse({ chat: 'Ana', text: 'x'.repeat(DRAFT_TEXT_MAX + 1) }).success).toBe(false);
-    expect(draftReplyToolInputSchema.shape.text.description).toContain('Shift+Enter');
+    expect(draftReplyToolInputSchema.shape.text.description).toContain('quebras de linha valem');
     expect(draftReplyToolInputSchema.shape.allow_unread.description).toContain('explicitamente');
   });
 });

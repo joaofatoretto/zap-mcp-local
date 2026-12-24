@@ -12,12 +12,12 @@ import type { Transcript } from './transcribe';
 export const SCHEMA_VERSION = 3;
 /** Texto de cada resultado da busca é cortado aqui (textCut: true). */
 export const SEARCH_TEXT_MAX = 1000;
-export const SEARCH_DEFAULT_LIMIT = 30;
+export const SEARCH_DEFAULT_LIMIT = 20;
 export const SEARCH_MAX_LIMIT = 100;
 /** Etiquetas (sessão 3.2): tamanho máximo de uma etiqueta (em caracteres, depois de normalizada) e quantas um contato pode ter. */
 export const TAG_MAX_LENGTH = 40;
 export const TAGS_PER_CONTACT_MAX = 20;
-export const CONTACTS_DEFAULT_LIMIT = 50;
+export const CONTACTS_DEFAULT_LIMIT = 30;
 export const CONTACTS_MAX_LIMIT = 200;
 /** A nota de cada contato é cortada aqui no list_contacts (noteCut: true). */
 export const NOTE_LIST_MAX = 500;
@@ -26,7 +26,7 @@ export const NOTE_MAX = 2000;
 /** waiting_for_reply (sessão 3.2): padrões e limites; texto, prévia e nota de cada item são cortados em WAIT_TEXT_MAX. */
 export const WAIT_DEFAULT_DAYS = 3;
 export const WAIT_MAX_DAYS = 365;
-export const WAIT_DEFAULT_LIMIT = 30;
+export const WAIT_DEFAULT_LIMIT = 20;
 export const WAIT_MAX_LIMIT = 100;
 export const WAIT_TEXT_MAX = 200;
 
