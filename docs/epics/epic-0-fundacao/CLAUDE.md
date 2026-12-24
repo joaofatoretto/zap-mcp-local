@@ -20,6 +20,7 @@ Cobre a estrutura do repositório (pnpm workspace com extension, bridge, mcp e s
 7. [Sessão 0.7 — Bridge sempre no ar e ambiente de desenvolvimento](./session-0.7-bridge-sempre-no-ar-e-ambiente.md)
 8. [Sessão 0.8 — Testes estáveis com a máquina carregada](./session-0.8-testes-estaveis-com-a-maquina-carregada.md)
 9. [Sessão 0.9 — Arestas da bridge automática](./session-0.9-arestas-da-bridge-automatica.md)
+10. [Sessão 0.10 — MCP mais leve em tokens](./session-0.10-mcp-mais-leve-em-tokens.md)
 
 ## Pronto quando
 - A tool `ping` do MCP faz a volta completa Claude Code → bridge → extensão no Chrome → bridge → Claude Code.

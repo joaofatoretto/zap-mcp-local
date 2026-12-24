@@ -15,6 +15,7 @@ Conversas e contatos ficam num banco local com etiquetas e pendências, e o usu�
 1. [Sessão 3.1 — Banco local](./session-3.1-banco-local.md)
 2. [Sessão 3.2 — Etiquetas e pendências](./session-3.2-etiquetas-e-pendencias.md)
 3. [Sessão 3.3 — Relatório](./session-3.3-relatorio.md)
+4. [Sessão 3.4 — Excluir mensagens do banco local](./session-3.4-excluir-mensagens-do-banco-local.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
