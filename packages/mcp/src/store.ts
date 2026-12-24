@@ -84,7 +84,7 @@ export function isValidYmd(s: string): boolean {
 }
 
 export interface SearchQuery {
-  /** Palavras (separadas por espaço) que precisam estar todas no texto, sem diferenciar acentos nem maiúsculas. */
+  /** Palavras (separadas por espaço) que precisam estar todas no texto ou na transcrição guardada, sem diferenciar acentos nem maiúsculas. */
   text?: string;
   /** Contido no autor da mensagem ou no nome da conversa. */
   contact?: string;
@@ -108,6 +108,8 @@ export interface SearchHit {
   text?: string;
   /** O texto foi cortado em SEARCH_TEXT_MAX caracteres na resposta da busca (o banco tem o texto inteiro que foi lido). */
   textCut?: true;
+  /** Só na busca (sessão 5.3): a transcrição guardada da mensagem de voz, à parte de text porque pode ter erros; cortada como ele. */
+  transcript?: Transcript & { textCut?: true };
   media?: unknown;
   quoted?: unknown;
   edited?: true;
@@ -648,6 +650,10 @@ interface MessageRow {
   truncated: number | null;
   unsupported: number | null;
   first_read_at: string;
+  /** Só na busca: a transcrição guardada (NULL sem ela). */
+  transcript_text?: string | null;
+  transcript_language?: string | null;
+  transcript_model?: string | null;
 }
 
 function toHit(row: MessageRow): SearchHit {
@@ -664,6 +670,15 @@ function toHit(row: MessageRow): SearchHit {
     } else {
       hit.text = row.text;
     }
+  }
+  if (typeof row.transcript_text === 'string') {
+    const cut = row.transcript_text.length > SEARCH_TEXT_MAX;
+    hit.transcript = {
+      text: cut ? cutText(row.transcript_text, SEARCH_TEXT_MAX) : row.transcript_text,
+      ...(cut ? { textCut: true as const } : {}),
+      language: row.transcript_language ?? '',
+      model: row.transcript_model ?? '',
+    };
   }
   if (row.media !== null) hit.media = JSON.parse(row.media);
   if (row.quoted !== null) hit.quoted = JSON.parse(row.quoted);
@@ -788,8 +803,10 @@ class SqliteMessageStore implements MessageStore {
     // Palavras que ficam vazias depois de norm() (só marcas combinantes) não filtram nada e são ignoradas; o schema da tool
     // já recusa um text só de espaços.
     for (const word of (query.text ?? '').trim().split(/\s+/).filter((w) => norm(w).length > 0)) {
-      where.push("m.text_norm LIKE ? ESCAPE '\\'");
-      params.push(likeContains(word));
+      // A transcrição não tem coluna normalizada: são poucas, e o zap_norm (openStore) só roda nas mensagens que têm uma.
+      where.push("(m.text_norm LIKE ? ESCAPE '\\' OR (t.text IS NOT NULL AND zap_norm(t.text) LIKE ? ESCAPE '\\'))");
+      const p = likeContains(word);
+      params.push(p, p);
     }
     if (query.contact !== undefined && query.contact.trim() !== '') {
       where.push("(m.author_norm LIKE ? ESCAPE '\\' OR c.name_norm LIKE ? ESCAPE '\\')");
@@ -813,12 +830,13 @@ class SqliteMessageStore implements MessageStore {
       where.push('m.from_me = ?');
       params.push(query.fromMe ? 1 : 0);
     }
-    const from = ' FROM messages m JOIN chats c ON c.id = m.chat_id' + (where.length ? ' WHERE ' + where.join(' AND ') : '');
+    const from = ' FROM messages m JOIN chats c ON c.id = m.chat_id LEFT JOIN transcripts t ON t.message_id = m.id' + (where.length ? ' WHERE ' + where.join(' AND ') : '');
     const limit = Math.min(Math.max(Math.trunc(query.limit ?? SEARCH_DEFAULT_LIMIT), 1), SEARCH_MAX_LIMIT);
     const total = (this.stmt('SELECT count(*) AS n' + from).get(...params) as { n: number }).n;
     const rows = this.stmt(
       'SELECT m.id, c.name AS chat_name, m.from_me, m.author, m.date, m.time, m.text, m.media, m.quoted, m.edited, m.forwarded,' +
-        ' m.truncated, m.unsupported, m.first_read_at' + from +
+        ' m.truncated, m.unsupported, m.first_read_at, t.text AS transcript_text, t.language AS transcript_language,' +
+        ' t.model AS transcript_model' + from +
         ' ORDER BY m.sent_at IS NULL, m.sent_at DESC, m.last_read_at DESC, m.rowid DESC LIMIT ?',
     ).all(...params, limit) as unknown as MessageRow[];
     return { messages: rows.map(toHit), total };
@@ -1187,6 +1205,7 @@ export async function openStore(path: string, options: StoreOptions = {}): Promi
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = NORMAL');
     db.exec('PRAGMA foreign_keys = ON');
+    db.function('zap_norm', { deterministic: true }, (s) => (typeof s === 'string' ? norm(s) : null));
     chmodIfExists(path + '-wal');
     chmodIfExists(path + '-shm');
   } catch (err) {

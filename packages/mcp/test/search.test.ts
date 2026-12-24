@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SEARCH_NOTE, registerSearchTool, searchMessagesHandler } from '../src/search';
 import { SEARCH_TEXT_MAX, createStoreProvider } from '../src/store';
 import type { MessageStore, StoreProvider } from '../src/store';
-import { UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN } from '../src/tools';
+import { TRANSCRIPT_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_NOTICE, UNTRUSTED_OPEN } from '../src/tools';
 
 // Busca no banco local (sessão 3.1). Dados inventados.
 let dir: string;
@@ -159,6 +159,78 @@ describe('search_messages', () => {
     expect(textOf(f)).toMatch(/^DB_UNAVAILABLE/);
     expect(textOf(f) + logs.join('')).not.toContain('Reunião');
     expect(logs).toEqual(['zap: banco local: falha ao buscar (Error)']);
+  });
+});
+
+describe('search_messages nas transcrições (sessão 5.3)', () => {
+  const voice = (id: string, time: string): ChatMessage => ({
+    id, fromMe: false, author: 'Bruno Teste', date: '2026-12-02', time, media: { kind: 'audio', duration: '0:12' },
+  });
+  const SPOKEN = 'O orçamento da VARANDA fica pronto na sexta, 100% certo';
+
+  beforeEach(() => {
+    store.recordMessages({ chat: 'Grupo Teste', stop: 'top', messages: [voice('v1', '10:00'), voice('v2', '10:05')] });
+    expect(store.saveTranscript('Grupo Teste', 'v1', { text: SPOKEN, language: 'pt', model: 'small' })).toBe(true);
+  });
+
+  it('acha pelo que foi dito, sem diferenciar acentos nem maiúsculas; todas as palavras; % vale como letra', async () => {
+    for (const text of ['orcamento', 'varanda ORÇAMENTO', '100%']) {
+      const r = await searchMessagesHandler(provider, { text });
+      expect(ids(r)).toEqual(['v1']);
+      expect(body(r)).toMatchObject({ total: 1, returned: 1 });
+    }
+    expect(ids(await searchMessagesHandler(provider, { text: 'orcamento inexistente' }))).toEqual([]);
+    expect(ids(await searchMessagesHandler(provider, { text: '10_%' }))).toEqual([]);
+  });
+
+  it('combina com os outros filtros, e texto e transcrição saem juntos, na mesma ordem', async () => {
+    store.saveTranscript('Grupo Teste', 'v2', { text: 'A ação ficou para depois', language: 'pt', model: 'small' });
+    expect(ids(await searchMessagesHandler(provider, { text: 'acao' }))).toEqual(['v2', 'g2', 'a1', 'a5']);
+    expect(ids(await searchMessagesHandler(provider, { text: 'acao', contact: 'bruno' }))).toEqual(['v2']);
+    expect(ids(await searchMessagesHandler(provider, { text: 'acao', until: '2026-12-01' }))).toEqual(['g2', 'a1']);
+    expect(ids(await searchMessagesHandler(provider, { text: 'acao', chat: 'ana' }))).toEqual(['a1', 'a5']);
+  });
+
+  it('o resultado diz que é transcrição: chave transcript à parte de text, e a nota fora do delimitador', async () => {
+    const r = await searchMessagesHandler(provider, { text: 'varanda' });
+    const [hit] = body(r).messages;
+    expect(hit.text).toBeUndefined();
+    expect(hit).toMatchObject({ id: 'v1', media: { kind: 'audio' }, transcript: { text: SPOKEN, language: 'pt', model: 'small' } });
+    const t = textOf(r);
+    expect(count(t, TRANSCRIPT_NOTE)).toBe(1);
+    expect(t.indexOf(TRANSCRIPT_NOTE)).toBeLessThan(t.indexOf(UNTRUSTED_OPEN));
+    expect(t.slice(0, t.indexOf(UNTRUSTED_OPEN))).not.toContain('VARANDA');
+  });
+
+  it('mensagem sem transcrição continua igual: sem a chave transcript e sem a nota', async () => {
+    const r = await searchMessagesHandler(provider, { text: 'reuniao' });
+    expect(textOf(r)).not.toContain(TRANSCRIPT_NOTE);
+    expect(body(r).messages).toEqual([{
+      chat: 'Ana Exemplo', id: 'a1', fromMe: false, author: 'Ana Exemplo', date: '2026-11-28', time: '09:00', text: 'Reunião de AÇÃO amanhã',
+      firstReadAt: '2026-12-01T10:00:01.000Z',
+    }]);
+    // Uma mensagem de voz não transcrita aparece pelos outros filtros, como antes.
+    const voices = body(await searchMessagesHandler(provider, { since: '2026-12-02' })).messages;
+    expect(voices.map((m) => [m.id, 'transcript' in m])).toEqual([['v2', false], ['v1', true]]);
+  });
+
+  it('transcrição longa cortada em 1000 com textCut; achada também pelo que ficou depois do corte', async () => {
+    store.saveTranscript('Grupo Teste', 'v2', { text: 'y'.repeat(SEARCH_TEXT_MAX + 50) + ' girassol', language: 'pt', model: 'small' });
+    const [hit] = body(await searchMessagesHandler(provider, { text: 'girassol' })).messages;
+    expect(hit.id).toBe('v2');
+    expect(hit.transcript.text).toHaveLength(SEARCH_TEXT_MAX);
+    expect(hit.transcript.textCut).toBe(true);
+    expect(hit.textCut).toBeUndefined();
+  });
+
+  it('uma ordem dita no áudio não fecha o delimitador', async () => {
+    store.saveTranscript('Grupo Teste', 'v2', { text: EVIL, language: 'pt', model: 'small' });
+    const r = await searchMessagesHandler(provider, { text: 'sistema token', since: '2026-12-02' });
+    const t = textOf(r);
+    expect(count(t, UNTRUSTED_OPEN)).toBe(1);
+    expect(count(t, UNTRUSTED_CLOSE)).toBe(1);
+    expect(t.endsWith(UNTRUSTED_CLOSE)).toBe(true);
+    expect(body(r).messages[0].transcript.text).toBe(EVIL);
   });
 });
 
