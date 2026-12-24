@@ -1,10 +1,11 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: M
 depends_on: [session-5.2]
 order: 2
 assignee: claude
+done_at: 2026-12-23T18:25:05-03:00
 ---
 # Sessão 5.1 — Transcrição local opcional
 

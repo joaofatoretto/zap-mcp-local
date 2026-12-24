@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: M
 assignee: claude
+done_at: 2026-12-23T18:24:52-03:00
 ---
 # Sessão 4.13 — Enviar várias mensagens curtas em sequência
 
@@ -66,3 +67,7 @@ Em vez de uma mensagem gigante, o Claude propõe uma sequência de mensagens cur
 - No painel, descartar a sequência de teste que parou e clicar em "Retomar envios".
 - Dizer se quer o teste num grupo, e qual.
 - Nada foi para o git.
+
+### 2026-12-23 — Claude
+
+**Aceita pelo usuário (2026-12-23).** Commits `4c74239` (código) e `80ed582` (plano), com push na `main`; valem no lugar do "nada foi para o git" das entradas de cima. O teste num grupo não foi feito.

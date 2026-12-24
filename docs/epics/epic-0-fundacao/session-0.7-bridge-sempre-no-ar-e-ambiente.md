@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: M
 assignee: claude
+done_at: 2026-12-23T18:25:08-03:00
 ---
 # Sessão 0.7 — Bridge sempre no ar e ambiente de desenvolvimento
 

@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P1
 estimate: M
 assignee: claude
+done_at: 2026-12-23T18:25:10-03:00
 ---
 # Sessão 2.6 — Listas e marcadores na digitação
 

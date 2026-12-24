@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: M
 assignee: claude
+done_at: 2026-12-23T18:25:57-03:00
 ---
 # Sessão 4.12 — Reagir a mensagens
 

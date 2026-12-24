@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: S
 assignee: claude
+done_at: 2026-12-23T18:25:08-03:00
 ---
 # Sessão 0.8 — Testes estáveis com a máquina carregada
 

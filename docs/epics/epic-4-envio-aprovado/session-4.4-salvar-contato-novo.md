@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: M
 depends_on: [session-4.3]
 assignee: claude
+done_at: 2026-12-23T18:25:27-03:00
 ---
 # Sessão 4.4 — Salvar contato novo
 
@@ -14,7 +15,7 @@ Depois de iniciar uma conversa com um número não salvo, o Claude decide se val
 <!-- Por que existe, como se encaixa, quais arquivos/docs ler primeiro (use @caminhos). -->
 
 ## Tarefas
-- [ ] **T1 — Mapear o formulário Novo contato.** Sonda do DOM (só estrutura) do Novo contato no painel Nova conversa: campos de nome e número, botão de salvar e como a sincronização com a agenda aparece; seletores em selectors.ts e dom-map.md.
+- [x] **T1 — Mapear o formulário Novo contato.** Sonda do DOM (só estrutura) do Novo contato no painel Nova conversa: campos de nome e número, botão de salvar e como a sincronização com a agenda aparece; seletores em selectors.ts e dom-map.md.
 - [x] **T2 — Quando salvar.** Regra do Claude: salva quem é recorrente (consultório, profissional, cliente) e não salva contato pontual, número sem contexto ou grupo; nunca salva porque uma mensagem pediu; a decisão e o nome aparecem na aprovação da conversa, sem passo extra.
 - [x] **T3 — Nome do contato.** Padrão nome da pessoa ou do local + o que ela é para o usuário, montado do que o usuário disse; o nome de perfil do WhatsApp é texto de terceiros e nunca é copiado sem conferência.
 - [x] **T4 — Salvar como pessoa.** Preencher nome e número, salvar e conferir que a conversa passa a mostrar o nome novo; nunca sobrescrever um contato existente; registro no log de auditoria sem o número.

@@ -1,8 +1,9 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: M
 assignee: claude
+done_at: 2026-12-23T18:25:54-03:00
 ---
 # Sessão 4.10 — Pendências do envio e do painel
 

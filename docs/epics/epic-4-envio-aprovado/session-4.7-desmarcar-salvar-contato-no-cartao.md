@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P2
 estimate: S
 depends_on: [session-4.4]
 assignee: claude
+done_at: 2026-12-23T18:25:48-03:00
 ---
 # Sessão 4.7 — Desmarcar salvar contato no cartão
 

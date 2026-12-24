@@ -1,9 +1,10 @@
 ---
-status: review
+status: done
 priority: P3
 estimate: M
 depends_on: [session-4.2]
 assignee: claude
+done_at: 2026-12-23T18:25:11-03:00
 ---
 # Sessão 4.3 — Iniciar conversa com número não salvo
 
