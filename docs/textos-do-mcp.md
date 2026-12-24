@@ -27,7 +27,7 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Abrir o WhatsApp só pelo `open_whatsapp`, sem perguntar | Encurtada e agora inteira (antes chegava cortada) | Instruções (7), `open_whatsapp`, dicas dos erros |
 | Conferir a caixa se a extensão caiu no meio de um rascunho | Mudou de lugar: só importa quando acontece | Dica do `EXTENSION_DISCONNECTED` |
 | Etiquetas e notas só a pedido; nota nunca copiada de mensagem | Fica | `tag_contact`, `set_contact_note` |
-| Não regravar uma nota que veio cortada | **Nova**: a nota nova substitui a inteira | `set_contact_note` |
+| Não regravar uma nota que veio cortada: pedir o texto ao usuário (nenhuma tool a devolve inteira) | **Nova**: a nota nova substitui a inteira | `set_contact_note` |
 
 ## Os outros textos
 
@@ -52,31 +52,31 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 
 ## Antes e depois
 
-Em caracteres (`pnpm measure:mcp`); os tokens são os que o Claude Code 2.1.358 contou com o Sonnet 5.6, descontada a mesma conversa sem o MCP.
+Em caracteres (`pnpm measure:mcp`); os tokens são os que o Claude Code 2.1.358 contou com o Sonnet 5.6, descontada a mesma conversa sem o MCP (contados antes da última revisão, que somou 128 caracteres).
 
 | | Antes | Depois |
 |---|---|---|
-| Instruções | 4475 (cortadas em 4096) | 2022 (inteiras) |
-| Cliente que adia as tools | 4918, 3020 tokens | 2465, 2198 tokens |
-| Cliente que carrega tudo | 55033, 23886 tokens | 31485, 14818 tokens |
+| Instruções | 4475 (cortadas em 4096) | 2038 (inteiras) |
+| Cliente que adia as tools | 4918, 3020 tokens | 2481, 2198 tokens |
+| Cliente que carrega tudo | 55033, 23886 tokens | 31613, 14818 tokens |
 
 Nos tokens de antes, o que passava de 4096 já ia cortado (o fim das instruções e, no cliente que carrega tudo, o fim da descrição do `propose_draft`).
 
 | Tool | Antes: descrição + parâmetros | Depois |
 |---|---|---|
-| `propose_draft` | 5640 + 6328 = 11968 | 1914 + 4344 = 6258 |
+| `propose_draft` | 5640 + 6328 = 11968 | 1914 + 4365 = 6279 |
 | `draft_reply` | 3332 + 2352 = 5684 | 1606 + 1448 = 3054 |
 | `triage_unread` | 2727 + 1038 = 3765 | 1248 + 775 = 2023 |
-| `download_audio` | 1843 + 1458 = 3301 | 669 + 1007 = 1676 |
+| `download_audio` | 1843 + 1458 = 3301 | 685 + 1007 = 1692 |
 | `read_messages` | 1803 + 1250 = 3053 | 994 + 940 = 1934 |
 | `open_chat` | 1913 + 964 = 2877 | 770 + 702 = 1472 |
-| `waiting_for_reply` | 1988 + 772 = 2760 | 883 + 562 = 1445 |
+| `waiting_for_reply` | 1988 + 772 = 2760 | 928 + 562 = 1490 |
 | `search_messages` | 1138 + 1142 = 2280 | 658 + 960 = 1618 |
 | `mark_unread` | 1568 + 397 = 1965 | 516 + 357 = 873 |
 | `tag_contact` | 1353 + 612 = 1965 | 704 + 481 = 1185 |
 | `lookup_number` | 1489 + 464 = 1953 | 923 + 337 = 1260 |
 | `propose_reaction` | 1110 + 773 = 1883 | 745 + 671 = 1416 |
-| `set_contact_note` | 1055 + 468 = 1523 | 690 + 388 = 1078 |
+| `set_contact_note` | 1055 + 468 = 1523 | 720 + 388 = 1108 |
 | `open_whatsapp` | 1280 + 33 = 1313 | 699 + 33 = 732 |
 | `list_contacts` | 788 + 516 = 1304 | 503 + 386 = 889 |
 | `dom_probe` | 270 + 829 = 1099 | 244 + 675 = 919 |

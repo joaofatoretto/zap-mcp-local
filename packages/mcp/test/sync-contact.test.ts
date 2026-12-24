@@ -85,7 +85,8 @@ describe('propose_draft com sync_contact (sessão 4.9)', () => {
       expect(unwrap(textOf(r)).before).not.toContain(PROPOSE_NO_SYNC_NOTE);
       expect(seen.at(-1)!.params).toEqual({ chat: NUMBER, text: 'Oi', newNumber: true, saveContact: NAME });
     }
-    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('sincroniza com o celular (o padrão)');
+    // As duas notas vão juntas com o opt-out: a do salvar não pode dizer que sincroniza sempre.
+    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('sincroniza com o celular, a não ser com sync_contact: false');
   });
 
   it('sync_contact sem save_contact: BAD_REQUEST sem RPC e sem repetir nome nem número', async () => {

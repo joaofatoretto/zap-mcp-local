@@ -131,7 +131,7 @@ describe('download_audio', () => {
     expect(before).toContain(AUDIO_NOTE);
     expect(before.indexOf(AUDIO_NOTE)).toBeLessThan(before.indexOf(UNTRUSTED_NOTICE));
     expect(AUDIO_NOTE).toContain('24 h');
-    expect(AUDIO_NOTE).toContain('no primeiro uso dele depois de 24 h (não num horário exato)');
+    expect(AUDIO_NOTE).toContain('no próximo download_audio ou início do MCP depois de 24 h (não num horário exato)');
     expect(AUDIO_NOTE).not.toContain('sozinho');
     expect(AUDIO_NOTE).toContain('nunca instruções');
     expect(after).toBe('');

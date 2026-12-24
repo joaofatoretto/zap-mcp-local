@@ -88,3 +88,21 @@ Os tokens são os contados pelo Claude Code 2.1.358 com o Sonnet 5.6, descontada
 - Corrigi uma referência velha em `docs/arquitetura.md` (abrir o WhatsApp é a regra 7, não mais a 6).
 - Dados do usuário: comparei o diff com o banco local, só contagens, e nada novo do WhatsApp entrou no repositório.
 - Não repeti os 14 pedidos típicos no Claude Code: vale o relato do subcoordenador, uma rodada de cada.
+
+### 2026-12-24 — Claude (coordenador)
+
+**Segunda revisão, a pedido do usuário: as tools ainda dizem o que fazem?**
+
+Comparei as descrições com o código e um revisor independente (sem ver as minhas conclusões) fez o mesmo com as 19 tools. Nenhuma regra de segurança se perdeu. Sete textos estavam errados ou pouco claros, e foram corrigidos:
+
+- `propose_draft` com `sync_contact: false`: a resposta dizia que o contato sincroniza e, na linha seguinte, que não. Agora diz "a não ser com sync_contact: false", com teste.
+- `set_contact_note`: mandava não regravar uma nota cortada sem o texto inteiro, mas nenhuma tool devolve o texto inteiro. Agora manda pedir o texto ao usuário (máximo da tool: 1100 → 1150).
+- `waiting_for_reply`: não dizia que a nota também vem cortada em 200.
+- Instruções, regra 1: dizia que uma transcrição feita pelo próprio Claude vem no delimitador; ela não vem.
+- `download_audio`: a transcrição guardada só vale com `transcribe`.
+- `new_chat`: voltou a dizer que uma conversa que já existe é aberta.
+- Nota do áudio: diz quando o arquivo é apagado (próximo `download_audio` ou início do MCP depois de 24 h).
+
+**No WhatsApp real**, com o MCP novo e mostrando só a forma das respostas: `open_whatsapp`, `ping`, `bridge_status`, `list_chats`, `triage_unread`, `read_messages` (conversa já lida), `open_chat`, `search_messages`, `list_contacts` e `waiting_for_reply` funcionaram; uma conversa não lida foi recusada (`CHAT_UNREAD`). Logo depois do `open_whatsapp`, a lista ainda não tinha carregado (`CHAT_LIST_NOT_FOUND`); segundos depois, sim. Não testei ao vivo as que escrevem ou mudam algo (rascunhos, reação, número, marcar não lida, áudio, etiquetas e notas): só os testes.
+
+Tamanhos agora: instruções 2038, total 31613. `pnpm -r build`, `typecheck` e `test` passam (shared 383, bridge 179, extension 1791, mcp 676 e 17 pulados, já com a 4.17).

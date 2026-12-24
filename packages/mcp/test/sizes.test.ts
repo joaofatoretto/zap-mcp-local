@@ -22,7 +22,7 @@ const TOOL_MAX: Record<string, number> = {
   propose_reaction: 1500,
   lookup_number: 1350,
   tag_contact: 1250,
-  set_contact_note: 1100,
+  set_contact_note: 1150,
   dom_probe: 950,
   mark_unread: 900,
   list_contacts: 900,
