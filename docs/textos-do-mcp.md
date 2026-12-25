@@ -21,6 +21,7 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Salvar contato: só recorrente, nome do que o usuário disse, dizer a ele, desmarcar vale | Dita uma vez só (estava em quatro lugares) | Parâmetro `save_contact`; a nota lembra o que ele decide no cartão |
 | Sincronizar com o celular é o padrão | Dita uma vez só | Parâmetro `sync_contact`, nota |
 | Uma correção do rascunho mantém o salvar e o não sincronizar que o usuário já escolheu | **Nova** (sessão 4.18) | Parâmetros `save_contact` e `sync_contact`; notas `PROPOSE_KEPT_SAVE_CONTACT_NOTE` e `PROPOSE_KEPT_NO_SYNC_NOTE`, só quando acontece |
+| Não salvar, dito na conversa: `save_contact: false` | **Nova** (sessão 4.19) | Parâmetro `save_contact` (o `propose_draft` foi de 6342 para 6474 caracteres, e o máximo dele, de propósito, para 6500); nota `PROPOSE_NO_SAVE_NOTE` no lugar da de salvar |
 | Reagir só a pedido | Fica | Instruções (2), `propose_reaction` |
 | `allow_unread` e `keep_read` só a pedido, para aquela conversa | Fica; um texto só para as quatro tools | Instruções (4), parâmetros, descrições |
 | Não lida volta a ficar não lida | Encurtada; "não confirmado" e "falhou" só na nota, quando acontecem | Descrições (`remarkedUnread`), notas |

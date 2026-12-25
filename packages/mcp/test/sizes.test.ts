@@ -11,7 +11,7 @@ import type { ResponseSize, TextSizes } from './sizes';
 const TEXT_MAX = 2048;
 /** Descrição + parâmetros (o JSON Schema) de cada tool, em caracteres. */
 const TOOL_MAX: Record<string, number> = {
-  propose_draft: 6350,
+  propose_draft: 6500,
   draft_reply: 3100,
   triage_unread: 2100,
   read_messages: 2000,

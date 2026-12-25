@@ -1285,7 +1285,13 @@ export const PROPOSE_NO_SYNC_NOTE =
 export const PROPOSE_KEPT_SAVE_CONTACT_NOTE =
   'Nota: esta proposta veio sem save_contact e continua com o salvar contato do rascunho anterior, com o mesmo nome: o contato é salvo quando o ' +
   'usuário aprovar o envio e a mensagem sair, e sincroniza com o celular, se nenhuma nota abaixo disser que não. Diga isso ao usuário; se ele ' +
-  'não quiser mais salvar, ele desmarca o "Salvar contato" no cartão.';
+  'não quiser mais salvar, proponha de novo com save_contact: false, ou ele desmarca o "Salvar contato" no cartão.';
+/** Sessão 4.19: com save_contact: false, o rascunho não salva, qualquer que fosse o anterior. */
+export const PROPOSE_NO_SAVE_NOTE = 'Nota: save_contact: false: este rascunho não salva o contato, mesmo que o anterior fosse salvar.';
+/** Uma extensão anterior à 4.19 recusa o campo; propor sem ele poderia salvar o contato sem ninguém dizer. */
+const NO_SAVE_REFUSED =
+  ' A extensão pode ser de uma versão anterior, que não conhece save_contact: false. Nada mudou na fila: se o rascunho anterior ia salvar o contato, peça ao ' +
+  'usuário para desmarcar o "Salvar contato" no cartão.';
 /** Sessão 4.18: sem sync_contact, o rascunho novo ficou com o opt-out do substituído (keptNoSync). Sem o nome. */
 export const PROPOSE_KEPT_NO_SYNC_NOTE =
   'Nota: o sync_contact: false do rascunho anterior continua valendo: se o contato for salvo, ele não sincroniza com o celular do usuário. Só se o ' +
@@ -1384,7 +1390,9 @@ export async function proposeDraftHandler(
       return text(ErrorCode.BAD_REQUEST + ': new_chat e new_number não vão juntos (new_chat é um contato salvo pelo nome; new_number, um número não salvo). Nada foi posto na fila.', true);
     }
     // Salvar contato (sessão 4.4): só numa conversa nova com um número não salvo, e com um nome válido. As mensagens nunca repetem o nome.
-    const saveContact = args.save_contact;
+    // Sessão 4.19: false é o usuário que disse para não salvar (noSaveContact); fora de um número novo, nada seria salvo mesmo.
+    const saveContact = args.save_contact === false ? undefined : args.save_contact;
+    const noSave = args.save_contact === false && newNumber;
     if (saveContact !== undefined) {
       if (!newNumber) {
         return text(
@@ -1466,6 +1474,8 @@ export async function proposeDraftHandler(
       ...(saveContact === undefined ? {} : { saveContact }),
       // Sessão 4.9: o opt-out; sincronizar é o padrão da extensão. O true vai à parte (newer).
       ...(noSync ? { syncContact: false } : {}),
+      // Sessão 4.19: nunca sai do pedido (veja newer): uma extensão da 4.18 o recusaria e, sem ele, continuaria a salvar.
+      ...(noSave ? { noSaveContact: true } : {}),
     };
     // Sessão 4.17: de onde veio cada chave Pix, telefone, e-mail ou link do texto, para o cartão. Um rascunho sem nenhum vai como sempre.
     const dataOrigins = await findOrigins?.(messages, { chat, newNumber });
@@ -1497,7 +1507,7 @@ export async function proposeDraftHandler(
       }
       r = await propose();
     }
-    if (!r.ok) return errorText(r.error, PROPOSE_HINTS);
+    if (!r.ok) return errorText(noSave && r.error.code === ErrorCode.BAD_REQUEST ? { ...r.error, message: r.error.message + NO_SAVE_REFUSED } : r.error, PROPOSE_HINTS);
     const result = r.result as ProposeDraftResult;
     const notes = [
       PROPOSE_NOTE,
@@ -1510,7 +1520,7 @@ export async function proposeDraftHandler(
       ...(newNumber ? [PROPOSE_NEW_NUMBER_NOTE] : []),
       ...(known ? [PROPOSE_RECHECKED_NOTE] : []),
       // Sessão 4.7: mantida desmarcada (com ou sem save_contact na chamada), a nota diz isso no lugar da do salvar.
-      ...(result.keptContactOff ? [PROPOSE_KEPT_CONTACT_OFF_NOTE] : saveContact !== undefined ? [PROPOSE_SAVE_CONTACT_NOTE] : result.keptSaveContact ? [PROPOSE_KEPT_SAVE_CONTACT_NOTE] : []),
+      ...(result.keptContactOff ? [PROPOSE_KEPT_CONTACT_OFF_NOTE] : saveContact !== undefined ? [PROPOSE_SAVE_CONTACT_NOTE] : noSave ? [PROPOSE_NO_SAVE_NOTE] : result.keptSaveContact ? [PROPOSE_KEPT_SAVE_CONTACT_NOTE] : []),
       ...(noSync ? [PROPOSE_NO_SYNC_NOTE] : result.keptNoSync ? [PROPOSE_KEPT_NO_SYNC_NOTE] : []),
       ...otherChatNote(dataOrigins),
       ...(dataOrigins && !newer.dataOrigins ? [PROPOSE_OLD_EXTENSION_NOTE] : []),

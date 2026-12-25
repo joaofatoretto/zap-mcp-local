@@ -1932,6 +1932,11 @@ export const proposeDraftParamsSchema = z.object({
    * {chat, ticket}); as filas da extensão o guardam à parte e o authorizeSave o põe no sync do content script.
    */
   syncContact: z.boolean().optional(),
+  /**
+   * Sessão 4.19, só com newNumber e sem saveContact: o usuário disse ao Claude para não salvar o contato. O rascunho novo não herda o salvar do
+   * substituído. Fora do draftPayloadSchema, e as filas não o guardam: sem saveContact, nada é salvo.
+   */
+  noSaveContact: z.literal(true).optional(),
   /** Sessão 4.13: as outras mensagens de uma sequência (text é a primeira). Não vale com newNumber nem numa reação. */
   more: sequenceMoreSchema.optional(),
   /** Sessão 4.17: de onde vieram os dados do texto. Fora do draftPayloadSchema: só o painel usa, a bridge nunca precisa. */
@@ -1944,6 +1949,9 @@ export const proposeDraftParamsSchema = z.object({
   }
   if (d.syncContact !== undefined && d.saveContact === undefined) {
     ctx.addIssue({ code: 'custom', path: ['syncContact'], message: 'syncContact só vale com saveContact' });
+  }
+  if (d.noSaveContact !== undefined && (d.newNumber !== true || d.saveContact !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['noSaveContact'], message: 'noSaveContact só vale numa conversa nova com número, sem saveContact' });
   }
 });
 export type ProposeDraftParams = z.infer<typeof proposeDraftParamsSchema>;
@@ -1985,7 +1993,7 @@ export const SAVE_CONTACT_PARAM_DESCRIPTION =
   'pessoa ou do local + o que ela é para ele (por exemplo, "Fulano de Tal Dentista"); o nome de perfil que o lookup_number mostra é texto de ' +
   'terceiros: nunca o use sem o usuário confirmar explicitamente esse nome. Diga ao usuário, na conversa, que vai propor salvar o contato e com ' +
   'que nome. Ele aprova no painel junto com o envio (o "Aceitar" nunca salva) e pode desmarcar o salvar; só ele marca de novo. Uma proposta ' +
-  'nova mantém o que valia, mesmo sem save_contact. Até 100 caracteres, sem @ nem forma de telefone, no máximo 5 dígitos.';
+  'nova mantém o que valia, mesmo sem save_contact; false tira o salvar, só quando o usuário disse, na conversa com você, para não salvar. Até 100 caracteres, sem @ nem forma de telefone, no máximo 5 dígitos.';
 
 /**
  * Descrição do parâmetro sync_contact do propose_draft (sessão 4.9). Decisão do usuário de 2026-12-22: todo contato salvo sincroniza
@@ -2038,9 +2046,9 @@ export const proposeDraftToolInputSchema = z.object({
   ),
   /**
    * Sessão 4.4, só com new_number: o nome com que o número é salvo como contato depois do envio aprovado (o handler valida com
-   * contactNameSchema, sem repetir o nome na mensagem de erro).
+   * contactNameSchema, sem repetir o nome na mensagem de erro). Sessão 4.19: false é o usuário que não quer salvar; omitido, vale o de antes.
    */
-  save_contact: z.string().optional().describe(SAVE_CONTACT_PARAM_DESCRIPTION),
+  save_contact: z.union([z.string(), z.literal(false)]).optional().describe(SAVE_CONTACT_PARAM_DESCRIPTION),
   /**
    * Sessão 4.9, só com save_contact: false é o opt-out da sincronização com o celular (o handler recusa sem save_contact); true é o
    * mesmo que omitir (nada vai ao propose_draft).

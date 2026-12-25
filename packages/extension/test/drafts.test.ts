@@ -772,6 +772,29 @@ describe('fila de rascunhos: salvar contato novo (saveContact, sessão 4.4)', ()
     expect((await queue.state()).drafts[0]).not.toHaveProperty('saveContact');
   });
 
+  it('noSaveContact (sessão 4.19): o usuário disse para não salvar, e o rascunho novo não herda o nome nem o opt-out; depois, um nome novo volta a valer', async () => {
+    const { queue, saves } = setupS();
+    const { saveContact: _omit, ...withoutSave } = proposal();
+    await queue.propose(proposal({ syncContact: false }));
+    const r = await queue.propose({ ...withoutSave, noSaveContact: true });
+    expect(r).toEqual({ ok: true, value: { id: 'id-2', chat: UK, queued: 1, replaced: true } });
+    for (const key of ['saveContact', 'declinedContact', 'syncContact', 'contactKeptOff', 'noSaveContact']) expect(saves.at(-1)!.drafts[0], key).not.toHaveProperty(key);
+    // Sem o campo, a proposta seguinte mantém o que vale agora: não salvar.
+    await queue.propose(withoutSave);
+    expect((await queue.state()).drafts[0]).not.toHaveProperty('saveContact');
+    await queue.propose(proposal());
+    expect((await queue.state()).drafts).toMatchObject([{ saveContact: NAME }]);
+    // O que o usuário desmarcou no cartão continua lá, desmarcado: só ele marca de novo.
+    await queue.setSaveContact('id-4', false);
+    expect(await queue.propose({ ...withoutSave, noSaveContact: true })).toMatchObject({ ok: true, value: { keptContactOff: true } });
+    expect((await queue.state()).drafts).toMatchObject([{ declinedContact: NAME, contactKeptOff: true }]);
+    expect((await queue.state()).drafts[0]).not.toHaveProperty('saveContact');
+    // Só com newNumber e sem saveContact.
+    for (const bad of [{ chat: 'Ana Exemplo', text: 'Oi', noSaveContact: true }, proposal({ noSaveContact: true }), { ...withoutSave, noSaveContact: false }]) {
+      expect(await queue.propose(bad)).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
+    }
+  });
+
   it('sem nada para herdar, uma proposta sem nome não salva (sessão 4.18): rascunho sem nome, ou descartado antes', async () => {
     const { queue } = setupS();
     const { saveContact: _omit, ...withoutSave } = proposal();

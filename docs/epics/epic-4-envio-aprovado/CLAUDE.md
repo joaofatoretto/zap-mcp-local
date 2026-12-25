@@ -30,6 +30,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 16. [Sessão 4.16 — Conversa que já existe abre direto da lista](./session-4.16-conversa-que-ja-existe-abre-direto.md)
 17. [Sessão 4.17 — Alerta de golpe no cartão do painel](./session-4.17-alerta-de-golpe-no-cartao-do.md)
 18. [Sessão 4.18 — Arestas achadas na revisão de 2026-12-24](./session-4.18-arestas-achadas-na-revisao-de-2026.md)
+19. [Sessão 4.19 — Não salvar o contato dito na conversa](./session-4.19-nao-salvar-o-contato-dito-na.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
