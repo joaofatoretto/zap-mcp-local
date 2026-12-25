@@ -8,7 +8,7 @@ import {
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
   searchProbeParamsSchema, searchProbeResultSchema, checkNewChatParamsSchema, checkNewChatResultSchema,
   lookupNumberParamsSchema, lookupNumberResultSchema, openNumberParamsSchema, openNumberResultSchema,
-  saveContactParamsSchema, saveContactResultSchema, downloadAudioParamsSchema, downloadAudioResultSchema,
+  saveContactParamsSchema, saveContactResultSchema, downloadAudioParamsSchema, downloadAudioResultSchema, watchStartParamsSchema, watchStartResultSchema, watchStopParamsSchema,
 } from '@zap/shared';
 import type {
   DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, ReloadExtensionResult, RequestMessage,
@@ -81,6 +81,8 @@ export const CONTENT_OPEN_NUMBER = 'zap:openNumber';
  * saveContactContentParamsSchema {chat, number, name}, com o número e o nome tirados da fila de envios.
  */
 export const CONTENT_SAVE_CONTACT = 'zap:saveContact';
+/** Mensagem interna service worker -> content script (sessão 1.8): observa a linha de uma conversa na lista, só lendo. */
+export const CONTENT_WATCH_START = 'zap:watchStart';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -162,6 +164,8 @@ export interface ExtensionControl {
    * (o propose_draft com newNumber exige uma). Sem elas, nenhum lookup_number passa.
    */
   numbers?: NumberMethods;
+  /** As observações da lista (sessão 1.8, watchhub.ts). Sem elas, nenhum watch_start passa. */
+  watches?: { expect(id: string): void; stop(id: string): boolean };
 }
 
 /** O que o handleRequest usa das consultas de número (numberchecks.ts; injetável para os testes). */
@@ -271,6 +275,11 @@ export async function handleRequest(
     return r.ok ? { type: 'response', id: req.id, ok: true, result: r.value } : err(req.id, r.error.code, r.error.message);
   }
   if (req.method === Method.wake_tab) return wakeTab(req, tabs);
+  if (req.method === Method.watch_stop && control?.watches) {
+    const params = watchStopParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para watch_stop.');
+    return { type: 'response', id: req.id, ok: true, result: { stopped: control.watches.stop(params.data.id) } };
+  }
   if (DRAFT_METHODS.has(req.method) && control?.drafts) return handleDraftRequest(req, control.drafts);
   if (req.method === Method.list_sends && control?.sends) {
     // Só leitura, atendido aqui (sem aba, fora da trava: UNCOUNTED_METHODS).
@@ -396,6 +405,13 @@ export async function handleRequest(
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para download_audio (chat com 1–200 caracteres; id de mensagem do read_messages; allowUnread opcional).');
     message = { type: CONTENT_DOWNLOAD_AUDIO, params: params.data };
     resultSchema = downloadAudioResultSchema;
+  } else if (req.method === Method.watch_start && control?.watches) {
+    // Sessão 1.8. O nome da conversa nunca vai para a mensagem de erro.
+    const params = watchStartParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para watch_start.');
+    control.watches.expect(params.data.id);
+    message = { type: CONTENT_WATCH_START, params: params.data };
+    resultSchema = watchStartResultSchema;
   } else if (req.method === Method.send_draft) {
     // Envio aprovado (sessão 4.1): só com o bilhete do envio que este service worker começou para um item aprovado no painel. O
     // authorize roda depois de achar a aba e passar pela trava (um envio que nem chega a uma aba não gasta o teto nem o bilhete); o

@@ -21,6 +21,7 @@ import {
   readMessagesHandler, remarkTiming, remarkedChats, triageUnreadHandler,
 } from '../src/tools';
 import type { DownloadAudioDeps } from '../src/tools';
+import { waitForMessageHandler, waitStates } from '../src/wait';
 
 /**
  * O Claude Code corta aqui as instruções do servidor e a descrição de uma tool que já entra carregada (v2.1.296 em diante; antes, 2048),
@@ -171,6 +172,11 @@ export async function responseSizes(): Promise<ResponseSize[]> {
     await add('lookup_number', lookupNumberHandler(
       stub({ lookup_number: { number, profile: { title: 'Fulana Teste', subtitle: 'Recado inventado' } } }), { number }, new ShownNumbers(),
     ));
+    const waited = { chat: 'Ana Exemplo', count: 3, messages: TEXTS.slice(0, 3).map((preview, i) => ({ time: clock(i), preview })), stop: 'quiet' };
+    const waiting = (result: object) => waitForMessageHandler({ wait: async () => ({ ok: true, result }) } as unknown as BridgeClient, { chat: 'Ana Exemplo' }, { knowsChat: async () => true });
+    await add('wait_for_message (3)', waiting(waited));
+    await add('wait_for_message (prazo)', waiting({ chat: 'Ana Exemplo', count: 0, messages: [], stop: 'deadline' }));
+    waitStates.clear();
     await withStore(async (provider) => {
       const store = (await provider.get())!;
       await add('search_messages (vazia)', searchMessagesHandler(provider, {}));

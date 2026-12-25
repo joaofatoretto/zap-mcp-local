@@ -47,6 +47,8 @@ Os itens "dentro da linha" são relativos a cada `[role=row]`.
 | `mention` | `[data-testid="icon-mentions"]` | Marcador @ | 1 linha | alta |
 | `rowClickTarget` | `[data-testid="cell-frame-container"]` | Onde o `open_chat` clica: o miolo da linha (alternativas: o `div[data-chatlist-index]` e o `gridcell`). Os eventos borbulham até o gridcell, como num clique de verdade | presente em todas as linhas das sondas da lista; teste manual de 2026-12-18: o clique sintético abriu a conversa em 6 de 6 tentativas (0,5–0,8 s, aba em segundo plano) | alta |
 
+**A linha quando chega uma mensagem (sessão 1.8):** sonda só de leitura de 2026-12-25, com o MutationObserver na página por 40 min, 20 linhas montadas, janela visível e sem foco, nenhuma conversa aberta. Chegou uma mensagem, numa conversa que não mudou de posição: a prévia e a hora mudaram juntas (a hora já era a do minuto) e a contagem subiu de 1 em outra mutação, 26 ms depois. Por isso a observação espera 1,5 s quando só o texto e a hora mudaram. O `NOT_A_MESSAGE_PREVIEW_RE` ("digitando…", "gravando áudio…" e os textos de mensagem apagada) é hipótese: nada disso apareceu na sonda. Também não vistos: uma mensagem com a conversa aberta, a linha subindo para o topo, uma reação chegando, a janela coberta.
+
 ### Filtros da lista (sessão 1.5, `CHAT_FILTER_SELECTORS`)
 
 Sonda de `app` de 2026-12-19 (estrutura mascarada; depois do deploy, os rótulos dos filtros padrão saem em claro por `KNOWN_UI_LABELS`):

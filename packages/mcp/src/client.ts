@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { CALL_END_PATH } from '@zap/shared';
-import type { HealthResponse, RpcResponse } from '@zap/shared';
+import { CALL_END_PATH, ErrorCode, WAIT_PATH, waitLineSchema } from '@zap/shared';
+import type { HealthResponse, RpcResponse, WaitParams, WaitResult } from '@zap/shared';
 import { readToken } from '@zap/shared/node';
 
 export class BridgeError extends Error {
@@ -35,6 +35,22 @@ export interface BridgeKeeper {
 
 /** O aviso de fim de chamada nunca segura o resultado da tool por mais que isto. */
 export const CALL_END_TIMEOUT_MS = 2_000;
+
+/** Como uma espera (wait) acabou. */
+export type WaitReply = { ok: true; result: WaitResult } | { ok: false; error: { code: string; message: string } };
+
+/** O que quem espera fica sabendo no caminho. */
+export interface WaitHooks {
+  /** Aborta quando quem chamou desistiu: a bridge vê a conexão fechar e para a observação. */
+  signal?: AbortSignal | undefined;
+  /** A observação começou; mounted: a conversa está entre as linhas desenhadas da lista. */
+  onStart?: (mounted: boolean) => void;
+  /** A cada linha de vida da bridge. */
+  onBeat?: () => void;
+}
+/** Sem nenhuma linha da bridge por este tempo, ela não está mais lá (ela escreve uma a cada WAIT_BEAT_MS). */
+export const WAIT_SILENCE_MS = 90_000;
+const WAIT_LOST: WaitReply = { ok: false, error: { code: ErrorCode.WAIT_INTERRUPTED, message: 'A bridge do Zap parou de responder no meio da espera, e ela acabou.' } };
 
 /** Uma chamada de tool do MCP: todos os RPCs dela levam o mesmo id (o limite de ritmo da bridge nunca corta um fluxo no meio). */
 export interface CallScope {
@@ -131,6 +147,62 @@ export class BridgeClient {
     const r = json as RpcResponse | null;
     if (!r || typeof r !== 'object' || typeof r.ok !== 'boolean') throw new BridgeError('BAD_REPLY', 'Resposta inesperada da bridge.');
     return r;
+  }
+
+  /**
+   * Espera a próxima mensagem de uma conversa (sessão 1.8): um pedido que fica aberto até a resposta, o prazo ou uma queda. Não passa pelo
+   * /rpc: não conta no limite de ritmo nem ocupa as outras tools. Só rejeita com BridgeError (a espera nem começou).
+   */
+  async wait(params: WaitParams, hooks: WaitHooks = {}): Promise<WaitReply> {
+    await this.up();
+    const token = readToken(this.opts.configDir);
+    if (!token) throw new BridgeError('NO_TOKEN', 'Token não encontrado. Rode pnpm build e depois pnpm bridge uma vez para criá-lo e cole-o nas opções da extensão.');
+    const silent = new AbortController();
+    let timer = setTimeout(() => silent.abort(), WAIT_SILENCE_MS);
+    try {
+      let res: Response;
+      try {
+        res = await fetch(this.base() + WAIT_PATH, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+          signal: AbortSignal.any([silent.signal, ...(hooks.signal ? [hooks.signal] : [])]),
+        });
+      } catch {
+        if (hooks.signal?.aborted) return WAIT_LOST;
+        throw new BridgeError('BRIDGE_DOWN', 'A bridge não está no ar: rode pnpm build e depois pnpm bridge na raiz do projeto Zap, e tente de novo.');
+      }
+      if (!res.headers.get('content-type')?.startsWith('application/x-ndjson') || !res.body) {
+        // Recusada antes de começar.
+        const r = await res.json().catch(() => null) as RpcResponse | null;
+        if (r?.ok === false && typeof r.error?.code === 'string') return r;
+        throw new BridgeError('BAD_REPLY', 'Resposta inesperada da bridge.');
+      }
+      let rest = '';
+      const decoder = new TextDecoder();
+      try {
+        for await (const chunk of res.body) {
+          clearTimeout(timer);
+          timer = setTimeout(() => silent.abort(), WAIT_SILENCE_MS);
+          rest += decoder.decode(chunk, { stream: true });
+          const lines = rest.split('\n');
+          rest = lines.pop()!;
+          for (const raw of lines) {
+            const line = waitLineSchema.safeParse(JSON.parse(raw));
+            if (!line.success) continue;
+            if (line.data.t === 'end') return line.data.response;
+            if (line.data.t === 'started') hooks.onStart?.(line.data.mounted);
+            else hooks.onBeat?.();
+          }
+        }
+      } catch {
+        // A conexão caiu, ficou calada ou foi abortada.
+      }
+      return WAIT_LOST;
+    } finally {
+      clearTimeout(timer);
+      silent.abort();
+    }
   }
 
   /**

@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, ErrorCode, Method } from '@zap/shared';
+import { DEFAULT_PORT, ErrorCode, Method, WATCH_PORT_PREFIX } from '@zap/shared';
 import { Connection } from './connection';
 import type { ConnectionStatus, SocketLike } from './connection';
 import { DRAFTS_KEY, LAST_ACCEPT_KEY, createDraftQueue } from './drafts';
@@ -13,6 +13,7 @@ import { createQueueKeeper } from './queuekeeper';
 import type { KeyValueStore } from './queuekeeper';
 import { createExtensionLimiter } from './ratelimit';
 import { createSendScheduler } from './scheduler';
+import { createWatchHub } from './watchhub';
 
 /**
  * Quando começou cada ação em andamento nas abas do WhatsApp (sessão 4.10): com alguma, a extensão não se recarrega. Uma aba que parou de
@@ -77,12 +78,16 @@ const keeper = createQueueKeeper({
   reload: () => void setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
 });
 
+/** As observações da lista (sessão 1.8): cada uma tem uma porta com o content script e vale só nesta conexão com a bridge. */
+const watches = createWatchHub((id, event) => conn.sendWatchEvent(id, event));
+
 /** O status publicado para o painel (storage.session, chave connStatus), com desde quando está nesse estado. */
 let connRecord: ConnStatusRecord | null = null;
 function publishStatus(s: ConnectionStatus): void {
   connRecord = { ...s, since: connRecord?.state === s.state ? connRecord.since : Date.now() };
   void chrome.storage.session.set({ [CONN_STATUS_KEY]: connRecord }).catch(() => {});
   if (s.state === 'connected') void keeper.settle().catch(() => {});
+  else watches.closeAll();
   // Conectou (ou caiu): o agendador de envios olha de novo.
   void kickSends();
 }
@@ -188,6 +193,7 @@ const conn = new Connection({
         typeAfter: (params) => sends.typeAfter(params),
       },
       numbers: { takeLookup: () => numbers.takeLookup(), record: (n, p) => numbers.record(n, p) },
+      watches,
     }, limiter);
     if (req.method === Method.type_draft) typing.observe(req, response);
     return response;
@@ -301,6 +307,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // Só o token e a porta (as opções) reiniciam a conexão: as contagens do dia (sendCount, newNumberSendCount, numberLookupCount)
   // também moram no storage.local e mudam no meio de um envio ou de uma consulta.
   if (area === 'local' && ('token' in changes || 'port' in changes)) conn.restart();
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  // Só de um content script da própria extensão numa aba do WhatsApp.
+  if (!port.name.startsWith(WATCH_PORT_PREFIX)) return;
+  if (port.sender?.id === chrome.runtime.id && port.sender.tab?.url?.startsWith('https://web.whatsapp.com/')) watches.connect(port);
+  else port.disconnect();
 });
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {

@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
   NUMBER_LOOKUP_DAILY_CAP, SEND_DAILY_CAP, SEND_HOURLY_CAP, domProbeParamsSchema, downloadAudioToolInputSchema, draftReplyToolInputSchema, listChatsToolInputSchema,
   lookupNumberToolInputSchema, markUnreadToolInputSchema, openChatToolInputSchema, proposeDraftToolInputSchema, proposeReactionToolInputSchema, readMessagesToolInputSchema,
-  triageUnreadToolInputSchema,
+  triageUnreadToolInputSchema, waitForMessageToolInputSchema,
 } from '@zap/shared';
 import type { BridgeClient } from './client';
 import {
@@ -16,6 +16,8 @@ import type { DownloadAudioDeps } from './tools';
 import { PROPOSE_REACTION_DESCRIPTION, proposeReactionHandler } from './reaction';
 import type { MessageLookup } from './reaction';
 import type { OriginLookup } from './origins';
+import { WAIT_FOR_MESSAGE_DESCRIPTION, waitForMessageHandler } from './wait';
+import type { WaitDeps } from './wait';
 
 export interface McpServerOptions {
   /** Sessão 4.12: a mensagem que o Zap leu com esse id (o banco local). Sem ele, o propose_reaction recusa. */
@@ -30,6 +32,8 @@ export interface McpServerOptions {
   chromeDebugPort?: () => Promise<boolean | null>;
   /** Registra também o dom_probe, que só serve para mapear seletores (ZAP_DEV_TOOLS=1). Fora do desenvolvimento, só pesaria no contexto do agente. */
   devTools?: boolean;
+  /** Sessão 1.8: o Zap já viu a conversa a esperar (wait.ts)? Sem ele (sem banco), o nome não é conferido. */
+  knowsChat?: WaitDeps['knowsChat'];
   /** O aviso de que este MCP é de um build anterior ao do disco (sessão 4.10, ownbuild.ts). Só o index.ts o passa. */
   outdatedNotice?: (always?: boolean) => string | undefined;
 }
@@ -194,6 +198,22 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
       inputSchema: lookupNumberToolInputSchema.shape,
     },
     (args) => run('lookup_number', (c) => lookupNumberHandler(c, args, shown)),
+  );
+  server.registerTool(
+    'wait_for_message',
+    { description: WAIT_FOR_MESSAGE_DESCRIPTION, inputSchema: waitForMessageToolInputSchema.shape },
+    (args, extra) => {
+      const progressToken = extra._meta?.progressToken;
+      let progress = 0;
+      return run('wait_for_message', (c) => waitForMessageHandler(c, args, { knowsChat: opts.knowsChat ?? (async () => true) }, {
+        signal: extra.signal,
+        ...(progressToken === undefined ? {} : {
+          progress: (ms: number) => void extra.sendNotification({
+            method: 'notifications/progress', params: { progressToken, progress: ++progress, message: 'esperando a mensagem (' + Math.floor(ms / 60_000) + ' min)' },
+          }).catch(() => undefined),
+        }),
+      }));
+    },
   );
   server.registerTool(
     'mark_unread',

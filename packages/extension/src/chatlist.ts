@@ -21,6 +21,12 @@ function cut(s: string, max: number): string {
   return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s;
 }
 
+/** A prévia (last-msg-status) é a de uma reação, e não a de uma mensagem. */
+export function showsReaction(previewEl: Element): boolean {
+  const el = queryFirst(previewEl, CHAT_LIST_SELECTORS.previewReaction);
+  return el !== null && REACTION_PREVIEW_RE.test(plainText(el));
+}
+
 /**
  * Lê uma linha da lista: nome, hora, prévia, não lidas e marcas (silenciada, fixada, menção).
  * null quando a linha não tem nome (linha ainda vazia, ou outro tipo de item).
@@ -39,8 +45,7 @@ export function readChatRow(row: Element): ChatRow | null {
   let preview = cleanText(previewEl?.getAttribute('title') ?? '');
   if (sender !== '' && preview.startsWith(sender + ':')) preview = preview.slice(sender.length + 1).trim();
   // Sessão 4.18: numa reação, o title é só a mensagem que a recebeu (que pode ser do usuário): vale o texto visível, 'Reagiu com 👍 a: "..."'.
-  const reactionEl = previewEl ? queryFirst(previewEl, c.previewReaction) : null;
-  if (previewEl && reactionEl && REACTION_PREVIEW_RE.test(plainText(reactionEl))) preview = cleanText(plainText(previewEl));
+  if (previewEl && showsReaction(previewEl)) preview = cleanText(plainText(previewEl));
   // Uma conversa com um rascunho na caixa não tem o elemento da prévia: ela sai vazia, e o texto do rascunho nunca é lido.
   if (preview === '') {
     const textEl = previewEl ? queryFirst(previewEl, c.previewText) : null;

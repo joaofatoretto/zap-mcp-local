@@ -2,7 +2,7 @@ import {
   CLOSE_AUTH_FAILED, CLOSE_REPLACED, KEEPALIVE_INTERVAL_MS, PROTOCOL_VERSION, SEND_TIMEOUT_MS, WS_PATH, acceptRemarkSchema, draftFlowOutcomeSchema,
   parseBridgeMessage, sendFlowOutcomeSchema,
 } from '@zap/shared';
-import type { AcceptRemark, DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage, SendFlowOutcome } from '@zap/shared';
+import type { AcceptRemark, DraftFlowOutcome, DraftPayload, RequestMessage, ResponseMessage, SendFlowOutcome, WatchEvent } from '@zap/shared';
 import { backoffDelay } from './logic';
 import type { TypingEnd } from './typingend';
 
@@ -129,6 +129,14 @@ export class Connection {
    */
   sendApproved(ticket: string, draft: DraftPayload, timeoutMs: number = SEND_TIMEOUT_MS): Promise<SendReply> {
     return this.startFlow(this.pendingSends, timeoutMs, (id) => ({ type: 'send_approved', id, ticket, draft }));
+  }
+
+  /** Conta à bridge o que uma observação viu (sessão 1.8). Sem conexão, nada: a espera já acabou por lá. */
+  sendWatchEvent(id: string, event: WatchEvent): void {
+    if (this.status.state !== 'connected' || !this.socket) return;
+    try {
+      this.socket.send(JSON.stringify({ type: 'watch_event', id, event }));
+    } catch { /* o close cuida */ }
   }
 
   /** Conectada a uma bridge que guarda a fila do painel durante uma recarga (sessão 4.10). */

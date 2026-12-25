@@ -244,6 +244,13 @@ export const UNREAD_DIVIDER_RE = /^\d+\s+(?:mensagem|mensagens)\s+não\s+lidas?$
 /** O texto do previewReaction numa reação (visto ao vivo em 2026-12-25: "Reagiu com 👍 a:"); reagi e reacted, por hipótese. */
 export const REACTION_PREVIEW_RE = /\b(?:reagiu|reagi|reacted)\b/i;
 
+/**
+ * Prévias que não são uma mensagem (sessão 1.8): "digitando", "gravando áudio" e uma apagada. Hipótese: textos fixos da interface, não vistos numa
+ * sonda. Uma mensagem de verdade com esse texto ainda conta pela contagem de não lidas.
+ */
+export const NOT_A_MESSAGE_PREVIEW_RE =
+  /^(?:.{1,80} está )?(?:digitando|gravando(?: um)? áudio|typing|recording audio)\s*(?:\.{3}|…)$|^(?:(?:esta )?mensagem (?:foi )?apagada|você apagou (?:esta|uma) mensagem|this message was deleted|you deleted this message)\.?$/i;
+
 /** Rótulo do filtro "Não lidas" (o único filtro que o código liga). */
 export const UNREAD_FILTER_LABELS: ReadonlySet<string> = new Set(['Não lidas', 'Unread']);
 /** Rótulos do filtro "Tudo" (a lista inteira), em pt-BR e en. */

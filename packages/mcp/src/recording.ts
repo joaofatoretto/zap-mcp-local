@@ -2,10 +2,10 @@
 // list_chats ou read_messages que deu certo, valida o resultado e o guarda. Qualquer falha do banco é engolida (aviso no stderr,
 // uma vez por operação, sem conteúdo) e a resposta volta intacta (o mesmo objeto), a não ser pelo conteúdo das mensagens escondidas.
 import { randomUUID } from 'node:crypto';
-import type { ListChatsResult, RpcResponse } from '@zap/shared';
+import type { ListChatsResult, RpcResponse, WaitParams } from '@zap/shared';
 import { chatNameKey, listChatsResultSchema, readMessagesResultSchema } from '@zap/shared';
 import { BridgeClient } from './client';
-import type { BridgeClientOptions, CallScope } from './client';
+import type { BridgeClientOptions, CallScope, WaitHooks, WaitReply } from './client';
 import type { StoreProvider } from './store';
 
 export class RecordingBridgeClient extends BridgeClient {
@@ -27,6 +27,24 @@ export class RecordingBridgeClient extends BridgeClient {
     if (r.ok && (method === 'list_chats' || method === 'read_messages')) await this.record(method, r.result, params);
     if (r.ok && method === 'read_messages') return this.masked(r);
     return r.ok && method === 'list_chats' ? this.maskedList(r) : r;
+  }
+
+  /** Sessão 1.8: as prévias de uma espera saem da mesma linha da lista, então valem as mesmas regras do maskedList. */
+  override async wait(params: WaitParams, hooks?: WaitHooks): Promise<WaitReply> {
+    const r = await super.wait(params, hooks);
+    if (!r.ok || r.result.messages.length === 0) return r;
+    try {
+      const store = await this.store.get();
+      if (!store) return r;
+      const { messages, chat } = r.result;
+      const rows = messages.map((m) => ({ name: chat, ...m }));
+      const { chats } = store.maskChatList({ chats: rows, total: null, scanned: rows.length, stop: 'limit' });
+      if (chats === rows) return r;
+      return { ...r, result: { ...r.result, messages: chats.map(({ name: _name, ...m }) => m) } };
+    } catch (err) {
+      this.store.warn('esconder mensagens da espera', err);
+      return r;
+    }
   }
 
   /** Sessão 3.5: a lista sem a prévia das mensagens escondidas, com as mesmas regras do masked. As outras linhas ficam como vieram. */

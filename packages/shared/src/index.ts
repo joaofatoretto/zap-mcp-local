@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SEQUENCE_MAX_MESSAGES } from './sendconfig';
+import { watchEventMessageSchema } from './wait';
 
 // Constantes ---------------------------------------------------------------
 export const DEFAULT_PORT = 47821;
@@ -22,6 +23,7 @@ export const WHATSAPP_URL_PATTERN = 'https://web.whatsapp.com/*';
 
 // Limite de ritmo (sessão 2.2) -------------------------------------------------------
 export * from './ratelimit';
+export * from './wait';
 /**
  * Folga do maior fluxo de uma tool (o draft_reply e o aceite do painel: open_chat, quote_message, type_draft, cancel_quote e até
  * quatro mark_unread da remarcação conferida). É a reserva de uma chamada de tool sem nome conhecido e o menor limite aceito. A bridge reserva, para cada chamada
@@ -320,6 +322,10 @@ export const ErrorCode = {
   DOWNLOAD_AMBIGUOUS: 'DOWNLOAD_AMBIGUOUS',
   /** download_audio (MCP): o arquivo novo não é um áudio Ogg válido (vazio, grande demais ou sem o cabeçalho). Nada foi movido. */
   DOWNLOAD_INVALID: 'DOWNLOAD_INVALID',
+  /** wait_for_message (sessão 1.8): a espera caiu no meio (a página do WhatsApp se foi, a bridge reiniciou ou parou de responder). */
+  WAIT_INTERRUPTED: 'WAIT_INTERRUPTED',
+  /** wait_for_message: quem esperava desistiu (só no log de auditoria: ninguém recebe a resposta). */
+  WAIT_CANCELLED: 'WAIT_CANCELLED',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -355,6 +361,9 @@ export const Method = {
   // Sessão 0.7: acorda a aba do WhatsApp que o Chrome descartou, como quem clica nela (atendido pelo service worker; não age no
   // WhatsApp nem conta no limite). Só o open_whatsapp e o pnpm chrome o chamam.
   wake_tab: 'wake_tab',
+  // Sessão 1.8: observar a linha de uma conversa na lista, sem clicar nem rolar, e parar. Só a bridge os manda, para uma espera do WAIT_PATH
+  // (pelo /rpc, recusados); não agem no WhatsApp nem contam no limite.
+  watch_start: 'watch_start', watch_stop: 'watch_stop',
 } as const;
 
 /** Resposta do wake_tab: woken diz se havia uma aba descartada (false: já há uma aba viva, nada foi feito). */
@@ -383,7 +392,7 @@ export type MethodName = (typeof Method)[keyof typeof Method];
 export const UNCOUNTED_METHODS: ReadonlySet<string> = new Set<string>([
   Method.ping, Method.dom_probe, Method.reload_extension, Method.wake_tab,
   Method.propose_draft, Method.list_drafts, Method.accept_draft, Method.discard_draft,
-  Method.list_sends,
+  Method.list_sends, Method.watch_start, Method.watch_stop,
 ]);
 /** Todos os nomes de métodos conhecidos (logs e auditoria só escrevem nomes daqui). */
 export const KNOWN_METHODS: ReadonlySet<string> = new Set<string>(Object.values(Method));
@@ -519,6 +528,7 @@ export const extensionMessageSchema = z.union([
   sendApprovedMessageSchema,
   keepQueueMessageSchema,
   takeQueueMessageSchema,
+  watchEventMessageSchema,
 ]);
 /** Mensagens que a bridge envia para a extensão. */
 export const bridgeMessageSchema = z.union([

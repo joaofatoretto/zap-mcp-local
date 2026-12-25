@@ -24,6 +24,8 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Não salvar, dito na conversa: `save_contact: false` | **Nova** (sessão 4.19) | Parâmetro `save_contact` (o `propose_draft` foi de 6342 para 6474 caracteres, e o máximo dele, de propósito, para 6500); nota `PROPOSE_NO_SAVE_NOTE` no lugar da de salvar |
 | Reagir só a pedido | Fica | Instruções (2), `propose_reaction` |
 | `allow_unread` e `keep_read` só a pedido, para aquela conversa | Fica; um texto só para as quatro tools | Instruções (4), parâmetros, descrições |
+| Pedir para esperar a resposta de alguém já autoriza abrir essa conversa, mesmo não lida, e só ela | **Nova** (sessão 1.8, decisão do usuário) | Nota do `wait_for_message` com mensagem (`WAIT_READ_NOTE`), na hora em que a autorização é usada; as instruções não mudaram (o pedido é o "pedido explícito" da regra 4) |
+| Esperar uma vez, sem consultar a lista em laço; só a conversa que o usuário nomeou | **Nova** (sessão 1.8) | Descrição do `wait_for_message` e o parâmetro `chat` |
 | Não lida volta a ficar não lida | Encurtada; "não confirmado" e "falhou" só na nota, quando acontecem | Descrições (`remarkedUnread`), notas |
 | `RATE_LIMITED`: esperar, sem laço, avisar | Encurtada | Instruções (6), dica do erro |
 | Abrir o WhatsApp só pelo `open_whatsapp`, sem perguntar | Encurtada e agora inteira (antes chegava cortada) | Instruções (7), `open_whatsapp`, dicas dos erros |
@@ -137,3 +139,12 @@ Três tools novas somam 2595 caracteres ao cliente que carrega tudo (de 31613 pa
 | delete_message (confirmado) | 277 (155) |
 | restore_message | 291 (204) |
 | restore_message (lista de 1) | 630 (390) |
+
+## Sessão 1.8: esperar a resposta de alguém
+
+Uma tool nova, `wait_for_message`: 745 + 352 = 1097 caracteres no cliente que carrega tudo (de 33463 para 34587, com o nome dela; o máximo do total subiu de propósito, de 33650 para 34650) e 27 no que adia as tools (só o nome). As instruções não mudaram. As notas só vêm quando acontecem: já estava lá (`already`), um teto fechou a sequência, o usuário já respondeu, a lista não mostrou todas, uma escondida, o prazo acabou, a lista fora de vista. As dicas dos erros da espera ficam em `WAIT_HINTS` (`wait.ts`), porque as das outras tools mandariam repetir outra coisa.
+
+| Resposta típica, com dados inventados | Total (avisos) |
+|---|---|
+| wait_for_message (3) | 885 (535) |
+| wait_for_message (prazo) | 538 (405) |
