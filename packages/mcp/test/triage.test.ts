@@ -366,3 +366,17 @@ describe('leitura em várias passagens', () => {
     expect(partial).toMatchObject({ stop: 'time', scanned: 5, nextIndex: 5 });
   });
 });
+
+describe('reação na triagem (sessão 1.7)', () => {
+  it('a reação a uma pergunta do usuário não sai como pergunta nem como promoção: incerto, fora do ruído', () => {
+    const r = buildTriage(list([
+      chat('Ana Exemplo', '14:00', { preview: 'Reagiu com 👍 a: "Você quer 50% de desconto?"' }),
+      chat('Turma Inventada', '13:00', { preview: 'Carla Inventada reagiu com ❤️ a: "Você vem amanhã?"', unread: 3 }),
+    ]), triageBudget(), NOW);
+    expect(r.likelyNoise).toEqual([]);
+    expect(r.toReply.map((c) => [c.name, c.reply, c.replyWhy])).toEqual([
+      ['Turma Inventada', 'incerto', 'varias_nao_lidas'],
+      ['Ana Exemplo', 'incerto', 'reacao'],
+    ]);
+  });
+});

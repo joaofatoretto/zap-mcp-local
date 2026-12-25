@@ -8,6 +8,7 @@ import { chatNameKey } from '@zap/shared';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 import { HIDDEN_QUOTE_JSON, HiddenMessages } from './hidden';
 import type { EraseResult, HiddenState, QuarantineReason, QuarantineResult, QuarantinedItem } from './hidden';
+import { REACTION_CORE } from './reactionpreview';
 import type { Transcript } from './transcribe';
 
 /** Versão do esquema (PRAGMA user_version). */
@@ -458,9 +459,9 @@ export interface ReceivedText {
 
 /**
  * A prévia de uma reação ('Reagiu com 👍 a: "..."'; num grupo, com o nome antes): o texto pode ser do usuário. Forma vista ao vivo em 2026-12-25
- * (sessão 4.18). Uma conversa com rascunho não entra: a linha dela não tem prévia.
+ * (sessão 4.18; a forma em reactionpreview.ts). Uma conversa com rascunho não entra: a linha dela não tem prévia.
  */
-const NOT_A_MESSAGE_RE = /^.{0,80}?\b(?:reagiu|reagi|reacted)\b.{1,20}\b(?:a|to)\s*:?\s*["“]/iu;
+const NOT_A_MESSAGE_RE = new RegExp('^.{0,80}?' + REACTION_CORE, 'iu');
 
 export interface StoreOptions {
   /** Relógio dos campos *_at (testes). */

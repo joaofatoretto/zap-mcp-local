@@ -170,3 +170,68 @@ describe('replyNeed', () => {
     expect(replyNeed(chat('Obrigado @todos', { mention: true }))).toEqual({ reply: 'provavelmente_nao', replyWhy: 'fecho' });
   });
 });
+
+describe('reação (sessão 1.7)', () => {
+  // As formas da prévia: conversa, grupo (o nome antes), a própria e o inglês. O texto entre aspas é a mensagem que recebeu a reação.
+  const reaction = (quoted: string): string[] => [
+    'Reagiu com 👍 a: "' + quoted + '"',
+    'Carla Inventada reagiu com ❤️ a: "' + quoted + '"',
+    '+55 11 90000-0001 reagiu com 👨👩👧 a: "' + quoted + '…',
+    'Você reagiu com 👍🏽 a "' + quoted + '"',
+    'Reacted 😂 to: "' + quoted + '"',
+  ];
+
+  it('não é julgada pelo texto que recebeu a reação: nem pergunta, pedido, fecho ou aviso', () => {
+    for (const quoted of ['Você vem amanhã?', 'Me manda o endereço', 'Obrigado!', 'Quer 50% de desconto?', 'Seu boleto vence amanhã']) {
+      for (const p of reaction(quoted)) {
+        expect(replyNeed(chat(p)), p).toEqual({ reply: 'incerto', replyWhy: 'reacao' });
+      }
+    }
+  });
+
+  it('com várias não lidas ou sem contagem, o motivo é o de sempre', () => {
+    for (const p of reaction('Obrigado!')) {
+      expect(replyNeed(chat(p, { unread: 3 })), p).toEqual({ reply: 'incerto', replyWhy: 'varias_nao_lidas' });
+      expect(replyNeed(chat(p, { unread: undefined, markedUnread: true })), p).toEqual({ reply: 'incerto', replyWhy: 'sem_contagem' });
+    }
+  });
+
+  it('o texto que recebeu a reação não faz a conversa parecer ruído', () => {
+    const name = '+55 11 90000-0001';
+    for (const quoted of [
+      'Cupom de 20% OFF', 'Lembrete: consulta amanhã', 'Ana adicionou Bruno', 'Temos uma proposta de parceria', 'https://exemplo.invalid/oferta',
+    ]) {
+      for (const p of reaction(quoted)) expect(noiseReasons(chat(p, { name })), p).toEqual([]);
+    }
+  });
+
+  it('o que não vem da prévia continua valendo: silenciada, conta do WhatsApp e nome de empresa', () => {
+    const p = 'Reagiu com 👍 a: "Cupom de 20% OFF"';
+    expect(noiseReasons(chat(p, { muted: true, name: 'Loja Fictícia' }))).toEqual(['silenciada', 'nome_empresa']);
+    expect(noiseReasons(chat(p, { name: 'WhatsApp' }))).toEqual(['conta_whatsapp']);
+  });
+
+  it('no grupo, com o remetente à parte, vale quando é ele quem reagiu', () => {
+    const p = 'Carla Inventada reagiu com 👍 a: "Você vem?"';
+    expect(replyNeed(chat(p, { sender: 'Carla Inventada' }))).toEqual({ reply: 'incerto', replyWhy: 'reacao' });
+    expect(replyNeed(chat('Reagiu com 👍 a: "Você vem?"', { sender: 'Carla Inventada' }))).toEqual({ reply: 'incerto', replyWhy: 'reacao' });
+  });
+
+  it('uma mensagem comum que fala de reagir continua julgada pelo que diz', () => {
+    for (const p of [
+      'Você viu que ele reagiu?',
+      'Ele reagiu mal a "proposta", você soube?',
+      'O grupo reagiu com surpresa a "novidade", e você?',
+      'Ela reagiu com 2 a "zero", acredita?',
+      'Reagiu com 👍 à minha foto?',
+      'Alguém reagiu com 👍 na "lista"?',
+      'Bom, o pessoal da firma que você conhece reagiu com 👍 a tudo, e você?',
+    ]) {
+      expect(replyNeed(chat(p)), p).toEqual({ reply: 'precisa', replyWhy: 'pergunta' });
+    }
+    // Com a forma de uma reação de grupo, mas mandada por outra pessoa: é a mensagem dela.
+    const said = chat('Ele reagiu com 😂 a "piada", viu?', { sender: 'Gabi Teste' });
+    expect(replyNeed(said)).toEqual({ reply: 'precisa', replyWhy: 'pergunta' });
+    expect(noiseReasons(chat('Ele reagiu com 😂 a "promoção"', { sender: 'Gabi Teste' }))).toEqual(['promocao']);
+  });
+});

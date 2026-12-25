@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import type { ChatListItem, ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
+import { REACTION_CORE } from './reactionpreview';
 import { listTimeToSentAt, localYmd, norm, sentAt } from './store';
 
 /** Quantas mensagens o Claude pode pôr em quarentena por dia (hora local), somando todas as sessões; recuperar ou apagar não devolve a vaga. */
@@ -147,7 +148,7 @@ function listRowShows(row: ListRow, t: Target): 'text' | 'media' | 'mediaDay' | 
 }
 
 /** A prévia de uma reação ('Reagiu com 👍 a: "..."') traz o começo da mensagem que recebeu a reação. */
-const REACTION_RE = /\b(?:reagiu|reagi|reacted)\b.{1,20}\b(?:a|to)\s*:?\s*["“](.*)$/isu;
+const REACTION_RE = new RegExp(REACTION_CORE + '(.*)$', 'isu');
 
 /** A prévia é a de uma reação a esta mensagem? A linha então é da reação: só a prévia some. */
 function isReactionTo(preview: string, t: Target): boolean {

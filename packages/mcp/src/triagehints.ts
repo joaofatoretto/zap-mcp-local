@@ -2,7 +2,9 @@
 // ruído e se ela pede resposta. São heurísticas para o Claude, nunca filtro: toda não lida continua no resultado, e quem decide é ele
 // (com o usuário). As listas de palavras ficam todas aqui, para ajustar num lugar só. Menção (@) não conta para nada: as empresas
 // abusam do @todos, então ela não tira uma conversa do ruído nem diz que ela precisa de resposta.
+// Numa linha de reação (sessão 1.7), o texto entre aspas é a mensagem que a recebeu: nenhum palpite sai da prévia.
 import type { ChatListItem } from '@zap/shared';
+import { isReactionPreview } from './reactionpreview';
 
 /** Por que a conversa parece ruído (códigos curtos, para gastar poucos tokens). */
 export type NoiseReason =
@@ -25,6 +27,7 @@ export type ReplyWhy =
   | 'aviso' // uma só não lida, e ela é promoção, aviso automático ou evento do sistema
   | 'varias_nao_lidas' // mais de uma não lida: as anteriores podem ter perguntas que a prévia não mostra
   | 'sem_contagem' // marcada como não lida sem contagem: não dá para saber quantas são
+  | 'reacao' // uma só não lida, e a prévia é uma reação: não mostra o que chegou
   | 'sem_sinal'; // nada na prévia decide
 
 // Listas de palavras -------------------------------------------------------------------------
@@ -133,6 +136,7 @@ export function isClosing(preview: string): boolean {
 
 const isSystemEvent = (c: ChatListItem, p: string): boolean =>
   c.sender === undefined && c.media !== true && TRIAGE_WORDS.systemEvent.some((re) => re.test(p));
+const isReaction = (c: ChatListItem): boolean => isReactionPreview(c.preview, c.sender);
 const isPromo = (p: string): boolean => matchesAny(p, TRIAGE_WORDS.promo);
 const isNotice = (p: string): boolean => matchesAny(p, TRIAGE_WORDS.notice);
 
@@ -141,7 +145,8 @@ const isNotice = (p: string): boolean => matchesAny(p, TRIAGE_WORDS.notice);
 /** Por que a conversa parece ruído; lista vazia quando nada indica. Menção não entra (nem para tirar do ruído). */
 export function noiseReasons(c: ChatListItem): NoiseReason[] {
   const name = normalize(c.name);
-  const p = normalize(c.preview);
+  // Numa reação, só valem os sinais que não vêm da prévia (silenciada, nome).
+  const p = isReaction(c) ? '' : normalize(c.preview);
   const reasons: NoiseReason[] = [];
   if (c.muted === true) reasons.push('silenciada');
   if (name === 'whatsapp') reasons.push('conta_whatsapp');
@@ -156,6 +161,8 @@ export function noiseReasons(c: ChatListItem): NoiseReason[] {
 
 /**
  * Se a conversa (última mensagem de outra pessoa) pede resposta, só pela prévia (a última mensagem) e pela contagem, nesta ordem:
+ * - reação: sempre incerto. A prévia não mostra mensagem nenhuma, e não se sabe se a reação entra na contagem: a não lida pode ser uma
+ *   mensagem anterior, até uma pergunta;
  * - promoção, aviso automático ou evento do sistema: provavelmente_nao com exatamente 1 não lida, senão incerto (vem antes da
  *   pergunta: "Quer 50% de desconto?" não é pergunta de verdade);
  * - pergunta (?): precisa, mesmo com várias não lidas (pelo menos essa pede);
@@ -166,10 +173,11 @@ export function noiseReasons(c: ChatListItem): NoiseReason[] {
 export function replyNeed(c: ChatListItem): { reply: ReplyNeed; replyWhy: ReplyWhy } {
   const p = normalize(c.preview);
   const one = c.unread === 1;
-  const unsure = (): { reply: ReplyNeed; replyWhy: ReplyWhy } => ({
+  const unsure = (single: ReplyWhy = 'sem_sinal'): { reply: ReplyNeed; replyWhy: ReplyWhy } => ({
     reply: 'incerto',
-    replyWhy: (c.unread ?? 0) > 1 ? 'varias_nao_lidas' : c.unread === undefined ? 'sem_contagem' : 'sem_sinal',
+    replyWhy: (c.unread ?? 0) > 1 ? 'varias_nao_lidas' : c.unread === undefined ? 'sem_contagem' : single,
   });
+  if (isReaction(c)) return unsure('reacao');
   if (isPromo(p) || isNotice(p) || isSystemEvent(c, p)) return one ? { reply: 'provavelmente_nao', replyWhy: 'aviso' } : unsure();
   if (p.includes('?')) return { reply: 'precisa', replyWhy: 'pergunta' };
   // Antes do pedido: "pode deixar" e "pode ser" são fechos, não pedidos.
