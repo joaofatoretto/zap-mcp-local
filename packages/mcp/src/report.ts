@@ -190,6 +190,10 @@ export function buildReport(store: MessageStore, options: ReportOptions = {}): s
     out.push(plural(waiting.undated, 'conversa ficou', 'conversas ficaram') + ' de fora por não ter data reconhecível (nem na leitura, nem na lista).');
     out.push('');
   }
+  if (waiting.unsure !== undefined) {
+    out.push(plural(waiting.unsure, 'conversa ficou', 'conversas ficaram') + ' de fora porque a linha na lista é uma reação: pode haver antes dela uma mensagem que o Zap não leu.');
+    out.push('');
+  }
 
   out.push('## Conversas novas');
   out.push('');

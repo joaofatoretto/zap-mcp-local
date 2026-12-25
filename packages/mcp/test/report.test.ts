@@ -220,6 +220,24 @@ describe('buildReport', () => {
     expect(sectionOf(md, 'Combinados da semana')).toContain('n'.repeat(REPORT_FIELD_MAX) + '…');
   });
 
+  it('sessão 3.7: uma reação na lista não é pendência nem dá a data; sem leitura, só a contagem do que não dá para saber', () => {
+    const reacted = 'Reagiu com 👍 a: "Segredo inventado"';
+    t = at('2026-12-01');
+    const base = { time: '10:00', date: '01/12/2026' };
+    store.recordMessages({ chat: 'Ana Exemplo', stop: 'top', messages: [{ id: 'a1', fromMe: true, text: 'Combinado', ...base }] });
+    store.recordMessages({ chat: 'Bruno Teste', stop: 'top', messages: [{ id: 'b1', fromMe: false, author: 'Bruno Teste', text: 'Pode me ligar?', ...base }] });
+    t = at('2026-12-04');
+    list(chat('Ana Exemplo', { preview: reacted }), chat('Bruno Teste', { preview: reacted }), chat('Caio Nunca Lido', { preview: reacted }));
+    t = NOW.getTime();
+    const md = buildReport(store, { now: NOW });
+    expect(sectionOf(md, 'Resumo')).toContain('Esperando resposta há 3 dias ou mais: **1**');
+    const pend = sectionOf(md, 'Pendências por etiqueta');
+    expect(pend).toContain('- `Bruno Teste` — espera há 11 dias (desde 2026-12-01)\n  - última mensagem de `Bruno Teste`: `Pode me ligar?`');
+    expect(pend).toContain('1 conversa ficou de fora porque a linha na lista é uma reação: pode haver antes dela uma mensagem que o Zap não leu.');
+    expect(pend).not.toMatch(/Ana Exemplo|Caio/);
+    expect(md).not.toContain('Segredo');
+  });
+
   it('corta as pendências no limite do waiting_for_reply e diz quantas ficaram de fora', () => {
     t = at('2026-12-10T15:00:00.000Z');
     const many = Array.from({ length: 105 }, (_, i) => chat('Pessoa ' + String(i).padStart(3, '0'), { time: '01/12/2026' }));

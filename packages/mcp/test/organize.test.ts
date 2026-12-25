@@ -589,6 +589,86 @@ describe.each(ZONES)('fuso %s', (zone, offset) => {
       expect(waiting()).toMatchObject({ total: 1, undated: 2 });
     });
 
+    describe('reação na linha da lista (sessão 3.7)', () => {
+      const REACTED = 'Reagiu com 👍 a: "Texto inventado?"';
+
+      it('a última lida é do usuário: nada espera; é recebida: espera desde a data dela, com o texto dela', () => {
+        readAt(day(1), 'Ana Exemplo', [rec('a1', 1, '08:00'), mine('a2', 1, '09:00')]);
+        readAt(day(1), 'Bruno Teste', [mine('b1', 1, '08:00'), rec('b2', 1, '09:00', { text: 'Pode me ligar?' })]);
+        listAt(day(4), [chat('Ana Exemplo', { preview: REACTED }), chat('Bruno Teste', { preview: REACTED })]);
+        expect(waiting()).toEqual({
+          chats: [{ chat: 'Bruno Teste', since: '2026-12-01T09:00', daysWaiting: 9, basis: 'leitura', author: 'Pessoa Inventada', text: 'Pode me ligar?', tags: [] }],
+          total: 1, mutedSkipped: 0, undated: 0,
+        });
+      });
+
+      it('num grupo, com o nome antes do verbo: igual; uma mensagem que só fala de reagir continua esperando', () => {
+        for (const name of ['Grupo Teste', 'Grupo Dois', 'Grupo Três']) readAt(day(1), name, [mine('g' + name, 1, '09:00')]);
+        listAt(day(4), [
+          chat('Grupo Teste', { preview: 'Carla Inventada reagiu com ❤️ a: "Combinado"' }),
+          chat('Grupo Dois', { sender: 'Davi Teste', preview: 'A Carla reagiu com ❤️ a: "Combinado"' }),
+          chat('Grupo Três', { preview: 'Ela reagiu mal a: "Combinado"' }),
+        ]);
+        expect(waiting().chats.map((c) => [c.chat, c.basis])).toEqual([['Grupo Dois', 'lista'], ['Grupo Três', 'lista']]);
+        expect(waiting().unsure).toBeUndefined();
+      });
+
+      it('conversa nunca lida: não dá para saber; fora do resultado e contada em unsure (não em undated)', () => {
+        listAt(day(4), [chat('Ana Exemplo', { preview: REACTED }), chat('Bruno Teste', { time: 'Digitando…', preview: REACTED, unread: 1 })]);
+        expect(waiting({ days: 3 })).toEqual({ chats: [], total: 0, mutedSkipped: 0, undated: 0, unsure: 2 });
+      });
+
+      it('última lida do usuário e não lidas desde a leitura: unsure; não lidas de antes da leitura não contam; recebida: espera, com unread', () => {
+        const names = ['Ana Exemplo', 'Bruno Teste', 'Carla Teste'];
+        readAt(day(1), 'Ana Exemplo', [mine('a1', 1, '09:00')]);
+        readAt(day(1), 'Carla Teste', [rec('c1', 1, '09:00')]);
+        listAt(day(4), names.map((n) => chat(n, { preview: REACTED, unread: 2 })));
+        readAt(day(5), 'Bruno Teste', [mine('b1', 1, '09:00')]);
+        const r = waiting();
+        expect(r).toMatchObject({ total: 1, unsure: 1 });
+        expect(r.chats).toMatchObject([{ chat: 'Carla Teste', since: '2026-12-01T09:00', basis: 'leitura', unread: 2 }]);
+        // Uma mensagem não vista é mais nova que a do dia 1: espera no máximo 9 dias.
+        expect(waiting({ days: 9 }).unsure).toBe(1);
+        expect(waiting({ days: 10 }).unsure).toBeUndefined();
+      });
+
+      it('a marca de não lida sem contagem (o Zap a devolve depois de ler) não conta; uma leitura que não chegou ao fim, sim', () => {
+        readAt(day(1), 'Ana Exemplo', [mine('a1', 1, '09:00')]);
+        readAt(day(1), 'Bruno Teste', [mine('b1', 1, '09:00')], { notAtBottom: true });
+        listAt(day(4), [chat('Ana Exemplo', { preview: REACTED, markedUnread: true })]);
+        expect(waiting().unsure).toBeUndefined();
+        listAt(day(4), [chat('Bruno Teste', { preview: REACTED })]);
+        expect(waiting()).toMatchObject({ total: 0, unsure: 1 });
+      });
+
+      it('a reação do próprio usuário, com ou sem tique: nem responde nem espera, vale a leitura', () => {
+        for (const [i, fromMe] of [true, undefined].entries()) {
+          const own = (name: string) => chat(name, { preview: 'Você reagiu com 👍 a: "Texto inventado?"', ...(fromMe ? { fromMe } : {}) });
+          readAt(day(1), 'Ana ' + i, [rec('a' + i, 1, '09:00')]);
+          readAt(day(1), 'Bruno ' + i, [mine('b' + i, 1, '09:00')]);
+          listAt(day(4), [own('Ana ' + i), own('Bruno ' + i), own('Carla ' + i)]);
+        }
+        const r = waiting();
+        expect(r.chats.map((c) => [c.chat, c.since, c.basis])).toEqual([['Ana 0', '2026-12-01T09:00', 'leitura'], ['Ana 1', '2026-12-01T09:00', 'leitura']]);
+        expect(r.unsure).toBe(2);
+      });
+
+      it('silenciadas: fora de unsure e de mutedSkipped sem include_muted; a que espera pela leitura conta em mutedSkipped', () => {
+        readAt(day(1), 'Ana Exemplo', [mine('a1', 1, '09:00')]);
+        readAt(day(1), 'Bruno Teste', [rec('b1', 1, '09:00')]);
+        listAt(day(4), ['Ana Exemplo', 'Bruno Teste', 'Carla Teste'].map((n) => chat(n, { preview: REACTED, unread: 1, muted: true })));
+        expect(waiting()).toEqual({ chats: [], total: 0, mutedSkipped: 1, undated: 0 });
+        expect(waiting({ includeMuted: true })).toMatchObject({ total: 1, mutedSkipped: 0, unsure: 2 });
+      });
+
+      it('linha sem prévia no banco (mensagem escondida): como antes, pela lista', () => {
+        readAt(day(1), 'Ana Exemplo', [mine('a1', 1, '09:00')]);
+        listAt(day(4), [chat('Ana Exemplo', { preview: REACTED })]);
+        raw().prepare('UPDATE chats SET list_preview = NULL').run();
+        expect(waiting().chats).toEqual([{ chat: 'Ana Exemplo', since: '2026-12-04T09:00', daysWaiting: 6, basis: 'lista', tags: [] }]);
+      });
+    });
+
     it('tag: só as conversas com a etiqueta; etiqueta inválida é BAD_REQUEST', () => {
       listAt(day(10), [chat('Ana Exemplo', { time: 'Ontem' }), chat('Bruno Teste', { time: 'Ontem' })]);
       ws.tagContact('Bruno Teste', ['Cliente'], []);
@@ -719,6 +799,15 @@ describe.each(ZONES)('fuso %s', (zone, offset) => {
         expect(b).toMatchObject({ total: 3, returned: 2 });
         expect(b.chats[0]).toMatchObject({ chat: EVIL, preview: EVIL, basis: 'lista' });
         expect(b.chats[1]).toMatchObject({ chat: 'Ana Exemplo', author: EVIL, text: EVIL, basis: 'leitura' });
+      });
+
+      it('reação numa conversa nunca lida: só a nota com a contagem, sem o nome nem a prévia', async () => {
+        listAt(day(4), [chat('Ana Secreta', { preview: 'Reagiu com 👍 a: "Segredo inventado"' })]);
+        const r = await waitingForReplyHandler(wp, { days: 0 });
+        expect(textOf(r).startsWith(WAIT_NOTE + '\nNota: 1 conversa(s) cuja linha na lista é uma reação ficaram de fora: ' +
+          'pode haver antes dela uma mensagem que o Zap não leu; o list_chats as mostra.\n' + UNTRUSTED_NOTICE)).toBe(true);
+        expect(body(r)).toEqual({ chats: [], total: 0, returned: 0 });
+        expect(textOf(r)).not.toMatch(/Secreta|Segredo/);
       });
 
       it('sem nada pendente: só a nota fixa; tag inválida: BAD_REQUEST sem conteúdo', async () => {

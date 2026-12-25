@@ -8,7 +8,7 @@ import { chatNameKey } from '@zap/shared';
 import type { ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 import { HIDDEN_QUOTE_JSON, HiddenMessages } from './hidden';
 import type { EraseResult, HiddenState, QuarantineReason, QuarantineResult, QuarantinedItem } from './hidden';
-import { REACTION_CORE } from './reactionpreview';
+import { REACTION_CORE, isReactionPreview } from './reactionpreview';
 import type { Transcript } from './transcribe';
 
 /** Versão do esquema (PRAGMA user_version). */
@@ -223,6 +223,11 @@ export interface WaitingResult {
   mutedSkipped: number;
   /** Conversas sem nenhuma data reconhecível (nem na leitura, nem na lista), que ficaram de fora. */
   undated: number;
+  /**
+   * Só quando há alguma: conversas cuja linha na lista é uma reação e em que pode haver antes dela uma mensagem que o Zap não leu
+   * (sessão 3.7). Também ficaram de fora.
+   */
+  unsure?: number;
 }
 
 /** Conversas que o Zap viu pela primeira vez desde um instante (relatório, sessão 3.3). */
@@ -727,6 +732,8 @@ interface WaitBasis {
   read?: LastReadRow;
   /** sentAt é uma estimativa (a mensagem não tinha data). */
   approx?: boolean;
+  /** A leitura não chegou ao fim da conversa: pode haver mensagens mais novas que esta. */
+  partial?: boolean;
 }
 
 /**
@@ -741,6 +748,12 @@ function newerBasis(read: WaitBasis, list: WaitBasis): WaitBasis {
   const tl = list.sentAt.slice(11);
   if (tr !== '' && tl !== '' && tr !== tl) return tr > tl ? read : list;
   return list.observed > read.observed ? list : read;
+}
+
+/** As não lidas da lista, só se ela é pelo menos tão recente quanto a última leitura (ler a conversa zera a contagem no WhatsApp); senão 0. */
+function freshUnread(chat: WaitChatRow): number {
+  const fresh = chat.last_read_at === null || (chat.last_listed_at !== null && chat.last_listed_at >= chat.last_read_at);
+  return fresh ? chat.list_unread ?? 0 : 0;
 }
 
 interface MessageRow {
@@ -1118,7 +1131,7 @@ class SqliteMessageStore implements MessageStore {
       if (chat.last_read_at !== null) return { ...base, sentAt: localYmd(new Date(chat.last_read_at)), approx: true };
     }
     if (!dated || dated.sent_at === null) return null;
-    return { kind: 'leitura', sentAt: dated.sent_at, fromMe: dated.from_me === 1, observed, read: dated };
+    return { kind: 'leitura', sentAt: dated.sent_at, fromMe: dated.from_me === 1, observed, read: dated, partial: true };
   }
 
   waitingForReply(query: WaitingQuery): WaitingResult {
@@ -1164,11 +1177,15 @@ class SqliteMessageStore implements MessageStore {
     const today = localYmd(this.now());
     let mutedSkipped = 0;
     let undated = 0;
+    let unsure = 0;
     const waiting: { chat: WaitChatRow; basis: WaitBasis; daysWaiting: number }[] = [];
     for (const chat of chats) {
       const fromRead = this.readBasis(chat, newest.get(chat.id), newestDated.get(chat.id), lastRead.get(chat.id));
+      // Sessão 3.7: uma reação (de quem for, com ou sem tique) não é uma mensagem: não espera resposta, não é a resposta do usuário e não dá a
+      // data. Vale a leitura.
+      const reaction = chat.list_preview !== null && isReactionPreview(chat.list_preview, chat.list_sender ?? undefined);
       let fromList: WaitBasis | null = null;
-      if (chat.last_listed_at !== null && chat.list_time !== null && chat.list_from_me !== null) {
+      if (!reaction && chat.last_listed_at !== null && chat.list_time !== null && chat.list_from_me !== null) {
         const at = listTimeToSentAt(chat.list_time, new Date(chat.last_listed_at));
         if (at !== null) fromList = { kind: 'lista', sentAt: at, fromMe: chat.list_from_me === 1, observed: chat.last_listed_at };
       }
@@ -1176,15 +1193,25 @@ class SqliteMessageStore implements MessageStore {
       const basis = fromRead && fromList ? newerBasis(fromRead, fromList) : (fromRead ?? fromList);
       if (!basis) {
         // Silenciadas fora do resultado não contam aqui: ficariam de fora de qualquer jeito.
-        if (!muted || query.includeMuted) undated++;
+        if (!muted || query.includeMuted) {
+          if (reaction) unsure++;
+          else undated++;
+        }
         continue;
       }
-      if (basis.fromMe) continue;
+      // Atrás da reação pode haver uma mensagem recebida que o Zap não leu: há não lidas desde a leitura (não se sabe se o WhatsApp conta a
+      // reação nelas), ou a leitura não chegou ao fim. Se há, ela é mais nova que a lida: espera no máximo os daysWaiting desta.
+      const maybeUnseen = reaction && basis.fromMe && (freshUnread(chat) > 0 || basis.partial === true);
+      if (basis.fromMe && !maybeUnseen) continue;
       // Uma data "no futuro" (relógios ou fusos diferentes) conta como hoje.
       const daysWaiting = Math.max(0, daysBetween(basis.sentAt.slice(0, 10), today));
       if (daysWaiting < days) continue;
       if (muted && !query.includeMuted) {
-        mutedSkipped++;
+        if (!maybeUnseen) mutedSkipped++;
+        continue;
+      }
+      if (maybeUnseen) {
+        unsure++;
         continue;
       }
       waiting.push({ chat, basis, daysWaiting });
@@ -1217,9 +1244,8 @@ class SqliteMessageStore implements MessageStore {
         item.preview = p.value;
         if (p.cut) item.previewCut = true;
       }
-      // Não lidas só valem se a lista é pelo menos tão recente quanto a última leitura (ler a conversa zera a contagem no WhatsApp).
-      const listFresh = chat.last_read_at === null || (chat.last_listed_at !== null && chat.last_listed_at >= chat.last_read_at);
-      if (listFresh && chat.list_unread !== null && chat.list_unread > 0) item.unread = chat.list_unread;
+      const unread = freshUnread(chat);
+      if (unread > 0) item.unread = unread;
       if (chat.list_muted === 1) item.muted = true;
       item.tags = this.tagsOf(chat.name);
       const note = (this.stmt('SELECT note FROM contact_notes WHERE name = ?').get(chat.name) as { note: string } | undefined)?.note;
@@ -1232,7 +1258,7 @@ class SqliteMessageStore implements MessageStore {
       const { tags, note: itemNote, noteCut, ...rest } = item;
       return { ...rest, tags, ...(itemNote === undefined ? {} : { note: itemNote }), ...(noteCut ? { noteCut } : {}) };
     });
-    return { chats: items, total: waiting.length, mutedSkipped, undated };
+    return { chats: items, total: waiting.length, mutedSkipped, undated, ...(unsure > 0 ? { unsure } : {}) };
   }
 
   newChats(query: NewChatsQuery): NewChatsResult {

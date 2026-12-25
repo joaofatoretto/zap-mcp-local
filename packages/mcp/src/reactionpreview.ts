@@ -18,7 +18,8 @@ const EMOJI =
 const WHOLE_RE = new RegExp('^(?:(.{1,80}?) )?(?:(?:reagiu|reagi) com|reacted(?: with)?) ' + EMOJI + ' ?' + TO_QUOTE, 'iu');
 
 /**
- * A linha da lista é a de uma reação? Para os palpites da triagem (triagehints.ts), onde a dúvida vale como mensagem: exige a forma inteira.
+ * A linha da lista é a de uma reação? Para os palpites da triagem (triagehints.ts) e as pendências (waitingForReply, store.ts), onde a dúvida
+ * vale como mensagem: exige a forma inteira.
  * Numa linha com remetente (grupo), o que vem antes do verbo só pode ser ele: senão é a mensagem de alguém falando de uma reação.
  */
 export function isReactionPreview(preview: string, sender?: string): boolean {

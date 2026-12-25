@@ -219,6 +219,9 @@ export async function waitingForReplyHandler(provider: StoreProvider, args: Wait
       ...(result.undated > 0
         ? ['Nota: ' + result.undated + ' conversa(s) sem data reconhecível (nem na leitura, nem na lista) ficaram de fora.']
         : []),
+      ...(result.unsure !== undefined
+        ? ['Nota: ' + result.unsure + ' conversa(s) cuja linha na lista é uma reação ficaram de fora: pode haver antes dela uma mensagem que o Zap não leu; o list_chats as mostra.']
+        : []),
       ...(result.total > returned
         ? ['Nota: ' + returned + ' de ' + result.total + ' conversas que esperam resposta (quem espera há mais tempo primeiro); ' +
           (result.total - returned) + ' ficaram de fora: aumente limit (até ' + WAIT_MAX_LIMIT + ') ou days, ou filtre por tag.']
