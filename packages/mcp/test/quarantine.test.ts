@@ -12,12 +12,13 @@ import { BridgeClient as RealClient } from '../src/client';
 import { QUARANTINE_DAILY_CAP } from '../src/hidden';
 import type { HiddenErrorCode } from '../src/hidden';
 import {
-  ERASED_NOTE, NOT_WIPED_WARNING, QUARANTINED_NOTE, RESTORED_NOTE, UNBLOCKED_NOTE, deleteMessageHandler, quarantineMessageHandler, restoreMessageHandler,
+  ERASED_NOTE, NOT_WIPED_WARNING, QUARANTINED_NOTE, RESTORED_NOTE, STILL_QUEUED_NOTE, UNBLOCKED_NOTE, deleteMessageHandler, quarantineMessageHandler, restoreMessageHandler,
 } from '../src/quarantine';
 import { RecordingBridgeClient } from '../src/recording';
 import { proposeReactionHandler } from '../src/reaction';
 import { buildReport } from '../src/report';
 import { createMcpServer } from '../src/server';
+import type { McpServerOptions } from '../src/server';
 import { createStoreProvider, openStore } from '../src/store';
 import type { MessageStore, StoreProvider } from '../src/store';
 import {
@@ -535,7 +536,7 @@ describe('tools', () => {
     const r = await quarantineMessageHandler(provider, { message_id: 'M3', reason: 'golpe' });
     const t = textOf(r);
     expect(r.isError).toBeUndefined();
-    expect(t.startsWith(QUARANTINED_NOTE)).toBe(true);
+    expect(t.startsWith(QUARANTINED_NOTE + '\n' + STILL_QUEUED_NOTE + '\n{')).toBe(true);
     expect(JSON.parse(t.slice(t.indexOf('{')))).toEqual({ message_id: 'M3', reason: 'golpe', transcript: false, quotes: 1, previews: 0, leftToday: 9 });
     noContent(t);
     for (const [args, c] of [[{ message_id: 'M2', reason: 'golpe' }, 'NOT_RECEIVED'], [{ message_id: 'M3', reason: 'golpe' }, 'ALREADY_QUARANTINED'], [{ message_id: 'XX', reason: 'golpe' }, 'NOT_FOUND']] as const) {
@@ -567,11 +568,16 @@ describe('tools', () => {
     expect((await deleteMessageHandler(provider, { message_id: 'M3', confirm }, new Map())).isError).toBe(true);
     expect(everything()).toBe(before);
     const done = textOf(await deleteMessageHandler(provider, { message_id: 'M3', confirm }, codes));
-    expect(done.startsWith(ERASED_NOTE)).toBe(true);
+    // O aviso sobre a fila do painel já foi com a quarentena.
+    expect(done.startsWith(ERASED_NOTE + '\n{')).toBe(true);
     noContent(done);
     expect(store.hiddenState('M3')).toBe('erased');
     expect(textOf(await deleteMessageHandler(provider, { message_id: 'M3', confirm }, codes))).toContain('CONFIRM_REQUIRED');
     expect(textOf(await deleteMessageHandler(provider, { message_id: 'M3' }, codes))).toContain('ALREADY_ERASED');
+    // Sem ter passado pela quarentena, é agora que ela sai de circulação: o aviso vai junto.
+    const direct = textOf(await deleteMessageHandler(provider, { message_id: 'M1', confirm: /confirm: "([^"]+)"/.exec(other)![1]! }, codes));
+    expect(direct.startsWith(ERASED_NOTE + '\n' + STILL_QUEUED_NOTE + '\n{')).toBe(true);
+    noContent(direct);
   });
 
   it('restore_message: sem id, lista sem o texto; com id, recupera ou desbloqueia', async () => {
@@ -771,21 +777,24 @@ describe('as outras tools com uma mensagem escondida', () => {
     });
   });
 
-  describe('draft_reply com quote (sessão 3.5)', () => {
-    /** A tool como o index.ts a registra, com a bridge falsa. */
-    async function draftReply(rpc: BridgeClient['rpc'], quote: string): Promise<{ isError?: boolean; content: unknown[] }> {
-      const bridge = { rpc, endCall: async () => undefined, forCall: () => bridge } as unknown as BridgeClient;
-      const server = createMcpServer(bridge, { isHidden: (id) => isHidden(provider, id) });
-      const [a, b] = InMemoryTransport.createLinkedPair();
-      const c = new Client({ name: 'teste', version: '0.0.0' });
-      await Promise.all([server.connect(a), c.connect(b)]);
-      try {
-        return (await c.callTool({ name: 'draft_reply', arguments: { chat: CHAT, text: 'Resposta inventada', quote } })) as { isError?: boolean; content: unknown[] };
-      } finally {
-        await c.close();
-        await server.close();
-      }
+  type ToolAnswer = { isError?: boolean; content: unknown[] };
+  /** A tool como o index.ts a registra, com a bridge falsa. */
+  async function callTool(rpc: BridgeClient['rpc'], name: string, args: Record<string, unknown>, opts: McpServerOptions = {}): Promise<ToolAnswer> {
+    const bridge = { rpc, endCall: async () => undefined, forCall: () => bridge } as unknown as BridgeClient;
+    const server = createMcpServer(bridge, { isHidden: (id) => isHidden(provider, id), ...opts });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: 'teste', version: '0.0.0' });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    try {
+      return (await c.callTool({ name, arguments: args })) as ToolAnswer;
+    } finally {
+      await c.close();
+      await server.close();
     }
+  }
+
+  describe('draft_reply com quote (sessão 3.5)', () => {
+    const draftReply = (rpc: BridgeClient['rpc'], quote: string): Promise<ToolAnswer> => callTool(rpc, 'draft_reply', { chat: CHAT, text: 'Resposta inventada', quote });
     const answers: Record<string, unknown> = {
       open_chat: { name: CHAT, opened: true },
       quote_message: { chat: CHAT, id: 'M3', quoting: { id: 'M3', author: CHAT, text: GOLPE } },
@@ -815,6 +824,78 @@ describe('as outras tools com uma mensagem escondida', () => {
       vi.spyOn(store, 'hiddenState').mockImplementation(() => { throw Object.assign(new Error('falhou com ' + GOLPE), { errcode: 5 }); });
       expect((await draftReply(rpc, 'M1')).isError).toBeUndefined();
       expect(warnings).toEqual(['zap: banco local: falha ao conferir a quarentena (SQLITE_BUSY)']);
+    });
+  });
+
+  describe('propose_draft com quote (sessão 3.6)', () => {
+    const REFUSED = ErrorCode.MESSAGE_NOT_FOUND + ': ' + MESSAGE_HIDDEN + ' Nada foi posto na fila.';
+    const ARGS = { chat: CHAT, text: 'Pague na chave fulana@exemplo.com' };
+    const queue = () => vi.fn(async () => ({ ok: true, result: { id: '00000000-0000-4000-8000-000000000001', chat: CHAT, queued: 1, replaced: false } }) as never);
+
+    it.each(['quarantined', 'erased'] as const)('de uma escondida (%s): recusa sem RPC nem procura da origem, sem o texto', async (state) => {
+      store.recordMessages(read(CONVERSA));
+      if (state === 'quarantined') store.quarantine('M3', 'golpe');
+      else store.eraseMessage('M3');
+      const rpc = queue();
+      const dataOrigins = vi.fn(async () => undefined);
+      for (const args of [{ ...ARGS, quote: 'M3' }, { chat: CHAT, messages: ['Oi', ARGS.text], quote: 'M3' }]) {
+        const r = await callTool(rpc, 'propose_draft', args, { dataOrigins });
+        expect(r.isError).toBe(true);
+        expect(r.content).toEqual([{ type: 'text', text: REFUSED }]);
+      }
+      expect(rpc).not.toHaveBeenCalled();
+      expect(dataOrigins).not.toHaveBeenCalled();
+      // Recuperada (ou desbloqueada), a citação volta a valer.
+      store.restoreMessage('M3');
+      expect((await callTool(rpc, 'propose_draft', { ...ARGS, quote: 'M3' }, { dataOrigins })).isError).toBeUndefined();
+      expect(rpc.mock.calls).toEqual([['propose_draft', { ...ARGS, quote: 'M3' }]]);
+      expect(dataOrigins).toHaveBeenCalledTimes(1);
+    });
+
+    it('de outra mensagem, sem quote, ou com o banco desligado ou falhando: o RPC e a resposta de sempre', async () => {
+      store.recordMessages(read(CONVERSA));
+      store.quarantine('M3', 'golpe');
+      const same = async (args: Record<string, unknown>, opts: McpServerOptions = {}): Promise<void> => {
+        const [now, before] = [queue(), queue()];
+        const r = await callTool(now, 'propose_draft', args, opts);
+        expect(r).toEqual(await callTool(before, 'propose_draft', args, { isHidden: undefined }));
+        expect(r.isError).toBeUndefined();
+        expect(now.mock.calls).toEqual(before.mock.calls);
+        expect(now).toHaveBeenCalledTimes(1);
+      };
+      await same({ ...ARGS, quote: 'M1' });
+      await same({ ...ARGS, quote: 'NUNCA_LIDA' });
+      await same(ARGS);
+      await same({ ...ARGS, quote: 'M3' }, { isHidden: (id) => isHidden(createStoreProvider(null), id) });
+      expect(warnings).toEqual([]);
+      vi.spyOn(store, 'hiddenState').mockImplementation(() => { throw Object.assign(new Error('falhou com ' + GOLPE), { errcode: 5 }); });
+      await same({ ...ARGS, quote: 'M3' });
+      expect(warnings).toEqual(['zap: banco local: falha ao conferir a quarentena (SQLITE_BUSY)']);
+    });
+
+    it('o MCP inteiro, como o index.ts o monta, recusa com o banco dele', async () => {
+      store.recordMessages(read(CONVERSA));
+      store.quarantine('M3', 'golpe');
+      const rpc = vi.spyOn(RealClient.prototype, 'rpc').mockImplementation(queue());
+      vi.stubEnv('ZAP_CONFIG_DIR', dir);
+      vi.stubEnv('ZAP_DB_PATH', dbPath);
+      vi.stubEnv('ZAP_PORT', '1');
+      vi.stubEnv('ZAP_BRIDGE_AUTOSTART', 'off');
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      vi.doMock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: function () { return a; } }));
+      const c = new Client({ name: 'teste', version: '0.0.0' });
+      try {
+        await Promise.all([import('../src/index'), c.connect(b)]);
+        const propose = async (quote: string): Promise<ToolAnswer> => (await c.callTool({ name: 'propose_draft', arguments: { ...ARGS, quote } })) as ToolAnswer;
+        expect(textOf(await propose('M3'))).toBe(REFUSED);
+        expect(rpc).not.toHaveBeenCalled();
+        expect((await propose('M1')).isError).toBeUndefined();
+        expect(rpc).toHaveBeenCalledTimes(1);
+      } finally {
+        await c.close();
+        vi.doUnmock('@modelcontextprotocol/sdk/server/stdio.js');
+        vi.unstubAllEnvs();
+      }
     });
   });
 

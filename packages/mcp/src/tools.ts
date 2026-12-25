@@ -1351,8 +1351,12 @@ const PROPOSE_HINTS: Record<string, string> = {
 /**
  * Põe um rascunho na fila do painel da extensão (propose_draft): não abre a conversa, não digita, não envia. O usuário revisa no
  * painel e aceita (o service worker pede à bridge o mesmo fluxo do draft_reply, sem allow_unread), edita ou descarta.
+ * hidden (sessão 3.6): a mensagem do quote está em quarentena ou foi apagada do Zap? A proposta é recusada, como no draft_reply: o cartão não
+ * mostra qual mensagem o rascunho cita, e o aceite a poria na caixa do usuário.
  */
-export async function proposeDraftHandler(client: BridgeClient, args: ProposeDraftToolInput, shown?: ShownNumbers, findOrigins?: OriginLookup): Promise<CallToolResult> {
+export async function proposeDraftHandler(
+  client: BridgeClient, args: ProposeDraftToolInput, shown?: ShownNumbers, findOrigins?: OriginLookup, hidden: (id: string) => Promise<boolean> = async () => false,
+): Promise<CallToolResult> {
   try {
     // Sessão 4.13: text (uma mensagem) ou messages (uma sequência); messages com uma só é o mesmo que text.
     if ((args.text === undefined) === (args.messages === undefined)) {
@@ -1443,6 +1447,9 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
           true,
         );
       }
+    }
+    if (args.quote !== undefined && (await hidden(args.quote))) {
+      return text(ErrorCode.MESSAGE_NOT_FOUND + ': ' + MESSAGE_HIDDEN + ' Nada foi posto na fila.', true);
     }
     const params = {
       chat,

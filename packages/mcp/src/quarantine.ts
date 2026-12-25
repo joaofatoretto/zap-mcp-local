@@ -54,6 +54,12 @@ export const RESTORE_MESSAGE_DESCRIPTION =
 export const QUARANTINED_NOTE =
   'Nota: a mensagem foi só escondida no Zap; nada mudou no WhatsApp. Conte agora ao usuário em qual conversa ela está e por que você a escondeu, e ' +
   'pergunte se ele quer apagar de vez (delete_message) ou recuperar (restore_message). Sem resposta, ela continua em quarentena.';
+/**
+ * Sessão 3.6: vai junto quando a mensagem sai de circulação (a quarentena, ou o apagar de uma que não estava nela). A fila do painel não vê o
+ * banco, estas tools não falam com a bridge, e o cartão de um rascunho não mostra qual mensagem ele cita: só o Claude pode avisar.
+ */
+export const STILL_QUEUED_NOTE =
+  'Nota: um rascunho com quote dela ou uma reação a ela que já estava no painel do Zap continua lá: se você propôs um, peça ao usuário para tirá-lo da fila.';
 export const deleteConfirmNote = (code: string): string =>
   'Nota: NADA foi apagado ainda. Mostre esta mensagem ao usuário, pergunte se é ela que ele quer apagar de vez (o Zap não a recupera depois) e espere a resposta. Só ' +
   'se ele confirmar, chame delete_message de novo com o mesmo message_id e confirm: "' + code + '".';
@@ -94,7 +100,7 @@ const plain = (value: object, notes: string[]): CallToolResult => text([...notes
 
 export function quarantineMessageHandler(provider: StoreProvider, args: QuarantineMessageToolInput): Promise<CallToolResult> {
   return withStore(provider, 'pôr em quarentena', (store) =>
-    plain({ message_id: args.message_id, reason: args.reason, ...store.quarantine(args.message_id, args.reason) }, [QUARANTINED_NOTE]));
+    plain({ message_id: args.message_id, reason: args.reason, ...store.quarantine(args.message_id, args.reason) }, [QUARANTINED_NOTE, STILL_QUEUED_NOTE]));
 }
 
 /** Os códigos que o primeiro passo deu nesta conexão, por mensagem: apagar exige um deles. */
@@ -114,9 +120,10 @@ export function deleteMessageHandler(provider: StoreProvider, args: DeleteMessag
     if (codes.get(id) !== args.confirm) {
       return text('CONFIRM_REQUIRED: esse código não é o desta mensagem. Chame delete_message sem confirm, mostre a mensagem ao usuário e espere ele confirmar.' + NOTHING, true);
     }
+    const wasQuarantined = store.hiddenState(id) === 'quarantined';
     const { wiped, ...copies } = store.eraseMessage(id);
     codes.delete(id);
-    return plain({ message_id: id, erased: true, ...copies }, [...(wiped ? [] : [NOT_WIPED_WARNING]), ERASED_NOTE]);
+    return plain({ message_id: id, erased: true, ...copies }, [...(wiped ? [] : [NOT_WIPED_WARNING]), ERASED_NOTE, ...(wasQuarantined ? [] : [STILL_QUEUED_NOTE])]);
   });
 }
 

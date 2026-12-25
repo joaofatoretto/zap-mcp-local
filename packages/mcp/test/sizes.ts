@@ -189,6 +189,9 @@ export async function responseSizes(): Promise<ResponseSize[]> {
       await add('delete_message (sem confirm)', deleteMessageHandler(provider, { message_id: target }, codes));
       await add('delete_message (confirmado)', deleteMessageHandler(provider, { message_id: target, confirm: codes.get(target)! }, codes), true);
       await add('restore_message', restoreMessageHandler(provider, { message_id: target }), true);
+      const direct = message(3).id;
+      await deleteMessageHandler(provider, { message_id: direct }, codes);
+      await add('delete_message (confirmado, sem quarentena)', deleteMessageHandler(provider, { message_id: direct, confirm: codes.get(direct)! }, codes), true);
     });
     await withStore(async (provider) => {
       const store = (await provider.get())!;
