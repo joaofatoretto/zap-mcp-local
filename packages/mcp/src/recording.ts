@@ -1,8 +1,8 @@
 // Grava no banco local (sessão 3.1) o que as tools já leem, sem mudar as tools: um BridgeClient que, depois de cada RPC
 // list_chats ou read_messages que deu certo, valida o resultado e o guarda. Qualquer falha do banco é engolida (aviso no stderr,
-// uma vez por operação, sem conteúdo) e a resposta volta intacta (o mesmo objeto).
+// uma vez por operação, sem conteúdo) e a resposta volta intacta (o mesmo objeto), a não ser pelo conteúdo das mensagens escondidas.
 import { randomUUID } from 'node:crypto';
-import type { RpcResponse } from '@zap/shared';
+import type { ListChatsResult, RpcResponse } from '@zap/shared';
 import { chatNameKey, listChatsResultSchema, readMessagesResultSchema } from '@zap/shared';
 import { BridgeClient } from './client';
 import type { BridgeClientOptions, CallScope } from './client';
@@ -25,7 +25,24 @@ export class RecordingBridgeClient extends BridgeClient {
   override async rpc(method: string, params?: unknown): Promise<RpcResponse> {
     const r = await super.rpc(method, params);
     if (r.ok && (method === 'list_chats' || method === 'read_messages')) await this.record(method, r.result, params);
-    return r.ok && method === 'read_messages' ? this.masked(r) : r;
+    if (r.ok && method === 'read_messages') return this.masked(r);
+    return r.ok && method === 'list_chats' ? this.maskedList(r) : r;
+  }
+
+  /** Sessão 3.5: a lista sem a prévia das mensagens escondidas, com as mesmas regras do masked. As outras linhas ficam como vieram. */
+  private async maskedList(r: Extract<RpcResponse, { ok: true }>): Promise<RpcResponse> {
+    try {
+      const store = await this.store.get();
+      const parsed = store ? listChatsResultSchema.safeParse(r.result) : undefined;
+      if (!store || !parsed?.success) return r;
+      const { chats } = store.maskChatList(parsed.data);
+      if (chats === parsed.data.chats) return r;
+      const raw = r.result as ListChatsResult;
+      return { ...r, result: { ...raw, chats: raw.chats.map((c, i) => (chats[i] === parsed.data.chats[i] ? c : chats[i])) } };
+    } catch (err) {
+      this.store.warn('esconder mensagens da lista', err);
+      return r;
+    }
   }
 
   /**

@@ -17,6 +17,7 @@ Conversas e contatos ficam num banco local com etiquetas e pendências, e o usu�
 3. [Sessão 3.3 — Relatório](./session-3.3-relatorio.md)
 4. [Sessão 3.4 — Excluir mensagens do banco local](./session-3.4-excluir-mensagens-do-banco-local.md)
 5. [Sessão 3.5 — Mensagem escondida fora da lista e da citação](./session-3.5-mensagem-escondida-fora-da-lista-e.md)
+6. [Sessão 3.6 — Citação de mensagem escondida no propose_draft](./session-3.6-citacao-de-mensagem-escondida-no-propose.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->

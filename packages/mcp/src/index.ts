@@ -11,7 +11,7 @@ import { createOutdatedNotice } from './ownbuild';
 import { registerSearchTool } from './search';
 import { createMcpServer } from './server';
 import { createStoreProvider, resolveDbPath } from './store';
-import { defaultDownloadAudioDeps } from './tools';
+import { defaultDownloadAudioDeps, isHidden } from './tools';
 import { chromeDebugPort, zapRepoRoot } from './whatsapp';
 
 /** Posto pelo build.mjs: 'zap-build:' e o hash deste bundle. */
@@ -36,6 +36,7 @@ const server = createMcpServer(client, {
     const db = await store.get();
     return db?.hiddenState(id) ? 'hidden' : db?.message(id) ?? null;
   },
+  isHidden: (id) => isHidden(store, id),
   dataOrigins: createOriginLookup(store),
   chromeDebugPort: () => chromeDebugPort({ timeoutMs: 5_000 }),
   devTools: process.env.ZAP_DEV_TOOLS === '1',

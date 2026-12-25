@@ -2,6 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { ChatListItem, ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 import { ErrorCode } from '@zap/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,10 +17,14 @@ import {
 import { RecordingBridgeClient } from '../src/recording';
 import { proposeReactionHandler } from '../src/reaction';
 import { buildReport } from '../src/report';
+import { createMcpServer } from '../src/server';
 import { createStoreProvider, openStore } from '../src/store';
 import type { MessageStore, StoreProvider } from '../src/store';
-import { MESSAGE_HIDDEN, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, downloadAudioHandler, readMessagesHandler } from '../src/tools';
+import {
+  MESSAGE_HIDDEN, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, downloadAudioHandler, hiddenPreviewsNote, isHidden, listChatsHandler, readMessagesHandler, triageUnreadHandler,
+} from '../src/tools';
 import type { DownloadAudioDeps } from '../src/tools';
+import { triageChatKey } from '../src/triage';
 
 // Quarentena, apagar de vez e recuperar (sessão 3.4). Dados inventados; cada teste tem um banco novo num diretório temporário.
 const CHAT = 'Ana Exemplo';
@@ -641,6 +647,172 @@ describe('as outras tools com uma mensagem escondida', () => {
     expect(rpc).not.toHaveBeenCalled();
     // Uma transcrição que terminou depois de a mensagem ser escondida não entra no banco.
     expect(store.saveTranscript(CHAT, 'V1', { text: FALA, language: 'pt', model: 'small' })).toBe(false);
+  });
+
+  describe('a prévia da lista (sessão 3.5)', () => {
+    const NOVA = 'Mensagem nova inventada';
+    const hide = (state: 'quarantined' | 'erased', id = 'M3'): void => void (state === 'quarantined' ? store.quarantine(id, 'golpe') : store.eraseMessage(id));
+    const listed = async (...chats: ChatListItem[]): Promise<{ raw: string; chats: any[] }> => {
+      const r = textOf(await listChatsHandler(client({ list_chats: list(...chats) }), {}));
+      return { raw: r, chats: inner(r).chats };
+    };
+
+    it.each(['quarantined', 'erased'] as const)('list_chats (%s): uma marca no lugar da prévia, com o resto da linha, e as outras como vieram', async (state) => {
+      store.recordMessages(read(CONVERSA));
+      hide(state);
+      const other = row({ name: 'Bruno Teste', index: 1, time: '11:00', preview: NOVA, sender: 'Carla Inventada', media: true });
+      const r = await listed(row({ sender: 'Remetente Inventado', media: true, pinned: true, mention: true }), other);
+      expect(r.chats).toEqual([{ name: CHAT, index: 0, time: '10:05', preview: '', unread: 1, pinned: true, mention: true, hidden: true }, other]);
+      expect(r.raw).toContain(JSON.stringify(other));
+      for (const s of ['zebrafalsa', 'premio', 'Remetente']) expect(r.raw).not.toContain(s);
+      expect(outside(r.raw)).toContain(hiddenPreviewsNote([{ hidden: true }])[0]!);
+      expect(outside(r.raw)).toContain('1 conversa veio');
+      expect(warnings).toEqual([]);
+    });
+
+    it.each(['quarantined', 'erased'] as const)('uma reação à escondida (%s): só a prévia sai; uma mensagem mais nova aparece', async (state) => {
+      store.recordMessages(read(CONVERSA));
+      hide(state);
+      const r = await listed(row({ time: '10:20', preview: 'Reagiu com 👍 a: "' + GOLPE.slice(0, 50) + '…"', sender: 'Carla Inventada' }));
+      expect(r.chats).toEqual([row({ time: '10:20', preview: '', sender: 'Carla Inventada', hidden: true } as Partial<ChatListItem>)]);
+      const later = await listed(row({ time: '11:00', preview: NOVA }));
+      expect(later.chats).toEqual([row({ time: '11:00', preview: NOVA })]);
+      expect(later.raw).not.toContain('(hidden)');
+    });
+
+    it('na dúvida (apagada, hora ilegível): sem a prévia, e a nota não afirma que é a escondida', async () => {
+      store.recordMessages(read(CONVERSA));
+      store.eraseMessage('M3');
+      const r = await listed(row({ time: 'sem hora' }));
+      expect(r.chats).toMatchObject([{ preview: '', hidden: true }]);
+      expect(outside(r.raw)).toContain('é, ou pode ser,');
+    });
+
+    it('homônimas: todas as linhas são conferidas, não só a primeira, que é a gravada', async () => {
+      store.recordMessages(read(CONVERSA));
+      store.quarantine('M3', 'golpe');
+      const r = await listed(row({ time: '11:00', preview: NOVA }), row({ index: 7 }));
+      expect(r.chats).toMatchObject([{ preview: NOVA }, { index: 7, preview: '', hidden: true }]);
+      expect(r.chats[0]).not.toHaveProperty('hidden');
+      expect(r.raw).not.toContain('zebrafalsa');
+      expect(dump(['chats']).chats).toMatchObject([{ list_preview: NOVA }]);
+    });
+
+    it('conferir a lista não grava nada, e o recuperar devolve a prévia como era', async () => {
+      store.recordMessages(read(CONVERSA));
+      store.recordChatList(list(row()));
+      const before = dump();
+      store.quarantine('M3', 'golpe');
+      const hidden = everything();
+      expect(store.maskChatList(list(row(), row({ index: 3, preview: GOLPE.slice(0, 30) + '…', unread: 9 }))).chats).toMatchObject([{ hidden: true }, { hidden: true }]);
+      expect(everything()).toBe(hidden);
+      await listed(row());
+      store.restoreMessage('M3');
+      expect(dump()).toEqual(before);
+      expect((await listed(row())).chats).toEqual([row()]);
+    });
+
+    it('nada escondido: a resposta é, byte a byte, a do cliente sem banco; e o maskChatList devolve o mesmo objeto', async () => {
+      const chats = [row(), row({ name: 'Bruno Teste', index: 1, preview: '' })];
+      const got = (await listed(...chats)).raw;
+      expect(got).toBe(textOf(await listChatsHandler(new RealClient({ port: 1, configDir: dir }), {})));
+      const l = list(...chats);
+      expect(store.maskChatList(l)).toBe(l);
+      store.recordMessages(read(CONVERSA));
+      store.quarantine('M3', 'golpe');
+      const others = list(row({ time: '11:00', preview: NOVA }));
+      expect(store.maskChatList(others)).toBe(others);
+    });
+
+    it('se a gravação falha (banco ocupado), a prévia sai mesmo assim', async () => {
+      store.recordMessages(read(CONVERSA));
+      store.quarantine('M3', 'golpe');
+      vi.spyOn(store, 'recordChatList').mockImplementation(() => { throw Object.assign(new Error('falhou com ' + GOLPE), { errcode: 5 }); });
+      const r = await listed(row());
+      expect(r.chats).toMatchObject([{ preview: '', hidden: true }]);
+      expect(warnings).toEqual(['zap: banco local: falha ao gravar list_chats (SQLITE_BUSY)']);
+    });
+
+    it.each(['quarantined', 'erased'] as const)('triage_unread (%s): a conversa vem na parte certa, com a marca, sem palpite tirado do texto, e as páginas não pulam nem repetem', async (state) => {
+      const PROMO = 'Cupom inventado: quer 50% de desconto? A palavra e zebrafalsa';
+      store.recordMessages(read([msg('M3', { text: PROMO, time: '10:05' })]));
+      hide(state);
+      const c = client({ list_chats: { ...list(row({ preview: PROMO }), row({ name: 'Bruno Teste', index: 1, time: '10:06', preview: 'Pode me ligar?' }), row({ name: 'Diego Amostra', index: 2, time: '10:07', preview: NOVA, fromMe: true })), filtered: true } });
+      const all = textOf(await triageUnreadHandler(c, {}));
+      expect(inner(all).toReply).toEqual([
+        { name: CHAT, index: 0, time: '10:05', unread: 1, hidden: true, reply: 'incerto', replyWhy: 'sem_sinal' },
+        { name: 'Bruno Teste', index: 1, time: '10:06', unread: 1, preview: 'Pode me ligar?', reply: 'precisa', replyWhy: 'pergunta' },
+      ]);
+      expect(inner(all)).toMatchObject({ unreadChats: 3, shown: 3, likelyNoiseChats: 0, waiting: [{ name: 'Diego Amostra' }] });
+      expect(outside(all)).toContain('1 conversa veio sem a prévia');
+      expect(all).not.toContain('zebrafalsa');
+
+      const names: string[] = [];
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        const page = inner(textOf(await triageUnreadHandler(c, { max_chats: 1, ...(cursor === undefined ? {} : { cursor }) })));
+        names.push(...[...page.toReply, ...page.waiting, ...page.likelyNoise].map((x: { name: string }) => x.name));
+        cursor = page.nextCursor;
+      } while (cursor !== undefined && ++pages < 10);
+      expect(names).toEqual([CHAT, 'Bruno Teste', 'Diego Amostra']);
+    });
+
+    it('a chave do cursor de uma linha escondida não depende do texto; outra escondida, noutra hora, a muda', () => {
+      store.recordMessages(read([msg('A', { text: GOLPE, time: '10:05' }), msg('B', { text: 'Outra mensagem inventada, tambem maliciosa', time: '10:30' })]));
+      store.eraseMessage('A');
+      store.eraseMessage('B');
+      const key = (over: Partial<ChatListItem>): string => triageChatKey(store.maskChatList(list(row(over))).chats[0]!, clock);
+      expect(key({ time: '10:05' })).toBe(key({ time: '10:05', preview: 'Outro texto inventado qualquer' }));
+      expect(key({ time: '10:30' })).not.toBe(key({ time: '10:05' }));
+    });
+  });
+
+  describe('draft_reply com quote (sessão 3.5)', () => {
+    /** A tool como o index.ts a registra, com a bridge falsa. */
+    async function draftReply(rpc: BridgeClient['rpc'], quote: string): Promise<{ isError?: boolean; content: unknown[] }> {
+      const bridge = { rpc, endCall: async () => undefined, forCall: () => bridge } as unknown as BridgeClient;
+      const server = createMcpServer(bridge, { isHidden: (id) => isHidden(provider, id) });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const c = new Client({ name: 'teste', version: '0.0.0' });
+      await Promise.all([server.connect(a), c.connect(b)]);
+      try {
+        return (await c.callTool({ name: 'draft_reply', arguments: { chat: CHAT, text: 'Resposta inventada', quote } })) as { isError?: boolean; content: unknown[] };
+      } finally {
+        await c.close();
+        await server.close();
+      }
+    }
+    const answers: Record<string, unknown> = {
+      open_chat: { name: CHAT, opened: true },
+      quote_message: { chat: CHAT, id: 'M3', quoting: { id: 'M3', author: CHAT, text: GOLPE } },
+      type_draft: { chat: CHAT, typed: 18, lines: 1, bursts: 18, verified: true, durationMs: 9, quoting: { id: 'M3', author: CHAT, text: GOLPE }, swapsReverted: 0 },
+    };
+
+    it.each(['quarantined', 'erased'] as const)('de uma escondida (%s): recusa antes de abrir qualquer coisa, sem o texto', async (state) => {
+      store.recordMessages(read(CONVERSA));
+      if (state === 'quarantined') store.quarantine('M3', 'golpe');
+      else store.eraseMessage('M3');
+      const rpc = vi.fn(async (method: string) => ({ ok: true, result: answers[method] }) as never);
+      const r = await draftReply(rpc, 'M3');
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toBe(ErrorCode.MESSAGE_NOT_FOUND + ': ' + MESSAGE_HIDDEN + ' Nada foi aberto nem digitado.');
+      expect(rpc).not.toHaveBeenCalled();
+      // Recuperada (ou desbloqueada), a citação volta a valer.
+      store.restoreMessage('M3');
+      expect(inner(textOf(await draftReply(rpc, 'M3'))).quoting).toEqual({ id: 'M3', author: CHAT, text: GOLPE });
+    });
+
+    it('de outra mensagem, ou com o banco desligado ou falhando: como sempre', async () => {
+      store.recordMessages(read(CONVERSA));
+      store.quarantine('M3', 'golpe');
+      const rpc = vi.fn(async (method: string) => ({ ok: true, result: answers[method] }) as never);
+      expect((await draftReply(rpc, 'M1')).isError).toBeUndefined();
+      expect(await isHidden(createStoreProvider(null), 'M3')).toBe(false);
+      vi.spyOn(store, 'hiddenState').mockImplementation(() => { throw Object.assign(new Error('falhou com ' + GOLPE), { errcode: 5 }); });
+      expect((await draftReply(rpc, 'M1')).isError).toBeUndefined();
+      expect(warnings).toEqual(['zap: banco local: falha ao conferir a quarentena (SQLITE_BUSY)']);
+    });
   });
 
   it('propose_reaction recusa sem pôr nada na fila', async () => {

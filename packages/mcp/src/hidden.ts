@@ -3,7 +3,7 @@
 // comparados só aqui dentro: erros, contagens e estados nunca trazem conteúdo.
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
-import type { ChatListItem, ChatMessage, ReadMessagesResult } from '@zap/shared';
+import type { ChatListItem, ChatMessage, ListChatsResult, ReadMessagesResult } from '@zap/shared';
 import { listTimeToSentAt, localYmd, norm, sentAt } from './store';
 
 /** Quantas mensagens o Claude pode pôr em quarentena por dia (hora local), somando todas as sessões; recuperar ou apagar não devolve a vaga. */
@@ -55,6 +55,9 @@ export interface QuarantinedItem {
 
 /** Uma mensagem escondida no resultado do read_messages: sem autor, texto, mídia, citação nem reações. */
 export type MaskedMessage = Pick<ChatMessage, 'id' | 'fromMe' | 'time' | 'date'> & { hidden: HiddenState };
+
+/** Uma linha do list_chats que mostra, ou pode mostrar, uma mensagem escondida (sessão 3.5): sem a prévia. */
+export type MaskedChat = ChatListItem & { preview: ''; hidden: true };
 
 const COLUMNS = [
   'chat_id', 'contact_id', 'from_me', 'author', 'author_norm', 'time', 'date', 'sent_at', 'text', 'text_norm', 'media', 'quoted', 'edited', 'forwarded',
@@ -471,38 +474,63 @@ export class HiddenMessages {
     this.run('UPDATE quarantined_messages SET was_last = (id = ?) WHERE chat_id = ?', newestId, chatId);
   }
 
-  /**
-   * A linha da lista mostra uma mensagem escondida ('row': gravada sem a hora, a prévia e quem mandou), ou uma reação a ela ou, na dúvida, algo
-   * parecido ('preview': só sem a prévia)? O retrato de uma em quarentena fica guardado para o recuperar. De uma apagada só há a hora
-   * (list_hold, a da mais nova), que fica: numa conversa assim, a prévia de uma reação ou de uma linha que não é mais nova nunca é gravada.
-   */
+  /** O que não gravar de uma linha da lista (judgeListRow). O retrato de uma em quarentena fica guardado para o recuperar. */
   hidesListRow(name: string, item: ChatListItem, now: Date): 'row' | 'preview' | null {
+    const { hides, copy } = this.judgeListRow(name, item, now, this.targets());
+    if (copy) {
+      this.keep(copy.id, 'list', String(copy.chatId), JSON.stringify({
+        list_time: item.time, list_preview: item.preview, list_sender: item.sender ?? null, list_from_me: item.fromMe ? 1 : 0, list_media: item.media ? 1 : 0,
+        last_listed_at: now.toISOString(),
+      } satisfies ListCopy));
+    }
+    return hides;
+  }
+
+  /**
+   * Sessão 3.5: a lista como o Claude a vê, com o mesmo veredito da gravação, em todas as linhas (também as homônimas) e sem gravar nada. Uma
+   * que mostra, ou pode mostrar, uma escondida vem com a prévia vazia e hidden; a que é a própria mensagem, também sem quem mandou e sem media
+   * (como no read_messages). O resto da linha fica. Nada escondido: o mesmo objeto.
+   */
+  maskList(result: ListChatsResult, storedName: (name: string) => string, now: Date): ListChatsResult {
+    if (!this.any()) return result;
+    const targets = this.targets();
+    let changed = false;
+    const chats = result.chats.map((c) => {
+      const { hides } = this.judgeListRow(storedName(c.name), c, now, targets);
+      if (hides === null) return c;
+      changed = true;
+      const { sender: _sender, media: _media, ...rest } = c;
+      return { ...(hides === 'row' ? rest : c), preview: '', hidden: true } satisfies MaskedChat;
+    });
+    return changed ? { ...result, chats } : result;
+  }
+
+  /**
+   * A linha da lista mostra uma mensagem escondida ('row': sai a hora, a prévia e quem mandou), ou uma reação a ela ou, na dúvida, algo parecido
+   * ('preview': só a prévia)? copy: a em quarentena de que a linha é um retrato. De uma apagada só há a hora (list_hold, a da mais nova), que
+   * fica: numa conversa assim, a prévia de uma reação ou de uma linha que não é mais nova nunca vale. Só consulta o banco.
+   */
+  private judgeListRow(name: string, item: ChatListItem, now: Date, targets: Target[]): { hides: 'row' | 'preview' | null; copy?: { id: string; chatId: number } } {
     const chat = this.get<{ id: number; list_hold: string | null }>('SELECT id, list_hold FROM chats WHERE name = ?', name);
     const at = listTimeToSentAt(item.time, now);
     const row = { at, preview: item.preview, fromMe: item.fromMe === true, media: item.media === true };
     // As desta conversa primeiro: a linha é delas, mesmo que outra pessoa tenha mandado o mesmo texto.
     const mine = (t: Target): number => (t.chatId === chat?.id ? 0 : 1);
-    for (const t of this.targets().sort((a, b) => mine(a) - mine(b))) {
+    for (const t of [...targets].sort((a, b) => mine(a) - mine(b))) {
       const hides = this.hides(chat?.id ?? null, row, t);
       if (hides === null) continue;
-      if (hides.copy && chat) {
-        this.keep(t.id!, 'list', String(chat.id), JSON.stringify({
-          list_time: item.time, list_preview: item.preview, list_sender: item.sender ?? null, list_from_me: item.fromMe ? 1 : 0, list_media: item.media ? 1 : 0,
-          last_listed_at: now.toISOString(),
-        } satisfies ListCopy));
-      }
-      return hides.row ? 'row' : 'preview';
+      return { hides: hides.row ? 'row' : 'preview', ...(hides.copy && chat ? { copy: { id: t.id!, chatId: chat.id } } : {}) };
     }
     const hold = chat?.list_hold ?? null;
-    if (!chat || hold === null) return null;
-    if (at === null || REACTION_RE.test(item.preview)) return 'preview';
+    if (!chat || hold === null) return { hides: null };
+    if (at === null || REACTION_RE.test(item.preview)) return { hides: 'preview' };
     const [day, holdDay] = [at.slice(0, 10), hold.slice(0, 10)];
     // Mais nova que a apagada.
-    if (day > holdDay || (day === holdDay && at.length > 10 && !hold.endsWith('~') && at > hold)) return null;
+    if (day > holdDay || (day === holdDay && at.length > 10 && !hold.endsWith('~') && at > hold)) return { hides: null };
     // A própria: some a linha. Uma de antes, ou do mesmo dia com uma mais nova conhecida, pode ser outra apagada (o usuário pode ter apagado a mais
     // nova no WhatsApp): só a prévia.
     const same = !hold.endsWith('~') && day === holdDay && (at.length > 10 ? at === hold : !this.newerKnown(chat.id, hold));
-    return same ? 'row' : 'preview';
+    return { hides: same ? 'row' : 'preview' };
   }
 
   /**

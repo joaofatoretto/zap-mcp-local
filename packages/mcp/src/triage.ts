@@ -12,6 +12,8 @@ import type { NoiseReason, ReplyNeed, ReplyWhy } from './triagehints';
  */
 export type TriageChat = Omit<ChatListItem, 'fromMe' | 'preview'> & {
   preview?: string;
+  /** Sessão 3.5: sem a prévia, que é ou pode ser a de uma mensagem escondida (hidden.ts). */
+  hidden?: true;
   fromMe?: true;
   reply?: ReplyNeed;
   replyWhy?: ReplyWhy;
@@ -218,10 +220,12 @@ function listDay(label: string, now: Date): string {
  * o custo é uma mensagem nova com a mesma prévia, no mesmo dia e do mesmo remetente não trazer a conversa de volta. O dia, o
  * remetente e a mídia separam homônimas com a mesma prévia (senão mostrar uma esconderia a outra nas páginas seguintes); homônimas
  * iguais em tudo isso ainda colidem (risco aceito: a lista não mostra mais nada estável que as separe; silenciada e fixada mudam por
- * ação do usuário e fariam uma já mostrada voltar). Não dá para voltar ao nome a partir dela.
+ * ação do usuário e fariam uma já mostrada voltar). Não dá para voltar ao nome a partir dela. Sem a prévia (hidden, sessão 3.5), entra no
+ * lugar dela a hora, quando a lista a mostra: outra mensagem escondida no mesmo dia muda a chave (e a virada do dia também: ela se repete).
  */
 export function triageChatKey(c: ChatListItem, now: Date = new Date()): string {
-  const s = [c.name, c.preview, listDay(c.time, now), c.sender ?? '', c.media ? 'm' : '', c.fromMe ? 'f' : ''].join(SEP);
+  const preview = 'hidden' in c ? 'hidden ' + (parseListTime(c.time, now)?.minutes ?? '') : c.preview;
+  const s = [c.name, preview, listDay(c.time, now), c.sender ?? '', c.media ? 'm' : '', c.fromMe ? 'f' : ''].join(SEP);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);

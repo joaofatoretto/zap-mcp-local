@@ -105,6 +105,7 @@ const throwingStore: MessageStore = {
   quarantined: () => { throw new Error('x'); },
   messageToErase: () => { throw new Error('x'); },
   maskHidden: () => { throw new Error('falhou com Mensagem secreta inventada'); },
+  maskChatList: () => { throw new Error('falhou com Prévia inventada'); },
   counts: () => ({ chats: 0, contacts: 0, messages: 0 }),
   close: () => {},
 };

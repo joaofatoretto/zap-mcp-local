@@ -284,10 +284,20 @@ export async function listChatsHandler(client: BridgeClient, args: ListChatsTool
     // Nomes e prévias são texto de terceiros (as prévias são mensagens): delimitados como no read_messages; a nota fica fora.
     // nextIndex é só para a triagem continuar uma leitura: nenhuma tool o recebe.
     const { nextIndex: _nextIndex, ...shown } = result;
-    return untrusted(shown, note ? ['Nota: ' + note] : []);
+    return untrusted(shown, [...(note ? ['Nota: ' + note] : []), ...hiddenPreviewsNote(result.chats)]);
   } catch (err) {
     return failure(err);
   }
+}
+
+/** Sessão 3.5: linhas da lista sem a prévia (RecordingBridgeClient). Nem sempre há certeza de que ela é a de uma escondida. */
+export function hiddenPreviewsNote(chats: readonly object[]): string[] {
+  const n = chats.filter((c) => 'hidden' in c).length;
+  if (n === 0) return [];
+  return [
+    'Nota: ' + (n === 1 ? '1 conversa veio' : n + ' conversas vieram') + ' sem a prévia (hidden): ela é, ou pode ser, a de uma mensagem em quarentena ou ' +
+      'apagada do Zap, ou a de uma reação a uma delas.',
+  ];
 }
 
 /** Sempre vai junto da triagem: ela só olha a lista, os palpites (noise, reply) são heurísticas, e ler uma não lida tem custo para o usuário. */
@@ -370,6 +380,7 @@ export async function triageUnreadHandler(client: BridgeClient, args: TriageUnre
       ...(passes > 1 ? ['Nota: a lista filtrada foi lida em ' + passes + ' passagens (cada uma liga o filtro, continua de onde a anterior parou e volta ao filtro de antes).'] : []),
       ...(passNote ? [passNote] : []),
       ...(stopNote ? [stopNote] : []),
+      ...hiddenPreviewsNote([...triage.toReply, ...triage.waiting, ...triage.likelyNoise]),
       ...(triage.alreadyShown !== undefined
         ? ['Nota: página seguinte (cursor): ' + triage.alreadyShown + ' não lida(s) já mostradas nas páginas anteriores ficaram de fora; uma conversa ' +
           'já mostrada só volta se chegou mensagem nova nela.']
@@ -801,11 +812,11 @@ function sameDuration(shown: string | undefined, seconds: number): boolean | nul
 export const MESSAGE_HIDDEN =
   'essa mensagem está em quarentena ou foi apagada do Zap. Só se o usuário pedir, use restore_message antes.';
 
-async function isHidden(deps: DownloadAudioDeps, id: string): Promise<boolean> {
+export async function isHidden(store: StoreProvider | undefined, id: string): Promise<boolean> {
   try {
-    return ((await deps.store?.get())?.hiddenState(id) ?? null) !== null;
+    return ((await store?.get())?.hiddenState(id) ?? null) !== null;
   } catch (err) {
-    deps.store?.warn('conferir a quarentena', err);
+    store?.warn('conferir a quarentena', err);
     return false;
   }
 }
@@ -886,7 +897,7 @@ export async function downloadAudioHandler(
   try {
     await cleanupAudioDir(deps.configDir, deps.now()).catch(() => undefined);
     // Sessão 3.4: uma mensagem escondida não volta pelo áudio nem pela transcrição.
-    if (await isHidden(deps, args.message_id)) {
+    if (await isHidden(deps.store, args.message_id)) {
       return text(ErrorCode.MESSAGE_NOT_FOUND + ': ' + MESSAGE_HIDDEN + ' Nada foi aberto nem clicado.', true);
     }
     if (args.transcribe === true) {
@@ -1128,8 +1139,11 @@ function draftFailureText(f: Extract<DraftFlowOutcome, { ok: false }>): CallTool
  * type_draft confere que a citação na caixa é dela; se a digitação falhar sem ter digitado nada, cancela a citação que criou.
  * O fluxo é o runDraftFlow (@zap/shared), o mesmo do aceite do painel. No fim, se a conversa estava não lida (wasUnread, unreadRow
  * ou uma que já remarcamos), devolve a marca como o read_messages (giveBackUnread; keep_read só a pedido do usuário).
+ * hidden (sessão 3.5): a mensagem está em quarentena ou foi apagada do Zap? Citá-la é recusado: o texto dela voltaria em quoting.
  */
-export async function draftReplyHandler(client: BridgeClient, args: DraftReplyToolInput): Promise<CallToolResult> {
+export async function draftReplyHandler(
+  client: BridgeClient, args: DraftReplyToolInput, hidden: (id: string) => Promise<boolean> = async () => false,
+): Promise<CallToolResult> {
   try {
     // Confere o texto antes de abrir a conversa (o texto nunca volta na mensagem de erro).
     if (!draftTextSchema.safeParse(args.text).success) {
@@ -1137,6 +1151,9 @@ export async function draftReplyHandler(client: BridgeClient, args: DraftReplyTo
     }
     if (args.quote !== undefined && !messageIdSchema.safeParse(args.quote).success) {
       return text(ErrorCode.BAD_REQUEST + ': quote inválido (use o id de uma mensagem como o read_messages devolve). Nada foi aberto nem digitado.', true);
+    }
+    if (args.quote !== undefined && (await hidden(args.quote))) {
+      return text(ErrorCode.MESSAGE_NOT_FOUND + ': ' + MESSAGE_HIDDEN + ' Nada foi aberto nem digitado.', true);
     }
     const outcome = await runDraftFlow(flowRpc(client), {
       chat: args.chat, index: args.index, text: args.text, quote: args.quote, allowUnread: args.allow_unread,

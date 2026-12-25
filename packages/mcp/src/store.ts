@@ -437,6 +437,8 @@ export interface MessageStore {
   messageToErase(id: string): SearchHit | null;
   /** A leitura sem o conteúdo das mensagens escondidas (o mesmo objeto quando não há nenhuma). */
   maskHidden(result: ReadMessagesResult): ReadMessagesResult;
+  /** Sessão 3.5: a lista sem a prévia das linhas que mostram, ou podem mostrar, uma escondida (o mesmo objeto quando não há nenhuma). Nada é gravado. */
+  maskChatList(result: ListChatsResult): ListChatsResult;
   counts(): StoreCounts;
   close(): void;
 }
@@ -1339,6 +1341,10 @@ class SqliteMessageStore implements MessageStore {
   maskHidden(result: ReadMessagesResult): ReadMessagesResult {
     const chat = this.stmt('SELECT id FROM chats WHERE name = ?').get(this.storedName(result.chat, 'chats')) as { id: number } | undefined;
     return this.hidden.mask(chat?.id ?? null, result);
+  }
+
+  maskChatList(result: ListChatsResult): ListChatsResult {
+    return this.hidden.maskList(result, (name) => this.storedName(name, 'chats'), this.now());
   }
 
   counts(): StoreCounts {
