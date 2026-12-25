@@ -456,8 +456,11 @@ export interface ReceivedText {
   preview?: true;
 }
 
-/** A prévia de um rascunho na caixa ou de uma reação ("Reagiu com 👍 a: ..."), que mostram um texto que pode ser do usuário. */
-const NOT_A_MESSAGE_RE = /^\s*(?:(?:rascunho|draft)\s*:|.{0,80}?\b(?:reagiu|reagi|reacted)\b.{1,20}\b(?:a|to)\s*:?\s*["“])/iu;
+/**
+ * A prévia de uma reação ('Reagiu com 👍 a: "..."'; num grupo, com o nome antes): o texto pode ser do usuário. Forma vista ao vivo em 2026-12-25
+ * (sessão 4.18). Uma conversa com rascunho não entra: a linha dela não tem prévia.
+ */
+const NOT_A_MESSAGE_RE = /^.{0,80}?\b(?:reagiu|reagi|reacted)\b.{1,20}\b(?:a|to)\s*:?\s*["“]/iu;
 
 export interface StoreOptions {
   /** Relógio dos campos *_at (testes). */

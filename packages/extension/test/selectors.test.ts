@@ -10,7 +10,7 @@ import {
 } from '../src/selectors';
 import type { SelectorEntry } from '../src/selectors';
 import {
-  CHAT_LIST_ROW_COUNT, CHAT_ROWS, GROUP_ALBUM_ID, GROUP_POLL_HTML, GROUP_POLL_ID, GROUP_MESSAGE_HTML, GROUP_MESSAGE_IDS, MEDIA_IDS, MEDIA_MESSAGES_HTML, MESSAGES, WHATSAPP_APP_HTML,
+  CHAT_LIST_ROW_COUNT, CHAT_ROWS, GROUP_ALBUM_ID, GROUP_POLL_HTML, GROUP_POLL_ID, GROUP_MESSAGE_HTML, GROUP_MESSAGE_IDS, MEDIA_IDS, MEDIA_MESSAGES_HTML, MESSAGES, WHATSAPP_APP_HTML, chatRow as chatRowHtml,
 } from './fixtures/whatsapp-2026-12';
 import { CONTEXT_BUTTON_HTML, HEADER_MENU_BUTTON_HTML, ROW_MENU_LABELS, menuHtml } from './fixtures/chatmenu-2026-12';
 import { drawerHtml, newChatPageHtml } from './fixtures/newchat-2026-12';
@@ -460,7 +460,7 @@ type Scope = 'doc' | 'chatRow' | 'msgRow';
 const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECTOR_GROUPS)[G], Scope> } = {
   chatList: {
     grid: 'doc', scroller: 'doc', row: 'doc', archivedButton: 'doc', rowIndex: 'chatRow', title: 'chatRow', timestamp: 'chatRow', preview: 'chatRow',
-    previewText: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', previewStatusTick: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
+    previewText: 'chatRow', previewReaction: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', previewStatusTick: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
     pinned: 'chatRow', mention: 'chatRow', rowClickTarget: 'chatRow',
   },
   conversation: {
@@ -479,6 +479,8 @@ const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECT
 /** Resolve cada entrada na fixture: devolve "grupo.chave" -> elemento achado (na primeira linha em que acha). */
 function resolveAll(): Map<string, Element | null> {
   document.body.insertAdjacentHTML('beforeend', GROUP_MESSAGE_HTML + MEDIA_MESSAGES_HTML + GROUP_POLL_HTML);
+  queryFirst(document, CHAT_LIST_SELECTORS.grid)!.insertAdjacentHTML('beforeend',
+    chatRowHtml({ index: 90, title: 'Reação Inventada', time: '10:00', preview: 'Combinado', reaction: { emoji: '👍' } }));
   const chatRows = queryAllFirst(document, CHAT_LIST_SELECTORS.row);
   const msgRows = Array.from(document.querySelectorAll('[role="row"]')).filter((r) => !chatRows.includes(r));
   const out = new Map<string, Element | null>();

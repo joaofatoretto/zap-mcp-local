@@ -756,17 +756,35 @@ describe('fila de rascunhos: salvar contato novo (saveContact, sessão 4.4)', ()
     expect((await queue.state()).drafts).toEqual([]);
   });
 
-  it('a proposta nova do mesmo número substitui com o saveContact dela (ou nenhum)', async () => {
+  it('a proposta nova do mesmo número substitui com o saveContact dela; sem nome, fica com o de antes (sessão 4.18)', async () => {
     const { queue } = setupS();
     await queue.propose(proposal());
     expect(await queue.propose(proposal({ saveContact: 'Consultório Exemplo Oftalmologista' }))).toMatchObject({ ok: true, value: { replaced: true } });
     expect((await queue.state()).drafts).toMatchObject([{ id: 'id-2', saveContact: 'Consultório Exemplo Oftalmologista' }]);
     const { saveContact: _omit, ...withoutSave } = proposal();
-    expect(await queue.propose(withoutSave)).toMatchObject({ ok: true, value: { replaced: true } });
-    const [d] = (await queue.state()).drafts;
-    expect(d!.id).toBe('id-3');
-    expect(d!.saveContact).toBeUndefined();
-    expect((await queue.summaries()).drafts[0]!.saveContact).toBeUndefined();
+    expect(await queue.propose({ ...withoutSave, text: 'Texto corrigido.' })).toMatchObject({ ok: true, value: { replaced: true, keptSaveContact: true } });
+    expect((await queue.state()).drafts).toMatchObject([{ id: 'id-3', text: 'Texto corrigido.', saveContact: 'Consultório Exemplo Oftalmologista' }]);
+    // O usuário mudou de ideia: desmarca no cartão, e nenhuma proposta religa.
+    expect(await queue.setSaveContact('id-3', false)).toMatchObject({ ok: true });
+    const off = await queue.propose(withoutSave);
+    expect(off).toMatchObject({ ok: true, value: { keptContactOff: true } });
+    expect(off.ok && off.value).not.toHaveProperty('keptSaveContact');
+    expect((await queue.state()).drafts[0]).not.toHaveProperty('saveContact');
+  });
+
+  it('sem nada para herdar, uma proposta sem nome não salva (sessão 4.18): rascunho sem nome, ou descartado antes', async () => {
+    const { queue } = setupS();
+    const { saveContact: _omit, ...withoutSave } = proposal();
+    for (const id of ['id-1', 'id-2']) {
+      const r = await queue.propose(withoutSave);
+      expect(r).toMatchObject({ ok: true, value: { id } });
+      expect(r.ok && r.value).not.toHaveProperty('keptSaveContact');
+      expect((await queue.state()).drafts[0]).not.toHaveProperty('saveContact');
+    }
+    await queue.propose(proposal());
+    await queue.discard('id-3');
+    await queue.propose(withoutSave);
+    expect((await queue.state()).drafts[0]).not.toHaveProperty('saveContact');
   });
 
   it('take e restore levam o nome; relido do storage, saveContact sem newNumber ou inválido faz a entrada sair', async () => {
@@ -986,7 +1004,7 @@ describe('fila de rascunhos: desmarcar o salvar contato no cartão (sessão 4.7)
     expect(on).not.toHaveProperty('declinedContact');
   });
 
-  it('sem religar: a proposta nova sem nome leva adiante o nome desmarcado; depois, uma com nome continua desmarcada; sobre um marcado, como na 4.4', async () => {
+  it('sem religar: a proposta nova sem nome leva adiante o nome desmarcado; depois, uma com nome continua desmarcada; sobre um marcado, continua marcada', async () => {
     const { queue } = setupS();
     await queue.propose(proposal());
     await queue.setSaveContact('id-1', false);
@@ -1005,10 +1023,11 @@ describe('fila de rascunhos: desmarcar o salvar contato no cartão (sessão 4.7)
     expect(await queue.setSaveContact('id-3', true)).toMatchObject({ ok: true });
     expect(await queue.propose(proposal())).toEqual({ ok: true, value: { id: 'id-4', chat: UK, queued: 1, replaced: true } });
     expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: NAME });
-    // Marcado: a proposta nova traz o nome dela, sem keptContactOff; uma sem nome não tem o que salvar.
-    expect(await queue.propose(withoutSave)).toEqual({ ok: true, value: { id: 'id-5', chat: UK, queued: 1, replaced: true } });
-    const [none] = (await queue.state()).drafts;
-    for (const k of ['saveContact', 'declinedContact', 'contactKeptOff']) expect(none).not.toHaveProperty(k);
+    // Marcado: a proposta nova traz o nome dela, sem keptContactOff; uma sem nome fica com o de antes (sessão 4.18).
+    expect(await queue.propose(withoutSave)).toEqual({ ok: true, value: { id: 'id-5', chat: UK, queued: 1, replaced: true, keptSaveContact: true } });
+    const [same] = (await queue.state()).drafts;
+    expect(same).toMatchObject({ saveContact: NAME });
+    for (const k of ['declinedContact', 'contactKeptOff']) expect(same).not.toHaveProperty(k);
     expect(await queue.propose(proposal({ saveContact: OTHER }))).toEqual({ ok: true, value: { id: 'id-6', chat: UK, queued: 1, replaced: true } });
     const [on] = (await queue.state()).drafts;
     expect(on).toMatchObject({ saveContact: OTHER });
@@ -1066,7 +1085,8 @@ describe('fila de rascunhos: sem sincronizar com o celular (syncContact false, s
     void _omit;
     for (const bad of [
       { ...withoutSave, syncContact: false },
-      proposal({ syncContact: true }),
+      { ...withoutSave, syncContact: true },
+      proposal({ syncContact: 'true' }),
       proposal({ syncContact: 'false' }),
       proposal({ syncContact: 0 }),
       { chat: 'Fulana Teste', text: 'oi', syncContact: false },
@@ -1094,37 +1114,56 @@ describe('fila de rascunhos: sem sincronizar com o celular (syncContact false, s
     expect((await queue.state()).drafts[0]).toMatchObject({ id: 'id-1', saveContact: NAME, syncContact: false });
   });
 
-  it('proposta nova sobre um rascunho com o opt-out: leva o valor dela (nunca herda o opt-out; nunca perde o que pediu)', async () => {
+  it('sessão 4.18: corrigir o rascunho não perde o opt-out, nem com outro nome nem sem nome; só syncContact true o tira', async () => {
     const { queue } = setupS();
-    await queue.propose(proposal({ syncContact: false }));
-    // Sem o opt-out na proposta nova: sincroniza.
-    expect(await queue.propose(proposal({ text: 'Versão nova.' }))).toMatchObject({ ok: true, value: { id: 'id-2', replaced: true } });
-    expect((await queue.state()).drafts[0]).toMatchObject({ id: 'id-2', saveContact: NAME });
-    expect((await queue.state()).drafts[0]).not.toHaveProperty('syncContact');
-    // Com o opt-out sobre um sem: fica com o opt-out.
-    expect(await queue.propose(proposal({ saveContact: OTHER, syncContact: false }))).toMatchObject({ ok: true, value: { id: 'id-3', replaced: true } });
-    expect((await queue.state()).drafts[0]).toMatchObject({ id: 'id-3', saveContact: OTHER, syncContact: false });
-    // Sem nome: nada a salvar, nada de syncContact.
+    const kept = { replaced: true, keptNoSync: true };
+    const first = await queue.propose(proposal({ syncContact: false }));
+    expect(first.ok && first.value).not.toHaveProperty('keptNoSync');
+    expect(await queue.propose(proposal({ text: 'Versão nova.' }))).toEqual({ ok: true, value: { id: 'id-2', chat: UK, queued: 1, ...kept } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ text: 'Versão nova.', saveContact: NAME, syncContact: false });
+    expect(await queue.propose(proposal({ saveContact: OTHER }))).toEqual({ ok: true, value: { id: 'id-3', chat: UK, queued: 1, ...kept } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: OTHER, syncContact: false });
     const { saveContact: _omit, ...withoutSave } = proposal();
     void _omit;
-    expect(await queue.propose(withoutSave)).toMatchObject({ ok: true, value: { id: 'id-4', replaced: true } });
-    for (const k of ['saveContact', 'declinedContact', 'syncContact']) expect((await queue.state()).drafts[0]).not.toHaveProperty(k);
+    expect(await queue.propose(withoutSave)).toEqual({ ok: true, value: { id: 'id-4', chat: UK, queued: 1, ...kept, keptSaveContact: true } });
+    expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: OTHER, syncContact: false });
+    // Repetido na proposta, não é herança.
+    expect(await queue.propose(proposal({ syncContact: false }))).toEqual({ ok: true, value: { id: 'id-5', chat: UK, queued: 1, replaced: true } });
+    // O usuário voltou atrás: sincroniza, e nada fica guardado como true nem volta na próxima.
+    for (const over of [{ syncContact: true }, {}]) {
+      const r = await queue.propose(proposal(over));
+      expect(r.ok && r.value).not.toHaveProperty('keptNoSync');
+      expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: NAME });
+      expect((await queue.state()).drafts[0]).not.toHaveProperty('syncContact');
+    }
+    // Com o opt-out sobre um sem: fica com o opt-out.
+    await queue.propose(proposal({ syncContact: false }));
+    expect((await queue.state()).drafts[0]).toMatchObject({ saveContact: NAME, syncContact: false });
   });
 
-  it('proposta nova sobre um rascunho desmarcado: com nome, o valor dela; sem nome, o nome desmarcado de antes com o opt-out que veio com ele', async () => {
+  it('sessão 4.18: syncContact true não religa o salvar que o usuário desmarcou', async () => {
     const { queue } = setupS();
     await queue.propose(proposal({ syncContact: false }));
     await queue.setSaveContact('id-1', false);
-    // Com nome e sem o opt-out: desmarcada (4.7) e sincronizando se o usuário marcar de novo.
-    expect(await queue.propose(proposal({ saveContact: OTHER }))).toMatchObject({ ok: true, value: { keptContactOff: true } });
+    expect(await queue.propose(proposal({ syncContact: true }))).toEqual({ ok: true, value: { id: 'id-2', chat: UK, queued: 1, replaced: true, keptContactOff: true } });
+    const [d] = (await queue.state()).drafts;
+    expect(d).toMatchObject({ declinedContact: NAME, contactKeptOff: true });
+    for (const k of ['saveContact', 'syncContact']) expect(d).not.toHaveProperty(k);
+  });
+
+  it('proposta nova sobre um rascunho desmarcado: o opt-out fica, com nome ou sem (o nome desmarcado de antes)', async () => {
+    const { queue } = setupS();
+    await queue.propose(proposal({ syncContact: false }));
+    await queue.setSaveContact('id-1', false);
+    // Com nome e sem o opt-out: desmarcada (4.7), e sem sincronizar se o usuário marcar de novo (4.18).
+    expect(await queue.propose(proposal({ saveContact: OTHER }))).toMatchObject({ ok: true, value: { keptContactOff: true, keptNoSync: true } });
     let [d] = (await queue.state()).drafts;
-    expect(d).toMatchObject({ id: 'id-2', declinedContact: OTHER, contactKeptOff: true });
-    expect(d).not.toHaveProperty('syncContact');
+    expect(d).toMatchObject({ id: 'id-2', declinedContact: OTHER, contactKeptOff: true, syncContact: false });
     // Com nome e com o opt-out: desmarcada, com o opt-out.
     expect(await queue.propose(proposal({ syncContact: false }))).toMatchObject({ ok: true, value: { keptContactOff: true } });
     [d] = (await queue.state()).drafts;
     expect(d).toMatchObject({ id: 'id-3', declinedContact: NAME, syncContact: false, contactKeptOff: true });
-    // Sem nome: o nome desmarcado de antes fica, e o opt-out junto (o par é da proposta antiga).
+    // Sem nome: o nome desmarcado de antes fica, e o opt-out junto.
     const { saveContact: _omit, ...withoutSave } = proposal();
     void _omit;
     expect(await queue.propose(withoutSave)).toMatchObject({ ok: true, value: { keptContactOff: true } });

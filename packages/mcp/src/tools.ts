@@ -6,7 +6,7 @@ import {
   whatsAppEmoticonsIn,
 } from '@zap/shared';
 import type {
-  DomProbeParams, DownloadAudioResult, DownloadAudioToolInput, DraftFlowOutcome, DraftReplyToolInput, DraftRpc, ListChatsFilterFallback, ListChatsResult, ListChatsToolInput, MarkReadResult, MarkUnreadResult,
+  DataOrigins, DomProbeParams, DownloadAudioResult, DownloadAudioToolInput, DraftFlowOutcome, DraftReplyToolInput, DraftRpc, ListChatsFilterFallback, ListChatsResult, ListChatsToolInput, MarkReadResult, MarkUnreadResult,
   LookupNumberToolInput, MarkUnreadToolInput, NumberProfile, OpenChatResult, OpenChatToolInput, RemarkTiming, ProposeDraftResult, ProposeDraftToolInput, ReadMessagesResult, ReadMessagesToolInput,
   TriageUnreadToolInput,
 } from '@zap/shared';
@@ -84,8 +84,9 @@ const HINTS: Record<string, string> = {
   [ErrorCode.DRAFT_NOT_STARTED]:
     'Nada foi digitado: o WhatsApp Web estava lento demais (aba em segundo plano?). Pode tentar de novo; se repetir, peça ao usuário para deixar a aba visível.',
   [ErrorCode.MENU_ITEM_NOT_FOUND]:
-    'O menu abriu, mas sem o item esperado ("Marcar como não lida" no mark_unread, "Responder" na citação do draft_reply; interface em outro idioma ou layout novo?); ' +
-    'nenhum item foi clicado. No mark_unread, avise o usuário para marcar a conversa como não lida à mão, se ele quiser; no draft_reply, faça o rascunho sem quote e avise o usuário.',
+    'O menu abriu, mas sem o item esperado ("Marcar como não lida" no mark_unread, "Responder" na citação do draft_reply, "Baixar" no download_audio; interface em outro idioma ou ' +
+    'layout novo?); nenhum item foi clicado. No mark_unread, avise o usuário para marcar a conversa como não lida à mão, se ele quiser; no draft_reply, faça o rascunho sem quote e ' +
+    'avise o usuário; no download_audio, avise o usuário de que o áudio não foi baixado (ele pode ouvi-lo no WhatsApp).',
   [ErrorCode.MARK_UNREAD_FAILED]:
     'O WhatsApp Web não mostrou o menu ou o emblema de não lida a tempo (ou a tela mudou no meio). Confira a linha da conversa com list_chats e, ' +
     'se ela não estiver não lida, tente mark_unread de novo; se continuar falhando, avise o usuário.',
@@ -1140,9 +1141,12 @@ function draftFailureText(f: Extract<DraftFlowOutcome, { ok: false }>): CallTool
  * O fluxo é o runDraftFlow (@zap/shared), o mesmo do aceite do painel. No fim, se a conversa estava não lida (wasUnread, unreadRow
  * ou uma que já remarcamos), devolve a marca como o read_messages (giveBackUnread; keep_read só a pedido do usuário).
  * hidden (sessão 3.5): a mensagem está em quarentena ou foi apagada do Zap? Citá-la é recusado: o texto dela voltaria em quoting.
+ * findOrigins (sessão 4.18): com o texto na caixa, a mesma nota do propose_draft quando um dado dele está em outra conversa. É só um aviso:
+ * nunca atrasa nem impede a digitação, e uma falha na procura não muda a resposta.
  */
 export async function draftReplyHandler(
   client: BridgeClient, args: DraftReplyToolInput, hidden: (id: string) => Promise<boolean> = async () => false,
+  findOrigins?: OriginLookup,
 ): Promise<CallToolResult> {
   try {
     // Confere o texto antes de abrir a conversa (o texto nunca volta na mensagem de erro).
@@ -1182,6 +1186,8 @@ export async function draftReplyHandler(
     const tabHidden = result.tabHidden === true || opened.tabHidden === true;
     const quoting = result.quoting ?? false;
     const hasEmoticons = whatsAppEmoticonsIn(args.text, true).length > 0;
+    // O nome do cabeçalho: é a conversa em que o texto ficou, mesmo que o pedido tenha vindo com outra grafia.
+    const dataOrigins = await findOrigins?.([args.text], { chat: result.chat }).catch(() => undefined);
     const body = {
       chat: result.chat,
       opened: opened.opened,
@@ -1200,6 +1206,7 @@ export async function draftReplyHandler(
       DRAFT_NOTE,
       quoting === false ? DRAFT_NOT_QUOTING_NOTE : DRAFT_QUOTING_NOTE,
       ...(result.verified ? [] : [DRAFT_NOT_VERIFIED]),
+      ...otherChatNote(dataOrigins),
       ...(!hasEmoticons ? [] : args.emoji_conversion === true ? [DRAFT_EMOJI_NOTE] : result.swapsReverted === undefined ? [DRAFT_OLD_EXTENSION_NOTE] : []),
       ...(tabHidden ? [DRAFT_HIDDEN] : []),
       ...back.notes,
@@ -1210,6 +1217,15 @@ export async function draftReplyHandler(
     return failure(err);
   }
 }
+
+/**
+ * Sessão 4.17 (no draft_reply, 4.18): um dado do rascunho está numa mensagem recebida (ou na prévia da lista) de outra conversa. Sem dizer
+ * qual: isso é texto de terceiros. No propose_draft, o cartão mostra.
+ */
+export const OTHER_CHAT_DATA_NOTE =
+  'ATENÇÃO: o rascunho tem um dado (chave Pix, telefone, e-mail ou link) que está numa mensagem (ou na prévia) de outra conversa. Avise o usuário.';
+const otherChatNote = (origins: DataOrigins | undefined): string[] =>
+  origins?.checked && origins.items.some((o) => o.from === 'other') ? [OTHER_CHAT_DATA_NOTE] : [];
 
 // Fila de rascunhos do painel (sessão 2.3) ----------------------------------------------------
 
@@ -1255,7 +1271,7 @@ export const PROPOSE_NEW_NUMBER_NOTE =
  */
 export const PROPOSE_SAVE_CONTACT_NOTE =
   'Nota: o rascunho propõe também salvar o contato (save_contact). Nada foi salvo agora: só quando o usuário aprovar o envio e a mensagem ' +
-  'sair; o "Aceitar" só digita e nunca salva. O contato sincroniza com o celular, a não ser com sync_contact: false. Diga ao usuário, na conversa, que vai salvar e com ' +
+  'sair; o "Aceitar" só digita e nunca salva. O contato sincroniza com o celular, se nenhuma nota abaixo disser que não. Diga ao usuário, na conversa, que vai salvar e com ' +
   'que nome; se não quiser, ele desmarca o "Salvar contato" no cartão (a mensagem fica), e uma proposta nova não volta a marcar o que ele desmarcou.';
 
 /**
@@ -1264,6 +1280,16 @@ export const PROPOSE_SAVE_CONTACT_NOTE =
  */
 export const PROPOSE_NO_SYNC_NOTE =
   'Nota: sync_contact: false: se o contato for salvo, ele não sincroniza com o celular do usuário (o cartão do painel diz isso).';
+
+/** Sessão 4.18: sem save_contact, o rascunho novo ficou com o salvar do substituído (keptSaveContact). Sem o nome. */
+export const PROPOSE_KEPT_SAVE_CONTACT_NOTE =
+  'Nota: esta proposta veio sem save_contact e continua com o salvar contato do rascunho anterior, com o mesmo nome: o contato é salvo quando o ' +
+  'usuário aprovar o envio e a mensagem sair, e sincroniza com o celular, se nenhuma nota abaixo disser que não. Diga isso ao usuário; se ele ' +
+  'não quiser mais salvar, ele desmarca o "Salvar contato" no cartão.';
+/** Sessão 4.18: sem sync_contact, o rascunho novo ficou com o opt-out do substituído (keptNoSync). Sem o nome. */
+export const PROPOSE_KEPT_NO_SYNC_NOTE =
+  'Nota: o sync_contact: false do rascunho anterior continua valendo: se o contato for salvo, ele não sincroniza com o celular do usuário. Só se o ' +
+  'usuário mudou de ideia, proponha de novo com save_contact e sync_contact: true.';
 
 /**
  * Sessão 4.7: a proposta substituiu um rascunho em que o usuário tinha desmarcado o salvar contato no painel, e ficou desmarcada também
@@ -1302,11 +1328,6 @@ export const PROPOSE_RECHECKED_NOTE =
 export const PROPOSE_PROFILE_CHANGED_NOTE =
   'ATENÇÃO: nada foi posto na fila. A consulta desse número tinha vencido e, refeita agora, o WhatsApp mostra um perfil diferente do que você tinha mostrado ao ' +
   'usuário. Mostre a ele o perfil abaixo exatamente como está e ESPERE ele confirmar que ainda é a pessoa certa; só então proponha de novo com new_number: true.';
-/**
- * Sessão 4.17: um dado do rascunho está numa mensagem recebida (ou na prévia da lista) de outra conversa. Sem dizer qual: isso é texto de terceiros, e o cartão mostra.
- */
-export const PROPOSE_OTHER_CHAT_NOTE =
-  'ATENÇÃO: o rascunho tem um dado (chave Pix, telefone, e-mail ou link) que está numa mensagem (ou na prévia) de outra conversa. Avise o usuário.';
 /** Sessão 4.17: a extensão recusou a origem dos dados (campo novo) e aceitou o rascunho sem ela. */
 export const PROPOSE_OLD_EXTENSION_NOTE = 'Nota: a extensão é de uma versão anterior, e o cartão não mostra de onde vieram os dados do rascunho.';
 const RECHECK_FAILED = 'A consulta desse número tinha vencido e não deu para refazê-la; nada foi posto na fila. ';
@@ -1378,7 +1399,7 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
         );
       }
     }
-    // Sessão 4.9: sync_contact só junto de save_contact (o opt-out da sincronização do contato salvo); true é o padrão (nada vai).
+    // Sessão 4.9: sync_contact só junto de save_contact (é sobre a sincronização do contato salvo).
     if (args.sync_contact !== undefined && saveContact === undefined) {
       return text(
         ErrorCode.BAD_REQUEST + ': sync_contact só vale com save_contact (é sobre sincronizar com o celular o contato que vai ser salvo). ' +
@@ -1436,19 +1457,23 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       ...(newNumber ? { newNumber: true } : {}),
       // O nome que o Claude montou do que o usuário disse; o service worker valida de novo e só o envio aprovado salva.
       ...(saveContact === undefined ? {} : { saveContact }),
-      // Sessão 4.9: só o opt-out vai (false); sincronizar é o padrão da extensão.
+      // Sessão 4.9: o opt-out; sincronizar é o padrão da extensão. O true vai à parte (newer).
       ...(noSync ? { syncContact: false } : {}),
     };
     // Sessão 4.17: de onde veio cada chave Pix, telefone, e-mail ou link do texto, para o cartão. Um rascunho sem nenhum vai como sempre.
     const dataOrigins = await findOrigins?.(messages, { chat, newNumber });
-    let oldExtension = false;
+    // Os campos que uma extensão anterior recusa. O true (sessão 4.18) tira o opt-out do rascunho substituído; ela nunca o herda, então sem o
+    // campo faz o mesmo.
+    let newer: { syncContact?: true; dataOrigins?: DataOrigins } = {
+      ...(args.sync_contact === true ? { syncContact: true as const } : {}), ...(dataOrigins ? { dataOrigins } : {}),
+    };
     const propose = async () => {
-      if (!dataOrigins || oldExtension) return client.rpc('propose_draft', params);
-      const first = await client.rpc('propose_draft', { ...params, dataOrigins });
-      if (first.ok || first.error.code !== ErrorCode.BAD_REQUEST) return first;
-      // Uma extensão anterior recusa o campo novo: o aviso não pode impedir a proposta.
-      oldExtension = true;
-      return client.rpc('propose_draft', params);
+      for (;;) {
+        const r = await client.rpc('propose_draft', { ...params, ...newer });
+        if (r.ok || r.error.code !== ErrorCode.BAD_REQUEST || Object.keys(newer).length === 0) return r;
+        // Um por vez, o mais novo primeiro: nenhum deles pode impedir a proposta.
+        newer = newer.syncContact && newer.dataOrigins ? { dataOrigins: newer.dataOrigins } : {};
+      }
     };
     let r = await propose();
     // Sessão 4.10: o usuário demorou mais que a validade da consulta (ou a extensão reiniciou). Refaz a consulta uma vez, só de um número
@@ -1478,10 +1503,10 @@ export async function proposeDraftHandler(client: BridgeClient, args: ProposeDra
       ...(newNumber ? [PROPOSE_NEW_NUMBER_NOTE] : []),
       ...(known ? [PROPOSE_RECHECKED_NOTE] : []),
       // Sessão 4.7: mantida desmarcada (com ou sem save_contact na chamada), a nota diz isso no lugar da do salvar.
-      ...(result.keptContactOff ? [PROPOSE_KEPT_CONTACT_OFF_NOTE] : saveContact === undefined ? [] : [PROPOSE_SAVE_CONTACT_NOTE]),
-      ...(noSync ? [PROPOSE_NO_SYNC_NOTE] : []),
-      ...(dataOrigins?.checked && dataOrigins.items.some((o) => o.from === 'other') ? [PROPOSE_OTHER_CHAT_NOTE] : []),
-      ...(oldExtension ? [PROPOSE_OLD_EXTENSION_NOTE] : []),
+      ...(result.keptContactOff ? [PROPOSE_KEPT_CONTACT_OFF_NOTE] : saveContact !== undefined ? [PROPOSE_SAVE_CONTACT_NOTE] : result.keptSaveContact ? [PROPOSE_KEPT_SAVE_CONTACT_NOTE] : []),
+      ...(noSync ? [PROPOSE_NO_SYNC_NOTE] : result.keptNoSync ? [PROPOSE_KEPT_NO_SYNC_NOTE] : []),
+      ...otherChatNote(dataOrigins),
+      ...(dataOrigins && !newer.dataOrigins ? [PROPOSE_OLD_EXTENSION_NOTE] : []),
     ];
     // O nome da conversa veio da tela (list_chats; o de grupos é escolhido por terceiros): delimitado; as notas, nossas, ficam fora.
     return untrusted(result, notes);

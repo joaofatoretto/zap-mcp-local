@@ -6,9 +6,10 @@ import type { ChatMessage } from '@zap/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { BridgeClient } from '../src/client';
 import { createOriginLookup, findOrigins } from '../src/origins';
+import { createMcpServer } from '../src/server';
 import { createStoreProvider, openStore } from '../src/store';
 import type { MessageStore } from '../src/store';
-import { PROPOSE_NOTE, PROPOSE_OLD_EXTENSION_NOTE, PROPOSE_OTHER_CHAT_NOTE, UNTRUSTED_OPEN, proposeDraftHandler } from '../src/tools';
+import { PROPOSE_NOTE, PROPOSE_OLD_EXTENSION_NOTE, OTHER_CHAT_DATA_NOTE, UNTRUSTED_OPEN, draftReplyHandler, proposeDraftHandler } from '../src/tools';
 
 // Sessão 4.17: de onde vieram os dados do rascunho. Dados inventados; cada teste usa um banco temporário novo.
 let dir: string;
@@ -88,11 +89,14 @@ describe('findOrigins', () => {
     const row = { name: 'Bruno Exemplo', index: 0, time: '10:00', preview: 'manda no 11 90000-1234' };
     store.recordChatList({ chats: [row], total: 1, scanned: 1, stop: 'end' });
     expect(items('(11) 90000-1234')).toEqual([{ key: '11900001234', from: 'other', chat: 'Bruno Exemplo', preview: true }]);
-    // O rascunho na caixa e uma reação mostram na lista um texto que pode ser do próprio usuário.
-    for (const preview of ['Rascunho: manda no 11 90000-1234', 'Reagiu com 👍 a: "11 90000-1234"', 'Você reagiu com ❤️ a "11 90000-1234"']) {
+    // Uma reação mostra na lista um texto que pode ser do próprio usuário (sessão 4.18: as duas primeiras formas foram vistas ao vivo).
+    for (const preview of ['Reagiu com 👍 a: "11 90000-1234"', 'Carla Inventada reagiu com ❤️ a: "manda no 11 90000-1234"', 'Reagiu com 👍 a: "11 90000-1234"', 'Você reagiu com ❤️ a "11 90000-1234"']) {
       store.recordChatList({ chats: [{ ...row, preview }], total: 1, scanned: 1, stop: 'end' });
       expect(items('(11) 90000-1234'), preview).toMatchObject([{ from: 'none' }]);
     }
+    // Um rascunho na caixa sai da lista sem prévia; "Rascunho:" no texto é de quem mandou.
+    store.recordChatList({ chats: [{ ...row, preview: 'Rascunho: manda no 11 90000-1234' }], total: 1, scanned: 1, stop: 'end' });
+    expect(items('(11) 90000-1234')).toMatchObject([{ from: 'other' }]);
     store.recordChatList({ chats: [{ ...row, fromMe: true }], total: 1, scanned: 1, stop: 'end' });
     expect(items('(11) 90000-1234')).toMatchObject([{ from: 'none' }]);
   });
@@ -217,8 +221,8 @@ describe('propose_draft com a origem dos dados', () => {
       dataOrigins: { checked: true, items: [{ key: 'fulano@exemplo.com', from: 'other', chat: 'Bruno Exemplo', date: '2026-12-10' }] },
     });
     expect(proposeDraftParamsSchema.safeParse(sent[0]).success).toBe(true);
-    expect(t.indexOf(PROPOSE_OTHER_CHAT_NOTE)).toBeGreaterThan(-1);
-    expect(t.indexOf(PROPOSE_OTHER_CHAT_NOTE)).toBeLessThan(t.indexOf(UNTRUSTED_OPEN));
+    expect(t.indexOf(OTHER_CHAT_DATA_NOTE)).toBeGreaterThan(-1);
+    expect(t.indexOf(OTHER_CHAT_DATA_NOTE)).toBeLessThan(t.indexOf(UNTRUSTED_OPEN));
     expect(t).not.toMatch(/Bruno|fulano/);
   });
 
@@ -227,7 +231,7 @@ describe('propose_draft com a origem dos dados', () => {
     for (const find of [lookup(), createOriginLookup(createStoreProvider(null))]) {
       const t = textOf(await proposeDraftHandler(bridge().client, { chat: 'Ana Exemplo', text: 'fulano@exemplo.com e 11 90000-1234' }, undefined, find));
       expect(t).toContain(PROPOSE_NOTE);
-      expect(t).not.toContain(PROPOSE_OTHER_CHAT_NOTE);
+      expect(t).not.toContain(OTHER_CHAT_DATA_NOTE);
     }
   });
 
@@ -237,5 +241,64 @@ describe('propose_draft com a origem dos dados', () => {
     expect(r.isError).toBeUndefined();
     expect(sent.map((p) => 'dataOrigins' in p)).toEqual([true, false]);
     expect(textOf(r)).toContain(PROPOSE_OLD_EXTENSION_NOTE);
+  });
+});
+
+describe('draft_reply com a origem dos dados (sessão 4.18)', () => {
+  const TYPED = { chat: 'Ana Exemplo', typed: 12, lines: 1, bursts: 3, verified: true, durationMs: 900, quoting: false };
+  const lookup = (path: string | null = '/x') => createOriginLookup(createStoreProvider(path, { open: async () => store }));
+  const textOf = (r: { content: { type: string; text?: string }[] }): string => r.content[0]?.text ?? '';
+  const reply = (text: string, find?: ReturnType<typeof lookup>, typed: object = { ok: true, result: TYPED }) => {
+    const sent: string[] = [];
+    const client = {
+      rpc: async (method: string) => {
+        sent.push(method);
+        return method === 'open_chat' ? { ok: true, result: { name: 'Ana Exemplo', opened: true } } : typed;
+      },
+    } as unknown as BridgeClient;
+    return draftReplyHandler(client, { chat: 'ana exemplo', text }, undefined, find).then((r) => ({ r, t: textOf(r), sent }));
+  };
+
+  it('um dado de outra conversa: a mesma nota do propose_draft, fora do delimitador, sem o dado nem a conversa', async () => {
+    read('Bruno Exemplo', msg('pix fulano@exemplo.com'));
+    const { r, t, sent } = await reply('pix fulano@exemplo.com', lookup());
+    expect(r.isError).toBeUndefined();
+    expect(sent).toEqual(['open_chat', 'type_draft']);
+    expect(t.indexOf(OTHER_CHAT_DATA_NOTE)).toBeGreaterThan(-1);
+    expect(t.indexOf(OTHER_CHAT_DATA_NOTE)).toBeLessThan(t.indexOf(UNTRUSTED_OPEN));
+    expect(t).not.toMatch(/Bruno|fulano/);
+  });
+
+  it('desta conversa (o nome que o WhatsApp mostra), de nenhuma, sem dado, sem banco ou com a procura falhando: a resposta de sempre', async () => {
+    read('Ana Exemplo', msg('fulano@exemplo.com'));
+    for (const [text, find] of [
+      ['fulano@exemplo.com', lookup()], ['11 90000-1234', lookup()], ['Oi, tudo bem?', lookup()], ['fulano@exemplo.com', lookup(null)],
+      ['fulano@exemplo.com', () => Promise.reject(new Error('falha simulada'))],
+    ] as const) {
+      const { r, t } = await reply(text, find);
+      expect(r.isError).toBeUndefined();
+      expect(t).toBe((await reply(text)).t);
+      expect(t).not.toContain(OTHER_CHAT_DATA_NOTE);
+    }
+  });
+
+  it('a digitação falhou: só o erro, sem procurar', async () => {
+    read('Bruno Exemplo', msg('pix fulano@exemplo.com'));
+    let searched = 0;
+    const { r, t } = await reply('pix fulano@exemplo.com', async (...a) => (searched++, lookup()(...a)), { ok: false, error: { code: 'DRAFT_EXISTS', message: 'x' } });
+    expect(r.isError).toBe(true);
+    expect(t).not.toContain(OTHER_CHAT_DATA_NOTE);
+    expect(searched).toBe(0);
+  });
+
+  it('a tool registrada usa a procura do servidor', async () => {
+    const seen: unknown[] = [];
+    const client = { rpc: async (m: string) => (m === 'open_chat' ? { ok: true, result: { name: 'Ana Exemplo', opened: true } } : { ok: true, result: TYPED }) } as any;
+    client.forCall = () => client;
+    client.endCall = async () => undefined;
+    const server = createMcpServer(client, { dataOrigins: async (...a) => (seen.push(a), undefined) }) as any;
+    const tool = server._registeredTools['draft_reply'];
+    await (tool.handler ?? tool.callback)({ chat: 'ana exemplo', text: 'fulano@exemplo.com' }, {});
+    expect(seen).toEqual([[['fulano@exemplo.com'], { chat: 'Ana Exemplo' }]]);
   });
 });

@@ -66,6 +66,28 @@ describe('readVisibleChats (fixture)', () => {
   });
 });
 
+describe('prévia que não é uma mensagem (sessão 4.18, formas vistas ao vivo em 2026-12-25)', () => {
+  const read = (r: Parameters<typeof chatRow>[0]) => readChatRow(rowEl(chatRow(r)))!.item;
+  const base = { index: 0, title: 'Ana Exemplo', time: '10:00' };
+
+  it('reação: a prévia é o texto que a tela mostra, com quem reagiu nos grupos, e não só a mensagem que a recebeu', () => {
+    expect(read({ ...base, preview: 'manda no 11 90000-1234', reaction: { emoji: '👍' } }))
+      .toEqual({ name: 'Ana Exemplo', index: 0, time: '10:00', preview: 'Reagiu com 👍 a: "manda no 11 90000-1234"' });
+    expect(read({ ...base, preview: 'Combinado', reaction: { emoji: '❤️', by: 'Carla Inventada' } }).preview).toBe('Carla Inventada reagiu com ❤️ a: "Combinado"');
+    expect(read({ ...base, preview: '', media: 'Foto', reaction: { emoji: '😂' } })).toMatchObject({ preview: 'Reagiu com 😂 a: "Foto"', media: true });
+  });
+
+  it('uma mensagem que fala de reação, ou de alguém com esse nome, continua como veio', () => {
+    expect(read({ ...base, preview: 'Reagiu com 👍 a: “nada”' }).preview).toBe('Reagiu com 👍 a: “nada”');
+    expect(read({ ...base, preview: 'Oi', sender: 'Reagiu Inventado' })).toMatchObject({ preview: 'Oi', sender: 'Reagiu Inventado' });
+  });
+
+  it('rascunho na caixa: a prévia sai vazia, e o texto dele nunca é lido', () => {
+    const item = read({ ...base, preview: '', draft: 'segredo inventado' });
+    expect(item).toEqual({ name: 'Ana Exemplo', index: 0, time: '10:00', preview: '' });
+  });
+});
+
 describe('fromMe (tique de status na prévia)', () => {
   it('só a conversa cuja última mensagem é minha vem com fromMe', () => {
     const byName = Object.fromEntries(readVisibleChats(document).map((r) => [r.item.name, r.item]));

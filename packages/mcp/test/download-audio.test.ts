@@ -238,6 +238,14 @@ describe('download_audio', () => {
     }
   });
 
+  it('menu sem "Baixar" (MENU_ITEM_NOT_FOUND): a dica diz o que fazer com o áudio (sessão 4.18)', async () => {
+    const s = setup();
+    const f = fakeClient({ open_chat: opened(), download_audio: { ok: false, error: { code: 'MENU_ITEM_NOT_FOUND', message: 'O menu da mensagem abriu sem itens.' } } });
+    const r = await downloadAudioHandler(f.client, { chat: CHAT, message_id: MSG_ID }, s.deps);
+    expect(r.isError).toBe(true);
+    for (const part of ['"Baixar" no download_audio', 'no download_audio, avise o usuário de que o áudio não foi baixado']) expect(textOf(r as any)).toContain(part);
+  });
+
   it('dicas de DOWNLOAD_NOT_FOUND e DOWNLOAD_INCOMPLETE: o arquivo que aparecer depois fica em Downloads; avisar depois de nova tentativa', async () => {
     const s = setup();
     const f = fakeClient({ open_chat: opened(), download_audio: ok({ chat: CHAT, id: MSG_ID }) });

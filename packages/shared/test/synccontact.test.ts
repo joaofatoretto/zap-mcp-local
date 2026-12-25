@@ -19,16 +19,17 @@ describe('syncContact (sessão 4.9)', () => {
     expect(SYNC_CONTACT_WITH_PHONE_DEFAULT).toBe(true);
   });
 
-  it('propose_draft: syncContact só false e só com saveContact', () => {
+  it('propose_draft: syncContact true ou false, e só com saveContact', () => {
     expect(proposeDraftParamsSchema.parse({ ...base, syncContact: false })).toEqual({ ...base, syncContact: false });
     expect(proposeDraftParamsSchema.parse(base)).toEqual(base);
-    // true não existe no RPC: sincronizar é o padrão (o MCP não manda nada).
-    for (const syncContact of [true, 'false', 0, null]) {
+    // Sessão 4.18: true é o usuário que voltou atrás no opt-out de antes.
+    expect(proposeDraftParamsSchema.parse({ ...base, syncContact: true })).toEqual({ ...base, syncContact: true });
+    for (const syncContact of ['true', 'false', 1, 0, null]) {
       expect(proposeDraftParamsSchema.safeParse({ ...base, syncContact }).success, JSON.stringify(syncContact)).toBe(false);
     }
     const { saveContact: _s, ...noName } = base;
     void _s;
-    expect(issues(proposeDraftParamsSchema, { ...noName, syncContact: false })).toEqual(['syncContact']);
+    for (const syncContact of [true, false]) expect(issues(proposeDraftParamsSchema, { ...noName, syncContact })).toEqual(['syncContact']);
     expect(issues(proposeDraftParamsSchema, { chat: 'Fulana Teste', text: 'Oi', syncContact: false })).toEqual(['syncContact']);
     expect(issues(proposeDraftParamsSchema, { chat: 'Fulana Teste', text: 'Oi', newChat: true, syncContact: false })).toEqual(['syncContact']);
     // saveContact sem newNumber continua recusado, com ou sem syncContact.

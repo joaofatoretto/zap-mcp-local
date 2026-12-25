@@ -519,15 +519,15 @@ export interface DraftQueue {
    * Número novo (newNumber, sessão 4.3): só com uma consulta recente desse número (NUMBER_NOT_CHECKED), cujo perfil vai para o
    * rascunho; uma conversa nova com número de cada vez, somando esta fila e a de envios (NEW_NUMBER_BUSY); o mesmo número substitui
    * o rascunho pendente, mas não um envio já aprovado.
-   * Salvar contato (saveContact, sessão 4.4): só com newNumber (senão BAD_REQUEST, sem repetir o nome); a proposta nova do mesmo número
-   * leva o saveContact dela (ou nenhum), nunca o do rascunho substituído.
+   * Salvar contato (saveContact, sessão 4.4): só com newNumber (senão BAD_REQUEST, sem repetir o nome). Sessão 4.18: uma proposta sem
+   * saveContact que substitui um rascunho que ia salvar fica com o nome dele (keptSaveContact): corrigir o texto não perde o que o usuário já
+   * disse. Quem não quer mais salvar desmarca no cartão.
    * Sessão 4.7: se o rascunho substituído estava com o salvar desmarcado pelo usuário (declinedContact), o rascunho novo também fica
    * desmarcado (declinedContact = o saveContact da proposta nova ou, sem ele, o nome desmarcado de antes; sem saveContact; com
    * contactKeptOff) e o resultado traz keptContactOff: uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
-   * Sessão 4.9: syncContact (só false, só com saveContact; senão BAD_REQUEST) é o opt-out da sincronização com o celular. A proposta
-   * nova leva o dela (ou nenhum: sincroniza), nunca o do rascunho substituído; a exceção é a proposta sem saveContact que substitui um
-   * rascunho desmarcado: ela fica com o nome desmarcado de antes e, junto, com o opt-out que veio com ele (o par nome + sincronização
-   * é da proposta antiga; marcar de novo nunca sincroniza um contato que o usuário pediu para não sincronizar).
+   * Sessão 4.9: syncContact false (só com saveContact; senão BAD_REQUEST) é o opt-out da sincronização com o celular. Sessão 4.18: ele é do
+   * número, não do texto nem do nome: uma proposta sem syncContact fica com o do rascunho substituído (keptNoSync), desmarcado ou não e mesmo
+   * com outro nome. Só syncContact true, o usuário que voltou atrás, o tira.
    */
   propose(params: unknown): Promise<QueueResult<ProposeDraftResult>>;
   /** A fila e o último aceite (com o texto: só para o painel). */
@@ -709,9 +709,10 @@ export function createDraftQueue(opts: {
         const parsed = proposeDraftParamsSchema.safeParse(params ?? {});
         if (!parsed.success) {
           // O texto e o número nunca vão para a mensagem de erro.
-          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só false e só com saveContact; emojiConversion só true; more, as outras mensagens de uma sequência: no máximo ' + SEQUENCE_MAX_MESSAGES + ' ao todo e ' + DRAFT_TEXT_MAX + ' caracteres somadas, sem newNumber).');
+          return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só com saveContact; emojiConversion só true; more, as outras mensagens de uma sequência: no máximo ' + SEQUENCE_MAX_MESSAGES + ' ao todo e ' + DRAFT_TEXT_MAX + ' caracteres somadas, sem newNumber).');
         }
-        let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = parsed.data;
+        const { syncContact, ...proposal } = parsed.data;
+        let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = proposal;
         if (p.newNumber) {
           const number = p.chat;
           // Uma conversa nova com número de cada vez: outro número na fila de rascunhos, ou qualquer item com número (este também, já
@@ -749,16 +750,16 @@ export function createDraftQueue(opts: {
         // a proposta nova fica sempre desmarcada, com o nome dela como declinedContact ou, sem nome, o desmarcado de antes (levado
         // adiante: uma proposta sem nome e depois outra com nome não religam o salvar), e o cartão diz que é uma proposta nova mantida
         // desmarcada. Uma proposta do Claude nunca volta a marcar o que o usuário desmarcou.
-        // Sessão 4.9: o opt-out da sincronização (syncContact false) vem da proposta nova (no rest, só junto do saveContact dela); sem
-        // saveContact, a proposta fica com o nome desmarcado de antes e com o opt-out que veio com ele (o par é da proposta antiga).
+        // Sessão 4.18: sem saveContact, o nome que ia ser salvo também fica; e o opt-out da sincronização fica, com qualquer nome, até uma
+        // proposta com syncContact true.
         const keptOff = old?.declinedContact !== undefined;
-        if (keptOff) {
-          const { saveContact: proposed, ...rest } = p;
-          p = {
-            ...rest, declinedContact: proposed ?? old.declinedContact!,
-            ...(proposed === undefined && old.syncContact === false ? { syncContact: false as const } : {}), contactKeptOff: true,
-          };
-        }
+        const { saveContact: proposed, ...rest } = p;
+        const name = proposed ?? old?.declinedContact ?? old?.saveContact;
+        const noSync = name !== undefined && (syncContact ?? old?.syncContact) === false;
+        p = {
+          ...rest, ...(name === undefined ? {} : keptOff ? { declinedContact: name, contactKeptOff: true as const } : { saveContact: name }),
+          ...(noSync ? { syncContact: false as const } : {}),
+        };
         const entry: DraftEntry = warning
           ? { id: newId(), ...p, status: 'failed', error: { ...warning }, createdAt: t, updatedAt: t }
           : { id: newId(), ...p, status: 'pending', createdAt: t, updatedAt: t };
@@ -769,6 +770,8 @@ export function createDraftQueue(opts: {
           value: {
             id: entry.id, chat: entry.chat, queued: s.drafts.length, ...(entry.more ? { messages: entry.more.length + 1 } : {}), ...(old ? { replaced: true as const } : {}),
             ...(warning ? { keptWarning: true as const } : {}), ...(keptOff ? { keptContactOff: true as const } : {}),
+            ...(!keptOff && proposed === undefined && name !== undefined ? { keptSaveContact: true as const } : {}),
+            ...(noSync && syncContact === undefined ? { keptNoSync: true as const } : {}),
           },
         };
       });

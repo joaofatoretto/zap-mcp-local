@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
-  PROPOSE_KEPT_CONTACT_OFF_NOTE, PROPOSE_NEW_NUMBER_NOTE, PROPOSE_NOTE, PROPOSE_REPLACED_NOTE, PROPOSE_SAVE_CONTACT_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE,
+  PROPOSE_KEPT_CONTACT_OFF_NOTE, PROPOSE_KEPT_SAVE_CONTACT_NOTE, PROPOSE_NEW_NUMBER_NOTE, PROPOSE_NOTE, PROPOSE_REPLACED_NOTE, PROPOSE_SAVE_CONTACT_NOTE, SERVER_INSTRUCTIONS, UNTRUSTED_CLOSE,
   UNTRUSTED_OPEN, proposeDraftHandler,
 } from '../src/tools';
 
@@ -229,9 +229,24 @@ describe('propose_draft sem religar o salvar desmarcado (sessão 4.7)', () => {
     expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('não volta a marcar o que ele desmarcou');
     expect(PROPOSE_SAVE_CONTACT_NOTE).not.toMatch(/rejeita|descart/);
     expect(SAVE_CONTACT_PARAM_DESCRIPTION).toContain('pode desmarcar o salvar; só ele marca de novo');
-    expect(SAVE_CONTACT_PARAM_DESCRIPTION).toContain('não volta a marcar o que ele desmarcou');
+    expect(SAVE_CONTACT_PARAM_DESCRIPTION).toContain('Uma proposta nova mantém o que valia, mesmo sem save_contact');
     const tool = (createMcpServer(client) as any)._registeredTools['propose_draft'];
     expect(tool.inputSchema.shape.save_contact.description).toBe(SAVE_CONTACT_PARAM_DESCRIPTION);
+  });
+
+  it('sem save_contact, com o salvar do rascunho anterior (keptSaveContact, sessão 4.18): a nota diz que vai salvar e como desistir, sem o nome', async () => {
+    const result = { id: DRAFT_ID, chat: NUMBER, queued: 1, replaced: true, keptSaveContact: true };
+    const { client, seen } = await fakeBridge(() => ({ body: { ok: true, result } }));
+    const { before, inner } = unwrap(textOf(await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Texto corrigido.', new_number: true })));
+    expect(seen.map((s) => s.params)).toEqual([{ chat: NUMBER, text: 'Texto corrigido.', newNumber: true }]);
+    expect(inner).toEqual(result);
+    expect(before).toContain(PROPOSE_KEPT_SAVE_CONTACT_NOTE);
+    for (const note of [PROPOSE_SAVE_CONTACT_NOTE, PROPOSE_KEPT_CONTACT_OFF_NOTE]) expect(before).not.toContain(note);
+    expect(before).not.toContain(NAME);
+    expect(PROPOSE_KEPT_SAVE_CONTACT_NOTE).toContain('se ele não quiser mais salvar, ele desmarca o "Salvar contato" no cartão');
+    // Sem o campo (nada herdado, ou uma extensão anterior), a resposta não diz que vai salvar.
+    const old = await fakeBridge(() => queued());
+    expect(textOf(await proposeDraftHandler(old.client, { chat: NUMBER_INPUT, text: 'Oi', new_number: true }))).not.toMatch(/salvar contato|save_contact/);
   });
 
   it('nenhuma entrada do MCP muda a escolha: o propose_draft não tem campo para desmarcar, e o MCP nunca manda declinedContact', async () => {

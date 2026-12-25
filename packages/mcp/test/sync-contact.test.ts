@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BridgeClient } from '../src/client';
 import { createMcpServer } from '../src/server';
 import {
-  PROPOSE_KEPT_CONTACT_OFF_NOTE, PROPOSE_NO_SYNC_NOTE, PROPOSE_SAVE_CONTACT_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, proposeDraftHandler,
+  PROPOSE_KEPT_CONTACT_OFF_NOTE, PROPOSE_KEPT_NO_SYNC_NOTE, PROPOSE_NO_SYNC_NOTE, PROPOSE_OLD_EXTENSION_NOTE, PROPOSE_SAVE_CONTACT_NOTE, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, proposeDraftHandler,
 } from '../src/tools';
 
 // Sessão 4.9 no MCP: o parâmetro sync_contact do propose_draft, o opt-out da sincronização com o celular do contato salvo (decisão do
@@ -78,15 +78,50 @@ describe('propose_draft com sync_contact (sessão 4.9)', () => {
     }
   });
 
-  it('sync_contact true é o mesmo que omitir: nada de syncContact nem da nota', async () => {
+  it('sync_contact true vai explícito (tira o opt-out de um rascunho anterior, sessão 4.18); omitido, nada vai; nenhum dos dois tem a nota', async () => {
     const { client, seen } = await fakeBridge(() => queued());
     for (const sync_contact of [true, undefined]) {
       const r = await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Oi', new_number: true, save_contact: NAME, ...(sync_contact === undefined ? {} : { sync_contact }) });
       expect(unwrap(textOf(r)).before).not.toContain(PROPOSE_NO_SYNC_NOTE);
-      expect(seen.at(-1)!.params).toEqual({ chat: NUMBER, text: 'Oi', newNumber: true, saveContact: NAME });
+      expect(seen.at(-1)!.params).toEqual({ chat: NUMBER, text: 'Oi', newNumber: true, saveContact: NAME, ...(sync_contact ? { syncContact: true } : {}) });
+      expect(proposeDraftParamsSchema.safeParse(seen.at(-1)!.params).success).toBe(true);
     }
     // As duas notas vão juntas com o opt-out: a do salvar não pode dizer que sincroniza sempre.
-    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('sincroniza com o celular, a não ser com sync_contact: false');
+    expect(PROPOSE_SAVE_CONTACT_NOTE).toContain('sincroniza com o celular, se nenhuma nota abaixo disser que não');
+  });
+
+  it('sem sync_contact, com o opt-out do rascunho anterior (keptNoSync, sessão 4.18): a nota diz que não sincroniza e como voltar atrás, depois da do salvar', async () => {
+    const result = { id: DRAFT_ID, chat: NUMBER, queued: 1, replaced: true, keptNoSync: true };
+    const { client, seen } = await fakeBridge(() => ({ body: { ok: true, result } }));
+    const { before, inner } = unwrap(textOf(await proposeDraftHandler(client, { chat: NUMBER_INPUT, text: 'Texto corrigido.', new_number: true, save_contact: NAME })));
+    expect(seen[0]!.params).toEqual({ chat: NUMBER, text: 'Texto corrigido.', newNumber: true, saveContact: NAME });
+    expect(inner).toEqual(result);
+    expect(before.indexOf(PROPOSE_SAVE_CONTACT_NOTE)).toBeGreaterThan(-1);
+    expect(before.indexOf(PROPOSE_KEPT_NO_SYNC_NOTE)).toBeGreaterThan(before.indexOf(PROPOSE_SAVE_CONTACT_NOTE));
+    expect(before).not.toContain(PROPOSE_NO_SYNC_NOTE);
+    expect(before).not.toContain(NAME);
+    for (const s of ['não sincroniza com o celular', 'sync_contact: true']) expect(PROPOSE_KEPT_NO_SYNC_NOTE).toContain(s);
+  });
+
+  it('uma extensão anterior recusa o true: propõe de novo sem ele (ela nunca herda o opt-out), sem perder a origem dos dados', async () => {
+    const args = { chat: NUMBER_INPUT, text: 'pix fulano@exemplo.com', new_number: true, save_contact: NAME, sync_contact: true };
+    const params = { chat: NUMBER, text: args.text, newNumber: true, saveContact: NAME };
+    const dataOrigins = { checked: false as const };
+    // Só o true é novo para ela (4.17), ou os dois campos são (antes da 4.17).
+    for (const refused of [['syncContact'], ['syncContact', 'dataOrigins']]) {
+      const { client, seen } = await fakeBridge((_m, p) =>
+        refused.some((k) => (k === 'syncContact' ? p[k] === true : k in p)) ? { body: { ok: false, error: { code: 'BAD_REQUEST', message: 'x' } } } : queued());
+      const r = await proposeDraftHandler(client, args, undefined, async () => dataOrigins);
+      expect(r.isError).toBeUndefined();
+      expect(seen.map((s) => s.params)).toEqual([
+        { ...params, syncContact: true, dataOrigins }, { ...params, dataOrigins }, ...(refused.length > 1 ? [params] : []),
+      ]);
+      expect(textOf(r).includes(PROPOSE_OLD_EXTENSION_NOTE)).toBe(refused.length > 1);
+    }
+    // Recusado por outro motivo: para, com o erro.
+    const { client, seen } = await fakeBridge(() => ({ body: { ok: false, error: { code: 'BAD_REQUEST', message: 'x' } } }));
+    expect((await proposeDraftHandler(client, args)).isError).toBe(true);
+    expect(seen).toHaveLength(2);
   });
 
   it('sync_contact sem save_contact: BAD_REQUEST sem RPC e sem repetir nome nem número', async () => {

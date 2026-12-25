@@ -170,6 +170,11 @@ export const CHAT_LIST_SELECTORS = {
   preview: entry('[data-testid="cell-frame-secondary"] [data-testid="last-msg-status"]', ['[data-testid="last-msg-status"]']),
   /** Dentro da linha: texto da prévia (filho direto da prévia). */
   previewText: entry('[data-testid="last-msg-status"] > span[dir]'),
+  /**
+   * Sessão 4.18: o começo da prévia de uma reação ("Reagiu com 👍 a:"; num grupo, com o nome antes), fora do title e do span[dir] da mensagem
+   * que a recebeu. Noutras prévias este span pode ter outra coisa: vale com o REACTION_PREVIEW_RE.
+   */
+  previewReaction: entry('[data-testid="last-msg-status"] > span:not([dir])'),
   /** Dentro da linha: nome de quem mandou a última mensagem, em grupos (vem antes de um span com ":"). */
   previewSender: entry('[data-testid="last-msg-status"] > div > div > span[dir="auto"]'),
   /**
@@ -235,6 +240,9 @@ export const CHAT_FILTER_SELECTORS = {
  * read_messages não o conta em notices). Hipótese: não foi visto numa sonda (pode ser uma linha sem balão).
  */
 export const UNREAD_DIVIDER_RE = /^\d+\s+(?:mensagem|mensagens)\s+não\s+lidas?$|^\d+\s+unread\s+messages?$/i;
+
+/** O texto do previewReaction numa reação (visto ao vivo em 2026-12-25: "Reagiu com 👍 a:"); reagi e reacted, por hipótese. */
+export const REACTION_PREVIEW_RE = /\b(?:reagiu|reagi|reacted)\b/i;
 
 /** Rótulo do filtro "Não lidas" (o único filtro que o código liga). */
 export const UNREAD_FILTER_LABELS: ReadonlySet<string> = new Set(['Não lidas', 'Unread']);

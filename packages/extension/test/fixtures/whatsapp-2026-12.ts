@@ -25,6 +25,13 @@ export interface ChatRowSpec {
   muted?: boolean;
   pinned?: boolean;
   mention?: boolean;
+  /**
+   * A última é uma reação à mensagem de preview (ou media), vista ao vivo em 2026-12-25: o title traz só a mensagem, e a frase fica num span sem
+   * dir. by: o nome de quem reagiu, que aparece nos grupos.
+   */
+  reaction?: { emoji: string; by?: string };
+  /** Há um rascunho na caixa (visto ao vivo em 2026-12-25): a linha não tem o last-msg-status, só "Rascunho: " e o texto. */
+  draft?: string;
 }
 
 export function chatRow(r: ChatRowSpec): string {
@@ -33,6 +40,9 @@ export function chatRow(r: ChatRowSpec): string {
   const sender = r.sender ? `<div><div><span dir="auto">${r.sender}</span></div></div><span>:</span>` : '';
   const mediaSymbol = r.media ? `<div data-testid="chat-msg-symbol">${symbol(SVG)}</div>` : '';
   const text = r.media ?? r.preview;
+  const said = r.reaction
+    ? `<span>${r.reaction.by ? `<div><div><span dir="auto">${r.reaction.by}</span></div></div> reagiu` : 'Reagiu'} com <img crossorigin="anonymous" alt="${r.reaction.emoji}" draggable="false" src="data:,"> a:</span><span> </span>"${mediaSymbol}<span dir="ltr">${text}"</span>`
+    : `${status}${sender}${mediaSymbol}<span dir="${r.sender ? 'ltr' : 'auto'}">${text}</span>`;
   const titlePreview = LRE + (r.sender ? r.sender + ': ' : '') + text + PDF;
   const badges = [
     r.mention ? `<div data-testid="icon-mentions" aria-label="Menção">${symbol(SVG)}</div>` : '',
@@ -57,7 +67,7 @@ export function chatRow(r: ChatRowSpec): string {
             </div>
             <div data-testid="cell-frame-secondary">
               <div>
-                <span title="${titlePreview}" data-testid="last-msg-status">${status}${sender}${mediaSymbol}<span dir="${r.sender ? 'ltr' : 'auto'}">${text}</span></span>
+                ${r.draft === undefined ? `<span title="${titlePreview}" data-testid="last-msg-status">${said}</span>` : `<div><span>Rascunho: </span><span dir="auto">${r.draft}</span></div>`}
               </div>
               <div role="gridcell" aria-colindex="1"><span>${badges}</span><span></span><span></span></div>
             </div>

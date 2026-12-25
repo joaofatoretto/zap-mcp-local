@@ -4,7 +4,7 @@ import type { ChatListItem, ListChatsParams, ListChatsResult, ListChatsStop, Pro
 import { exclusive } from './lock';
 import { preparedPage } from './listprep';
 import type { SearchEditor } from './search';
-import { CHAT_LIST_SELECTORS, parseChatRowIndex, parseUnreadCount, plainText, queryAllFirst, queryFirst } from './selectors';
+import { CHAT_LIST_SELECTORS, REACTION_PREVIEW_RE, parseChatRowIndex, parseUnreadCount, plainText, queryAllFirst, queryFirst } from './selectors';
 
 /** Uma linha lida, com a posição (data-chatlist-index / list-item-N), que serve para ordenar e não repetir. */
 export interface ChatRow {
@@ -38,6 +38,10 @@ export function readChatRow(row: Element): ChatRow | null {
   // O title da prévia traz o texto inteiro (em grupos, "Remetente: texto"); o span pode faltar. Sem os dois, o texto visível.
   let preview = cleanText(previewEl?.getAttribute('title') ?? '');
   if (sender !== '' && preview.startsWith(sender + ':')) preview = preview.slice(sender.length + 1).trim();
+  // Sessão 4.18: numa reação, o title é só a mensagem que a recebeu (que pode ser do usuário): vale o texto visível, 'Reagiu com 👍 a: "..."'.
+  const reactionEl = previewEl ? queryFirst(previewEl, c.previewReaction) : null;
+  if (previewEl && reactionEl && REACTION_PREVIEW_RE.test(plainText(reactionEl))) preview = cleanText(plainText(previewEl));
+  // Uma conversa com um rascunho na caixa não tem o elemento da prévia: ela sai vazia, e o texto do rascunho nunca é lido.
   if (preview === '') {
     const textEl = previewEl ? queryFirst(previewEl, c.previewText) : null;
     preview = cleanText(textEl ? plainText(textEl) : previewEl ? plainText(previewEl) : '');

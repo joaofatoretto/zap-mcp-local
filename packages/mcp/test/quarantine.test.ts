@@ -675,6 +675,9 @@ describe('as outras tools com uma mensagem escondida', () => {
       hide(state);
       const r = await listed(row({ time: '10:20', preview: 'Reagiu com 👍 a: "' + GOLPE.slice(0, 50) + '…"', sender: 'Carla Inventada' }));
       expect(r.chats).toEqual([row({ time: '10:20', preview: '', sender: 'Carla Inventada', hidden: true } as Partial<ChatListItem>)]);
+      // Num grupo, com o nome de quem reagiu no texto (a forma vista ao vivo na sessão 4.18).
+      const group = await listed(row({ time: '10:20', preview: 'Carla Inventada reagiu com 👍 a: "' + GOLPE + '"' }));
+      expect(group.chats).toEqual([row({ time: '10:20', preview: '', hidden: true } as Partial<ChatListItem>)]);
       const later = await listed(row({ time: '11:00', preview: NOVA }));
       expect(later.chats).toEqual([row({ time: '11:00', preview: NOVA })]);
       expect(later.raw).not.toContain('(hidden)');

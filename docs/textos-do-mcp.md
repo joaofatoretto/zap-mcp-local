@@ -20,6 +20,7 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Consultar o número, mostrar o perfil, esperar a confirmação, um de cada vez | Mudou de lugar: só vale para essas tools, e sem a consulta o código recusa | `lookup_number` (descrição e nota), `propose_draft`, `new_number` |
 | Salvar contato: só recorrente, nome do que o usuário disse, dizer a ele, desmarcar vale | Dita uma vez só (estava em quatro lugares) | Parâmetro `save_contact`; a nota lembra o que ele decide no cartão |
 | Sincronizar com o celular é o padrão | Dita uma vez só | Parâmetro `sync_contact`, nota |
+| Uma correção do rascunho mantém o salvar e o não sincronizar que o usuário já escolheu | **Nova** (sessão 4.18) | Parâmetros `save_contact` e `sync_contact`; notas `PROPOSE_KEPT_SAVE_CONTACT_NOTE` e `PROPOSE_KEPT_NO_SYNC_NOTE`, só quando acontece |
 | Reagir só a pedido | Fica | Instruções (2), `propose_reaction` |
 | `allow_unread` e `keep_read` só a pedido, para aquela conversa | Fica; um texto só para as quatro tools | Instruções (4), parâmetros, descrições |
 | Não lida volta a ficar não lida | Encurtada; "não confirmado" e "falhou" só na nota, quando acontecem | Descrições (`remarkedUnread`), notas |
@@ -43,7 +44,7 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | Duas notas da triagem (o que ela leu, palpites) | Juntas numa (`TRIAGE_NOTE`) | A descrição já explica os campos |
 | Nota de áudio na leitura | Encurtada; `authorInferred` só quando há um | Vinha explicado sempre |
 | Notas do `propose_draft` | Encurtadas | Repetiam a descrição e o parâmetro |
-| Dado do rascunho que está em outra conversa (`PROPOSE_OTHER_CHAT_NOTE`) e extensão anterior (`PROPOSE_OLD_EXTENSION_NOTE`) | **Novas** (sessão 4.17), só quando acontecem | O usuário precisa saber antes de aprovar; sem nenhum dado desses no texto, a resposta não muda |
+| Dado do rascunho que está em outra conversa (`OTHER_CHAT_DATA_NOTE`) e extensão anterior (`PROPOSE_OLD_EXTENSION_NOTE`) | **Novas** (sessão 4.17), só quando acontecem | O usuário precisa saber antes de aprovar; sem nenhum dado desses no texto, a resposta não muda. Na sessão 4.18, a primeira passou a valer também no `draft_reply`, que não tem cartão |
 | Mensagens escondidas numa leitura (`hiddenMessagesNote`) e recusa do `download_audio`, do `propose_reaction` e do `draft_reply` com `quote` (`MESSAGE_HIDDEN`) | **Novas** (sessões 3.4 e, no `draft_reply`, 3.5), só quando acontecem | Sem elas, uma mensagem sem conteúdo pareceria um defeito; as instruções não mudaram |
 | Conversas sem a prévia na lista e na triagem (`hiddenPreviewsNote`) | **Nova** (sessão 3.5), só quando acontece: 147 caracteres com uma conversa | Diz "é, ou pode ser": de uma apagada só há a hora, e o Zap nem sempre tem certeza. A descrição do `quarantine_message` passou a dizer que a lista também não mostra o conteúdo (de 595 para 594 caracteres) |
 | `dom_probe` | Só existe com `ZAP_DEV_TOOLS=1` | Só mapeia seletores; decisão do usuário (2026-12-24). O total de quem carrega tudo caiu de 34208 para 33269. O `bridge_status` fica: serve para conferir se está tudo no ar |
