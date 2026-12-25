@@ -31,6 +31,8 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 17. [Sessão 4.17 — Alerta de golpe no cartão do painel](./session-4.17-alerta-de-golpe-no-cartao-do.md)
 18. [Sessão 4.18 — Arestas achadas na revisão de 2026-12-24](./session-4.18-arestas-achadas-na-revisao-de-2026.md)
 19. [Sessão 4.19 — Não salvar o contato dito na conversa](./session-4.19-nao-salvar-o-contato-dito-na.md)
+20. [Sessão 4.20 — Envio automático: escolha por conversa no painel](./session-4.20-envio-automatico-escolha-por-conversa-no.md)
+21. [Sessão 4.21 — Envio automático: travas e envio](./session-4.21-envio-automatico-travas-e-envio.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->

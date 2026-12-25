@@ -20,6 +20,7 @@ O Claude lista as conversas não lidas e lê qualquer conversa pelo MCP, em ritm
 6. [Sessão 1.6 — Alcançar qualquer conversa e datas na leitura](./session-1.6-alcancar-qualquer-conversa-e-datas-na.md)
 7. [Sessão 1.7 — Reação na triagem das não lidas](./session-1.7-reacao-na-triagem-das-nao-lidas.md)
 8. [Sessão 1.8 — Esperar a resposta de alguém](./session-1.8-esperar-a-resposta-de-alguem.md)
+9. [Sessão 1.9 — Acompanhar várias conversas ou todas](./session-1.9-acompanhar-varias-conversas-ou-todas.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
