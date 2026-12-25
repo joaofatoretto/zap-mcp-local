@@ -1,5 +1,5 @@
 ---
-status: backlog
+status: todo
 priority: P2
 estimate: L
 ---
@@ -29,3 +29,27 @@ Só o usuário, com cliques no painel, liga o envio automático e escolhe em qua
 
 ## Registro da sessão
 <!-- Adicionado pelo Claude ao fim da sessão: data, o que foi feito, decisões, próximos passos. -->
+
+### 2026-12-25 — Claude (coordenador)
+
+**Esclarecimento do usuário (2026-12-25)**
+
+- O auto mode não depende de acompanhar conversas (1.8 e 1.9): é uma chave no painel, que só ele liga, para as mensagens da fila serem aprovadas sem o clique em Enviar.
+- Por conversa, listas de sempre permitir e sempre pedir.
+- Falta decidir, com ele: o que vale para uma conversa fora das duas listas com a chave ligada, e a confirmação da troca da regra do clique.
+
+### 2026-12-25 — Claude (coordenador)
+
+**Decisões do usuário (2026-12-25)**
+
+Ele confirmou a troca da regra do clique: um clique dele no painel pode liberar envios, em vez de um clique por mensagem. Isto vale no lugar da T2 onde diferir. Níveis por conversa, que só ele muda, no painel:
+
+- **Sempre permitir:** sai sem clique mesmo com o auto mode desligado.
+- **Confiança:** sai sem clique só com o auto mode ligado.
+- **Sem nível (o padrão):** pede o clique, com o auto mode ligado ou não.
+- **Sempre pedir:** nunca sai sozinha, em modo nenhum. Ganha de tudo.
+- **Modo perigoso** (auto mode para todas, sem olhar a confiança): fica na sessão 4.22, com um aviso forte.
+
+Dado sensível continua pedindo o clique em todos os níveis; enquanto isso, as outras mensagens da mesma conversa esperam, e as das outras conversas seguem.
+
+**Sugestão do coordenador, para a sessão conferir:** o botão que para tudo vale também para as de sempre permitir.

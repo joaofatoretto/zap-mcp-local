@@ -1,5 +1,5 @@
 ---
-status: backlog
+status: todo
 priority: P2
 estimate: M
 depends_on: [session-1.8]
@@ -30,3 +30,11 @@ O usuário pede ao agente para acompanhar algumas conversas, ou qualquer mensage
 
 ## Registro da sessão
 <!-- Adicionado pelo Claude ao fim da sessão: data, o que foi feito, decisões, próximos passos. -->
+
+### 2026-12-25 — Claude (coordenador)
+
+**Decisões do usuário (2026-12-25), antes de começar**
+
+- Pode fazer, depois da 1.8. Acompanhar uma pessoa escolhida já autoriza abrir a conversa dela, mesmo não lida; em qualquer mensagem nova, o aviso usa só o que a lista mostra.
+- Parte nova desta sessão: o próprio Claude pode silenciar os avisos de uma conversa por um tempo, porque algumas pessoas mandam mensagens demais. É só no Zap (nada muda no WhatsApp), acaba sozinho no prazo, dá para desfazer, e o Claude conta ao usuário.
+- A sequência tem um máximo de mensagens, como na 1.8.

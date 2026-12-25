@@ -1,5 +1,5 @@
 ---
-status: backlog
+status: todo
 priority: P2
 estimate: L
 depends_on: [session-4.20]
@@ -31,3 +31,19 @@ Numa conversa com o automático ligado, um rascunho sai sozinho só quando passa
 
 ## Registro da sessão
 <!-- Adicionado pelo Claude ao fim da sessão: data, o que foi feito, decisões, próximos passos. -->
+
+### 2026-12-25 — Claude (coordenador)
+
+**Mudança pedida pelo usuário (2026-12-25)**
+
+- A tarefa T2 (só em resposta) não vale como está: o auto mode serve também para puxar conversa, porque depende do que o usuário pediu. O que fica dela: se chegou uma mensagem nova depois que o agente leu, decidir se o rascunho espera.
+- As outras travas continuam como proposta, à espera da confirmação dele.
+
+### 2026-12-25 — Claude (coordenador)
+
+**Decisões do usuário (2026-12-25)**
+
+- Pix, telefone, e-mail, link, número novo e salvar contato continuam pedindo o clique. Até ele, as outras mensagens da mesma conversa ficam travadas, na ordem; as de outras conversas seguem.
+- Precisa de um bloqueio ou de um aviso de perigo quando o Claude está escutando qualquer mensagem, ou alguém fora da confiança.
+
+**Sugestão do coordenador:** nesse caso, só as de sempre permitir saem sozinhas, e as de confiança voltam a pedir o clique. O motivo: um estranho que escreve pode induzir o agente a mandar algo para outra pessoa, então não basta olhar para quem a mensagem vai.

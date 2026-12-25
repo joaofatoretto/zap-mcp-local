@@ -33,6 +33,7 @@ Mensagens aprovadas pelo usuário saem de uma fila com intervalo humano e teto d
 19. [Sessão 4.19 — Não salvar o contato dito na conversa](./session-4.19-nao-salvar-o-contato-dito-na.md)
 20. [Sessão 4.20 — Envio automático: escolha por conversa no painel](./session-4.20-envio-automatico-escolha-por-conversa-no.md)
 21. [Sessão 4.21 — Envio automático: travas e envio](./session-4.21-envio-automatico-travas-e-envio.md)
+22. [Sessão 4.22 — Auto mode perigoso: para todas as conversas](./session-4.22-auto-mode-perigoso-para-todas-as.md)
 
 ## Pronto quando
 <!-- Resultados observáveis. -->
