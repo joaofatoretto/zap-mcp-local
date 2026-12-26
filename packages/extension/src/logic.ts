@@ -8,7 +8,7 @@ import {
   listDraftsParamsSchema, acceptDraftParamsSchema, discardDraftParamsSchema, listSendsParamsSchema, sendDraftParamsSchema, sendDraftResultSchema,
   searchProbeParamsSchema, searchProbeResultSchema, checkNewChatParamsSchema, checkNewChatResultSchema,
   lookupNumberParamsSchema, lookupNumberResultSchema, openNumberParamsSchema, openNumberResultSchema,
-  saveContactParamsSchema, saveContactResultSchema, downloadAudioParamsSchema, downloadAudioResultSchema, watchStartParamsSchema, watchStartResultSchema, watchStopParamsSchema,
+  saveContactParamsSchema, saveContactResultSchema, downloadAudioParamsSchema, downloadAudioResultSchema, watchStartParamsSchema, watchListStartParamsSchema, watchListStartResultSchema, watchStartResultSchema, watchStopParamsSchema,
 } from '@zap/shared';
 import type {
   DomProbeResult, ListDraftsResult, ListSendsResult, NumberProfile, PingResult, ProposeDraftResult, ProtocolError, ReloadExtensionResult, RequestMessage,
@@ -16,6 +16,7 @@ import type {
 } from '@zap/shared';
 import { probeDom } from './probe';
 import type { ActionLimiter } from './ratelimit';
+import type { WatchHub } from './watchhub';
 import { PROBE_ROOT_SELECTORS, SELECTORS } from './selectors';
 
 /** Mensagem interna service worker -> content script. */
@@ -83,6 +84,8 @@ export const CONTENT_OPEN_NUMBER = 'zap:openNumber';
 export const CONTENT_SAVE_CONTACT = 'zap:saveContact';
 /** Mensagem interna service worker -> content script (sessão 1.8): observa a linha de uma conversa na lista, só lendo. */
 export const CONTENT_WATCH_START = 'zap:watchStart';
+/** O mesmo para várias conversas ou qualquer mensagem nova (sessão 1.9). */
+export const CONTENT_WATCH_LIST_START = 'zap:watchListStart';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -165,7 +168,7 @@ export interface ExtensionControl {
    */
   numbers?: NumberMethods;
   /** As observações da lista (sessão 1.8, watchhub.ts). Sem elas, nenhum watch_start passa. */
-  watches?: { expect(id: string): void; stop(id: string): boolean };
+  watches?: Pick<WatchHub, 'expect' | 'stop'>;
 }
 
 /** O que o handleRequest usa das consultas de número (numberchecks.ts; injetável para os testes). */
@@ -409,9 +412,16 @@ export async function handleRequest(
     // Sessão 1.8. O nome da conversa nunca vai para a mensagem de erro.
     const params = watchStartParamsSchema.safeParse(req.params ?? {});
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para watch_start.');
-    control.watches.expect(params.data.id);
+    control.watches.expect(params.data.id, { any: false, chats: [params.data.name] });
     message = { type: CONTENT_WATCH_START, params: params.data };
     resultSchema = watchStartResultSchema;
+  } else if (req.method === Method.watch_list_start && control?.watches) {
+    // Sessão 1.9.
+    const params = watchListStartParamsSchema.safeParse(req.params ?? {});
+    if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para watch_list_start.');
+    control.watches.expect(params.data.id, { any: params.data.any, chats: params.data.names });
+    message = { type: CONTENT_WATCH_LIST_START, params: params.data };
+    resultSchema = watchListStartResultSchema;
   } else if (req.method === Method.send_draft) {
     // Envio aprovado (sessão 4.1): só com o bilhete do envio que este service worker começou para um item aprovado no painel. O
     // authorize roda depois de achar a aba e passar pela trava (um envio que nem chega a uma aba não gasta o teto nem o bilhete); o

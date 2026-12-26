@@ -54,6 +54,8 @@ token
 .claude/settings.local.json
 # Log de auditoria da bridge (fica em ~/.config/zap; tem nomes de conversas). *.log não pega o audit.log.1.
 audit.log*
+# Avisos silenciados da bridge (também em ~/.config/zap, com nomes de conversas).
+mutes.json*
 
 # Cópia local da extensão para o Windows
 zap-extension/

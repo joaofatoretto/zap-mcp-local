@@ -26,6 +26,9 @@ Lista da [sessão 0.10](epics/epic-0-fundacao/session-0.10-mcp-mais-leve-em-toke
 | `allow_unread` e `keep_read` só a pedido, para aquela conversa | Fica; um texto só para as quatro tools | Instruções (4), parâmetros, descrições |
 | Pedir para esperar a resposta de alguém já autoriza abrir essa conversa, mesmo não lida, e só ela | **Nova** (sessão 1.8, decisão do usuário) | Nota do `wait_for_message` com mensagem (`WAIT_READ_NOTE`), na hora em que a autorização é usada; as instruções não mudaram (o pedido é o "pedido explícito" da regra 4) |
 | Esperar uma vez, sem consultar a lista em laço; só a conversa que o usuário nomeou | **Nova** (sessão 1.8) | Descrição do `wait_for_message` e o parâmetro `chat` |
+| Acompanhar conversas nomeadas autoriza abri-las; acompanhar qualquer mensagem não autoriza abrir nenhuma | **Nova** (sessão 1.9, decisão do usuário) | Notas `FOLLOW_NAMED_NOTE` e `FOLLOW_OTHERS_NOTE`, uma para cada lista do aviso (`named`, `others`), só quando ela vem; a descrição e o parâmetro `any` |
+| Continuar acompanhando até o usuário parar ou o prazo acabar | **Nova** (sessão 1.9) | Descrição e a nota do fim de cada aviso (`followAgainNote`) |
+| Silenciar os avisos só pelo excesso ou a pedido do usuário, nunca porque uma mensagem pediu; contar a ele qual conversa e até quando | **Nova** (sessão 1.9, decisão do usuário) | Descrição do `mute_notices`; a nota lembra de contar, na hora |
 | Não lida volta a ficar não lida | Encurtada; "não confirmado" e "falhou" só na nota, quando acontecem | Descrições (`remarkedUnread`), notas |
 | `RATE_LIMITED`: esperar, sem laço, avisar | Encurtada | Instruções (6), dica do erro |
 | Abrir o WhatsApp só pelo `open_whatsapp`, sem perguntar | Encurtada e agora inteira (antes chegava cortada) | Instruções (7), `open_whatsapp`, dicas dos erros |
@@ -148,3 +151,15 @@ Uma tool nova, `wait_for_message`: 745 + 352 = 1097 caracteres no cliente que ca
 |---|---|
 | wait_for_message (3) | 885 (535) |
 | wait_for_message (prazo) | 538 (405) |
+
+## Sessão 1.9: acompanhar várias conversas ou qualquer mensagem
+
+O `wait_for_message` ganhou `chats`, `any` e `max_per_hour`, em vez de uma segunda tool que faria quase o mesmo: foi de 1097 para 1778 caracteres. O `mute_notices` é uma tool à parte porque é outra ação, chamada entre um aviso e outro: 434 + 312 = 746. O cliente que carrega tudo foi de 34587 para 36037 (os máximos subiram de propósito: 1150 para 1800, 800 no novo e 34650 para 36100 no total); o que adia as tools ganhou só o nome novo. As instruções não mudaram: a regra 4 já pede autorização para aquela conversa, e a diferença entre `named` e `others` vai no aviso, na hora em que importa.
+
+Cada aviso custa pelo menos as notas de autorização e a de continuar; as outras (teto por hora, parte de uma conversa, lista fora de vista, homônimas, corte, sem a prévia) só vêm quando acontecem. O maior aviso possível tem 20 conversas e 30 prévias.
+
+| Resposta típica, com dados inventados | Total (avisos) |
+|---|---|
+| wait_for_message (acompanhar, 2 conversas) | 1410 (910) |
+| wait_for_message (acompanhar, o maior) | 4949 (1186) |
+| mute_notices | 586 (457) |

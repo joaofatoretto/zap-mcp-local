@@ -21,6 +21,7 @@ import {
   readMessagesHandler, remarkTiming, remarkedChats, triageUnreadHandler,
 } from '../src/tools';
 import type { DownloadAudioDeps } from '../src/tools';
+import { followHandler, followMemory, muteNoticesHandler } from '../src/follow';
 import { waitForMessageHandler, waitStates } from '../src/wait';
 
 /**
@@ -176,6 +177,18 @@ export async function responseSizes(): Promise<ResponseSize[]> {
     const waiting = (result: object) => waitForMessageHandler({ wait: async () => ({ ok: true, result }) } as unknown as BridgeClient, { chat: 'Ana Exemplo' }, { knowsChat: async () => true });
     await add('wait_for_message (3)', waiting(waited));
     await add('wait_for_message (prazo)', waiting({ chat: 'Ana Exemplo', count: 0, messages: [], stop: 'deadline' }));
+    // Sessão 1.9: um aviso com uma conversa nomeada e outra não, e o maior que a bridge manda (20 conversas, 30 prévias).
+    const followed = (chats: object[], over: object = {}) => followHandler(
+      { follow: async () => ({ ok: true, result: { chats, stop: 'notice', by: ['Ana Exemplo'], states: [], ...over } }) } as unknown as BridgeClient, { chats: ['Ana Exemplo'], any: true }, { knowsChat: async () => true },
+    );
+    const { messages: seq } = waited;
+    const inbox = (i: number, n: number) => ({ chat: chatName(i), named: i === 0, count: n, messages: seq.slice(0, n), stop: 'quiet' });
+    await add('wait_for_message (acompanhar, 2 conversas)', followed([inbox(0, 3), inbox(1, 1)]));
+    await add('wait_for_message (acompanhar, o maior)', followed(Array.from({ length: 20 }, (_, i) => inbox(i, i < 10 ? 2 : 1)), {
+      more: { chats: 5, messages: 9 }, nextAt: Date.now(), muted: [{ chat: 'Loja Fictícia Centro', until: Date.now(), count: 40 }],
+    }));
+    await add('mute_notices', muteNoticesHandler(stub({ mute_notices: { muted: [{ chat: 'Ana Exemplo', until: Date.now(), count: 0 }], ended: [] } }), { chat: 'Ana Exemplo', minutes: 60 }, { knowsChat: async () => true }));
+    followMemory.clear();
     waitStates.clear();
     await withStore(async (provider) => {
       const store = (await provider.get())!;

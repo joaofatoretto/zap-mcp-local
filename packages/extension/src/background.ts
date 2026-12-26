@@ -2,6 +2,7 @@ import { DEFAULT_PORT, ErrorCode, Method, WATCH_PORT_PREFIX } from '@zap/shared'
 import { Connection } from './connection';
 import type { ConnectionStatus, SocketLike } from './connection';
 import { DRAFTS_KEY, LAST_ACCEPT_KEY, createDraftQueue } from './drafts';
+import { HEARD_KEY, createListening } from './listening';
 import { GET_STATUS, RECONNECT_ALARM, ensureContentScripts, handleRequest, isTrustedHello } from './logic';
 import type { DraftMethods, TabsApi } from './logic';
 import { CONN_STATUS_KEY, handlePanelMessage, isPanelSender } from './panelapi';
@@ -78,8 +79,14 @@ const keeper = createQueueKeeper({
   reload: () => void setTimeout(() => chrome.runtime.reload(), RELOAD_DELAY_MS),
 });
 
+/** O que o agente está escutando, ou escutou há pouco (sessão 1.9): para o auto mode do painel (sessões 4.20 a 4.22) perguntar. */
+const listening = createListening({
+  now: () => Date.now(),
+  load: async () => (await chrome.storage.session.get(HEARD_KEY))[HEARD_KEY],
+  save: (entries) => chrome.storage.session.set({ [HEARD_KEY]: entries }),
+});
 /** As observações da lista (sessão 1.8): cada uma tem uma porta com o content script e vale só nesta conexão com a bridge. */
-const watches = createWatchHub((id, event) => conn.sendWatchEvent(id, event));
+const watches = createWatchHub((id, event) => conn.sendWatchEvent(id, event), listening);
 
 /** O status publicado para o painel (storage.session, chave connStatus), com desde quando está nesse estado. */
 let connRecord: ConnStatusRecord | null = null;

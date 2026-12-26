@@ -70,7 +70,7 @@ export function minutesAgo(label: string, now: Date): number | null {
 }
 
 /** proven: a contagem de não lidas subiu, então não há dúvida. */
-export type Verdict = { kind: 'message'; count: number; proven: boolean } | { kind: 'changed' } | { kind: 'mine' } | { kind: 'none' };
+export type Verdict = { kind: 'message'; count: number; proven: boolean; /** Sessão 1.9: podem ser mais; não se sabe quantas das não lidas são novas. */ atLeast?: true } | { kind: 'changed' } | { kind: 'mine' } | { kind: 'none' };
 
 /** A hora da linha andou (1), é a mesma (0) ou voltou (-1); passar da meia-noite é andar. Sem hora (ontem, um dia), voltou. */
 function moved(from: string, to: string): 1 | 0 | -1 {
@@ -109,7 +109,10 @@ export function firstSight(row: SeenRow, askedAt: number, now: Date, starting: b
   if (row.kind !== 'received') return { kind: 'none' };
   const ago = minutesAgo(row.item.time, now);
   const since = Math.floor(now.getTime() / 60_000) - Math.floor(askedAt / 60_000);
-  return ago !== null && ago <= Math.max(0, since) ? { kind: 'message', count: Math.max(1, starting ? count : Math.min(count, 1)), proven: count > 0 } : { kind: 'none' };
+  // Depois da meia-noite, a lista troca a hora de uma de antes por "ontem": sem lida e com o pedido feito ontem, conta.
+  const lateYesterday = count > 0 && /^(?:ontem|yesterday)$/i.test(row.item.time.trim()) && new Date(askedAt).toDateString() !== now.toDateString();
+  if (!lateYesterday && (ago === null || ago > Math.max(0, since))) return { kind: 'none' };
+  return { kind: 'message', count: Math.max(1, starting ? count : Math.min(count, 1)), proven: count > 0, ...(!starting && count > 1 ? { atLeast: true as const } : {}) };
 }
 
 /** Sem a contagem para provar, a linha tem que continuar igual por este tempo: a mensagem que o usuário acabou de mandar pode aparecer antes do tique dela. */
@@ -126,20 +129,33 @@ export interface WatcherDeps {
 export interface Watcher {
   /** Olha a lista e conta o que mudou. false: a observação acabou. */
   check(): boolean;
+  /** O último estado contado (o de uma dúvida ainda não entra). */
+  state(): WatchState | null;
+}
+
+export interface WatcherOptions {
+  askedAt: number;
+  after?: WatchState | undefined;
+  /** Sessão 1.9: false para uma conversa que só apareceu na lista depois do começo. */
+  starting?: boolean;
+  /** Sessão 1.9: false para as não nomeadas: as não lidas de antes do pedido não são mensagem nova. */
+  oldUnread?: boolean;
 }
 
 /** A observação de uma conversa (puro: a página, o relógio e a saída vêm de fora). */
-export function createWatcher(d: WatcherDeps, o: { askedAt: number; after?: WatchState | undefined }): Watcher {
+export function createWatcher(d: WatcherDeps, o: WatcherOptions): Watcher {
   let base: WatchState | null = o.after ?? null;
-  let starting = true;
+  let starting = o.starting ?? true;
+  /** A linha ainda não foi vista: o que ela mostrar é comparado com o estado do aviso anterior. */
+  let unsighted = true;
   let seen = false;
   let shown = '';
   let doubt: { state: WatchState; message: WaitedMessage; count: number; at: number; already: boolean } | null = null;
   let twinsSince: number | null = null;
   let ended = false;
 
-  const send = (count: number, state: WatchState, message: WaitedMessage | undefined, already: boolean): void =>
-    d.emit({ kind: 'message', count, ...(message === undefined ? {} : { message }), ...(already ? { already: true as const } : {}), state });
+  const send = (count: number, state: WatchState, message: WaitedMessage | undefined, already: boolean, atLeast = false): void =>
+    d.emit({ kind: 'message', count, ...(atLeast ? { atLeast: true as const } : {}), ...(message === undefined ? {} : { message }), ...(already ? { already: true as const } : {}), state });
 
   /** O estado da linha como base da próxima comparação. Um grupo continua grupo quando a linha não diz quem mandou (uma mensagem do usuário). */
   const next = (cur: WatchState): WatchState => ({ ...cur, group: cur.group || base?.group === true });
@@ -147,9 +163,10 @@ export function createWatcher(d: WatcherDeps, o: { askedAt: number; after?: Watc
   function take(row: SeenRow, now: Date): void {
     const cur = stateOf(row);
     const first = base === null;
-    let verdict = first ? firstSight(row, o.askedAt, now, starting) : judge(base!, row, now);
+    let verdict = first ? firstSight(row, o.askedAt, now, starting && o.oldUnread !== false) : judge(base!, row, now);
     // Desde o aviso anterior, a mesma contagem com outro texto é mais o usuário (ou o agente) que leu e veio outra do que uma edição.
-    if (starting && verdict.kind === 'changed') verdict = { kind: 'message', count: row.item.unread ?? 1, proven: true };
+    if (unsighted && verdict.kind === 'changed') verdict = { kind: 'message', count: row.item.unread ?? 1, proven: true };
+    unsighted = false;
     const proven = verdict.kind === 'message' && verdict.proven;
     let already = starting && first;
     if (doubt !== null) {
@@ -179,7 +196,7 @@ export function createWatcher(d: WatcherDeps, o: { askedAt: number; after?: Watc
       }
       // Um rascunho ou uma reação na linha não dizem qual é a última mensagem: só a contagem anda.
       base = row.kind === 'other' && base !== null ? { ...base, count: cur.count, time: cur.time } : next(cur);
-      return send(verdict.count, base, message, already);
+      return send(verdict.count, base, message, already, verdict.atLeast);
     }
     if (row.kind === 'other') {
       base = base === null ? { ...cur, key: '' } : { ...base, count: cur.count };
@@ -191,6 +208,7 @@ export function createWatcher(d: WatcherDeps, o: { askedAt: number; after?: Watc
   }
 
   return {
+    state: () => base,
     check() {
       if (ended) return false;
       const now = d.now();
@@ -240,7 +258,7 @@ const rowName = (el: Element): string => {
 };
 
 /** Um filtro da lista que não é o "Tudo" nem o "Não lidas" (uma mensagem nova aparece neste) está ligado. */
-function otherFilterOn(doc: Document): boolean {
+export function otherFilterOn(doc: Document): boolean {
   const row = queryFirst(doc, CHAT_FILTER_SELECTORS.row);
   if (!row) return false;
   const on = queryAllFirst(row, CHAT_FILTER_SELECTORS.button).find((b) => b.getAttribute('aria-pressed') === 'true' && b.closest(CHAT_FILTER_SELECTORS.hiddenCopy) === null);
@@ -249,7 +267,7 @@ function otherFilterOn(doc: Document): boolean {
 }
 
 /** As linhas da LISTA: os resultados da pesquisa não têm posição. */
-const listRows = (doc: Document): Element[] => queryAllFirst(doc, CHAT_LIST_SELECTORS.row).filter((el) => listRowIndex(el) !== null);
+export const listRows = (doc: Document): Element[] => queryAllFirst(doc, CHAT_LIST_SELECTORS.row).filter((el) => listRowIndex(el) !== null);
 
 /** As linhas da lista com esse nome (igual: quem só se parece é outra conversa) e, sem nenhuma, por que ela pode não estar à vista. */
 export function lookForChat(doc: Document, name: string): WatchView {
@@ -293,37 +311,53 @@ export function answerWatchStart(
   if (start.rows.length > 1) {
     return { ok: false, error: { code: ErrorCode.CHAT_AMBIGUOUS, message: 'Há mais de uma conversa com esse nome na lista: não dá para saber qual delas respondeu.' } };
   }
-  const port = connect(WATCH_PORT_PREFIX + id);
+  observeList(doc, connect(WATCH_PORT_PREFIX + id), sleep, (emit, again) => createWatcher({ look: () => lookForChat(doc, name), emit, now, again }, { askedAt, after }));
+  return { watching: true, mounted: start.rows.length > 0 };
+}
+
+/** Quem olha a lista a cada mudança dela. */
+export interface ListLooker {
+  /** false: a observação acabou. */
+  check(): boolean;
+  /** O que mudou na página desde a última olhada; null: pode ter mudado tudo. */
+  changed?(records: readonly MutationRecord[] | null): void;
+}
+
+/**
+ * Liga quem olha (build) às mudanças da lista e à porta, e olha uma vez já. Nada fica para trás: a porta que cai desliga o observador e as pausas.
+ */
+export function observeList(
+  doc: Document, port: WatchPort, sleep: (ms: number) => Promise<void>, build: (emit: (event: WatchEvent) => void, again: (ms: number) => void) => ListLooker,
+): void {
   let on = true;
   let pending = false;
   let target: Element | null = null;
-  const observer = new MutationObserver(() => kick(WATCH_COALESCE_MS));
+  const observer = new MutationObserver((records) => {
+    looker.changed?.(records);
+    kick(WATCH_COALESCE_MS);
+  });
   const stop = (): void => {
     on = false;
     observer.disconnect();
   };
   port.onDisconnect.addListener(stop);
-  const watcher = createWatcher({
-    look: () => lookForChat(doc, name),
-    emit: (event) => {
-      try {
-        port.postMessage(event);
-      } catch {
-        stop();
-      }
-    },
-    now,
-    again: (ms) => void sleep(ms).then(look),
-  }, { askedAt, after });
+  const looker = build((event) => {
+    try {
+      port.postMessage(event);
+    } catch {
+      stop();
+    }
+  }, (ms) => void sleep(ms).then(look));
   function look(): void {
     if (!on) return;
     const scroller = queryFirst(doc, CHAT_LIST_SELECTORS.scroller);
     if (scroller !== target) {
       observer.disconnect();
       target = scroller;
+      looker.changed?.(null);
       if (scroller) observer.observe(scroller, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'aria-label', 'data-chatlist-index'] });
     }
-    if (!watcher.check()) {
+    if (!looker.check()) {
       stop();
       port.disconnect();
     }
@@ -339,10 +373,10 @@ export function answerWatchStart(
   async function pulse(): Promise<void> {
     while (on) {
       await sleep(WATCH_PULSE_MS);
+      looker.changed?.(null);
       look();
     }
   }
   look();
   void pulse();
-  return { watching: true, mounted: start.rows.length > 0 };
 }

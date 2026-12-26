@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { CALL_END_PATH, ErrorCode, WAIT_PATH, waitLineSchema } from '@zap/shared';
-import type { HealthResponse, RpcResponse, WaitParams, WaitResult } from '@zap/shared';
+import type { FollowParams, FollowResult, HealthResponse, RpcResponse, WaitParams, WaitResult } from '@zap/shared';
 import { readToken } from '@zap/shared/node';
 
 export class BridgeError extends Error {
@@ -37,20 +37,20 @@ export interface BridgeKeeper {
 export const CALL_END_TIMEOUT_MS = 2_000;
 
 /** Como uma espera (wait) acabou. */
-export type WaitReply = { ok: true; result: WaitResult } | { ok: false; error: { code: string; message: string } };
+export type WaitReply<R = WaitResult> = { ok: true; result: R } | { ok: false; error: { code: string; message: string } };
 
 /** O que quem espera fica sabendo no caminho. */
 export interface WaitHooks {
   /** Aborta quando quem chamou desistiu: a bridge vê a conexão fechar e para a observação. */
   signal?: AbortSignal | undefined;
-  /** A observação começou; mounted: a conversa está entre as linhas desenhadas da lista. */
-  onStart?: (mounted: boolean) => void;
+  /** A observação começou; mounted: a conversa está entre as linhas desenhadas da lista; missing (follow): as posições das que não estão. */
+  onStart?: (mounted: boolean, missing: readonly number[]) => void;
   /** A cada linha de vida da bridge. */
   onBeat?: () => void;
 }
 /** Sem nenhuma linha da bridge por este tempo, ela não está mais lá (ela escreve uma a cada WAIT_BEAT_MS). */
 export const WAIT_SILENCE_MS = 90_000;
-const WAIT_LOST: WaitReply = { ok: false, error: { code: ErrorCode.WAIT_INTERRUPTED, message: 'A bridge do Zap parou de responder no meio da espera, e ela acabou.' } };
+const WAIT_LOST: Extract<WaitReply, { ok: false }> = { ok: false, error: { code: ErrorCode.WAIT_INTERRUPTED, message: 'A bridge do Zap parou de responder no meio da espera, e ela acabou.' } };
 
 /** Uma chamada de tool do MCP: todos os RPCs dela levam o mesmo id (o limite de ritmo da bridge nunca corta um fluxo no meio). */
 export interface CallScope {
@@ -153,7 +153,16 @@ export class BridgeClient {
    * Espera a próxima mensagem de uma conversa (sessão 1.8): um pedido que fica aberto até a resposta, o prazo ou uma queda. Não passa pelo
    * /rpc: não conta no limite de ritmo nem ocupa as outras tools. Só rejeita com BridgeError (a espera nem começou).
    */
-  async wait(params: WaitParams, hooks: WaitHooks = {}): Promise<WaitReply> {
+  wait(params: WaitParams, hooks: WaitHooks = {}): Promise<WaitReply> {
+    return this.openWait<WaitResult>(params, hooks);
+  }
+
+  /** O mesmo para várias conversas ou qualquer mensagem (sessão 1.9): acaba no próximo aviso. */
+  follow(params: FollowParams, hooks: WaitHooks = {}): Promise<WaitReply<FollowResult>> {
+    return this.openWait<FollowResult>(params, hooks);
+  }
+
+  private async openWait<R extends WaitResult | FollowResult>(params: WaitParams | FollowParams, hooks: WaitHooks): Promise<WaitReply<R>> {
     await this.up();
     const token = readToken(this.opts.configDir);
     if (!token) throw new BridgeError('NO_TOKEN', 'Token não encontrado. Rode pnpm build e depois pnpm bridge uma vez para criá-lo e cole-o nas opções da extensão.');
@@ -190,8 +199,8 @@ export class BridgeClient {
           for (const raw of lines) {
             const line = waitLineSchema.safeParse(JSON.parse(raw));
             if (!line.success) continue;
-            if (line.data.t === 'end') return line.data.response;
-            if (line.data.t === 'started') hooks.onStart?.(line.data.mounted);
+            if (line.data.t === 'end') return line.data.response as WaitReply<R>;
+            if (line.data.t === 'started') hooks.onStart?.(line.data.mounted, line.data.missing ?? []);
             else hooks.onBeat?.();
           }
         }

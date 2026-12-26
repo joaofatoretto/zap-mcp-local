@@ -1,105 +1,99 @@
 import { randomUUID } from 'node:crypto';
 import type http from 'node:http';
-import {
-  ErrorCode, Method, WAIT_BATCH_MAX_MESSAGES, WAIT_BATCH_MAX_MS, WAIT_BEAT_MS, WAIT_MAX_OPEN, WAIT_QUIET_MS, watchStartResultSchema,
+import { ErrorCode, FOLLOW_STATES_MAX, Method, chatNameKey, maskPhoneLike, watchListStartResultSchema, watchStartResultSchema } from '@zap/shared';
+import type {
+  ChatState, FollowParams, FollowResult, MuteParams, MuteResult, RpcResponse, WaitLine, WaitParams, WaitResult, WatchEvent, WatchState, WatchListStartParams, WatchStartParams,
 } from '@zap/shared';
-import type { RpcResponse, WaitLine, WaitParams, WaitResult, WaitStop, WaitedMessage, WatchBlind, WatchEvent, WatchState } from '@zap/shared';
+import { WaitBatch } from './batch';
+import type { WaitTiming } from './batch';
+import { FollowBatch } from './follow';
+import type { EndedMute, Mutes } from './mutes';
+
+export { WAIT_TIMING, WaitBatch } from './batch';
+export type { WaitTiming } from './batch';
 
 /**
- * Esperar a resposta de alguém (sessão 1.8). Cada espera é um pedido HTTP que fica aberto (WAIT_PATH) e uma observação na extensão com o mesmo
- * id: a extensão só conta o que viu, e aqui a sequência é juntada (WaitBatch), porque os timers de uma página escondida atrasam. O fim é sempre
- * um só (finish): o aviso, o prazo, uma queda ou a desistência de quem esperava; ele para a observação e escreve uma linha de auditoria. As
- * prévias só ficam na memória até lá, e nunca vão para o log.
+ * Esperar a resposta de alguém (sessão 1.8) e acompanhar várias conversas ou qualquer mensagem (sessão 1.9). Cada espera é um pedido HTTP que
+ * fica aberto (WAIT_PATH) e uma observação na extensão com o mesmo id: a extensão só conta o que viu, e aqui a sequência é juntada (WaitBatch,
+ * FollowBatch), porque os timers de uma página escondida atrasam. O fim é sempre um só (finish): o aviso, o prazo, uma queda ou a desistência de
+ * quem esperava; ele para a observação e escreve uma linha de auditoria. As prévias só ficam na memória até lá, e nunca vão para o log.
  */
-export interface WaitTiming {
-  quietMs: number;
-  maxMs: number;
-  maxMessages: number;
-  beatMs: number;
-  maxOpen: number;
+interface Gather {
+  /** O que a observação contou. */
+  apply(event: Exclude<WatchEvent, { kind: 'end' }>, now: number): void;
+  /** O motivo para avisar agora, ou null. */
+  due(now: number): string | null;
+  nextAt(now: number): number;
+  result(stop: string, now: number): WaitResult | FollowResult;
+  /** Os avisos desta conversa acabaram de ser silenciados: quantas mensagens dela estavam juntas, e até onde foi contado. */
+  drop(chat: string): { count: number; state: WatchState | undefined };
+  /** O silêncio de uma conversa acabou, e outra espera contou primeiro. */
+  absorb(m: EndedMute): void;
 }
-export const WAIT_TIMING: WaitTiming = {
-  quietMs: WAIT_QUIET_MS, maxMs: WAIT_BATCH_MAX_MS, maxMessages: WAIT_BATCH_MAX_MESSAGES, beatMs: WAIT_BEAT_MS, maxOpen: WAIT_MAX_OPEN,
-};
 
-/** A sequência de uma conversa (puro: quem chama dá a hora). */
-export class WaitBatch {
-  private count = 0;
-  private messages: WaitedMessage[] = [];
-  /** A última contada tem o texto em messages (com um rascunho na caixa, a lista não o mostra). */
-  private lastShown = false;
-  private firstAt = 0;
-  private lastAt = 0;
-  private already = false;
-  private userReplied = false;
-  private seen = false;
-  private blind: WatchBlind | null = null;
-  private state: WatchState | undefined;
+/** A espera de uma conversa só (sessão 1.8), com o silêncio da sessão 1.9 por cima. */
+class OneChat implements Gather {
+  private readonly batch: WaitBatch;
+  private absorbed = 0;
 
-  constructor(private readonly chat: string, private readonly deadlineAt: number, private readonly t: Pick<WaitTiming, 'quietMs' | 'maxMs' | 'maxMessages'>) {}
+  constructor(private readonly chat: string, private readonly deadlineAt: number, timing: WaitTiming, private readonly mutes: Mutes) {
+    this.batch = new WaitBatch(chat, deadlineAt, timing);
+  }
+
+  private missed(now: number): number {
+    const key = chatNameKey(this.chat);
+    return this.absorbed + (this.mutes.ended(now).find((m) => chatNameKey(m.chat) === key)?.count ?? 0);
+  }
+
+  absorb(m: EndedMute): void {
+    if (chatNameKey(m.chat) === chatNameKey(this.chat)) this.absorbed += m.count;
+  }
 
   apply(event: Exclude<WatchEvent, { kind: 'end' }>, now: number): void {
-    if (event.kind === 'view') {
-      this.seen ||= event.seen;
-      this.blind = event.blind;
-      return;
-    }
-    this.state = event.state;
-    if (event.kind === 'mine') {
-      this.userReplied = this.count > 0;
-    } else if (event.kind === 'changed') {
-      // Só da sequência: a última já contada, com o texto de agora.
-      if (this.count === 0) return;
-      if (this.lastShown) this.messages.pop();
-      this.messages.push(event.message);
-      this.lastShown = true;
-    } else {
-      if (this.count === 0) this.firstAt = now;
-      this.lastAt = now;
-      this.count += event.count;
-      this.userReplied = false;
-      if (event.already) this.already = true;
-      if (event.message) this.messages.push(event.message);
-      this.lastShown = event.message !== undefined;
-    }
+    if (event.kind === 'list') return;
+    if (event.kind === 'view' || !this.mutes.isMuted(this.chat, now)) return this.batch.apply(event, now);
+    this.mutes.apply(this.chat, event);
+    this.batch.touch(event.state);
   }
 
-  /** O motivo para avisar agora, ou null. */
-  due(now: number): WaitStop | null {
-    if (this.count >= this.t.maxMessages) return 'max_messages';
-    if (this.count > 0 && now >= this.firstAt + this.t.maxMs) return 'max_time';
-    if (this.count > 0 && now >= this.lastAt + this.t.quietMs) return 'quiet';
-    return now >= this.deadlineAt ? 'deadline' : null;
+  due(now: number) {
+    // O silêncio acabou com mensagens: avisa já.
+    return this.missed(now) > 0 ? 'quiet' : this.batch.due(now);
   }
 
-  /** Quando olhar de novo, se nada chegar. */
-  nextAt(): number {
-    return this.count === 0 ? this.deadlineAt : Math.min(this.deadlineAt, this.firstAt + this.t.maxMs, this.lastAt + this.t.quietMs);
+  nextAt(now: number): number {
+    return Math.min(this.batch.nextAt(), this.mutes.nextEnd(now));
   }
 
-  result(stop: WaitStop): WaitResult {
-    const empty = this.count === 0;
-    return {
-      chat: this.chat, count: this.count, messages: this.messages.slice(-this.t.maxMessages), stop,
-      ...(this.already ? { already: true as const } : {}),
-      ...(this.userReplied ? { userReplied: true as const } : {}),
-      ...(empty && !this.seen ? { neverSeen: true as const } : {}),
-      ...(empty && this.blind !== null ? { blind: this.blind } : {}),
-      ...(this.state === undefined ? {} : { state: this.state }),
-    };
+  result(stop: string, now: number): WaitResult {
+    const missed = this.missed(now);
+    const state = missed > this.absorbed ? this.mutes.take(this.chat)?.state : undefined;
+    const key = chatNameKey(this.chat);
+    const muted = this.mutes.active(now).find((m) => chatNameKey(m.chat) === key);
+    const r = this.batch.result(stop as WaitResult['stop']);
+    return { ...(state ? { state } : {}), ...r, count: r.count + missed, ...(muted ? { muted: { until: muted.until, count: muted.count } } : {}) };
+  }
+
+  drop(chat: string) {
+    if (chatNameKey(chat) !== chatNameKey(this.chat)) return { count: 0, state: undefined };
+    const { count, state } = this.batch.drop();
+    const absorbed = this.absorbed;
+    this.absorbed = 0;
+    return { count: count + absorbed, state };
   }
 }
 
 export interface WaitDeps {
   /** Manda um pedido à extensão conectada agora (com o prazo de sempre). */
   call(method: string, params: unknown): Promise<RpcResponse>;
-  /** Uma linha do log de auditoria: só a conversa e como acabou. */
-  record(startedAt: number, chat: string, response: RpcResponse): void;
+  /** Uma linha do log de auditoria: só a conversa (as nomeadas, ao acompanhar) e como acabou. */
+  record(startedAt: number, method: string, chat: string | undefined, response: RpcResponse): void;
+  mutes: Mutes;
   timing: WaitTiming;
 }
 
 interface OpenWait {
-  batch: WaitBatch;
+  batch: Gather;
   finish(response: RpcResponse, stopWatch?: boolean): void;
   /** Olha se já dá para avisar e arma o próximo timer. */
   poke(): void;
@@ -120,12 +114,31 @@ export class Waits {
     return this.waits.size;
   }
 
+  /** O pedido de quem espera, como a extensão e o log o veem. */
+  private plan(id: string, params: WaitParams | FollowParams, startedAt: number): { batch: Gather; method: string; start: WatchStartParams | WatchListStartParams; label: string | undefined } {
+    const { timing, mutes } = this.deps;
+    const deadlineAt = startedAt + params.timeoutMs;
+    if ('chat' in params) {
+      const { chat, askedAt } = params;
+      const after = mutes.stateOf(chat) ?? params.after;
+      return { batch: new OneChat(chat, deadlineAt, timing, mutes), method: Method.watch_start, start: { id, name: chat, askedAt, ...(after === undefined ? {} : { after }) }, label: chat };
+    }
+    // De uma silenciada, o que já foi contado aqui não conta de novo.
+    const after = new Map<string, ChatState>(params.after.map((a) => [chatNameKey(a.chat), a]));
+    for (const m of mutes.states()) after.set(chatNameKey(m.chat), m);
+    return {
+      batch: new FollowBatch(params, deadlineAt, timing, mutes), method: Method.watch_list_start,
+      start: { id, names: params.chats, any: params.any, askedAt: params.askedAt, after: [...after.values()].slice(-FOLLOW_STATES_MAX) },
+      label: params.chats.length === 0 ? undefined : params.chats.map(maskPhoneLike).join(', '),
+    };
+  }
+
   /** Abre a espera: a resposta HTTP só acaba no fim dela. */
-  async open(res: http.ServerResponse, params: WaitParams): Promise<void> {
-    const { timing } = this.deps;
+  async open(res: http.ServerResponse, params: WaitParams | FollowParams): Promise<void> {
+    const { timing, mutes } = this.deps;
     const startedAt = Date.now();
     const id = randomUUID();
-    const batch = new WaitBatch(params.chat, startedAt + params.timeoutMs, timing);
+    const { batch, method, start, label } = this.plan(id, params, startedAt);
     let streaming = false;
     let ended = false;
     let timer: NodeJS.Timeout | undefined;
@@ -148,24 +161,38 @@ export class Waits {
           res.end(body);
         }
       }
-      this.deps.record(startedAt, params.chat, response);
+      mutes.save();
+      this.deps.record(startedAt, method, label, response);
     };
     const poke = (): void => {
       if (ended || !streaming) return;
       const now = Date.now();
       const stop = batch.due(now);
-      if (stop !== null) return finish({ ok: true, result: batch.result(stop) });
+      if (stop !== null) {
+        const before = mutes.ended(now);
+        const result = batch.result(stop, now);
+        const left = new Set(mutes.ended(now).map((m) => chatNameKey(m.chat)));
+        finish({ ok: true, result });
+        // O fim de um silêncio contado aqui sai da lista: quem mais espera por essa conversa (noutro MCP) também conta.
+        const others = [...this.waits.values()];
+        for (const m of before) if (!left.has(chatNameKey(m.chat))) for (const w of others) w.batch.absorb(m);
+        for (const w of others) w.poke();
+        return;
+      }
       clearTimeout(timer);
-      timer = setTimeout(poke, Math.max(1, batch.nextAt() - now));
+      timer = setTimeout(poke, Math.max(1, batch.nextAt(now) - now));
     };
     if (this.waits.size >= timing.maxOpen) {
       return finish(fail(ErrorCode.BUSY, 'Já há ' + timing.maxOpen + ' esperas abertas; nada começou. Espere uma acabar ou cancele uma.'), false);
+    }
+    if ('chat' in params && mutes.isMuted(params.chat, startedAt)) {
+      return finish(fail(ErrorCode.NOTICES_MUTED, 'Os avisos desta conversa estão silenciados no Zap; nada ficou esperando.'), false);
     }
     // Na lista antes do pedido: a extensão já conta o que viu antes de responder a ele.
     this.waits.set(id, { batch, finish, poke });
     // Quem esperava fechou a conexão (cancelou, ou o MCP saiu).
     res.on('close', () => finish(fail(ErrorCode.WAIT_CANCELLED, 'Quem esperava desistiu.')));
-    const started = await this.deps.call(Method.watch_start, { id, name: params.chat, askedAt: params.askedAt, ...(params.after === undefined ? {} : { after: params.after }) });
+    const started = await this.deps.call(method, start);
     if (ended) {
       // Acabou enquanto a extensão começava: o watch_stop de antes pode ter chegado cedo demais.
       void this.deps.call(Method.watch_stop, { id });
@@ -174,8 +201,9 @@ export class Waits {
     if (!started.ok) return finish(started);
     streaming = true;
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
-    const found = watchStartResultSchema.safeParse(started.result);
-    write({ t: 'started', mounted: found.success && found.data.mounted });
+    const one = watchStartResultSchema.safeParse(started.result);
+    const list = watchListStartResultSchema.safeParse(started.result);
+    write(list.success ? { t: 'started', mounted: list.data.missing.length === 0, missing: list.data.missing } : { t: 'started', mounted: one.success && one.data.mounted });
     beat = setInterval(() => write({ t: 'beat' }), timing.beatMs);
     poke();
   }
@@ -195,6 +223,27 @@ export class Waits {
     }
     wait.batch.apply(event, Date.now());
     wait.poke();
+  }
+
+  /** mute_notices (sessão 1.9): silencia, desfaz ou só lista. As esperas abertas ficam sabendo na hora. */
+  mute({ chat, minutes }: MuteParams): RpcResponse {
+    const { mutes } = this.deps;
+    const now = Date.now();
+    let ended: MuteResult['ended'] = [];
+    if (chat === undefined) {
+      ended = mutes.ended(now).map(({ chat: name }) => ({ chat: name, count: 0, ...mutes.take(name) }));
+    } else if (minutes === 0) {
+      const taken = mutes.take(chat);
+      if (taken !== null) ended = [{ chat, ...taken }];
+    } else {
+      if (!mutes.set(chat, now + minutes! * 60_000, now)) return fail(ErrorCode.BUSY, 'Já há conversas demais silenciadas no Zap; nada mudou.');
+      // Duas esperas que juntavam a mesma conversa viram as mesmas mensagens: vale a que viu mais.
+      const [most] = [...this.waits.values()].map((w) => w.batch.drop(chat)).sort((a, b) => b.count - a.count);
+      if (most) mutes.add(chat, most.count, most.state);
+      mutes.save();
+    }
+    for (const w of [...this.waits.values()]) w.poke();
+    return { ok: true, result: { muted: mutes.active(now), ended } satisfies MuteResult };
   }
 
   /** A extensão se foi, ou a bridge vai parar: todas acabam agora. */

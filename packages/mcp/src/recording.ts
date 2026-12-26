@@ -2,7 +2,7 @@
 // list_chats ou read_messages que deu certo, valida o resultado e o guarda. Qualquer falha do banco é engolida (aviso no stderr,
 // uma vez por operação, sem conteúdo) e a resposta volta intacta (o mesmo objeto), a não ser pelo conteúdo das mensagens escondidas.
 import { randomUUID } from 'node:crypto';
-import type { ListChatsResult, RpcResponse, WaitParams } from '@zap/shared';
+import type { FollowParams, FollowResult, ListChatsResult, RpcResponse, WaitParams, WaitedMessage } from '@zap/shared';
 import { chatNameKey, listChatsResultSchema, readMessagesResultSchema } from '@zap/shared';
 import { BridgeClient } from './client';
 import type { BridgeClientOptions, CallScope, WaitHooks, WaitReply } from './client';
@@ -32,18 +32,30 @@ export class RecordingBridgeClient extends BridgeClient {
   /** Sessão 1.8: as prévias de uma espera saem da mesma linha da lista, então valem as mesmas regras do maskedList. */
   override async wait(params: WaitParams, hooks?: WaitHooks): Promise<WaitReply> {
     const r = await super.wait(params, hooks);
-    if (!r.ok || r.result.messages.length === 0) return r;
+    if (!r.ok) return r;
+    const [masked] = await this.maskedPreviews([r.result]);
+    return masked === r.result ? r : { ...r, result: masked! };
+  }
+
+  /** Sessão 1.9: o mesmo, em cada conversa do aviso. */
+  override async follow(params: FollowParams, hooks?: WaitHooks): Promise<WaitReply<FollowResult>> {
+    const r = await super.follow(params, hooks);
+    return r.ok ? { ...r, result: { ...r.result, chats: await this.maskedPreviews(r.result.chats) } } : r;
+  }
+
+  private async maskedPreviews<T extends { chat: string; messages: WaitedMessage[] }>(list: T[]): Promise<T[]> {
+    if (list.every((c) => c.messages.length === 0)) return list;
     try {
       const store = await this.store.get();
-      if (!store) return r;
-      const { messages, chat } = r.result;
-      const rows = messages.map((m) => ({ name: chat, ...m }));
-      const { chats } = store.maskChatList({ chats: rows, total: null, scanned: rows.length, stop: 'limit' });
-      if (chats === rows) return r;
-      return { ...r, result: { ...r.result, messages: chats.map(({ name: _name, ...m }) => m) } };
+      if (!store) return list;
+      return list.map((c) => {
+        const rows = c.messages.map((m) => ({ name: c.chat, ...m }));
+        const { chats } = store.maskChatList({ chats: rows, total: null, scanned: rows.length, stop: 'limit' });
+        return chats === rows ? c : { ...c, messages: chats.map(({ name: _name, ...m }) => m) };
+      });
     } catch (err) {
       this.store.warn('esconder mensagens da espera', err);
-      return r;
+      return list;
     }
   }
 

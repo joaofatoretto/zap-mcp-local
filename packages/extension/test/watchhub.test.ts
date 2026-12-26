@@ -1,6 +1,8 @@
 import { WATCH_PORT_PREFIX } from '@zap/shared';
 import type { WatchEvent } from '@zap/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { createListening } from '../src/listening';
+import type { Heard, Listening } from '../src/listening';
 import { handleRequest } from '../src/logic';
 import type { TabsApi } from '../src/logic';
 import { createWatchHub } from '../src/watchhub';
@@ -22,16 +24,19 @@ function port(id: string) {
   return p satisfies HubPort & { closed: number };
 }
 
+const ANA: Heard = { any: false, chats: ['Ana Exemplo'] };
 let sent: [string, WatchEvent][];
 let hub: WatchHub;
+let listening: Listening;
 beforeEach(() => {
   sent = [];
-  hub = createWatchHub((id, e) => { sent.push([id, e]); });
+  listening = createListening({ now: () => Date.now(), load: async () => undefined, save: async () => {} });
+  hub = createWatchHub((id, e) => { sent.push([id, e]); }, listening);
 });
 
 describe('observações no service worker', () => {
   it('repassa os eventos da porta que a bridge pediu, e só os que têm a forma certa', () => {
-    hub.expect('a');
+    hub.expect('a', ANA);
     const p = port('a');
     hub.connect(p);
     p.say(MINE);
@@ -44,7 +49,7 @@ describe('observações no service worker', () => {
     const stray = port('x');
     hub.connect(stray);
     expect(stray.closed).toBe(1);
-    hub.expect('a');
+    hub.expect('a', ANA);
     hub.connect(port('a'));
     const twin = port('a');
     hub.connect(twin);
@@ -52,7 +57,7 @@ describe('observações no service worker', () => {
   });
 
   it('a página se foi: avisa a bridge uma vez', () => {
-    hub.expect('a');
+    hub.expect('a', ANA);
     const p = port('a');
     hub.connect(p);
     p.drop();
@@ -62,7 +67,7 @@ describe('observações no service worker', () => {
   });
 
   it('stop e closeAll fecham as portas, sem avisar de volta', () => {
-    for (const id of ['a', 'b', 'c']) hub.expect(id);
+    for (const id of ['a', 'b', 'c']) hub.expect(id, ANA);
     const [a, b] = [port('a'), port('b')];
     hub.connect(a);
     hub.connect(b);
@@ -93,6 +98,25 @@ describe('watch_start e watch_stop no service worker', () => {
     const n = seen.length;
     expect(await handleRequest(req('watch_stop', { id: 'a' }), tabs(null), control(), limiter as never)).toMatchObject({ ok: true, result: { stopped: true } });
     expect(seen.length).toBe(n);
+  });
+
+  it('watch_list_start vai à aba; o que é escutado fica dito até a observação acabar, de qualquer jeito', async () => {
+    const list = { id: 'b', names: ['Ana Exemplo', 'Bruno Teste'], any: false, askedAt: 1, after: [] };
+    const r = await handleRequest(req('watch_list_start', list), tabs({ watching: true, missing: [1] }), control());
+    expect(r).toMatchObject({ ok: true, result: { watching: true, missing: [1] } });
+    expect(seen.at(-1)).toEqual({ type: 'zap:watchListStart', params: list });
+    expect(listening.now()).toEqual({ any: false, chats: ['Ana Exemplo', 'Bruno Teste'] });
+    await handleRequest(req('watch_list_start', { ...list, id: 'c', names: [], any: true }), tabs({ watching: true, missing: [] }), control());
+    await handleRequest(req('watch_start', { ...PARAMS, id: 'd', name: 'Carla Modelo' }), tabs({ watching: true, mounted: true }), control());
+    expect(listening.now()).toEqual({ any: true, chats: ['Ana Exemplo', 'Bruno Teste', 'Carla Modelo'] });
+    await handleRequest(req('watch_stop', { id: 'c' }), tabs(null), control());
+    const p = port('b');
+    hub.connect(p);
+    p.drop();
+    expect(listening.now()).toEqual({ any: false, chats: ['Carla Modelo'] });
+    hub.closeAll();
+    expect(listening.now()).toEqual({ any: false, chats: [] });
+    expect(await handleRequest(req('watch_list_start', { ...list, names: [''] }), tabs(null), control())).toMatchObject({ ok: false, error: { code: 'BAD_REQUEST' } });
   });
 
   it('parâmetro errado e erro da página: nunca o nome da conversa', async () => {

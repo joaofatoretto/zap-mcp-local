@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
   NUMBER_LOOKUP_DAILY_CAP, SEND_DAILY_CAP, SEND_HOURLY_CAP, domProbeParamsSchema, downloadAudioToolInputSchema, draftReplyToolInputSchema, listChatsToolInputSchema,
   lookupNumberToolInputSchema, markUnreadToolInputSchema, openChatToolInputSchema, proposeDraftToolInputSchema, proposeReactionToolInputSchema, readMessagesToolInputSchema,
-  triageUnreadToolInputSchema, waitForMessageToolInputSchema,
+  muteNoticesToolInputSchema, triageUnreadToolInputSchema, waitForMessageToolInputSchema,
 } from '@zap/shared';
 import type { BridgeClient } from './client';
 import {
@@ -16,6 +16,7 @@ import type { DownloadAudioDeps } from './tools';
 import { PROPOSE_REACTION_DESCRIPTION, proposeReactionHandler } from './reaction';
 import type { MessageLookup } from './reaction';
 import type { OriginLookup } from './origins';
+import { MUTE_NOTICES_DESCRIPTION, followHandler, muteNoticesHandler } from './follow';
 import { WAIT_FOR_MESSAGE_DESCRIPTION, waitForMessageHandler } from './wait';
 import type { WaitDeps } from './wait';
 
@@ -205,15 +206,24 @@ export function createMcpServer(client: BridgeClient, opts: McpServerOptions = {
     (args, extra) => {
       const progressToken = extra._meta?.progressToken;
       let progress = 0;
-      return run('wait_for_message', (c) => waitForMessageHandler(c, args, { knowsChat: opts.knowsChat ?? (async () => true) }, {
+      const { chat } = args;
+      const one = chat !== undefined && args.chats === undefined && args.any === undefined;
+      const deps = { knowsChat: opts.knowsChat ?? (async () => true) };
+      const more = {
         signal: extra.signal,
         ...(progressToken === undefined ? {} : {
           progress: (ms: number) => void extra.sendNotification({
             method: 'notifications/progress', params: { progressToken, progress: ++progress, message: 'esperando a mensagem (' + Math.floor(ms / 60_000) + ' min)' },
           }).catch(() => undefined),
         }),
-      }));
+      };
+      return run('wait_for_message', (c) => (one ? waitForMessageHandler(c, { ...args, chat }, deps, more) : followHandler(c, args, deps, more)));
     },
+  );
+  server.registerTool(
+    'mute_notices',
+    { description: MUTE_NOTICES_DESCRIPTION, inputSchema: muteNoticesToolInputSchema.shape },
+    (args) => run('mute_notices', (c) => muteNoticesHandler(c, args, { knowsChat: opts.knowsChat ?? (async () => true) })),
   );
   server.registerTool(
     'mark_unread',

@@ -1,6 +1,6 @@
 import { appendFileSync, chmodSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHAT_NAME_MAX, KNOWN_METHODS, LIST_CHATS_STOPS, READ_MESSAGES_STOPS, WAIT_STOPS, maskPhoneLike } from '@zap/shared';
+import { CHAT_NAME_MAX, FOLLOW_STOPS, KNOWN_METHODS, LIST_CHATS_STOPS, READ_MESSAGES_STOPS, WAIT_STOPS, maskPhoneLike } from '@zap/shared';
 import type { RpcResponse } from '@zap/shared';
 
 /**
@@ -54,7 +54,7 @@ const OUTCOME_BOOLEANS = [
   'tabHidden', 'notAtBottom', 'confirmed', 'windowUnfocused', 'sent', 'saved', 'synced',
 ] as const;
 const OUTCOME_NUMBERS = ['typed', 'lines', 'unreadBelow'] as const;
-const KNOWN_STOPS: ReadonlySet<string> = new Set<string>([...LIST_CHATS_STOPS, ...READ_MESSAGES_STOPS, ...WAIT_STOPS]);
+const KNOWN_STOPS: ReadonlySet<string> = new Set<string>([...LIST_CHATS_STOPS, ...READ_MESSAGES_STOPS, ...WAIT_STOPS, ...FOLLOW_STOPS]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const nameOf = (o: Record<string, unknown>): string | undefined =>

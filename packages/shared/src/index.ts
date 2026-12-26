@@ -326,6 +326,8 @@ export const ErrorCode = {
   WAIT_INTERRUPTED: 'WAIT_INTERRUPTED',
   /** wait_for_message: quem esperava desistiu (só no log de auditoria: ninguém recebe a resposta). */
   WAIT_CANCELLED: 'WAIT_CANCELLED',
+  /** wait_for_message com chat (sessão 1.9): os avisos dessa conversa estão silenciados no Zap (mute_notices). Nada ficou esperando. */
+  NOTICES_MUTED: 'NOTICES_MUTED',
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -364,6 +366,10 @@ export const Method = {
   // Sessão 1.8: observar a linha de uma conversa na lista, sem clicar nem rolar, e parar. Só a bridge os manda, para uma espera do WAIT_PATH
   // (pelo /rpc, recusados); não agem no WhatsApp nem contam no limite.
   watch_start: 'watch_start', watch_stop: 'watch_stop',
+  // Sessão 1.9: o mesmo, para várias conversas ou qualquer mensagem.
+  watch_list_start: 'watch_list_start',
+  // Sessão 1.9: silenciar no Zap os avisos de uma conversa. Quem atende é a própria bridge: não vai à extensão nem age no WhatsApp.
+  mute_notices: 'mute_notices',
 } as const;
 
 /** Resposta do wake_tab: woken diz se havia uma aba descartada (false: já há uma aba viva, nada foi feito). */
@@ -392,7 +398,7 @@ export type MethodName = (typeof Method)[keyof typeof Method];
 export const UNCOUNTED_METHODS: ReadonlySet<string> = new Set<string>([
   Method.ping, Method.dom_probe, Method.reload_extension, Method.wake_tab,
   Method.propose_draft, Method.list_drafts, Method.accept_draft, Method.discard_draft,
-  Method.list_sends, Method.watch_start, Method.watch_stop,
+  Method.list_sends, Method.watch_start, Method.watch_stop, Method.watch_list_start, Method.mute_notices,
 ]);
 /** Todos os nomes de métodos conhecidos (logs e auditoria só escrevem nomes daqui). */
 export const KNOWN_METHODS: ReadonlySet<string> = new Set<string>(Object.values(Method));

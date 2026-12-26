@@ -5,7 +5,7 @@ import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerOpenContact } from './contact';
 import { answerClearDraft, answerTypeDraft } from './draft';
 import {
-  CONTENT_CANCEL_QUOTE, CONTENT_CHECK_NEW_CHAT, CONTENT_CLEAR_DRAFT, CONTENT_DOWNLOAD_AUDIO, CONTENT_LIST_CHATS, CONTENT_LOOKUP_NUMBER, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_NUMBER, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_REACT, CONTENT_READ_MESSAGES, CONTENT_SAVE_CONTACT, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, CONTENT_WATCH_START, HELLO,
+  CONTENT_CANCEL_QUOTE, CONTENT_CHECK_NEW_CHAT, CONTENT_CLEAR_DRAFT, CONTENT_DOWNLOAD_AUDIO, CONTENT_LIST_CHATS, CONTENT_LOOKUP_NUMBER, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_NUMBER, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_REACT, CONTENT_READ_MESSAGES, CONTENT_SAVE_CONTACT, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, CONTENT_WATCH_LIST_START, CONTENT_WATCH_START, HELLO,
   answerPing, answerProbe,
 } from './logic';
 import { answerMarkRead } from './markread';
@@ -19,6 +19,7 @@ import { answerSaveContact } from './savecontact';
 import { answerOpenSelfChat } from './selfchat';
 import { answerSendDraft } from './send';
 import { answerWatchStart } from './watch';
+import { answerWatchListStart } from './watchlist';
 
 /** A extensão se recarregou e deixou este content script para trás (sessão 4.10): o chrome.runtime dele perde o id. */
 const orphaned = (): boolean => {
@@ -81,6 +82,8 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
   } else if (type === CONTENT_WATCH_START) {
     // Só lê a lista: não pega a trava da aba, e as outras operações seguem enquanto ela observa.
     sendResponse(answerWatchStart(document, params, (name) => chrome.runtime.connect({ name })));
+  } else if (type === CONTENT_WATCH_LIST_START) {
+    sendResponse(answerWatchListStart(document, params, (name) => chrome.runtime.connect({ name })));
   } else if (typeof type === 'string' && Object.hasOwn(ASYNC_ANSWERS, type)) {
     const answer = ASYNC_ANSWERS[type]!;
     answer.run(params).then(sendResponse, () => sendResponse({ ok: false, error: { code: 'INTERNAL', message: answer.failure } }));

@@ -78,7 +78,7 @@ describe('a sequência (WaitBatch)', () => {
   });
 
   it('os padrões: segundos para juntar, um minuto e 20 mensagens de teto', () => {
-    expect(WAIT_TIMING).toEqual({ quietMs: 8_000, maxMs: 60_000, maxMessages: 20, beatMs: 20_000, maxOpen: 5 });
+    expect(WAIT_TIMING).toEqual({ quietMs: 8_000, maxMs: 60_000, maxMessages: 20, beatMs: 20_000, maxOpen: 5, joinMs: 15_000 });
   });
 });
 

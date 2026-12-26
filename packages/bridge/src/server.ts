@@ -3,7 +3,7 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
   AUTH_TIMEOUT_MS, QUEUE_KEEP_MS, CALL_END_PATH, CALL_ID_HEADER, CALL_ID_PATTERN, CLOSE_AUTH_FAILED, CLOSE_REPLACED, ErrorCode, IDLE_TIMEOUT_MS, KNOWN_METHODS, REQUEST_TIMEOUT_MS,
-  REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, SAVE_CONTACT_RPC_TIMEOUT_MS, TOOL_HEADER, TOOL_NAME_PATTERN, WAIT_PATH, WS_PATH, Method, waitParamsSchema, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds,
+  REMARK_EXTRA_ATTEMPTS, REMARK_SETTLE_MS, SAVE_CONTACT_RPC_TIMEOUT_MS, TOOL_HEADER, TOOL_NAME_PATTERN, WAIT_PATH, WS_PATH, Method, muteParamsSchema, waitRequestSchema, draftPayloadSchema, parseExtensionMessage, retryAfterSeconds,
   rpcRequestSchema, runDraftFlow, runRemarkFlow, runSendFlow, sendTicketSchema,
 } from '@zap/shared';
 import type {
@@ -15,6 +15,7 @@ import type { BridgeIdentity } from '@zap/shared/node';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AuditLog, auditLogPath } from './audit';
 import type { AuditFlow } from './audit';
+import { Mutes } from './mutes';
 import { BridgeRateLimiter } from './ratelimit';
 import { loadRateState, saveRateState } from './ratestate';
 import { WAIT_TIMING, Waits } from './waits';
@@ -64,6 +65,8 @@ export interface Bridge {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+/** O pedido de quem acompanha leva os estados das conversas (até FOLLOW_STATES_MAX) e os avisos da última hora. */
+const MAX_WAIT_BODY_BYTES = 512 * 1024;
 const WAIT_LOST_MESSAGE = 'A extensão desconectou no meio da espera (o Chrome do Zap fechou ou ela se recarregou), e ela acabou.';
 const WAIT_STOPPED_MESSAGE = 'A bridge do Zap parou ou reiniciou no meio da espera, e ela acabou.';
 const STOPPING_MESSAGE = 'A bridge está reiniciando; tente de novo em alguns segundos. Nada foi aberto, digitado nem enviado.';
@@ -203,13 +206,15 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   /** As esperas por uma mensagem (sessão 1.8). Não contam no limite de ritmo, não seguram os outros pedidos nem uma troca de build. */
+  const mutes = new Mutes(options.configDir, log);
   const waits = new Waits({
     call: (method, params) => forward(method, params, false),
-    record: (startedAt, chat, response) => audit.record({ startedAt, endedAt: Date.now(), tool: 'wait_for_message', method: Method.watch_start, params: { name: chat }, response }),
+    record: (startedAt, method, chat, response) => audit.record({ startedAt, endedAt: Date.now(), tool: 'wait_for_message', method, params: chat === undefined ? {} : { name: chat }, response }),
+    mutes,
     timing: { ...WAIT_TIMING, ...options.waitTiming },
   });
 
-  function readBody(req: http.IncomingMessage): Promise<string | null> {
+  function readBody(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string | null> {
     return new Promise((resolve) => {
       const chunks: Buffer[] = [];
       let size = 0;
@@ -217,7 +222,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       req.on('data', (c: Buffer) => {
         if (over) return;
         size += c.length;
-        if (size > MAX_BODY_BYTES) {
+        if (size > maxBytes) {
           over = true;
           chunks.length = 0;
           req.pause();
@@ -309,9 +314,15 @@ export function createBridge(options: BridgeOptions): Bridge {
       };
     }
     // Uma observação da lista só existe para uma espera do WAIT_PATH, que a para no fim: pelo /rpc, ficaria solta na página.
-    if (parsed.data.method === Method.watch_start || parsed.data.method === Method.watch_stop) {
+    if (parsed.data.method === Method.watch_start || parsed.data.method === Method.watch_list_start || parsed.data.method === Method.watch_stop) {
       log('/rpc: ' + parsed.data.method + ' recusado');
       return { status: 403, body: fail(ErrorCode.FORBIDDEN, 'As observações da lista só começam por ' + WAIT_PATH + '. Nada foi feito.') };
+    }
+    // Sessão 1.9: silenciar é da bridge, com ou sem extensão; não age no WhatsApp nem conta no limite.
+    if (parsed.data.method === Method.mute_notices) {
+      const params = muteParamsSchema.safeParse(parsed.data.params ?? {});
+      if (!params.success) return { status: 400, body: fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para mute_notices.') };
+      return { status: 200, body: waits.mute(params.data) };
     }
     // O open_contact (sessão 4.2) anota a marca de abertura do envio (baseline.ts, na extensão): pelo /rpc, no meio de um aceite ou
     // envio do painel, ele poderia reabrir a conversa do envio e regravar a marca depois de uma mensagem nova. Espera o fluxo acabar.
@@ -467,7 +478,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     }
     if (path === WAIT_PATH) {
       if (!authorizedPost(req, res)) return;
-      const raw = await readBody(req);
+      const raw = await readBody(req, MAX_WAIT_BODY_BYTES);
       if (raw === null) return sendJson(res, 413, fail(ErrorCode.PAYLOAD_TOO_LARGE, 'Corpo grande demais.'), true);
       let json: unknown;
       try {
@@ -475,7 +486,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       } catch {
         return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'JSON inválido.'));
       }
-      const params = waitParamsSchema.safeParse(json);
+      const params = waitRequestSchema.safeParse(json);
       if (!params.success) return sendJson(res, 400, fail(ErrorCode.BAD_REQUEST, 'Corpo inválido.'));
       if (stopping) return sendJson(res, 503, fail(ErrorCode.BUSY, STOPPING_MESSAGE));
       return waits.open(res, params.data);
@@ -785,6 +796,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       if (listening && !saveRateState(options.configDir, limiter.snapshot())) log('não deu para guardar a contagem do limite de ritmo');
       listening = false;
       waits.endAll(ErrorCode.WAIT_INTERRUPTED, WAIT_STOPPED_MESSAGE);
+      mutes.save();
       dropKeptQueue();
       for (const p of pending.values()) {
         clearTimeout(p.timer);
