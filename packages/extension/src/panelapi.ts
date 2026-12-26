@@ -1,5 +1,7 @@
 import { ErrorCode } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
+import { chatRefOf } from './autosend';
+import type { AutoControl, AutoState } from './autosend';
 import type { ConnectionStatus } from './connection';
 import type { DraftEntry, DraftQueue, LastAccept } from './drafts';
 import type { QueueKeeper, QueueNotice } from './queuekeeper';
@@ -43,6 +45,22 @@ export const PANEL_RESOLVE_SENT = 'zap:panel:resolve_sent';
 /** Sessão 4.10: dispensa o aviso do que se perdeu ou voltou numa recarga da extensão. */
 export const PANEL_DISMISS_QUEUE_NOTICE = 'zap:panel:dismiss_queue_notice';
 
+/**
+ * Sessão 4.20: o envio automático. Só o painel manda estas mensagens, e só elas mudam o que está guardado: nenhum método da bridge, tool do MCP,
+ * content script ou página liga, prolonga, solta nem escolhe um nível. PANEL_AUTO_ON: {ms}, também para recomeçar a contar.
+ */
+export const PANEL_AUTO_ON = 'zap:panel:auto_on';
+export const PANEL_AUTO_OFF = 'zap:panel:auto_off';
+export const PANEL_AUTO_STOP = 'zap:panel:auto_stop';
+export const PANEL_AUTO_RELEASE = 'zap:panel:auto_release';
+/** O usuário viu que a lista de níveis estava estragada. */
+export const PANEL_AUTO_ACCEPT_DAMAGE = 'zap:panel:auto_accept_damage';
+/**
+ * {chat, was, level} e, no cartão de um rascunho, id; na lista de níveis, kind. was é o nível que a tela mostrava: outro no meio recusa. Um nível
+ * novo só nasce do cartão de um rascunho que ainda está na fila, com o nome que ele mostra.
+ */
+export const PANEL_SET_LEVEL = 'zap:panel:set_level';
+
 /** Chave do chrome.storage.session com o status da conexão (o painel reage por storage.onChanged). */
 export const CONN_STATUS_KEY = 'connStatus';
 
@@ -59,6 +77,8 @@ export interface PanelSnapshot {
   sends?: SendsView;
   /** Sessão 4.10: o que se perdeu ou voltou numa recarga da extensão (só contagens). */
   queueNotice?: QueueNotice;
+  /** Sessão 4.20: os níveis das conversas, o auto mode e o parar tudo. */
+  auto?: AutoState;
 }
 
 export type PanelReply = { ok: true; snapshot?: PanelSnapshot } | { ok: false; error: ProtocolError };
@@ -87,6 +107,8 @@ export interface PanelDeps {
   onSendsChanged?(): void;
   /** Sessão 4.10 (queuekeeper.ts): o aviso da recarga, e se uma recarga já foi decidida (aí nenhuma ação do painel vale). */
   keeper?: Pick<QueueKeeper, 'notice' | 'dismissNotice' | 'closing'>;
+  /** Sessão 4.20: a escolha do envio automático. */
+  auto?: AutoControl;
 }
 
 function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: ProtocolError }): PanelReply {
@@ -99,10 +121,42 @@ function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: Pro
   return { ok: true };
 }
 
+/** Sessão 4.20: as mensagens do envio automático. Nenhuma aprova nem envia: só guardam a escolha do usuário. */
+async function handleAuto(m: { type?: unknown; id?: unknown; ms?: unknown; chat?: unknown; kind?: unknown; was?: unknown; level?: unknown }, auto: AutoControl, deps: PanelDeps): Promise<PanelReply | undefined> {
+  const reply = (r: { ok: true } | { ok: false; error: ProtocolError }): PanelReply => (r.ok ? { ok: true } : { ok: false, error: r.error });
+  switch (m.type) {
+    case PANEL_AUTO_ON:
+      return reply(await auto.turnOn(m.ms));
+    case PANEL_AUTO_OFF:
+      return reply(await auto.turnOff());
+    case PANEL_AUTO_STOP:
+      return reply(await auto.stopAll());
+    case PANEL_AUTO_RELEASE:
+      return reply(await auto.release());
+    case PANEL_AUTO_ACCEPT_DAMAGE:
+      return reply(await auto.acceptDamage());
+    case PANEL_SET_LEVEL: {
+      const { drafts } = await deps.queue.state();
+      const { sends } = await deps.sends.state();
+      const d = drafts.find((x) => x.id === m.id);
+      const listed = m.id === undefined && m.was !== null && (m.kind === 'chat' || m.kind === 'number');
+      if (typeof m.chat !== 'string' || (d ? d.chat !== m.chat : !listed)) {
+        return { ok: false, error: { code: ErrorCode.BAD_REQUEST, message: 'O rascunho mudou ou saiu da fila; nenhum nível foi mudado.' } };
+      }
+      const ref = chatRefOf(d ?? { chat: m.chat, ...(m.kind === 'number' ? { newNumber: true as const } : {}) }, [...drafts, ...sends]);
+      return reply(await auto.setLevel({ ref, was: m.was, level: m.level }));
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** Atende uma mensagem do painel (o remetente já foi conferido). undefined: não é mensagem do painel. */
 export async function handlePanelMessage(message: unknown, deps: PanelDeps): Promise<PanelReply | undefined> {
   if (typeof message !== 'object' || message === null) return undefined;
   const m = message as { type?: unknown; id?: unknown; text?: unknown; save?: unknown; part?: unknown; was?: unknown; gone?: unknown };
+  // Sessão 4.20: desligar e parar valem sempre, também no meio de uma recarga.
+  if (deps.auto && (m.type === PANEL_AUTO_OFF || m.type === PANEL_AUTO_STOP)) return handleAuto(m, deps.auto, deps);
   if (m.type !== PANEL_GET && deps.keeper?.closing()) {
     // A cópia da fila já saiu: uma mudança agora se perderia.
     return { ok: false, error: { code: ErrorCode.BUSY, message: 'A extensão está se recarregando; tente de novo em alguns segundos. Nada mudou.' } };
@@ -112,9 +166,13 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
       const s = await deps.queue.state();
       const sends = await deps.sends.state();
       const queueNotice = await deps.keeper?.notice().catch(() => undefined);
+      const auto = await deps.auto?.state();
       return {
         ok: true,
-        snapshot: { conn: deps.getConn(), drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}), sends, ...(queueNotice ? { queueNotice } : {}) },
+        snapshot: {
+          conn: deps.getConn(), drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}), sends, ...(queueNotice ? { queueNotice } : {}),
+          ...(auto ? { auto } : {}),
+        },
       };
     }
     case PANEL_DISMISS_QUEUE_NOTICE:
@@ -156,6 +214,6 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
       return r.ok ? { ok: true } : r;
     }
     default:
-      return undefined;
+      return deps.auto ? handleAuto(m, deps.auto, deps) : undefined;
   }
 }

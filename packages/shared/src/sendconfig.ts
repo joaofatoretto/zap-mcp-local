@@ -131,3 +131,13 @@ export const SEND_TIMER_SLACK_MS = 250;
  * lista se redesenha e outro cartão pode parar debaixo do mouse). Diminuir aumenta o risco de um clique duplo aprovar o seguinte.
  */
 export const SEND_CLICK_LOCK_MS = 800;
+
+// Auto mode (sessão 4.20) ------------------------------------------------------------
+/** Por quanto tempo o usuário pode ligar o auto mode no painel, em ms: 15 min, 30 min, 1 h, 2 h ou 4 h. Só estes valores são aceitos. */
+export const AUTO_MODE_CHOICES_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000, 2 * 60 * 60_000, 4 * 60 * 60_000] as const;
+/** O tempo que vem escolhido. Aumentar deixa ligado por mais tempo quem não mexe na escolha. */
+export const AUTO_MODE_DEFAULT_MS = 60 * 60_000;
+/** O máximo de uma vez; um registro guardado com mais do que isto vale como desligado. */
+export const AUTO_MODE_MAX_MS = 4 * 60 * 60_000;
+/** Quantas conversas podem ter um nível (sempre permitir, confiança ou sempre pedir). */
+export const AUTO_LEVELS_MAX = 200;

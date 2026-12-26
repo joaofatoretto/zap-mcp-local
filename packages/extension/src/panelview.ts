@@ -16,6 +16,7 @@ import { SEND_EXPIRED, SEND_RELOADED, SEND_STOPPED, gapUntil, progressOf, sentNo
 import type { SendEntry, SendsView } from './sends';
 import { queueNoticeText } from './queuekeeper';
 import type { ConnStatusRecord, PanelReply, PanelSnapshot } from './panelapi';
+import { createAutoView } from './autoview';
 
 /**
  * Render e estado do painel lateral (sessão 2.3), separados do chrome.* para testar com jsdom. Todo conteúdo (nomes de conversas,
@@ -28,6 +29,8 @@ export interface PanelApi {
   /** chrome.runtime.openOptionsPage. */
   openOptions(): void;
   now?(): number;
+  /** Sessão 4.20: os textos de quando o envio automático já envia (padrão: AUTO_SEND_LIVE). */
+  autoLive?: boolean;
 }
 
 export type StatusTone = 'ok' | 'busy' | 'warn' | 'bad';
@@ -483,7 +486,16 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   statusLine.append(dot, statusLabel, since);
   const statusDetail = el('p', 'status-detail');
   const optionsBtn = button('Abrir as opções', 'linklike', () => api.openOptions());
-  header.append(statusLine, statusDetail);
+  // Sessão 4.20: o envio automático. No cabeçalho, para o desligar e o parar ficarem sempre à mão.
+  const auto = createAutoView({
+    el, button, now,
+    send: async (message) => replyError(await api.send(message).catch(() => undefined)),
+    refresh: () => refresh(),
+    render: () => render(),
+    locked: () => now() < ui.sendLockUntil,
+    ...(api.autoLive === undefined ? {} : { live: api.autoLive }),
+  });
+  header.append(statusLine, statusDetail, auto.bar);
 
   const notice = el('div', 'notice');
   notice.setAttribute('role', 'status');
@@ -553,14 +565,14 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
     'da conversa, para você revisar e enviar no WhatsApp.');
   const main = el('main', 'body');
-  main.append(gone, notice, sendNotice, queueNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
+  main.append(auto.box, gone, notice, sendNotice, queueNotice, halt, capBanner, sendsBox, lostLine, listHead, list, empty);
   root.replaceChildren(header, main, footer);
 
   /**
    * Os nós de cada rascunho, pelo id, com a assinatura do que mostram (só refaz o que mudou: não perde o foco de quem edita).
    * refresh: atualiza por dentro uma linha que não foi refeita (o erro do editor).
    */
-  const rows = new Map<string, { node: HTMLElement; sig: string; refresh?: () => void }>();
+  const rows = new Map<string, { node: HTMLElement; sig: string; autoSig: string; refresh?: () => void }>();
   /** O editor aberto registra aqui como se atualizar. */
   let editorRefresh: (() => void) | undefined;
   /**
@@ -841,6 +853,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     row.append(head, reactionBox(d.text, d.reaction));
     appendWarnings(row, d, false);
     for (const n of sendNotes(sendsView(), data.conn, now())) row.append(el('p', 'send-note', n));
+    row.append(...[auto.card(d, ui.approving === d.id)].filter((x) => x !== null));
     const actions = el('div', 'actions');
     if (ui.confirmDiscard === d.id) {
       actions.append(
@@ -1001,6 +1014,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       const emoticonMode = emoticonModeNote(textsOf(d).join('\n'), d.emojiConversion === true);
       if (emoticonMode !== null) row.append(el('p', 'send-note emoticon-mode', emoticonMode));
       for (const n of sendNotes(sendsView(), data.conn, now(), d.newNumber === true)) row.append(el('p', 'send-note', n));
+      row.append(...[auto.card(d, ui.approving === d.id)].filter((x) => x !== null));
     }
     const actions = el('div', 'actions');
     if (accepting) {
@@ -1140,6 +1154,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         ui.confirmDiscard === d.id, editing ? null : block, ui.starting === d.id, ui.rowErrors.get(d.id) ?? null,
         editing ? null : d.newNumber ? [notesNumber, numbersToday] : notes, ui.approving === d.id, sendsFull,
       ]);
+      // Sessão 4.20: a linha do envio automático muda por dentro (o editor aberto não a mostra): refazer a linha toda tiraria o foco.
+      const autoSig = editing ? '' : JSON.stringify(auto.cardSignature(d));
       let entry = rows.get(d.id);
       if (!entry || entry.sig !== sig) {
         editorRefresh = undefined;
@@ -1148,10 +1164,16 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
           if (entry.node === cursor) cursor = cursor.nextSibling;
           entry.node.remove();
         }
-        entry = { node, sig, ...(editing && editorRefresh ? { refresh: editorRefresh } : {}) };
+        entry = { node, sig, autoSig, ...(editing && editorRefresh ? { refresh: editorRefresh } : {}) };
         rows.set(d.id, entry);
       } else {
         entry.refresh?.();
+        if (entry.autoSig !== autoSig) {
+          entry.autoSig = autoSig;
+          const old = entry.node.querySelector(':scope > .auto-line');
+          const fresh = auto.card(d, ui.approving === d.id);
+          if (old && fresh) old.replaceWith(fresh);
+        }
       }
       // Só move o que estiver fora do lugar.
       if (entry.node !== cursor) list.insertBefore(entry.node, cursor);
@@ -1339,7 +1361,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   function layoutSignature(): string {
     const view = sendsView();
     return JSON.stringify([
-      statusDetail.hidden, statusDetail.textContent, queueNotice.hidden, queueNoticeLine.textContent, gone.hidden, goneText.textContent,
+      statusDetail.hidden, statusDetail.textContent, auto.layout(), queueNotice.hidden, queueNoticeLine.textContent, gone.hidden, goneText.textContent,
       notice.hidden, noticeText.textContent, sendNotice.hidden, sendNoticeText.textContent,
       halt.hidden, haltText.textContent, haltError.hidden, haltError.textContent, capBanner.hidden, capBanner.textContent,
       sendsBox.hidden, sendsWait.hidden, sendsWait.textContent,
@@ -1350,7 +1372,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
         return [e.id, r?.sig ?? null, r ? (r.state.textContent ?? '').replace(/\d+/g, '#') : null];
       }),
       lostLine.hidden, listHead.hidden, blockLine.hidden, blockLine.textContent, empty.hidden,
-      data.drafts.map((d) => [d.id, rows.get(d.id)?.sig ?? null]),
+      data.drafts.map((d) => [d.id, rows.get(d.id)?.sig ?? null, rows.get(d.id)?.autoSig ?? null]),
     ]);
   }
   let lastLayout = '';
@@ -1364,7 +1386,9 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   }
 
   function render(): void {
+    auto.remember(doc.activeElement);
     renderStatus();
+    auto.render(data.auto, data.drafts, sendsView().sends);
     renderGone();
     renderQueueNotice();
     renderNotice();
@@ -1372,7 +1396,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     renderSends();
     renderList();
     checkLayout();
-    const target = focusEl;
+    const autoTarget = auto.focusTarget();
+    const target = focusEl ?? autoTarget;
     focusNext = null;
     focusEl = null;
     // preventScroll: devolver o foco não rola o painel (outro botão não vai parar debaixo do mouse).
@@ -1403,6 +1428,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       else render();
     },
     clock() {
+      // Sessão 4.20: acabou o tempo do auto mode: os cartões voltam a dizer que pedem o clique.
+      if (auto.clock()) render();
       updateSendStates();
       // O relógio também muda rótulos (um "sai depois de HH:MM" que vira "Sai em ~5 s"): confere a assinatura aqui também.
       checkLayout();

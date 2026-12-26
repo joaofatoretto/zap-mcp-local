@@ -26,13 +26,18 @@ describe('sendconfig: as variáveis do envio', () => {
   });
 
   it('limites sãos: tetos inteiros com dia >= hora >= 1; esperas positivas; mínimo <= máximo; prazos encadeados', () => {
-    const all = Object.entries(cfg);
-    for (const [name, v] of all) {
+    const { AUTO_MODE_CHOICES_MS: choices, ...numbers } = cfg;
+    for (const [name, v] of Object.entries(numbers)) {
       expect(typeof v, name).toBe('number');
       // A hora da virada do dia do envio pode ser 0 (meia-noite); o resto é positivo.
       if (name === 'SEND_DAY_START_HOUR') expect(Number.isInteger(v) && v >= 0 && v <= 23, name).toBe(true);
       else expect(Number.isFinite(v) && v > 0, name).toBe(true);
     }
+    // Sessão 4.20: os tempos do auto mode, do menor ao máximo, com o padrão entre eles.
+    expect([...choices].sort((a, b) => a - b)).toEqual([...choices]);
+    expect(choices.at(-1)).toBe(cfg.AUTO_MODE_MAX_MS);
+    expect(choices).toContain(cfg.AUTO_MODE_DEFAULT_MS);
+    expect(choices[0]).toBeGreaterThanOrEqual(60_000);
     for (const n of [cfg.SEND_DAILY_CAP, cfg.SEND_HOURLY_CAP, cfg.SEND_QUEUE_MAX, cfg.NEW_NUMBER_DAILY_CAP]) expect(Number.isInteger(n)).toBe(true);
     expect(cfg.NEW_NUMBER_DAILY_CAP).toBeLessThan(cfg.SEND_DAILY_CAP);
     expect(cfg.SEND_DAILY_CAP).toBeGreaterThanOrEqual(cfg.SEND_HOURLY_CAP);

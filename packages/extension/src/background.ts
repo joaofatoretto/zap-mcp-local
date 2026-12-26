@@ -1,4 +1,5 @@
 import { DEFAULT_PORT, ErrorCode, Method, WATCH_PORT_PREFIX } from '@zap/shared';
+import { autoBadge, createAutoControl, modeState } from './autosend';
 import { Connection } from './connection';
 import type { ConnectionStatus, SocketLike } from './connection';
 import { DRAFTS_KEY, LAST_ACCEPT_KEY, createDraftQueue } from './drafts';
@@ -62,6 +63,24 @@ const area = (a: chrome.storage.StorageArea): KeyValueStore => ({
   set: (items) => a.set(items),
   remove: (key) => a.remove(key),
 });
+/**
+ * O envio automático escolhido pelo usuário no painel (sessão 4.20): só o handlePanelMessage o muda, e nada aqui envia por causa dele. O storage.local
+ * é aberto a content scripts por padrão: fecha, porque nenhum nosso o usa e os níveis moram nele.
+ */
+void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
+const auto = createAutoControl({ local: area(chrome.storage.local), session: area(chrome.storage.session), onChange: () => void showAuto().catch(() => {}) });
+const AUTO_END_ALARM = 'zap-auto-end';
+/** O selo do ícone, e o alarme que o tira quando o tempo do auto mode acaba. */
+async function showAuto(): Promise<void> {
+  const s = await auto.state();
+  const badge = autoBadge(s, Date.now());
+  await chrome.action.setBadgeBackgroundColor({ color: badge.color });
+  await chrome.action.setBadgeText({ text: badge.text });
+  await chrome.action.setTitle({ title: badge.title });
+  if (s.mode && modeState(s.mode, Date.now()) === 'on') chrome.alarms.create(AUTO_END_ALARM, { when: s.mode.until });
+  else await chrome.alarms.clear(AUTO_END_ALARM);
+}
+
 /** A fila do painel numa recarga da extensão (sessão 4.10): selada na memória da bridge, e o aviso do que se perdeu. */
 const keeper = createQueueKeeper({
   local: area(chrome.storage.local),
@@ -281,6 +300,7 @@ const panelDeps: PanelDeps = {
   sends,
   onSendsChanged: () => void kickSends(),
   keeper,
+  auto,
 };
 
 /** O alarme acorda o service worker (setTimeout não) e reconecta se preciso. */
@@ -291,6 +311,7 @@ function ensureAlarm(): void {
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === AUTO_END_ALARM) void showAuto().catch(() => {});
   if (alarm.name === RECONNECT_ALARM) {
     void conn.ensureConnected();
     void keeper.settle().catch(() => {});
@@ -348,6 +369,7 @@ if (typeof chrome.sidePanel !== 'undefined') {
 }
 
 ensureAlarm();
+void showAuto().catch(() => {});
 void conn.ensureConnected();
 // Ao acordar: um envio que sobrou de um worker que morreu vira failed (sweep ao carregar) e o agendador olha a fila.
 void kickSends();

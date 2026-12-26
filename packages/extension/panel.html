@@ -258,6 +258,56 @@
     .send-state { margin: 7px 0 0; font-size: 12px; font-weight: 600; color: var(--send-strong); font-variant-numeric: tabular-nums; }
     .send-item.is-failed .send-state { color: var(--bad-ink); }
 
+    /* Envio automático (sessão 4.20): a faixa do cabeçalho, o que ela abre e a linha de cada cartão */
+    .auto-bar { margin: 9px -14px -9px; padding: 7px 14px 8px; border-top: 1px solid var(--line); }
+    .auto-bar.is-on { background: var(--send-soft); box-shadow: inset 3px 0 var(--send); }
+    .auto-bar.is-stopped { background: var(--bad-soft); box-shadow: inset 3px 0 var(--bad); }
+    .auto-status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+    .auto-dot { flex: none; width: 9px; height: 9px; border: 2px solid var(--muted); border-radius: 50%; }
+    .is-on .auto-dot { background: var(--send); border-color: var(--send); }
+    .is-stopped .auto-dot { background: var(--bad); border-color: var(--bad); border-radius: 1px; }
+    .auto-label { font-weight: 650; }
+    .is-on .auto-label { color: var(--send-strong); }
+    .is-stopped .auto-label { color: var(--bad-ink); }
+    .auto-left { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .auto-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+    .auto-actions .btn { padding: 2px 9px; }
+    .auto-actions .linklike { margin-left: auto; font-size: 12px; }
+    .btn.auto-stop { color: var(--bad-ink); border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); }
+    .auto-note { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+    .is-stopped .auto-note { color: var(--bad-ink); }
+    .auto-card {
+      margin-bottom: 14px; padding: 10px 11px 11px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    }
+    .auto-title { margin: 0; font-size: 13px; font-weight: 650; }
+    .auto-text { margin: 5px 0 0; font-size: 12.5px; }
+    .auto-field { display: flex; flex-direction: column; gap: 4px; margin-top: 9px; font-size: 12px; font-weight: 600; }
+    .auto-select {
+      width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--surface); color: var(--ink); font: inherit; font-size: 13px;
+    }
+    .auto-select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .level-list { list-style: none; margin: 8px 0 0; padding: 0; }
+    .level-item { padding: 7px 0; border-top: 1px solid var(--line); }
+    .level-head { display: flex; align-items: baseline; gap: 8px; }
+    .level-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+    .level-tag { flex: none; padding: 0 7px; border-radius: 9px; border: 1px solid var(--line); font-size: 11px; font-weight: 700; }
+    .level-tag.is-allow { background: var(--send); border-color: var(--send); color: var(--send-ink); }
+    .level-tag.is-trust { background: var(--send-soft); border-color: color-mix(in srgb, var(--send) 45%, transparent); color: var(--send-strong); }
+    .level-tools { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 3px; font-size: 12px; }
+    .auto-line { margin-top: 8px; padding: 6px 8px 7px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; }
+    .auto-line.is-go { background: var(--send-soft); border-color: color-mix(in srgb, var(--send) 45%, transparent); }
+    .auto-why { margin: 0; overflow-wrap: anywhere; }
+    .level-form { min-width: 0; margin: 8px 0 0; padding: 0; border: 0; }
+    .level-form legend { padding: 0; font-weight: 650; }
+    .level-form .level-name { margin: 2px 0 0; }
+    .level-choice { display: flex; align-items: flex-start; gap: 7px; margin-top: 7px; cursor: pointer; }
+    .level-choice input { flex: none; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--accent); }
+    .level-label { display: block; font-weight: 600; }
+    .level-hint { display: block; margin: 0; color: var(--muted); font-size: 12px; }
+    p.level-hint { margin-top: 8px; }
+
     .empty {
       margin: 28px 8px; padding: 22px 14px; text-align: center; color: var(--muted);
       border: 1px dashed var(--line); border-radius: 8px;
