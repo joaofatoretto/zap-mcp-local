@@ -1174,3 +1174,46 @@ describe('sendDraft no meio de uma sequência (sessão 4.13)', () => {
     expect([f.enters, g.enters]).toEqual([0, 0]);
   });
 });
+
+describe('a última pergunta de um envio sem clique (sessão 4.21)', () => {
+  const run = async (gate: () => Promise<boolean>, o: { fake?: Fake; cost?: (ms: number) => number } = {}) => {
+    const f = o.fake ?? fakeSendPage();
+    const r = await sendDraft(f.page, fakePace({ fake: f, ...(o.cost ? { cost: o.cost } : {}) }).pace, opts({ gate }));
+    return { r, f };
+  };
+  it('sim: um Enter; a pergunta vem depois da pausa, uma vez', async () => {
+    let asked = 0;
+    const { r, f } = await run(async () => { asked++; return true; });
+    expect(r).toMatchObject({ sent: true });
+    expect([asked, f.enters]).toEqual([1, 1]);
+  });
+  it.each<[string, () => Promise<boolean>]>([
+    ['não', async () => false], ['nem sim nem não', async () => 'true' as unknown as boolean], ['o service worker sumiu', async () => { throw new Error('x'); }], ['sem resposta', () => new Promise(() => {})],
+  ])('%s: AUTO_HELD, nenhum Enter', async (_name, gate) => {
+    const { r, f } = await run(gate);
+    expect(r).toMatchObject({ ok: false, error: { code: 'AUTO_HELD' } });
+    expect(f.enters).toBe(0);
+    noContent(r);
+  });
+  it('um sim que demorou não vale', async () => {
+    let now = 0;
+    const f = fakeSendPage();
+    const pace: Pace = { sleep: async (ms) => void (now += ms > 1_000 ? 0 : ms), random: () => 0, now: () => now };
+    const r = await sendDraft(f.page, pace, opts({ gate: async () => { now += 1_501; return true; } }));
+    expect(r).toMatchObject({ ok: false, error: { code: 'AUTO_HELD' } });
+    expect(f.enters).toBe(0);
+  });
+  it('a conversa, a caixa ou a última mensagem mudou enquanto ele respondia: o sim não basta', async () => {
+    for (const change of [(f: Fake) => (f.header = 'Bruno Teste'), (f: Fake) => (f.box = 'outra coisa'), (f: Fake) => f.messages.push(raw('M3'))]) {
+      const f = fakeSendPage();
+      const { r } = await run(async () => { change(f); return true; }, { fake: f });
+      expect(r).toMatchObject({ ok: false, error: { code: 'SEND_MISMATCH' } });
+      expect(f.enters).toBe(0);
+    }
+  });
+  it('depois do sim, nada de espera antes do Enter: tudo é relido na mesma tarefa', async () => {
+    const f = fakeSendPage();
+    await run(async () => { f.readsSinceSleep = []; return true; }, { fake: f });
+    expect(new Set(f.readsAtEnter)).toEqual(new Set(['header', 'text', 'quote', 'unread', 'rows', 'messages', 'suggestions']));
+  });
+});

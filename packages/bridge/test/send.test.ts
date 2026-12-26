@@ -585,3 +585,37 @@ describe('reação aprovada (sessão 4.12)', () => {
     expect(ext.methods()).toEqual([]);
   });
 });
+
+describe('envio sem clique (sessão 4.21)', () => {
+  it('a auditoria marca cada passo, sem conteúdo; o fluxo é o mesmo, e um envio com clique não tem a marca', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token);
+    const ask = (id: string, extra: object) => new Promise<void>((resolve) => {
+      ext.ws.on('message', (d) => { if (JSON.parse(d.toString()).id === id && JSON.parse(d.toString()).type === 'send_approved_result') resolve(); });
+      ext.ws.send(JSON.stringify({ type: 'send_approved', id, ticket: TICKET, draft: { chat: 'Ana Exemplo', text: SECRET_TEXT }, ...extra }));
+    });
+    await ask('a1', { automatic: true });
+    await ask('a2', {});
+    expect(s.lines().map((l) => [l.method, l.automatic])).toEqual([
+      ['open_chat', true], ['type_draft', true], ['send_draft', true], ['open_chat', undefined], ['type_draft', undefined], ['send_draft', undefined],
+    ]);
+    expect(ext.seen.slice(0, 3)).toEqual(ext.seen.slice(3));
+    expect(s.logs).toEqual(expect.arrayContaining(['envio do painel (sem clique): ok', 'envio do painel: ok']));
+    for (const secret of [SECRET_TEXT, TICKET]) expect(s.raw()).not.toContain(secret);
+  });
+
+  it('a bridge não decide nem libera: uma recusa da extensão (AUTO_HELD) é "não saiu", com certeza', async () => {
+    const s = await setup();
+    const ext = await panelExtension(s.port, s.bridge.token, byMethod({ send_draft: { ok: false, error: { code: 'AUTO_HELD', message: 'x' } } }));
+    const res = await ext.send('a3', { chat: 'Ana Exemplo', text: SECRET_TEXT });
+    expect(res.outcome).toMatchObject({ ok: false, stage: 'send', error: { code: 'AUTO_HELD' }, typedLeft: true });
+    expect(res.outcome.unknown).toBeUndefined();
+  });
+
+  it('pelo /rpc, a marca não faz nada', async () => {
+    const s = await setup();
+    await panelExtension(s.port, s.bridge.token);
+    await rpc(s.port, s.bridge.token, {}, JSON.stringify({ method: 'open_chat', params: { name: 'Ana Exemplo' }, automatic: true }));
+    expect(s.lines().at(-1)).not.toHaveProperty('automatic');
+  });
+});

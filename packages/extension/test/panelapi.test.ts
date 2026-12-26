@@ -157,6 +157,8 @@ describe('service worker: só o painel aprova, cancela, descarta ou retoma envio
   });
   it('nenhum método da bridge aprova envios: handleRequest não conhece approve/resume/cancel', () => {
     expect(backgroundSource).not.toMatch(/approve:\s*\(/);
+    // Sessão 4.21: o approveAuto só é chamado pelo proposeDraft (autopilot.ts), com as travas.
+    expect(backgroundSource).not.toMatch(/approveAuto|\.approve\(/);
     // Sessão 4.4: só authorize, authorizeSave (o save_contact, com o bilhete do envio) e list; sessão 4.9: e o registro do nome que o
     // open_number conferiu nos dados do contato (noteNumberOpened), que não aprova nada.
     expect(backgroundSource).toContain([
@@ -166,6 +168,9 @@ describe('service worker: só o painel aprova, cancela, descarta ou retoma envio
       '        noteNumberOpened: (number, name) => sends.noteNumberOpened(number, name),',
       // Sessão 4.13: só leitura (depois de qual mensagem a da vez sai).
       '        typeAfter: (params) => sends.typeAfter(params),',
+      // Sessão 4.21: só restringem os passos de um envio sem clique já em andamento.
+      '        // Sessão 4.21: num envio sem clique, a conversa vem da fila, e os passos param se ele voltou a pedir o clique.',
+      '        openStep: (params) => sends.openStep(params), typeStep: () => sends.typeStep(), noteOpened: (name) => sends.noteOpened(name),',
       '      },',
     ].join('\n'));
   });

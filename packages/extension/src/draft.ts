@@ -166,10 +166,12 @@ export interface TypeDraftOptions {
   moved?: () => boolean;
   /** Sessão 4.10: a extensão se recarregou e este content script ficou sem ela: ninguém mais vai ler a resposta. */
   orphaned?: () => boolean;
+  /** Sessão 4.21: o envio sem clique que pediu esta digitação foi segurado (stopTyping). */
+  held?: () => boolean;
 }
 
 /** Por que a digitação parou (DRAFT_INTERRUPTED): vai na mensagem, sem conteúdo nenhum. */
-export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline' | 'emoji' | 'caret' | 'reloaded';
+export type DraftStopReason = 'chat' | 'text' | 'quote' | 'focus' | 'deadline' | 'emoji' | 'caret' | 'reloaded' | 'held';
 export const DRAFT_STOP_REASONS: Readonly<Record<DraftStopReason, string>> = {
   chat: 'a conversa aberta mudou (o cabeçalho mostra outro nome)',
   text: 'o texto da caixa mudou (não é mais o que eu tinha digitado)',
@@ -177,6 +179,7 @@ export const DRAFT_STOP_REASONS: Readonly<Record<DraftStopReason, string>> = {
   focus: 'a caixa de texto perdeu o foco e não o recuperou (ou parou de aceitar o texto)',
   deadline: 'o prazo do type_draft acabou (a página ficou lenta, aba em segundo plano?)',
   reloaded: 'a extensão se recarregou no meio',
+  held: 'esta mensagem ia sair sem clique e voltou a pedi-lo',
   emoji: 'o WhatsApp trocou um emoticon por emoji e não deu para voltar ao texto',
   caret: 'o WhatsApp trocou um emoticon por emoji, e o foco ou o cursor saiu do fim da caixa antes de eu desfazer a troca',
 };
@@ -409,7 +412,7 @@ export async function typeDraft(page: ComposerPage, pace: Pace, opts: TypeDraftO
    * recarregou (sessão 4.10).
    */
   const pastDeadline = (): Promise<Failure> | null => {
-    const why = opts.orphaned?.() ? 'reloaded' : pace.now() > deadline - TYPING_FINISH_RESERVE_MS ? 'deadline' : null;
+    const why = opts.orphaned?.() ? 'reloaded' : opts.held?.() ? 'held' : pace.now() > deadline - TYPING_FINISH_RESERVE_MS ? 'deadline' : null;
     if (why === null) return null;
     return actions === 0 ? Promise.resolve(fail(ErrorCode.DRAFT_NOT_STARTED, MSG.lateStart)) : stop(why);
   };
@@ -743,6 +746,13 @@ export function domComposerPage(doc: Document): ComposerPage | null {
 
 const NO_CHAT = 'Nenhuma conversa aberta: abra a conversa (open_chat) antes de escrever o rascunho.';
 
+/** Sessão 4.21: a digitação em andamento de um envio sem clique (stoppable), que o service worker pode mandar parar. */
+let stoppable: { stopped: boolean } | null = null;
+/** Para essa digitação antes do próximo caractere, e o que ela digitou sai da caixa. Nenhuma outra digitação é tocada. */
+export function stopTyping(): void {
+  if (stoppable) stoppable.stopped = true;
+}
+
 /** Resposta do content script ao type_draft. Uma operação por aba de cada vez (BUSY). */
 export async function answerTypeDraft(
   doc: Document, rawParams: unknown, pace: Pace = realPace, orphaned?: () => boolean,
@@ -765,9 +775,14 @@ export async function answerTypeDraft(
       const now = { chat, lastId: readLastMessageId(doc), at: pace.now() };
       if (openMarkAllows(mark, now)) noteBaseline({ ...now, ...(mark?.origin === undefined ? {} : { origin: mark.origin }) });
     };
-    const { after, ...params } = parsed.data;
+    const { after, stoppable: canStop, ...params } = parsed.data;
+    const run = { stopped: false };
+    if (canStop) stoppable = run;
     const moved = after === undefined ? {} : { moved: () => readLastMessageId(doc) !== after };
-    return typeDraft(page, pace, { ...params, ...moved, onStart, ...(orphaned ? { orphaned } : {}) });
+    return typeDraft(page, pace, { ...params, ...moved, onStart, ...(orphaned ? { orphaned } : {}), ...(canStop ? { held: () => run.stopped } : {}) })
+      .finally(() => {
+        if (stoppable === run) stoppable = null;
+      });
   });
 }
 

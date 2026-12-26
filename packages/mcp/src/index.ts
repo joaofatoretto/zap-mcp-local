@@ -3,6 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { resolveConfigDir, resolvePort } from '@zap/shared/node';
 import { cleanupAudioDirInBackground } from './audiofiles';
 import { BridgeSupervisor, autostartEnabled } from './bridgeup';
+import { ReadLedger } from './exposure';
 import { registerOrganizeTools } from './organize';
 import { registerQuarantineTools } from './quarantine';
 import { RecordingBridgeClient } from './recording';
@@ -32,7 +33,10 @@ const supervisor = new BridgeSupervisor({ port, configDir, root: zapRepoRoot(), 
 const client = new RecordingBridgeClient({ port, configDir, supervisor }, store);
 // O download_audio guarda as transcrições no mesmo banco (sessão 5.1). Prazo curto na conferência da porta de depuração: com o Windows sem
 // responder, o bridge_status diz que não sabe em vez de segurar a resposta.
+// Sessão 4.21: o que as tools do banco local entregam ao agente, para o propose_draft contar à extensão.
+const reads = new ReadLedger();
 const server = createMcpServer(client, {
+  reads,
   messageById: async (id) => {
     const db = await store.get();
     return db?.hiddenState(id) ? 'hidden' : db?.message(id) ?? null;
@@ -45,9 +49,9 @@ const server = createMcpServer(client, {
   outdatedNotice: createOutdatedNotice(build, fileURLToPath(import.meta.url)),
   downloadAudioDeps: () => ({ ...defaultDownloadAudioDeps(), store }),
 });
-registerSearchTool(server, store);
-registerOrganizeTools(server, store);
-registerQuarantineTools(server, store);
+registerSearchTool(server, store, reads);
+registerOrganizeTools(server, store, reads);
+registerQuarantineTools(server, store, reads);
 await server.connect(new StdioServerTransport());
 // Já no início, em segundo plano, para a extensão conectar antes da primeira tool; uma falha aparece na primeira chamada.
 supervisor.ensure().catch(() => undefined);

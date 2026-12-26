@@ -48,6 +48,8 @@ const SEND_REFUSED_BEFORE_ENTER: ReadonlySet<string> = new Set<ErrorCodeValue>([
   'NO_WHATSAPP_TAB', 'WHATSAPP_TAB_DISCARDED', 'EXTENSION_NOT_CONNECTED', 'UNKNOWN_METHOD',
   // Sessão 4.3: o teto de envios a números novos, conferido no authorize, antes de ir à aba.
   'NEW_NUMBER_DAILY_CAP',
+  // Sessão 4.21: uma mensagem sem clique que voltou a pedi-lo, no authorize ou na última pergunta antes do Enter.
+  'AUTO_HELD',
 ]);
 
 /** O mesmo para uma reação (sessão 4.12): estes códigos, o content script só dá antes de clicar num emoji. */

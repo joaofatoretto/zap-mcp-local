@@ -159,6 +159,8 @@ export const CHAT_LIST_SELECTORS = {
   ),
   /** Dentro da linha: elemento com data-chatlist-index (posição da conversa); veja parseChatRowIndex. */
   rowIndex: entry('[data-chatlist-index]'),
+  /** Dentro da linha: ela é a da conversa aberta (sessão 4.21). O atributo foi visto na sonda; que o "true" é a aberta, a confirmar ao vivo. */
+  selected: entry('[aria-selected="true"]'),
   /** Dentro da linha: nome da conversa, o span[title] (o texto vizinho é um rótulo invisível de "N mensagens não lidas"). */
   title: entry(
     '[data-testid="cell-frame-title"] span[title]',

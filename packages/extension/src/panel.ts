@@ -1,5 +1,7 @@
+import { AUTO_SENT_KEY } from './autolog';
 import { AUTO_LEVELS_KEY, AUTO_MODE_KEY, AUTO_STOP_KEY } from './autosend';
 import { DRAFTS_KEY, LAST_ACCEPT_KEY, parseDraftState } from './drafts';
+import { HEARD_KEY } from './listening';
 import { CONN_STATUS_KEY } from './panelapi';
 import type { ConnStatusRecord } from './panelapi';
 import { createPanel } from './panelview';
@@ -22,7 +24,9 @@ if (root) {
 
   chrome.storage.onChanged.addListener((changes, area) => {
     // Sessão 4.20: o envio automático mudou (outra aba do painel).
-    if ((area === 'session' && AUTO_MODE_KEY in changes) || (area === 'local' && (AUTO_LEVELS_KEY in changes || AUTO_STOP_KEY in changes))) void panel.refresh();
+    // Sessão 4.21: ou algo saiu sem clique, ou o que o agente escuta ou leu mudou.
+    if ((area === 'session' && (AUTO_MODE_KEY in changes || HEARD_KEY in changes)) ||
+      (area === 'local' && (AUTO_LEVELS_KEY in changes || AUTO_STOP_KEY in changes || AUTO_SENT_KEY in changes))) void panel.refresh();
     // A fila de envios e o aviso da recarga (storage.session) e as contagens do dia (storage.local; a dos números novos é da sessão 4.3): pede o retrato
     // inteiro ao service worker.
     if ((area === 'session' && (SEND_QUEUE_KEY in changes || QUEUE_NOTICE_KEY in changes)) || (area === 'local' && (SEND_COUNT_KEY in changes || NEW_NUMBER_COUNT_KEY in changes))) {

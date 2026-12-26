@@ -197,6 +197,11 @@ export const ErrorCode = {
    */
   SEQUENCE_INTERRUPTED: 'SEQUENCE_INTERRUPTED',
   /**
+   * Sessão 4.21: uma mensagem que ia sair sem clique voltou a pedi-lo antes do Enter (uma trava, o parar tudo, o usuário): nada saiu. O motivo
+   * fica no painel, nunca aqui.
+   */
+  AUTO_HELD: 'AUTO_HELD',
+  /**
    * propose_draft (sessão 4.13): o rascunho dessa conversa é o resto de uma sequência que parou sem dar para saber se a primeira mensagem dele
    * já tinha saído; o usuário responde no painel antes de outra proposta tomar o lugar. Nada foi posto na fila.
    */
@@ -425,6 +430,8 @@ export const authOkMessageSchema = z.object({
   type: z.literal('auth_ok'),
   /** Sessão 4.10: esta bridge atende keep_queue e take_queue (uma anterior fecharia a conexão ao recebê-los). */
   keepsQueue: z.literal(true).optional(),
+  /** Sessão 4.21: esta bridge marca na auditoria o envio que saiu sem clique. Sem isto, a extensão pede o clique em todos. */
+  marksAutomatic: z.literal(true).optional(),
 });
 export const requestMessageSchema = z.object({
   type: z.literal('request'),
@@ -495,6 +502,8 @@ export const sendApprovedMessageSchema = z.object({
   id: z.string().min(1).max(64),
   ticket: sendTicketSchema,
   draft: z.unknown(),
+  /** Sessão 4.21: saiu sem clique, pelo nível da conversa. Só para o log de auditoria: não muda o fluxo nem autoriza nada. */
+  automatic: z.literal(true).optional(),
 });
 /** Resposta da bridge ao send_approved: outcome segue sendFlowOutcomeSchema (a extensão confere). */
 export const sendApprovedResultMessageSchema = z.object({
@@ -798,6 +807,11 @@ export const openChatParamsSchema = z.object({
    * desfaz a busca. Não achou, ambígua ou aba em segundo plano: falha fechada, nada clicado.
    */
   verifyRow: z.boolean().default(false),
+  /**
+   * Sessão 4.21, posto pelo service worker num envio sem clique; só mais restritivo. Acha a conversa sempre pela pesquisa da lista, e só segue
+   * com um resultado único: o nome exato, e nenhum outro que só difira em maiúsculas ou acentos. Clica nele mesmo que o cabeçalho já o mostre.
+   */
+  unique: z.boolean().optional(),
 });
 export type OpenChatParams = z.infer<typeof openChatParamsSchema>;
 
@@ -1351,6 +1365,8 @@ export const typeDraftParamsSchema = z.object({
    * que o Zap acabou de mandar). Outra: nada é digitado (SEQUENCE_INTERRUPTED).
    */
   after: messageIdSchema.optional(),
+  /** Sessão 4.21, posto pelo service worker num envio sem clique: ele pode mandar parar esta digitação no meio. */
+  stoppable: z.literal(true).optional(),
 });
 export type TypeDraftParams = z.infer<typeof typeDraftParamsSchema>;
 
@@ -1934,6 +1950,16 @@ export const dataOriginsSchema = z.union([
 export type DataOrigins = z.infer<typeof dataOriginsSchema>;
 
 /**
+ * Sessão 4.21: de que conversas o MCP entregou ao agente mensagens do banco local nos últimos AUTO_EXPOSURE_MS. any: de várias, ou não dá para
+ * dizer quais. Ausente (um MCP anterior): a extensão não sabe, e as conversas em Confiança pedem o clique.
+ */
+export const EXPOSURE_CHATS_MAX = 50;
+export const draftExposureSchema = z.object({
+  any: z.literal(true).optional(), chats: z.array(z.string().min(1).max(CHAT_NAME_MAX)).max(EXPOSURE_CHATS_MAX),
+}).strict();
+export type DraftExposure = z.infer<typeof draftExposureSchema>;
+
+/**
  * propose_draft: põe um rascunho na fila do painel. Não abre, não digita, não envia nada. Os campos do payload menos o profile: com
  * newNumber, o service worker exige uma consulta recente desse número (NUMBER_NOT_CHECKED) e anexa o perfil dela; quem propõe nunca
  * manda um perfil (um profile aqui é recusado).
@@ -1957,6 +1983,8 @@ export const proposeDraftParamsSchema = z.object({
   more: sequenceMoreSchema.optional(),
   /** Sessão 4.17: de onde vieram os dados do texto. Fora do draftPayloadSchema: só o painel usa, a bridge nunca precisa. */
   dataOrigins: dataOriginsSchema.optional(),
+  /** Sessão 4.21: o que o agente leu no banco local há pouco (a extensão não vê essas leituras). Só pode fazer a extensão pedir o clique. */
+  exposure: draftExposureSchema.optional(),
 }).strict().superRefine((d, ctx) => {
   refineDraftTarget(d, ctx);
   if (d.more !== undefined) {
@@ -1995,6 +2023,8 @@ export const proposeDraftResultSchema = z.object({
   keptSaveContact: z.literal(true).optional(),
   /** Sessão 4.18: a proposta veio sem syncContact, e o rascunho novo ficou com o opt-out do substituído: se salvar o contato, não sincroniza. */
   keptNoSync: z.literal(true).optional(),
+  /** Sessão 4.21: já está na fila de envios e sai sem clique em alguns segundos, se nenhuma trava pegar. Ausente: espera o clique do usuário. */
+  automatic: z.literal(true).optional(),
 });
 export type ProposeDraftResult = z.infer<typeof proposeDraftResultSchema>;
 
@@ -2041,7 +2071,7 @@ export const proposeDraftToolInputSchema = z.object({
     'No lugar de text: até ' + SEQUENCE_MAX_MESSAGES + ' mensagens curtas, na ordem em que saem (no máximo ' + DRAFT_TEXT_MAX + ' caracteres somadas). Recomendado quando o texto ' +
     'tem mais de uma ideia. Divida como uma pessoa faria no WhatsApp: uma ideia por mensagem, cada uma com sentido sozinha, sem numerar, sem ' +
     'cortar uma frase nem partir o que já é curto; uma lista, um endereço ou um texto para copiar ficam inteiros. O tamanho e a divisão devem ' +
-    'seguir o padrão do usuário com essa pessoa. Ele aprova todas com um clique; se alguém responder no meio, o resto não sai. quote vale só ' +
+    'seguir o padrão do usuário com essa pessoa. Ele aprova todas de uma vez; se alguém responder no meio, o resto não sai. quote vale só ' +
     'para a primeira. Não vale com new_number; com homônimas (index), prefira text: a sequência pararia depois da primeira.',
   ),
   quote: draftReplyToolInputSchema.shape.quote,
@@ -2205,6 +2235,8 @@ export const sendDraftContentParamsSchema = z.object({
   emojiConversion: z.boolean(),
   /** Sessão 4.13: como no type_draft, da fila: com outra mensagem no fim da conversa, o Enter não é apertado (SEQUENCE_INTERRUPTED). */
   after: messageIdSchema.optional(),
+  /** Sessão 4.21, só num envio sem clique: a chave de uso único da última pergunta ao service worker, logo antes do Enter. */
+  gate: sendTicketSchema.optional(),
 }).strict().superRefine((d, ctx) => {
   if (d.quoting && d.quote === undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quoting sem o id da mensagem citada' });
   if (!d.quoting && d.quote !== undefined) ctx.addIssue({ code: 'custom', path: ['quote'], message: 'quote sem quoting' });
@@ -2368,6 +2400,8 @@ export const sendSummarySchema = z.object({
   heldUntil: z.number().optional(),
   /** Sessão 4.5: conversa nova com o teto do dia atingido: não sai hoje (vence na virada do dia). */
   dayCapped: z.literal(true).optional(),
+  /** Sessão 4.21: não teve clique: sai pelo nível que o usuário deu à conversa. */
+  automatic: z.literal(true).optional(),
   error: z.string().optional(),
   approvedAt: z.number(),
   updatedAt: z.number(),
@@ -2401,6 +2435,8 @@ export const listSendsResultSchema = z.object({
     contactUnknown: z.literal(true).optional(),
     /** Sessão 4.13: foi uma mensagem de uma sequência. */
     sequence: sequenceProgressSchema.optional(),
+    /** Sessão 4.21: saiu sem clique. */
+    automatic: z.literal(true).optional(),
   }).optional(),
 });
 export type ListSendsResult = z.infer<typeof listSendsResultSchema>;

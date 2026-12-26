@@ -46,6 +46,8 @@ export interface QueueSnapshot {
   drafts: DraftState;
   sends: SendState;
   checks: NumberCheck[];
+  /** Sessão 4.21: as conversas que esperam o usuário sem ter rascunho no painel (autopilot.ts). */
+  waiting?: string[];
 }
 
 export interface KeyValueStore {
@@ -60,7 +62,7 @@ export interface QueueKeeperDeps {
   /** As filas como estão agora (lidas depois de toda operação que já tinha começado). */
   snapshot(): Promise<QueueSnapshot>;
   /** Devolve às filas o que veio de volta; elas conferem tudo de novo e dizem quantos entraram. */
-  adopt(raw: { drafts?: unknown; sends?: unknown; checks?: unknown }): Promise<Counts>;
+  adopt(raw: { drafts?: unknown; sends?: unknown; checks?: unknown; waiting?: unknown }): Promise<Counts>;
   /** Um aceite, um envio ou uma ação numa aba do WhatsApp está em andamento. */
   busy(): boolean;
   /** A bridge: fora do ar, conectada mas sem saber guardar a fila (um build anterior), ou pronta. */
@@ -87,6 +89,8 @@ export interface QueueKeeper {
   /** A recarga já foi decidida: nenhuma ação nova começa (o que mudasse depois da cópia se perderia). */
   closing(): boolean;
   notice(): Promise<QueueNotice | undefined>;
+  /** Sessão 4.21: algo do painel se perdeu, ou ainda está para voltar, ou não dá para saber: o que vinha antes numa conversa pode não estar mais à vista. */
+  lost(): Promise<boolean>;
   dismissNotice(): Promise<void>;
 }
 
@@ -170,8 +174,12 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
   let closing = false;
   let writes: Promise<unknown> = Promise.resolve();
 
+  /** Não deu para saber o que havia antes; e a última gravação das contagens falhou (settle tenta de novo). */
+  let blind = false;
+  let unwritten = false;
   const started = start().catch(() => {
     // Storage fora do ar: as filas seguem como sem este módulo.
+    blind = true;
   });
 
   async function start(): Promise<void> {
@@ -232,13 +240,14 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
       ...busyNow(),
       ...(some(unread) || unread.busy ? { unread } : {}),
     };
-    writes = writes.then(() => deps.local.set({ [QUEUE_LEDGER_KEY]: next })).catch(() => {});
+    writes = writes.then(() => deps.local.set({ [QUEUE_LEDGER_KEY]: next })).then(() => void (unwritten = false), () => void (unwritten = true));
   }
 
   function settle(): Promise<void> {
     if (taking) return taking;
     const run = (async () => {
       await started;
+      if (unwritten) writeLedger();
       const p = pending;
       if (!p) return;
       let reply: QueueReply = { ok: true };
@@ -348,6 +357,10 @@ export function createQueueKeeper(deps: QueueKeeperDeps): QueueKeeper {
       writeLedger();
     },
     settle,
+    lost: async () => {
+      const n = await notice();
+      return blind || (n !== undefined && (n.state === 'waiting' || some(n.lost) || n.busy !== undefined));
+    },
     reload,
     closing: () => closing,
     notice,
@@ -377,7 +390,7 @@ export function queueNoticeText(n: QueueNotice): string {
   if (n.busy === 'accept') out.push('Um rascunho estava sendo digitado: confira se sobrou texto na caixa da conversa.');
   if (n.restored.sends > 0) {
     out.push('A extensão se recarregou e trouxe de volta ' + countsText(n.restored) +
-      '. Nenhum envio sai sozinho: os que estavam aprovados precisam ser aprovados de novo.');
+      '. Nenhum deles sai sozinho: os que iam sair precisam do seu clique em Enviar.');
   }
   return out.join(' ');
 }

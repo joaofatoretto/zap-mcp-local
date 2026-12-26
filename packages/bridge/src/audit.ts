@@ -33,6 +33,8 @@ export interface AuditEntry {
   call?: string;
   /** Nome do método, se for conhecido; senão 'desconhecido'. */
   method: string;
+  /** Sessão 4.21: um passo de um envio que saiu sem o clique do usuário, pelo nível que ele deu à conversa. */
+  automatic?: true;
   /** Como o limite de ritmo tratou o pedido (só para métodos contados que chegaram a ele). */
   flow?: AuditFlow;
   /** A conversa: params.name, params.chat ou params.number; sem eles, o name ou chat do resultado. Cortado em CHAT_NAME_MAX; telefone vira "[número]". */
@@ -88,6 +90,7 @@ export interface AuditInput {
   /** O método como veio no corpo (undefined se o corpo não chegou a ser lido). */
   method?: string | undefined;
   flow?: AuditFlow | undefined;
+  automatic?: true | undefined;
   params?: unknown;
   response: RpcResponse;
 }
@@ -107,6 +110,7 @@ export function buildAuditEntry(i: AuditInput): AuditEntry {
     ...(i.tool === undefined ? {} : { tool: i.tool }),
     ...(i.call === undefined ? {} : { call: i.call }),
     method: i.method !== undefined && KNOWN_METHODS.has(i.method) ? i.method : 'desconhecido',
+    ...(i.automatic === true ? { automatic: true as const } : {}),
     ...(i.flow === undefined ? {} : { flow: i.flow }),
     ...(chat === undefined ? {} : { chat: maskPhoneLike(chat).slice(0, CHAT_NAME_MAX) }),
     ...(typeof index === 'number' && Number.isSafeInteger(index) ? { index } : {}),

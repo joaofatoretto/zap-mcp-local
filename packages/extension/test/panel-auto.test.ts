@@ -3,13 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { AUTO_MODE_DEFAULT_MS } from '@zap/shared';
 import { AUTO_LEVELS_KEY, createAutoControl } from '../src/autosend';
 import type { AutoLevel, AutoState, LevelEntry } from '../src/autosend';
-import { AUTO_DAMAGED, AUTO_NOT_LIVE, AUTO_STOPPED_NOTE, autoLine, formatLeft } from '../src/autoview';
+import type { HoldReason } from '../src/autopilot';
+import { AUTO_DAMAGED, AUTO_DATA_NOTE, AUTO_NOT_LIVE, AUTO_STOPPED_NOTE, autoLine, formatLeft, heldWhy } from '../src/autoview';
 import { createDraftQueue } from '../src/drafts';
 import type { DraftEntry } from '../src/drafts';
 import { PANEL_AUTO_ON, PANEL_SET_LEVEL, handlePanelMessage } from '../src/panelapi';
-import type { PanelDeps } from '../src/panelapi';
+import type { AutoOut, PanelDeps } from '../src/panelapi';
 import { SEND_CLICK_LOCK_MS, createPanel } from '../src/panelview';
-import { createSendQueue } from '../src/sends';
+import { AUTO_BACK_MESSAGE, createSendQueue } from '../src/sends';
+import type { SendEntry } from '../src/sends';
 import autoViewSource from '../src/autoview.ts?raw';
 
 // Dados inventados. O painel de verdade com o handlePanelMessage e o controle de verdade; só o storage e o relógio são de mentira.
@@ -76,13 +78,13 @@ describe('painel: a linha do cartão', () => {
       levels: [level('Permitida Teste', 'allow'), level('Confiança Teste', 'trust'), level('Pedir Teste', 'ask'), level('Dupla Teste', 'allow')],
     });
     expect([0, 1, 2, 3, 4, 5, 6].map((i) => m.why(i))).toEqual([
-      'Pede o clique: esta conversa não tem nível.', 'Sai sem clique: está em Sempre permitir.', 'Pede o clique: está em Confiança, mas o auto mode está desligado.',
+      'Pede o clique: esta conversa não tem nível.', 'Pede o clique: já esperava quando você liberou a conversa. As próximas saem sem clique.', 'Pede o clique: está em Confiança, mas o auto mode está desligado.',
       'Pede o clique: você escolheu Sempre pedir.', 'Pede o clique: há mais de uma conversa com este nome.', 'Pede o clique: conversa nova sempre pede.',
       'Pede o clique: uma conversa com quase o mesmo nome, ou o mesmo número, está em Sempre pedir.',
     ]);
     await m.click('Ligar…');
     await m.click('Ligar por 1 hora');
-    expect(m.why(2)).toBe('Sai sem clique: está em Confiança e o auto mode está ligado.');
+    expect(m.why(2)).toBe('Pede o clique: já esperava quando você liberou a conversa. As próximas saem sem clique.');
     // Acabou o tempo: o relógio de cada segundo já muda o cartão e a faixa.
     m.advance(HOUR);
     m.panel.clock();
@@ -104,13 +106,12 @@ describe('painel: a linha do cartão', () => {
     await m.click('Parar tudo');
     await m.click('Liberar…');
     expect(m.root.textContent).not.toMatch(/(?<!Nunca |Nada )\bsa(i|em) sem/i);
-    expect(m.root.querySelector('.is-go')).toBeNull();
   });
 
   it('todas as razões têm texto', () => {
     const s: AutoState = { levels: [] };
     for (const reason of ['ask', 'ask_similar', 'stopped', 'new_number', 'new_chat', 'twin', 'unreadable', 'none', 'trust_off', 'trust_ended'] as const) {
-      expect(autoLine({ click: true, reason }, s, true)).toMatchObject({ go: false, label: 'Pede o clique', why: expect.stringMatching(/\.$/) });
+      expect(autoLine({ click: true, reason }, s, true)).toMatchObject({ label: 'Pede o clique', why: expect.stringMatching(/\.$/) });
     }
   });
 });
@@ -195,7 +196,8 @@ describe('painel: o nível de uma conversa', () => {
     expect((await m.state()).levels).toEqual([]);
     await m.click('Salvar');
     expect((await m.state()).levels).toEqual([expect.objectContaining({ name: 'Fulana Teste', level: 'allow' })]);
-    expect(m.why()).toContain('Sai sem clique');
+    // Sessão 4.21: este rascunho já esperava: só os próximos saem sem clique.
+    expect(m.why()).toContain('As próximas saem sem clique');
     expect(document.activeElement!.textContent).toBe('Mudar nível');
     await m.click('Voltar a pedir');
     expect((await m.state()).levels).toEqual([]);
@@ -357,5 +359,95 @@ describe('painel: conteúdo e estado', () => {
 
   it('formatLeft', () => {
     expect([30_000, 60_000, 61_000, 59 * 60_000, HOUR, HOUR + 1, 4 * HOUR].map(formatLeft)).toEqual(['menos de 1 min', '1 min', '2 min', '59 min', '1 h', '1 h 01 min', '4 h']);
+  });
+});
+
+describe('sessão 4.21: o que sai sem clique, no painel', () => {
+  const T1 = NOW - 5 * 60_000;
+  const withOut = async (o: Parameters<typeof mount>[0], out: Partial<AutoOut>) => {
+    const m = await mount(o);
+    m.deps.autoOut = async () => ({ sent: [], exposure: null, ...out });
+    await m.panel.refresh();
+    return m;
+  };
+
+  it('a faixa conta as de Confiança e as de Sempre permitir, também com o auto mode desligado', async () => {
+    const m = await mount({ levels: [level('Um Teste', 'allow'), level('Dois Teste', 'allow'), level('Fulana Teste', 'trust')] });
+    expect(m.bar()).toContain('Em Sempre permitir (2 conversas), saem sem clique mesmo assim.');
+    await m.click('Ligar…');
+    expect(m.root.querySelector('.auto-box')!.textContent).toContain('as de Confiança voltam a pedir, até 30 min depois');
+    await m.click('Ligar por 1 hora');
+    expect(m.bar()).toContain('Saem sem clique: em Confiança, 1 conversa; em Sempre permitir, 2 conversas.');
+    await m.click('Parar tudo');
+    expect(m.bar()).not.toContain('saem sem clique');
+    expect((await mount({ levels: [level('Fulana Teste', 'trust')] })).bar()).not.toContain('sem clique');
+  });
+
+  it('onde o usuário libera, o painel diz que o Zap não vê todo dado sensível', async () => {
+    const m = await mount();
+    await m.click('Ligar…');
+    expect(m.root.querySelector('.auto-box')!.textContent).toContain(AUTO_DATA_NOTE);
+    await m.click('Mudar nível');
+    expect(m.root.querySelector('.level-form')!.textContent).toContain(AUTO_DATA_NOTE);
+    expect(AUTO_DATA_NOTE).toMatch(/podem passar/);
+  });
+
+  it('por que as de Confiança pedem o clique agora, até a hora passar', async () => {
+    const m = await withOut({ levels: [level('Fulana Teste', 'trust')] }, { exposure: { how: 'listening' } });
+    // Com o auto mode desligado, elas pedem de qualquer jeito.
+    expect(m.root.querySelector('.auto-warn')).toBeNull();
+    await m.click('Ligar…');
+    await m.click('Ligar por 1 hora');
+    const warn = () => m.root.querySelector('.auto-warn')?.textContent ?? null;
+    expect(m.bar()).toContain('Saem sem clique: só em Sempre permitir, nenhuma conversa.');
+    expect(warn()).toMatch(/^Confiança pede o clique por agora: o Claude está escutando qualquer mensagem, ou alguém fora das liberadas\. Um estranho/);
+    for (const [how, text] of [['read', 'leu conversas fora das liberadas (volta às'], ['listening', 'escutou conversas'], ['unknown', 'não dá para saber']] as const) {
+      m.deps.autoOut = async () => ({ sent: [], exposure: { how, until: NOW + 10 * 60_000 } });
+      await m.panel.refresh();
+      expect(warn(), how).toContain(text);
+    }
+    m.advance(10 * 60_000);
+    m.panel.clock();
+    expect(warn()).toBeNull();
+  });
+
+  it('a lista do que saiu: conversa e hora, a dúvida, e só texto', async () => {
+    const m = await withOut({}, { sent: [{ id: 'a', chat: '<b>Fulana</b>', at: T1, state: 'sent' }, { id: 'b', chat: 'Beltrano Teste', at: T1 - 24 * HOUR, state: 'unsure' }] });
+    await m.click('Saíram (2)');
+    const rows = [...m.root.querySelectorAll('.sent-list li')].map((li) => li.textContent);
+    expect(rows).toEqual(['<b>Fulana</b>15:25', 'Beltrano Testeconfira na conversa11/03 15:25']);
+    expect(m.root.querySelector('.sent-list b')).toBeNull();
+    await m.click('Fechar');
+    expect(document.activeElement!.textContent).toBe('Saíram (2)');
+  });
+
+  it('o cartão diz por que voltou a pedir o clique, e todo motivo tem texto', async () => {
+    const m = await mount({ drafts: [{ held: 'data' }, { chat: 'Dois Teste', held: 'algo_novo' as HoldReason }], levels: [level('Fulana Teste', 'allow'), level('Dois Teste', 'allow')] });
+    expect(m.why(0)).toBe('Pede o clique: o texto tem uma chave Pix, um telefone, um e-mail ou um link.');
+    expect(m.why(1)).toContain('já esperava quando você liberou a conversa');
+    const reasons: HoldReason[] = [
+      'reaction', 'data', 'maybe_data', 'listening', 'read', 'unknown_read', 'order', 'replaced', 'chat_cap', 'hour_cap', 'streak', 'count_unreadable', 'ask', 'ask_similar', 'stopped', 'none', 'twin', 'new_chat', 'new_number', 'unreadable', 'trust_off', 'trust_ended', 'halted', 'offline', 'old_bridge',
+      'restarted', 'late', 'queue_full', 'cancelled', 'unread', 'ambiguous', 'not_found', 'moved', 'title', 'no_answer', 'doubt', 'warning', 'error',
+    ];
+    for (const r of reasons) expect(heldWhy(r), r).toMatch(/\.$/);
+  });
+
+  it('em Envios aprovados: a marca, a contagem e parar, também com ela saindo; a que não coube nos rascunhos diz o motivo', async () => {
+    const m = await mount({ drafts: [] });
+    const e = { id: 's1', chat: 'Fulana Teste', text: 'Oi!', auto: true, status: 'approved', createdAt: NOW, approvedAt: NOW, notBefore: NOW + 15_000, updatedAt: NOW };
+    const show = (x: object) => m.panel.set({ sends: { sends: [{ ...e, ...x } as SendEntry], today: { day: '', count: 0, cap: 50, hour: { count: 0, cap: 10 } } } });
+    const card = () => m.root.querySelector('.send-item')!;
+    show({});
+    expect(card().querySelector('.auto-tag')!.textContent).toBe('Sem clique');
+    expect(card().querySelector('.send-state')!.textContent).toMatch(/^Sai sem clique em ~1\d s$/);
+    expect(m.button('Parar: voltar aos rascunhos')).toBeDefined();
+    show({ status: 'sending' });
+    await m.click('Parar');
+    expect(m.sent.at(-2)).toEqual({ type: 'zap:panel:cancel_send', id: 's1' });
+    show({ status: 'failed', auto: undefined, held: 'stopped', error: { code: 'AUTO_HELD', message: AUTO_BACK_MESSAGE } });
+    expect(card().querySelector('.send-state')!.textContent).toBe('Voltou a pedir o clique: não sai');
+    expect(card().querySelector('.error')!.textContent).toBe(AUTO_BACK_MESSAGE + ' O motivo: está tudo parado.');
+    show({ status: 'failed', auto: undefined, held: 'moved', error: { code: 'AUTO_HELD', message: AUTO_BACK_MESSAGE } });
+    expect(card().querySelector('.error')!.textContent).toBe(AUTO_BACK_MESSAGE + ' O motivo: a conversa andou depois que o Claude a leu.');
   });
 });

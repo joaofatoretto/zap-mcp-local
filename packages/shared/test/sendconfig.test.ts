@@ -33,6 +33,17 @@ describe('sendconfig: as variáveis do envio', () => {
       if (name === 'SEND_DAY_START_HOUR') expect(Number.isInteger(v) && v >= 0 && v <= 23, name).toBe(true);
       else expect(Number.isFinite(v) && v > 0, name).toBe(true);
     }
+    // Sessão 4.21: os tetos do envio sem clique, a janela para cancelar (maior que a do clique) e os tempos.
+    for (const n of [cfg.AUTO_CHAT_HOURLY_CAP, cfg.AUTO_HOURLY_CAP, cfg.AUTO_STREAK_MAX, cfg.AUTO_LOG_MAX]) expect(Number.isInteger(n)).toBe(true);
+    expect(cfg.AUTO_HOURLY_CAP).toBeGreaterThanOrEqual(cfg.AUTO_CHAT_HOURLY_CAP);
+    expect(cfg.AUTO_LOG_MAX).toBeGreaterThan(cfg.AUTO_HOURLY_CAP);
+    expect(Number.isInteger(cfg.AUTO_QUEUE_MAX) && cfg.AUTO_QUEUE_MAX < cfg.SEND_QUEUE_MAX).toBe(true);
+    expect(cfg.AUTO_LOG_KEEP_MS).toBeGreaterThan(cfg.SEND_HOUR_WINDOW_MS);
+    expect(cfg.AUTO_FIRST_DELAY_MIN_MS).toBeGreaterThan(cfg.SEND_FIRST_DELAY_MAX_MS);
+    expect(cfg.AUTO_FIRST_DELAY_MIN_MS).toBeLessThanOrEqual(cfg.AUTO_FIRST_DELAY_MAX_MS);
+    expect(cfg.AUTO_MAX_WAIT_MS).toBeGreaterThan(cfg.AUTO_FIRST_DELAY_MAX_MS + cfg.SEND_GAP_MAX_MS);
+    expect(cfg.AUTO_MAX_WAIT_MS).toBeLessThan(cfg.SEND_APPROVAL_TTL_MS);
+    expect(cfg.AUTO_GATE_WAIT_MS).toBeLessThan(cfg.SEND_DRAFT_DEADLINE_MS / 4);
     // Sessão 4.20: os tempos do auto mode, do menor ao máximo, com o padrão entre eles.
     expect([...choices].sort((a, b) => a - b)).toEqual([...choices]);
     expect(choices.at(-1)).toBe(cfg.AUTO_MODE_MAX_MS);

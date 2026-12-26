@@ -384,10 +384,11 @@ describe('registerOrganizeTools', () => {
   });
 
   it('nenhuma bridge: o módulo só recebe o banco e não importa o cliente da bridge', () => {
-    expect(registerOrganizeTools.length).toBe(2);
+    // Sessão 4.21: o terceiro só conta as conversas que as listas entregam (exposure.ts, na memória deste processo).
+    expect(registerOrganizeTools.length).toBe(3);
     const src = readFileSync(new URL('../src/organize.ts', import.meta.url), 'utf8');
     const imports = [...src.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
-    expect(imports.sort()).toEqual(['./store', './store', './tools', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/types.js', 'zod']);
+    expect(imports.sort()).toEqual(['./exposure', './store', './store', './tools', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/types.js', 'zod']);
   });
 });
 

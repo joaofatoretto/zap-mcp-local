@@ -89,6 +89,8 @@ export class Connection {
   private readonly pendingQueue = new Map<string, { settle(reply: QueueReply): void; timer: unknown }>();
   /** A bridge desta conexão sabe guardar a fila (auth_ok com keepsQueue). */
   private keepsQueue = false;
+  /** A bridge desta conexão marca na auditoria o envio sem clique (sessão 4.21). */
+  private marksAuto = false;
   private _status: ConnectionStatus = { state: 'idle', attempt: 0 };
 
   constructor(private readonly deps: ConnectionDeps) {}
@@ -125,10 +127,10 @@ export class Connection {
   /**
    * Manda um envio aprovado no painel à bridge ({type:'send_approved'}, sessão 4.1) com o bilhete de uso único e espera o
    * send_approved_result com o mesmo id. Como o sendAcceptDraft: sem conexão falha na hora (nada foi mandado); queda ou prazo, sem
-   * saber como terminou. O bilhete e o texto só vão pelo socket, nunca para log.
+   * saber como terminou. O bilhete e o texto só vão pelo socket, nunca para log. automatic (sessão 4.21): saiu sem clique; só para a auditoria.
    */
-  sendApproved(ticket: string, draft: DraftPayload, timeoutMs: number = SEND_TIMEOUT_MS): Promise<SendReply> {
-    return this.startFlow(this.pendingSends, timeoutMs, (id) => ({ type: 'send_approved', id, ticket, draft }));
+  sendApproved(ticket: string, draft: DraftPayload, timeoutMs: number = SEND_TIMEOUT_MS, automatic?: true): Promise<SendReply> {
+    return this.startFlow(this.pendingSends, timeoutMs, (id) => ({ type: 'send_approved', id, ticket, draft, ...(automatic ? { automatic } : {}) }));
   }
 
   /** Conta à bridge o que uma observação viu (sessão 1.8). Sem conexão, nada: a espera já acabou por lá. */
@@ -142,6 +144,11 @@ export class Connection {
   /** Conectada a uma bridge que guarda a fila do painel durante uma recarga (sessão 4.10). */
   canKeepQueue(): boolean {
     return this.status.state === 'connected' && this.keepsQueue;
+  }
+
+  /** Sessão 4.21: conectada a uma bridge que marca na auditoria o envio sem clique. */
+  marksAutomatic(): boolean {
+    return this.status.state === 'connected' && this.marksAuto;
   }
 
   /** Deixa a fila selada com a bridge (nunca com uma que não diz que sabe guardá-la: ela fecharia a conexão). */
@@ -264,6 +271,7 @@ export class Connection {
       const msg = parsed.data;
       if (msg.type === 'auth_ok') {
         this.keepsQueue = msg.keepsQueue === true;
+        this.marksAuto = msg.marksAutomatic === true;
         this.status = { state: 'connected', attempt: 0 };
         this.keepaliveTimer = this.deps.setInterval(() => {
           try { socket.send(JSON.stringify({ type: 'keepalive' })); } catch { /* o close cuida */ }

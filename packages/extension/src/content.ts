@@ -1,17 +1,18 @@
 import { answerDownloadAudio } from './audio';
 import { answerCheckNewChat } from './chatcheck';
 import { answerListChatsWithFilter } from './chatfilter';
+import { openRowIsSole } from './chatlist';
 import { answerMarkUnread, answerMenuProbe } from './chatmenu';
 import { answerOpenContact } from './contact';
-import { answerClearDraft, answerTypeDraft } from './draft';
+import { answerClearDraft, answerTypeDraft, stopTyping } from './draft';
 import {
-  CONTENT_CANCEL_QUOTE, CONTENT_CHECK_NEW_CHAT, CONTENT_CLEAR_DRAFT, CONTENT_DOWNLOAD_AUDIO, CONTENT_LIST_CHATS, CONTENT_LOOKUP_NUMBER, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_NUMBER, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_REACT, CONTENT_READ_MESSAGES, CONTENT_SAVE_CONTACT, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_TYPE_DRAFT, CONTENT_WATCH_LIST_START, CONTENT_WATCH_START, HELLO,
+  CONTENT_CANCEL_QUOTE, CONTENT_CHECK_NEW_CHAT, CONTENT_CLEAR_DRAFT, CONTENT_DOWNLOAD_AUDIO, CONTENT_LIST_CHATS, CONTENT_LOOKUP_NUMBER, CONTENT_MARK_READ, CONTENT_MARK_UNREAD, CONTENT_MENU_PROBE, CONTENT_OPEN_CONTACT, CONTENT_OPEN_NUMBER, CONTENT_OPEN_SELF_CHAT, CONTENT_OPEN_CHAT, CONTENT_PING, CONTENT_PROBE, CONTENT_QUOTE_MESSAGE, CONTENT_REACT, CONTENT_READ_MESSAGES, CONTENT_SAVE_CONTACT, CONTENT_SEARCH_PROBE, CONTENT_SEND_DRAFT, CONTENT_STOP_TYPING, CONTENT_TYPE_DRAFT, CONTENT_WATCH_LIST_START, CONTENT_WATCH_START, AUTO_GATE, HELLO,
   answerPing, answerProbe,
 } from './logic';
 import { answerMarkRead } from './markread';
 import { answerLookupNumber, answerOpenNumber } from './number';
 import { answerReadMessages } from './messages';
-import { answerOpenChat } from './openchat';
+import { answerOpenChat, foldName, readHeaderTitle } from './openchat';
 import { answerCancelQuote, answerQuoteMessage } from './quote';
 import { answerReact } from './react';
 import { answerSearchProbe } from './searchprobe';
@@ -29,6 +30,9 @@ const orphaned = (): boolean => {
     return true;
   }
 };
+
+/** Sessão 4.21: a última pergunta de um envio sem clique, logo antes do Enter. Só um true do service worker vale. */
+const askGate = async (key: string): Promise<boolean> => (await chrome.runtime.sendMessage({ type: AUTO_GATE, key })) === true;
 
 /** Respostas que rolam e esperam: assíncronas (return true mantém o canal aberto). Nunca loga conteúdo. */
 const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>; failure: string }> = {
@@ -62,7 +66,7 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
     run: (p) => answerDownloadAudio(document, p),
     failure: 'Falha ao baixar a mensagem de voz pelo menu (nada foi digitado nem enviado; confira se o menu da mensagem ficou aberto).',
   },
-  [CONTENT_SEND_DRAFT]: { run: (p) => answerSendDraft(document, p), failure: 'Falha no envio (confira a conversa).' },
+  [CONTENT_SEND_DRAFT]: { run: (p) => answerSendDraft(document, p, undefined, askGate), failure: 'Falha no envio (confira a conversa).' },
   [CONTENT_REACT]: { run: (p) => answerReact(document, p), failure: 'Falha na reação (confira a mensagem na conversa).' },
   // Sessão 4.4: sem resposta do content script, pode ter salvo (o fluxo trata INTERNAL depois do clique como incerto).
   [CONTENT_SAVE_CONTACT]: {
@@ -72,6 +76,22 @@ const ASYNC_ANSWERS: Record<string, { run: (params: unknown) => Promise<unknown>
   [CONTENT_SEARCH_PROBE]: { run: (p) => answerSearchProbe(document, p), failure: 'Falha na sonda da pesquisa (confira se a caixa de pesquisa ficou vazia).' },
 };
 
+/**
+ * Sessão 4.21: a resposta, dizendo se a conversa dela é a que está aberta e a única com esse nome entre as linhas montadas da lista. O nome sozinho não
+ * diz de quem é o que o agente leu: uma homônima de uma conversa liberada passaria por ela.
+ */
+function withSole(result: unknown): unknown {
+  if (typeof result !== 'object' || result === null || 'ok' in result) return result;
+  try {
+    const title = readHeaderTitle(document);
+    const { chat, name } = result as { chat?: unknown; name?: unknown };
+    const about = chat ?? name;
+    return title !== null && typeof about === 'string' && foldName(about) === foldName(title) && openRowIsSole(document, title, foldName) ? { ...result, sole: true } : result;
+  } catch {
+    return result;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
   const type = typeof message === 'object' && message !== null ? (message as { type?: unknown }).type : undefined;
   const params = typeof message === 'object' && message !== null ? (message as { params?: unknown }).params : undefined;
@@ -79,6 +99,9 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
     sendResponse(answerPing(document));
   } else if (type === CONTENT_PROBE) {
     sendResponse(answerProbe(document, params));
+  } else if (type === CONTENT_STOP_TYPING) {
+    stopTyping();
+    sendResponse(true);
   } else if (type === CONTENT_WATCH_START) {
     // Só lê a lista: não pega a trava da aba, e as outras operações seguem enquanto ela observa.
     sendResponse(answerWatchStart(document, params, (name) => chrome.runtime.connect({ name })));
@@ -86,7 +109,7 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
     sendResponse(answerWatchListStart(document, params, (name) => chrome.runtime.connect({ name })));
   } else if (typeof type === 'string' && Object.hasOwn(ASYNC_ANSWERS, type)) {
     const answer = ASYNC_ANSWERS[type]!;
-    answer.run(params).then(sendResponse, () => sendResponse({ ok: false, error: { code: 'INTERNAL', message: answer.failure } }));
+    answer.run(params).then((r) => sendResponse(withSole(r)), () => sendResponse({ ok: false, error: { code: 'INTERNAL', message: answer.failure } }));
     return true;
   }
   return false;

@@ -119,6 +119,27 @@ async function ticks(w: { t: number }, k: Worker, after = 10 * 60_000): Promise<
 afterEach(() => { vi.useRealTimers(); });
 
 describe('a fila do painel numa recarga da extensão', () => {
+  it('lost (sessão 4.21): enquanto a cópia não volta, com algo perdido, ou com um envio no meio; e só até o usuário dispensar o aviso', async () => {
+    const { w, worker } = world();
+    const a = worker();
+    expect(await a.keeper.lost()).toBe(false);
+    await propose(a);
+    await a.keeper.reload();
+    const b = worker();
+    expect(await b.keeper.lost()).toBe(true);
+    await b.keeper.settle();
+    expect(await b.keeper.lost()).toBe(false);
+    w.session.clear();
+    const c = worker();
+    expect(await c.keeper.lost()).toBe(true);
+    await c.keeper.dismissNotice();
+    expect(await c.keeper.lost()).toBe(false);
+    // Um envio que estava no meio, mesmo sem nada na conta.
+    w.session.clear();
+    w.local.set(QUEUE_LEDGER_KEY, { drafts: 0, sends: 0, busy: 'send' });
+    expect(await worker().keeper.lost()).toBe(true);
+  });
+
   it('o rascunho volta igual, uma vez só; nenhum texto passa pelo disco nem aberto pela bridge', async () => {
     const { w, worker } = world();
     const a = worker();
@@ -183,7 +204,7 @@ describe('a fila do painel numa recarga da extensão', () => {
     await b.sends.resume();
     expect(await ticks(w, b)).toEqual([]);
     expect(queueNoticeText((await b.keeper.notice())!)).toBe(
-      'A extensão se recarregou e trouxe de volta 1 envio. Nenhum envio sai sozinho: os que estavam aprovados precisam ser aprovados de novo.');
+      'A extensão se recarregou e trouxe de volta 1 envio. Nenhum deles sai sozinho: os que iam sair precisam do seu clique em Enviar.');
     await b.sends.cancel(id);
     expect((await b.sends.approve(id, SECRET)).ok).toBe(true);
     expect(await ticks(w, b, SEND_APPROVAL_TTL_MS / 2)).toEqual([CHAT]);

@@ -141,3 +141,41 @@ export const AUTO_MODE_DEFAULT_MS = 60 * 60_000;
 export const AUTO_MODE_MAX_MS = 4 * 60 * 60_000;
 /** Quantas conversas podem ter um nível (sempre permitir, confiança ou sempre pedir). */
 export const AUTO_LEVELS_MAX = 200;
+
+// Envio automático (sessão 4.21) ----------------------------------------------------------
+/**
+ * Espera antes de uma mensagem que sai sem clique, em ms, sorteada entre o mínimo e o máximo: a janela para o usuário ver e cancelar em "Envios
+ * aprovados". Maior que a do clique (SEND_FIRST_DELAY_*), porque aqui ele não acabou de olhar o painel. Diminuir encurta o tempo para cancelar.
+ */
+export const AUTO_FIRST_DELAY_MIN_MS = 12_000;
+export const AUTO_FIRST_DELAY_MAX_MS = 18_000;
+/**
+ * Mensagens que saem sem clique para a MESMA conversa numa janela móvel de SEND_HOUR_WINDOW_MS (cada mensagem de uma sequência conta uma). Os tetos
+ * de cima contam conversas, e muitas mensagens para a mesma não gastavam nada. No teto, a conversa volta a pedir o clique.
+ */
+export const AUTO_CHAT_HOURLY_CAP = 15;
+/** O mesmo, somando todas as conversas. Tem que ser >= AUTO_CHAT_HOURLY_CAP. */
+export const AUTO_HOURLY_CAP = 40;
+/**
+ * Quantas propostas seguidas saem sem clique para uma conversa sem o usuário aprovar nenhuma dela: dois robôs respondendo um ao outro param aqui, em
+ * qualquer ritmo. Um clique dele em Enviar nessa conversa recomeça a conta. Aumentar deixa uma conversa de robôs durar mais.
+ */
+export const AUTO_STREAK_MAX = 10;
+/** A conta de cima também recomeça depois deste tempo sem nenhuma saída sem clique para a conversa, em ms. */
+export const AUTO_STREAK_RESET_MS = 6 * 60 * 60_000;
+/**
+ * Depois que o agente lê, lista ou para de escutar conversas fora das liberadas, por quanto tempo, em ms, as de Confiança voltam a pedir o clique: o
+ * que um estranho escreveu continua com ele. Vale também para "não dá para saber" (a extensão acabou de reiniciar). Diminuir protege menos.
+ */
+export const AUTO_EXPOSURE_MS = 30 * 60_000;
+/** Quantas mensagens sem clique esperam na fila de envios ao mesmo tempo: menos que SEND_QUEUE_MAX, para sempre sobrar lugar às do clique. */
+export const AUTO_QUEUE_MAX = 10;
+/** Uma mensagem sem clique que não conseguiu sair neste tempo, em ms (fila parada, intervalo, teto de conversas), volta a pedir o clique. */
+export const AUTO_MAX_WAIT_MS = 10 * 60_000;
+/** Se o agente leu a conversa há menos que isto, em ms, a mensagem só sai sem clique se a última mensagem dela ainda for a que ele leu. */
+export const AUTO_READ_FRESH_MS = 30 * 60_000;
+/** Logo antes do Enter, o content script pergunta ao service worker se ainda pode; sem resposta neste tempo, em ms, não aperta. */
+export const AUTO_GATE_WAIT_MS = 1_500;
+/** Por quanto tempo o painel lista o que saiu sem clique, em ms (só conversa e hora), e quantas mensagens guarda no máximo. */
+export const AUTO_LOG_KEEP_MS = 7 * 24 * 60 * 60_000;
+export const AUTO_LOG_MAX = 1_000;

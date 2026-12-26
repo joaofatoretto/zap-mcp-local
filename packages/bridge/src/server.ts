@@ -243,6 +243,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     method?: string;
     params?: unknown;
     flow?: AuditFlow;
+    automatic?: true;
   }
   interface RpcReply {
     status: number;
@@ -279,7 +280,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       log('/rpc: send_draft recusado');
       return {
         status: 403,
-        body: fail(ErrorCode.FORBIDDEN, 'send_draft não é aceito pelo /rpc: só o usuário, no painel do Zap, aprova o envio de um rascunho. Nada foi enviado.'),
+        body: fail(ErrorCode.FORBIDDEN, 'send_draft não é aceito pelo /rpc: só o painel do Zap envia, com o clique do usuário ou pelo nível que ele deu à conversa. Nada foi enviado.'),
       };
     }
     // allowMarked (abrir uma conversa só marcada como não lida, sessão 2.5) é só do aceite, que a própria bridge roda: pelo /rpc,
@@ -609,14 +610,15 @@ export function createBridge(options: BridgeOptions): Bridge {
    * X-Zap-Call novo por envio; uma linha do log de auditoria por passo) e responde send_approved_result com o mesmo id, se a conexão
    * ainda for a atual. Os passos só vão para a conexão que pediu o envio: se ela for trocada no meio, o resto do fluxo não sai. O
    * texto e o bilhete nunca vão para log nem para mensagem de erro; é o service worker quem confere o bilhete no send_draft.
+   * automatic (sessão 4.21): a extensão diz que a mensagem não teve o clique (o nível da conversa). Só marca as linhas do log: quem decide é ela.
    */
-  async function sendApproved(ws: WebSocket, id: string, rawTicket: unknown, raw: unknown): Promise<void> {
+  async function sendApproved(ws: WebSocket, id: string, rawTicket: unknown, raw: unknown, automatic = false): Promise<void> {
     const reply = (outcome: SendFlowOutcome): void => {
       const code = outcome.ok ? 'ok' : ERROR_CODE_PATTERN.test(outcome.error.code) ? outcome.error.code : 'desconhecido';
       // Sessão 4.4: com saveContact, o log diz também como terminou o salvar (só o código, nunca o nome nem o número).
       const contact = !outcome.ok || outcome.contact === undefined ? ''
         : ' (contato: ' + (outcome.contact.ok ? 'salvo' : ERROR_CODE_PATTERN.test(outcome.contact.error.code) ? outcome.contact.error.code : 'desconhecido') + ')';
-      log('envio do painel: ' + code + contact);
+      log('envio do painel' + (automatic ? ' (sem clique)' : '') + ': ' + code + contact);
       if (current !== ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({ type: 'send_approved_result', id, outcome } satisfies BridgeMessage));
     };
@@ -634,7 +636,7 @@ export function createBridge(options: BridgeOptions): Bridge {
     try {
       outcome = await runSendFlow(async (method, params) => {
         const startedAt = clock();
-        const ctx: RpcContext = { tool: SEND_TOOL, call: callId, method, params };
+        const ctx: RpcContext = { tool: SEND_TOOL, call: callId, method, params, ...(automatic ? { automatic: true as const } : {}) };
         const r: RpcReply = current === ws
           ? await dispatch(method, params, callId, SEND_TOOL, ctx, true)
           : { status: 503, body: fail(ErrorCode.EXTENSION_DISCONNECTED, 'A conexão com a extensão mudou no meio do envio; o resto do fluxo não foi feito.') };
@@ -717,7 +719,7 @@ export function createBridge(options: BridgeOptions): Bridge {
             old.close(CLOSE_REPLACED, 'replaced');
             log('conexão antiga substituída');
           }
-          ws.send(JSON.stringify({ type: 'auth_ok', keepsQueue: true } satisfies BridgeMessage));
+          ws.send(JSON.stringify({ type: 'auth_ok', keepsQueue: true, marksAutomatic: true } satisfies BridgeMessage));
           log('extensão conectada');
         } else {
           log('auth recusada');
@@ -739,7 +741,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (ws === current) acceptDraft(ws, msg.id, msg.draft).catch(() => {});
       } else if (msg.type === 'send_approved') {
         // Só da conexão atual. Nenhum caminho do /rpc chega aqui: o envio só começa por esta mensagem da extensão.
-        if (ws === current) sendApproved(ws, msg.id, msg.ticket, msg.draft).catch(() => {});
+        if (ws === current) sendApproved(ws, msg.id, msg.ticket, msg.draft, msg.automatic === true).catch(() => {});
       } else if (msg.type === 'watch_event') {
         if (ws === current) waits.event(msg.id, msg.event);
       } else if (msg.type === 'keep_queue') {

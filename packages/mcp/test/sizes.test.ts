@@ -11,7 +11,8 @@ import type { ResponseSize, TextSizes } from './sizes';
 const TEXT_MAX = 2048;
 /** Descrição + parâmetros (o JSON Schema) de cada tool, em caracteres. */
 const TOOL_MAX: Record<string, number> = {
-  propose_draft: 6500,
+  // Sessão 4.21: mais 100 para dizer que uma conversa liberada pode sair sem clique, e que o usuário tem que ficar sabendo o que sai.
+  propose_draft: 6600,
   draft_reply: 3100,
   triage_unread: 2100,
   read_messages: 2000,
@@ -36,7 +37,7 @@ const TOOL_MAX: Record<string, number> = {
   ping: 150,
 };
 /** Tudo o que um cliente que não adia as tools carrega: instruções, nomes, descrições e parâmetros. */
-const TOTAL_MAX = 36_100;
+const TOTAL_MAX = 36_200;
 /** Cada resposta típica de responseSizes (dados inventados): [a resposta inteira, só as notas e o aviso antes do conteúdo]. */
 const RESPONSE_MAX: Record<string, [total: number, notes: number]> = {
   'list_chats (20)': [3150, 350],

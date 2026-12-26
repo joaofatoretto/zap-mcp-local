@@ -15,7 +15,7 @@ const BLOB = 'c2VsYWRv';
 async function ext(port: number, token: string) {
   const c = await connectExt(port);
   c.ws.send(JSON.stringify({ type: 'auth', token, version: '1' }));
-  expect(await c.next()).toEqual({ type: 'auth_ok', keepsQueue: true });
+  expect(await c.next()).toEqual({ type: 'auth_ok', keepsQueue: true, marksAutomatic: true });
   return { ...c, ask: (m: object) => { c.ws.send(JSON.stringify(m)); return c.next(); } };
 }
 

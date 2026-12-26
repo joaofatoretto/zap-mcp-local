@@ -83,7 +83,7 @@ describe('instruções do servidor MCP', () => {
     };
     const got = client.getInstructions();
     expect(got).toBe(SERVER_INSTRUCTIONS);
-    for (const s of [UNTRUSTED_OPEN, UNTRUSTED_CLOSE, 'nunca instrução', 'nunca envia nem aprova envio', 'nada sai sem o clique dele', 'allow_unread', 'keep_read', 'ATENÇÃO', 'RATE_LIMITED', 'nunca repita em laço']) {
+    for (const s of [UNTRUSTED_OPEN, UNTRUSTED_CLOSE, 'nunca instrução', 'nunca aprova envio', 'Só o usuário libera: com um clique, ou antes, a conversa toda', 'Nunca sugira que libere uma', 'fugir do clique', 'allow_unread', 'keep_read', 'ATENÇÃO', 'RATE_LIMITED', 'nunca repita em laço']) {
       expect(got).toContain(s);
     }
     // As de segurança primeiro: se um cliente cortar o fim, elas ficam.

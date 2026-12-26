@@ -23,7 +23,7 @@ export interface SendSchedulerDeps {
   /** Um aceite do painel está em andamento (fila de rascunhos). */
   acceptBusy(): boolean;
   /** Manda o envio à bridge (Connection.sendApproved). */
-  sendApproved(ticket: string, draft: DraftPayload): Promise<SendReply>;
+  sendApproved(ticket: string, draft: DraftPayload, automatic?: true): Promise<SendReply>;
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -45,7 +45,7 @@ export function createSendScheduler(deps: SendSchedulerDeps): SendScheduler {
       r = await deps.sends.tick({
         connected: deps.getStatus().state === 'connected',
         acceptBusy: () => deps.acceptBusy(),
-        send: (ticket, draft) => deps.sendApproved(ticket, draft),
+        send: (ticket, draft, automatic) => (automatic ? deps.sendApproved(ticket, draft, automatic) : deps.sendApproved(ticket, draft)),
       });
     } catch {
       return;

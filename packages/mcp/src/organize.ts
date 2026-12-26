@@ -8,6 +8,7 @@ import {
   CONTACTS_DEFAULT_LIMIT, CONTACTS_MAX_LIMIT, ContactError, NOTE_LIST_MAX, NOTE_MAX, TAGS_PER_CONTACT_MAX, TAG_MAX_LENGTH, WAIT_DEFAULT_DAYS,
   WAIT_DEFAULT_LIMIT, WAIT_MAX_DAYS, WAIT_MAX_LIMIT, WAIT_TEXT_MAX, errorCode,
 } from './store';
+import type { ReadLedger } from './exposure';
 import type { MessageStore, StoreProvider } from './store';
 import { untrusted } from './tools';
 
@@ -253,9 +254,10 @@ export async function setContactNoteHandler(provider: StoreProvider, args: SetCo
 
 /**
  * Registra as tools de organização (fora do createMcpServer: os testes das outras tools nunca tocam num banco). Recebem só o
- * banco: nenhuma delas tem acesso à bridge.
+ * banco: nenhuma delas tem acesso à bridge. reads (sessão 4.21): conta o que as listas entregam.
  */
-export function registerOrganizeTools(server: McpServer, provider: StoreProvider): void {
+export function registerOrganizeTools(server: McpServer, provider: StoreProvider, reads?: Pick<ReadLedger, 'note'>): void {
+  const counted = async (result: Promise<CallToolResult>): Promise<CallToolResult> => reads?.note(await result) ?? result;
   server.registerTool(
     'tag_contact',
     { description: TAG_CONTACT_DESCRIPTION, inputSchema: tagContactToolInputSchema.shape },
@@ -264,12 +266,12 @@ export function registerOrganizeTools(server: McpServer, provider: StoreProvider
   server.registerTool(
     'list_contacts',
     { description: LIST_CONTACTS_DESCRIPTION, inputSchema: listContactsToolInputSchema.shape },
-    (args) => listContactsHandler(provider, args),
+    (args) => counted(listContactsHandler(provider, args)),
   );
   server.registerTool(
     'waiting_for_reply',
     { description: WAITING_FOR_REPLY_DESCRIPTION, inputSchema: waitingForReplyToolInputSchema.shape },
-    (args) => waitingForReplyHandler(provider, args),
+    (args) => counted(waitingForReplyHandler(provider, args)),
   );
   server.registerTool(
     'set_contact_note',

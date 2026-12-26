@@ -71,7 +71,9 @@ Sonda de `app` de 2026-12-19 (estrutura mascarada; depois do deploy, os rótulos
 
 Comportamento medido (2026-12-19, extensão da sessão 1.5): o clique sintético (`humanClick`) no "Não lidas" liga o filtro e a lista passa a mostrar só as não lidas (`aria-rowcount` 140 em vez de 530), com a aba visível e também com a janela coberta (aba em segundo plano: as ~22 linhas montadas viraram todas não lidas); o clique no "Tudo" volta a lista inteira. Nas 10 chamadas da triagem com a aba visível (5 delas com 2 ou 3 passagens, cada passagem ligando e desligando o filtro) e nas 2 com a janela coberta, a volta foi confirmada (nenhum `filterRestoreFailed`), e as 6 sondas feitas entre elas mostraram o "Tudo" ligado. O filtro não abre conversa nem marca nada como lido.
 
-Não mapeado de propósito: anel de status (`chatlist-status-ring`), comunidades (`subgroup-identity`, `subtype-add`), seleção da linha (`aria-selected`).
+**Linha da conversa aberta (`selected`, sessão 4.21):** `[aria-selected="true"]` dentro da linha. O atributo existe na estrutura vista (com "false"); que "true" seja a conversa aberta é o esperado, **a confirmar ao vivo**. Só o envio automático o usa, e só para pedir o clique: se não for assim, toda leitura conta como a de um estranho, e as conversas em Confiança pedem o clique por meia hora.
+
+Não mapeado de propósito: anel de status (`chatlist-status-ring`), comunidades (`subgroup-identity`, `subtype-add`).
 
 ## Conversa aberta (`CONVERSATION_SELECTORS`)
 

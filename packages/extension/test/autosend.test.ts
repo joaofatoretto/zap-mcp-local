@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AUTO_LEVELS_MAX, AUTO_MODE_CHOICES_MS, AUTO_MODE_DEFAULT_MS, AUTO_MODE_MAX_MS } from '@zap/shared';
 import {
-  AUTO_LEVELS_KEY, AUTO_MODE_KEY, AUTO_SEND_LIVE, AUTO_STOP_KEY, autoBadge, canRelease, chatRefOf, createAutoControl, decideAuto, decideFor, levelFor, modeState, parseLevels, parseMode,
+  AUTO_LEVELS_KEY, AUTO_MODE_KEY, AUTO_SEEN_KEY, AUTO_SEND_LIVE, AUTO_STOP_KEY, autoBadge, canRelease, chatRefOf, createAutoControl, decideAuto, decideFor, levelFor, modeState, parseLevels, parseMode,
   parseStop, storedLevel,
 } from '../src/autosend';
 import type { AutoLevel, AutoMode, AutoReason, AutoState, ChatRef, LevelAnswer, LevelEntry } from '../src/autosend';
@@ -326,9 +326,10 @@ describe('createAutoControl', () => {
     const t = setup();
     await t.auto.setLevel({ ref, was: null, level: 'trust' });
     await t.auto.turnOn(HOUR);
-    expect([...t.session.data.keys()]).toEqual([AUTO_MODE_KEY]);
+    // Sessão 4.21: e a hora mais nova vista, só para notar que o relógio voltou.
+    expect([...t.session.data.keys()].sort()).toEqual([AUTO_MODE_KEY, AUTO_SEEN_KEY]);
     await t.auto.stopAll();
-    expect([...t.session.data.keys()]).toEqual([]);
+    expect([...t.session.data.keys()]).toEqual([AUTO_SEEN_KEY]);
     expect([...t.local.data.keys()].sort()).toEqual([AUTO_LEVELS_KEY, AUTO_STOP_KEY].sort());
   });
 });
@@ -346,8 +347,8 @@ describe('o ícone', () => {
 });
 
 describe('sessão 4.20: só a escolha, nenhum envio', () => {
-  it('o AUTO_SEND_LIVE está desligado até a sessão 4.21, e o módulo não conhece a fila de envios nem o agendador', () => {
-    expect(AUTO_SEND_LIVE).toBe(false);
+  it('o AUTO_SEND_LIVE está ligado desde a sessão 4.21, e o módulo não conhece a fila de envios nem o agendador', () => {
+    expect(AUTO_SEND_LIVE).toBe(true);
     expect(autosendSource).not.toMatch(/from '\.\/(sends|scheduler|send|connection|panelapi)'/);
     expect(autosendSource).not.toMatch(/approve\(|console\./);
   });

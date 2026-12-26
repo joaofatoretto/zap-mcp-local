@@ -5,6 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { messageIdSchema } from '@zap/shared';
 import { z } from 'zod';
+import type { ReadLedger } from './exposure';
 import { HiddenError, QUARANTINE_DAILY_CAP, QUARANTINE_REASONS } from './hidden';
 import type { HiddenErrorCode } from './hidden';
 import { errorCode } from './store';
@@ -139,8 +140,9 @@ export function restoreMessageHandler(provider: StoreProvider, args: RestoreMess
   });
 }
 
-/** Registra as tools (fora do createMcpServer, como as outras que só usam o banco). */
-export function registerQuarantineTools(server: McpServer, provider: StoreProvider): void {
+/** Registra as tools (fora do createMcpServer, como as outras que só usam o banco). reads (sessão 4.21): conta as mensagens que elas mostram. */
+export function registerQuarantineTools(server: McpServer, provider: StoreProvider, reads?: Pick<ReadLedger, 'note'>): void {
+  const counted = async (result: Promise<CallToolResult>): Promise<CallToolResult> => reads?.note(await result) ?? result;
   const codes: EraseCodes = new Map();
   server.registerTool(
     'quarantine_message',
@@ -150,11 +152,11 @@ export function registerQuarantineTools(server: McpServer, provider: StoreProvid
   server.registerTool(
     'delete_message',
     { description: DELETE_MESSAGE_DESCRIPTION, inputSchema: deleteMessageToolInputSchema.shape },
-    (args) => deleteMessageHandler(provider, args, codes),
+    (args) => counted(deleteMessageHandler(provider, args, codes)),
   );
   server.registerTool(
     'restore_message',
     { description: RESTORE_MESSAGE_DESCRIPTION, inputSchema: restoreMessageToolInputSchema.shape },
-    (args) => restoreMessageHandler(provider, args),
+    (args) => counted(restoreMessageHandler(provider, args)),
   );
 }

@@ -6,7 +6,7 @@ import type { QueueResult } from './drafts';
 
 /**
  * Envio automático (sessão 4.20): a escolha do usuário, onde ela fica e a função que diz se uma conversa sairia sem o clique agora, e por quê.
- * NADA aqui envia nem aprova: quem vai usar a resposta, junto das travas, é a sessão 4.21 (AUTO_SEND_LIVE).
+ * NADA aqui envia nem aprova: quem usa a resposta, junto das travas, é o autopilot.ts (sessão 4.21).
  * - O nível de cada conversa e o "parar tudo" moram no chrome.storage.local (sobrevivem ao Chrome); o auto mode, no storage.session: some quando o
  *   Chrome fecha ou a extensão se recarrega, e com ele desligado as de confiança voltam a pedir o clique.
  * - Só o painel muda qualquer um deles (panelapi.ts): nenhum método da bridge, tool do MCP, content script ou página.
@@ -15,10 +15,10 @@ import type { QueueResult } from './drafts';
  */
 
 /**
- * O envio automático já envia? A sessão 4.21 troca para true quando as travas e o envio existirem. Até lá o painel diz, em todo lugar, que toda
- * mensagem ainda pede o clique.
+ * O envio automático envia? true desde a sessão 4.21, com as travas do autopilot.ts. Em false, nada sai sem clique e o painel diz, em todo lugar, que
+ * toda mensagem ainda o pede.
  */
-export const AUTO_SEND_LIVE: boolean = false;
+export const AUTO_SEND_LIVE: boolean = true;
 
 /** chrome.storage.local: {v: 1, chats: LevelEntry[]}. Tem nomes de conversas. */
 export const AUTO_LEVELS_KEY = 'autoLevels';
@@ -194,6 +194,12 @@ export function autoBadge(state: AutoState, now: number, live = AUTO_SEND_LIVE):
   return { text: 'AUTO', color: '#2c5fb8', title: 'Zap: auto mode ligado até ' + until + '.' + soon };
 }
 
+/**
+ * chrome.storage.session: a hora mais nova que um service worker viu com o auto mode ligado (sessão 4.21), para o seguinte também notar que o relógio
+ * voltou. Gravada no máximo a cada SEEN_SAVE_MS.
+ */
+export const AUTO_SEEN_KEY = 'autoSeen';
+const SEEN_SAVE_MS = 20_000;
 /** O relógio voltar mais do que isto (um acerto de hora é menor) acaba com o auto mode: senão ele duraria mais do que o usuário escolheu. */
 export const CLOCK_BACK_MS = 60_000;
 
@@ -230,13 +236,20 @@ export interface AutoControl {
 const fail = (code: string, message: string): { ok: false; error: ProtocolError } => ({ ok: false, error: { code, message } });
 const notSaved = (what: string) => fail(ErrorCode.INTERNAL, 'Não deu para guardar a mudança: ' + what);
 
-export function createAutoControl(deps: { local: AutoStore; session: AutoStore; now?: () => number; onChange?: () => void }): AutoControl {
+export function createAutoControl(deps: {
+  local: AutoStore; session: AutoStore; now?: () => number;
+  /** Mudou, e já está guardado. */
+  onChange?: () => void;
+  /** Sessão 4.21: o usuário pediu agora para mudar algo (sem await antes): uma decisão que já começou não vale mais. */
+  onAsk?: () => void;
+}): AutoControl {
   const now = deps.now ?? Date.now;
   /** O parar e o desligar valem neste service worker mesmo que o storage não os guarde. */
   let held: { at: number } | undefined;
   let forcedOff = false;
-  /** A hora mais nova que este service worker já viu. */
+  /** A hora mais nova que este service worker já viu, e a que está guardada (undefined: ainda não lida). */
   let seen = 0;
+  let seenSaved: number | undefined;
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = chain.then(fn);
@@ -263,12 +276,21 @@ export function createAutoControl(deps: { local: AutoStore; session: AutoStore; 
     }
   };
   const readMode = async (): Promise<AutoMode | undefined> => {
+    if (seenSaved === undefined) {
+      const raw = await deps.session.get(AUTO_SEEN_KEY).catch(() => undefined);
+      seenSaved = isTime(raw) ? raw : 0;
+      seen = Math.max(seen, seenSaved);
+    }
     const t = now();
     const back = t < seen - CLOCK_BACK_MS;
     seen = back ? t : Math.max(seen, t);
     if (forcedOff) return undefined;
     try {
       const mode = parseMode(await deps.session.get(AUTO_MODE_KEY));
+      if (mode && !mode.ended && !back && seen - seenSaved >= SEEN_SAVE_MS) {
+        seenSaved = seen;
+        await deps.session.set({ [AUTO_SEEN_KEY]: seen }).catch(() => {});
+      }
       if (!mode || mode.ended || (!back && modeState(mode, t) === 'on')) return mode;
       const over: AutoMode = { ...mode, ended: true };
       // Sem conseguir gravar, vale a próxima leitura.
@@ -314,18 +336,24 @@ export function createAutoControl(deps: { local: AutoStore; session: AutoStore; 
       }
       forcedOff = false;
       seen = since;
+      seenSaved = since;
+      await deps.session.set({ [AUTO_SEEN_KEY]: since }).catch(() => {});
       return changed({ until });
     }),
 
-    turnOff: () => serial(async () => {
-      const done = await dropMode();
-      const r = changed({ off: true as const });
-      return done ? r : notSaved('o auto mode está desligado agora, mas isso pode não durar. Tente de novo.');
-    }),
+    turnOff: () => {
+      deps.onAsk?.();
+      return serial(async () => {
+        const done = await dropMode();
+        const r = changed({ off: true as const });
+        return done ? r : notSaved('o auto mode está desligado agora, mas isso pode não durar. Tente de novo.');
+      });
+    },
 
     stopAll: () => {
       // Antes de esperar a vez: nenhuma leitura pedida daqui em diante vê uma conversa liberada.
       held = { at: now() };
+      deps.onAsk?.();
       return serial(async () => {
         held ??= { at: now() };
         let saved = true;
@@ -352,7 +380,7 @@ export function createAutoControl(deps: { local: AutoStore; session: AutoStore; 
       return changed({ released: true as const });
     }),
 
-    setLevel: ({ ref, was, level }) => serial(async () => {
+    setLevel: ({ ref, was, level }) => (deps.onAsk?.(), serial(async () => {
       if (level !== null && !LEVELS.includes(level)) return fail(ErrorCode.BAD_REQUEST, 'Nível inválido; nada mudou.');
       if ((level === 'allow' || level === 'trust') && !canRelease(ref)) return fail(ErrorCode.BAD_REQUEST, 'Esta conversa só aceita "Sempre pedir"; nada mudou.');
       const saved = await readLevels();
@@ -371,7 +399,7 @@ export function createAutoControl(deps: { local: AutoStore; session: AutoStore; 
       }
       if (!(await saveLevels(next))) return notSaved('o nível continua como estava.');
       return changed({ level: level as AutoLevel | null });
-    }),
+    })),
 
     acceptDamage: () => serial(async () => {
       const saved = await readLevels();

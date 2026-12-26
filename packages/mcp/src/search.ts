@@ -2,6 +2,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import type { ReadLedger } from './exposure';
 import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, SEARCH_TEXT_MAX, errorCode, isValidYmd, norm } from './store';
 import type { StoreProvider } from './store';
 import { TRANSCRIPT_NOTE, untrusted } from './tools';
@@ -81,11 +82,14 @@ export async function searchMessagesHandler(provider: StoreProvider, args: Searc
   }
 }
 
-/** Registra a tool search_messages (fora do createMcpServer: os testes das outras tools nunca tocam num banco). */
-export function registerSearchTool(server: McpServer, provider: StoreProvider): void {
+/** Registra a tool search_messages (fora do createMcpServer: os testes das outras tools nunca tocam num banco). reads (sessão 4.21): conta o que ela entrega. */
+export function registerSearchTool(server: McpServer, provider: StoreProvider, reads?: Pick<ReadLedger, 'note'>): void {
   server.registerTool(
     'search_messages',
     { description: SEARCH_DESCRIPTION, inputSchema: searchMessagesToolInputSchema.shape },
-    (args) => searchMessagesHandler(provider, args),
+    async (args) => {
+      const result = await searchMessagesHandler(provider, args);
+      return reads?.note(result) ?? result;
+    },
   );
 }

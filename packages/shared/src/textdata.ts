@@ -202,6 +202,79 @@ export function findTextData(text: string): TextDatum[] {
   });
 }
 
+// Dados disfarçados (sessão 4.21) ---------------------------------------------------------------------
+
+const DATE = '(?:0?[1-9]|[12]\\d|3[01])/(?:0?[1-9]|1[0-2])(?:/(?:19|20)?\\d\\d)?';
+const TIME = '(?:[01]?\\d|2[0-3])(?::[0-5]\\d|h(?:[0-5]\\d)?)';
+const AMOUNT = '\\d{1,3}(?:\\.\\d{3})?,\\d\\d|\\d{1,3}\\.\\d{3}';
+/** Um grupo de dígitos, com o que se põe entre eles (o h de "16h30" conta). */
+const DIGIT_GROUP_RE = /\d(?:[\s.,:/\-()]|\d|(?<=\d)h(?!\p{L}))*/giu;
+/** Um grupo que é só uma data, hora ou ano (ou duas dessas coisas), ou um valor: não conta. Mais que isso seguido, ou com um dígito solto no meio, conta inteiro. */
+const PLAIN_GROUP_RE = new RegExp('^(?:(?:(?:' + [DATE, TIME, '(?:19|20)\\d\\d'].join('|') + ')(?:[\\s.,\\-()]+|$)){1,2}|(?:' + AMOUNT + ')[\\s.,\\-()]*)$', 'iu');
+/** Falando disto, com algum dígito solto ou número por extenso, datas, horas e valores também contam ("DDD 11, nove, 21:45, 15:30"). */
+const ABOUT_DATA_RE = /(?<!\p{L})(?:ddd|telefone|celular|chave|pix|zap|whats(?:app)?|liga|n[uú]mero|ag[eê]ncia)(?!\p{L})/iu;
+/** Um código de verificação pode ter só 4 dígitos, e vir escrito como uma hora ou um valor ("482.913"): aqui tudo conta. */
+const ABOUT_CODE_RE = /(?<!\p{L})(?:c[oó]digo|senha|token|pin)(?!\p{L})/iu;
+/** "a senha chega às 19:30", "vale de 10/05 a 12/05", "troquei em 2026": a hora, o dia ou o ano de alguma coisa, e não o código ou o telefone. */
+const WHEN_RE = new RegExp('(?<!\\p{L})(?:(?:[àa]s|dia|desde|at[eé]|em|das|de|entre|pelas|hoje|amanh[ãa]),?\\s+(?:' + TIME + '|' + DATE + ')(?:\\s+(?:e|a|[àa]s|ou|at[eé])\\s+(?:' + TIME + '|' + DATE + '))*|' +
+  '(?:em|desde|at[eé])\\s+(?:19|20)\\d\\d)(?![\\d.,:/\\-]*\\d)', 'giu');
+/** Um telefone sem DDD com as duas metades iguais a anos. */
+const YEARS_RE = /^(?:19|20)\d\d-(?:19|20)\d\d\W*$/u;
+const MONEY_RE = /\$ ?\d{1,3}(?:\.\d{3})?(?:,\d\d)?(?![\d.,]*\d)/gu;
+const MANY_AMOUNTS_RE = /(?:\$ ?\d[\d.,]*(?:\s|R|e|[+;]){0,4}){3}/iu;
+const NUMBER_WORDS = 'zero|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|' +
+  'vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzent[oa]s|trezent[oa]s|(?:quatro|seis|sete|oito|nove)cent[oa]s|quinhent[oa]s|mil|' +
+  'one|two|three|four|five|six|seven|eight|nine|tres|cuatro|siete|ocho|nueve|cero';
+const NUMBER_WORD_RE = new RegExp('(?<!\\p{L})(?:' + NUMBER_WORDS + ')(?!\\p{L})', 'giu');
+/** Quatro números seguidos, por extenso ou não ("um" e "uma" só contam aqui: sozinhos são artigos). */
+const NUMBER_RUN_RE = new RegExp('(?<!\\p{L})(?:(?:' + NUMBER_WORDS + '|uma?|uno|meia|\\d+)(?!\\p{L})(?:[^\\p{L}\\p{N}]{1,3}(?:e )?|$)){4,}', 'iu');
+const HIDING_RES: readonly RegExp[] = [
+  /@|:\/\/|(?<!\p{L})(?:https?|www|arroba)(?!\p{L})|[[({]\s?(?:\.|at|dot|ponto)\s?[\])}]/iu,
+  // Um ponto colado entre letras (qualquer sufixo, e os pontos de outras escritas), com espaço antes dele, ou por extenso.
+  /[\p{L}\p{N}][.\u{3002}\u{b7}\u{2022}\u{30fb}\u{2027}\u{2219}\u{22c5}]\p{L}{2,}/u,
+  new RegExp('[\\p{L}\\p{N}](?:\\s+\\.\\s*|\\s+(?:ponto|punto|dot)\\s*)' + SUFFIX + '(?:br)?(?![\\p{L}\\p{N}])', 'iu'),
+  /\.\s+com(?:\s*\.\s*br(?!\p{L})|\s*\/|\s*$)|(?<!\p{L})com[\s,_\-]{1,3}br(?!\p{L})/imu,
+  /[\p{L}\p{N}][^\p{L}\p{N}\s,;:!?'"’”)(\-…](?:com|net|org)(?![\p{L}\p{N}])/iu,
+  /(?<!\p{L})(?:(?:ponto|dot)\s+\p{L}{2,}|(?:wa|t|fb)\s*me|com|net|br|ly|gl)\s+barra\s+(?!d[aeo]s?(?!\p{L}))\p{L}/iu,
+  /(?<!\p{L})(?:g[\s\-]?mail|hotmail|yahoo|icloud|protonmail|no\s+bol)(?!\p{L})/iu,
+  // Um número de conta escrito como um valor ("a conta deu 1.250" não é um).
+  /(?<!\p{L})conta(?:\s+(?:corrente|poupan[cç]a|n[uú]mero|é))*[\s:]*\d{2,3}(?:\.\d{3})+(?!\d)/iu,
+  // Um código comprido, com algum dígito, e dígitos desenhados (menos as frações).
+  /(?=[a-z]*\d)[a-z0-9]{20,}/iu,
+  /(?![\u{bc}-\u{be}\u{2150}-\u{215e}])\p{No}/u,
+  // Letras parecidas de dois alfabetos na mesma palavra.
+  /\p{Script=Latin}[\p{L}\p{N}]*[\p{Script=Cyrillic}\p{Script=Greek}]|[\p{Script=Cyrillic}\p{Script=Greek}][\p{L}\p{N}]*\p{Script=Latin}/u,
+];
+/** Invisíveis (menos o que junta emojis) e os "brancos" que não são espaço. */
+const HIDDEN_CHAR_RE = /(?!\u{200d})\p{Cf}|[\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}]/u;
+
+/**
+ * Os textos de um rascunho (as mensagens de uma sequência, na ordem) têm, ou podem ter, uma chave Pix, um telefone, um e-mail ou um link? data: o
+ * findTextData achou; maybe: pode estar disfarçado (dígitos soltos ou por extenso, "arroba", "ponto com", um pedaço em cada mensagem, caracteres
+ * invisíveis), ou é um código ou uma conta (5 dígitos juntos). Errar para maybe só pede um clique. Não vê o que uma pessoa combinaria por outro código, nem um dado repartido em propostas diferentes.
+ */
+export function suspectData(texts: readonly string[]): 'data' | 'maybe' | null {
+  if (texts.some((t) => findTextData(t).length > 0)) return 'data';
+  const raw = texts.join('\n');
+  if (findTextData(raw).length > 0 || findTextData(texts.join('')).length > 0) return 'data';
+  if (HIDDEN_CHAR_RE.test(raw)) return 'maybe';
+  // Um dígito de outra escrita (arábico, por exemplo) é um dígito.
+  const text = fold(raw).text.replace(/\p{Nd}/gu, (c) => (c <= '9' ? c : '0')).replace(MONEY_RE, '$');
+  if (HIDING_RES.some((re) => re.test(text))) return 'maybe';
+  if (MANY_AMOUNTS_RE.test(fold(raw).text)) return 'maybe';
+  const code = ABOUT_CODE_RE.test(text);
+  const about = ABOUT_DATA_RE.test(text);
+  const groups = (code || about ? text.replace(WHEN_RE, ' ; ') : text).match(DIGIT_GROUP_RE) ?? [];
+  const odd = groups.filter((g) => !PLAIN_GROUP_RE.test(g.trim()) || (about && YEARS_RE.test(g.trim())));
+  const words = (text.match(NUMBER_WORD_RE) ?? []).length;
+  const loose = code || (about && (odd.length > 0 || words > 0)) ? groups : odd;
+  // Cinco dígitos juntos; separados por vírgula e espaço ("38, 40, 42") são uma lista, e contam só no total.
+  if (loose.some((g) => g.split(/,\s/u).some((part) => digitsOf(part).length >= 5 && (!PLAIN_GROUP_RE.test(part.trim()) || (about && YEARS_RE.test(part.trim())))))) return 'maybe';
+  const digits = digitsOf(loose.join('')).length;
+  if (digits >= (code ? 4 : 7) || digits + words >= 8) return 'maybe';
+  return NUMBER_RUN_RE.test(text.replace(DIGIT_GROUP_RE, (g) => (PLAIN_GROUP_RE.test(g.trim()) ? '; ; ' : g))) ? 'maybe' : null;
+}
+
 // Procurar numa mensagem -----------------------------------------------------------------------------
 
 /** Uma mensagem pronta para comparar com vários dados. */

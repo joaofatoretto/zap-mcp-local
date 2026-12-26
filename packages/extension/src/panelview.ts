@@ -12,11 +12,11 @@ import {
   PANEL_ACCEPT, PANEL_APPROVE_SEND, PANEL_CANCEL_SEND, PANEL_DISCARD, PANEL_DISCARD_SEND, PANEL_DISMISS, PANEL_DISMISS_QUEUE_NOTICE, PANEL_EDIT, PANEL_GET,
   PANEL_REMOVE_PART, PANEL_RESOLVE_SENT, PANEL_RESUME_SENDS, PANEL_SET_SAVE_CONTACT,
 } from './panelapi';
-import { SEND_EXPIRED, SEND_RELOADED, SEND_STOPPED, gapUntil, progressOf, sentNotice } from './sends';
+import { AUTO_BACK_MESSAGE, SEND_EXPIRED, SEND_RELOADED, SEND_STOPPED, gapUntil, progressOf, sentNotice } from './sends';
 import type { SendEntry, SendsView } from './sends';
 import { queueNoticeText } from './queuekeeper';
 import type { ConnStatusRecord, PanelReply, PanelSnapshot } from './panelapi';
-import { createAutoView } from './autoview';
+import { createAutoView, heldWhy } from './autoview';
 
 /**
  * Render e estado do painel lateral (sessão 2.3), separados do chrome.* para testar com jsdom. Todo conteúdo (nomes de conversas,
@@ -318,6 +318,7 @@ export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRe
     const doubt = e.uncertain ? 'a ' + (progress.sent + 1) + 'ª pode ter saído' : '';
     return (stopped ? 'Parada por você' : 'Parou no meio') + ': ' + [gone, doubt].filter((x) => x !== '').join('; ');
   }
+  if (e.held) return 'Voltou a pedir o clique: não sai';
   if (e.status === 'failed') return stopped ? 'Parado por você: não sai' : e.error?.code === SEND_EXPIRED ? 'Venceu' : e.error?.code === SEND_RELOADED ? 'Sem aprovação: não sai' : 'Falhou';
   if (view.halted) return 'Parado: espera você retomar';
   if (e.dayCapped) return 'Teto do dia atingido: não sai (vence às ' + SEND_DAY_START_HOUR + 'h, quando o dia do envio vira)';
@@ -337,7 +338,7 @@ export function sendStateLabel(e: SendEntry, view: SendsView, conn: ConnStatusRe
     return (progress.sent === 1 ? 'Saiu 1' : 'Saíram ' + progress.sent) + ' de ' + progress.of + '; a próxima ' + (e.notBefore > now ? 'em ' + formatWait(e.notBefore - now) : 'está saindo…');
   }
   const eta = Math.max(e.notBefore, gapUntil(view, e));
-  return eta > now ? 'Sai em ' + formatWait(eta - now) : 'Saindo…';
+  return eta > now ? (e.auto ? 'Sai sem clique em ' : 'Sai em ') + formatWait(eta - now) : 'Saindo…';
 }
 
 interface UiState {
@@ -560,8 +561,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   listHead.append(listTitle, listHint, blockLine);
   const list = el('div', 'list');
   const empty = el('p', 'empty', 'Nenhum rascunho na fila. Peça ao Claude para propor respostas.');
-  const footer = el('footer', 'foot', 'Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos (dá para parar até ela sair), ' +
-    'com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' conversas por dia (o dia vira às ' + SEND_DAY_START_HOUR + 'h) e ' +
+  const footer = el('footer', 'foot', 'Só sai o que você aprovar em Enviar, ou de uma conversa que você liberou em Níveis. Sai depois de alguns segundos ' +
+    '(dá para parar até lá), com intervalo entre envios e no máximo ' + SEND_DAILY_CAP + ' conversas por dia (o dia vira às ' + SEND_DAY_START_HOUR + 'h) e ' +
     SEND_HOURLY_CAP + ' por hora. Aceitar só põe o texto na caixa ' +
     'da conversa, para você revisar e enviar no WhatsApp.');
   const main = el('main', 'body');
@@ -1201,7 +1202,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     if (e.index !== undefined) head.append(el('span', 'chat-index', 'nº ' + (e.index + 1)));
     if (e.newChat) head.append(el('span', 'new-chat-tag', NEW_CHAT_TAG));
     if (e.newNumber) head.append(el('span', 'new-chat-tag new-number-tag', NEW_NUMBER_TAG));
-    head.append(el('time', 'when', 'aprovado ' + formatWhen(e.approvedAt, now())));
+    if (e.auto) head.append(el('span', 'auto-tag', 'Sem clique'));
+    head.append(el('time', 'when', (e.auto || e.held ? '' : 'aprovado ') + formatWhen(e.approvedAt, now())));
     row.append(head);
     if (e.newChat) row.append(el('p', 'new-chat-line', newChatLine(e.chat)));
     if (e.newNumber) row.append(numberBox(e.chat, e.profile, 'new-chat-line'));
@@ -1227,7 +1229,8 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     state.setAttribute('aria-live', 'polite');
     row.append(state);
     if (e.status === 'failed' && e.error) {
-      const box = el('p', 'error', e.error.message);
+      const why = e.error.message.startsWith(AUTO_BACK_MESSAGE) ? heldWhy(e.held) : undefined;
+      const box = el('p', 'error', e.error.message + (why === undefined ? '' : ' O motivo: ' + why));
       box.setAttribute('role', 'alert');
       row.append(box);
     }
@@ -1237,8 +1240,16 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
       box.setAttribute('role', 'alert');
       row.append(box);
     }
+    // Sessão 4.21: um sem clique que está saindo ainda pode ser parado, até o último instante.
+    if (e.status === 'sending' && e.auto && !e.stopping) {
+      const actions = el('div', 'actions');
+      const stop = button('Parar', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
+      stop.title = 'Se ela ainda não saiu, volta aos rascunhos.';
+      actions.append(stop);
+      row.append(actions);
+    }
     // Sessão 4.13: com uma mensagem da sequência saindo, dá para parar depois dela.
-    if (e.status === 'sending' && e.more && !e.stopping) {
+    if (e.status === 'sending' && !e.auto && e.more && !e.stopping) {
       const actions = el('div', 'actions');
       const stop = button('Parar depois desta', 'btn', () => void sendAction(e.id, PANEL_CANCEL_SEND));
       stop.title = 'A mensagem que está saindo termina; as que faltam não saem.';
@@ -1333,7 +1344,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
     let cursor: ChildNode | null = sendsList.firstChild;
     for (const e of items) {
       const sig = JSON.stringify([
-        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.emojiConversion === true, e.reaction ?? null, e.text, e.more ?? null, e.sent ?? null, e.uncertain === true, e.stopping === true, e.error, e.approvedAt,
+        e.status, e.chat, e.index, e.quote, e.newChat === true, e.newNumber === true, e.profile ?? null, e.saveContact ?? null, e.declinedContact ?? null, e.syncContact === false, e.emojiConversion === true, e.reaction ?? null, e.text, e.more ?? null, e.sent ?? null, e.uncertain === true, e.stopping === true, e.auto === true, e.held ?? null, e.error, e.approvedAt,
         ui.confirmDiscardSend === e.id, ui.sendErrors.get(e.id) ?? null,
       ]);
       let entry = sendRows.get(e.id);
@@ -1388,7 +1399,7 @@ export function createPanel(doc: Document, root: HTMLElement, api: PanelApi): Pa
   function render(): void {
     auto.remember(doc.activeElement);
     renderStatus();
-    auto.render(data.auto, data.drafts, sendsView().sends);
+    auto.render(data.auto, data.drafts, sendsView().sends, data.autoOut);
     renderGone();
     renderQueueNotice();
     renderNotice();

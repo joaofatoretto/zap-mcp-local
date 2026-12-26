@@ -88,6 +88,16 @@ export function readVisibleChats(doc: ParentNode): ChatRow[] {
     .map((r) => r.read);
 }
 
+/**
+ * Sessão 4.21: a conversa aberta tem a linha dela entre as montadas, marcada como a selecionada, e nenhuma outra montada tem o nome dela (fold)? É o que
+ * diz de quem é o que está aberto: o cabeçalho só diz o nome. Sem a linha à vista: não dá para dizer.
+ */
+export function openRowIsSole(doc: ParentNode, title: string, fold: (s: string) => string): boolean {
+  const rows = queryAllFirst(doc, CHAT_LIST_SELECTORS.row).map((el) => ({ name: readChatRow(el)?.item.name, open: queryFirst(el, CHAT_LIST_SELECTORS.selected) !== null }));
+  const alike = rows.filter((r) => r.name !== undefined && fold(r.name) === fold(title));
+  return alike.length === 1 && alike[0]!.open && rows.filter((r) => r.open).length === 1;
+}
+
 /** Total de conversas da lista (aria-rowcount do grid), ou null. */
 export function readChatTotal(doc: ParentNode): number | null {
   const raw = queryFirst(doc, CHAT_LIST_SELECTORS.grid)?.getAttribute('aria-rowcount');

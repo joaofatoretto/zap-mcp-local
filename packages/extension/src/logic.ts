@@ -86,6 +86,10 @@ export const CONTENT_SAVE_CONTACT = 'zap:saveContact';
 export const CONTENT_WATCH_START = 'zap:watchStart';
 /** O mesmo para várias conversas ou qualquer mensagem nova (sessão 1.9). */
 export const CONTENT_WATCH_LIST_START = 'zap:watchListStart';
+/** Mensagem interna service worker -> content script (sessão 4.21): para a digitação do envio sem clique em andamento, se houver. */
+export const CONTENT_STOP_TYPING = 'zap:stopTyping';
+/** Mensagem interna content script -> service worker (sessão 4.21): {key}, a última pergunta de um envio sem clique antes do Enter. */
+export const AUTO_GATE = 'zap:autoGate';
 /** Mensagem interna options -> service worker. */
 export const GET_STATUS = 'zap:getStatus';
 /** Mensagem interna content script -> service worker (acorda o worker ao abrir o WhatsApp Web). */
@@ -169,6 +173,11 @@ export interface ExtensionControl {
   numbers?: NumberMethods;
   /** As observações da lista (sessão 1.8, watchhub.ts). Sem elas, nenhum watch_start passa. */
   watches?: Pick<WatchHub, 'expect' | 'stop'>;
+  /**
+   * Sessão 4.21: o que veio da aba, antes de a resposta sair. sole: o content script viu uma conversa só com o nome da que está aberta; fica aqui, e
+   * nunca vai na resposta.
+   */
+  answered?(res: ResponseMessage, sole: boolean): void;
 }
 
 /** O que o handleRequest usa das consultas de número (numberchecks.ts; injetável para os testes). */
@@ -205,6 +214,13 @@ export interface SendMethods {
    * conversa. Fora disso, undefined.
    */
   typeAfter?(params: { chat: string; text: string }): Promise<string | undefined>;
+  /**
+   * Sessão 4.21: um passo open_chat ou type_draft do painel: num envio sem clique, os parâmetros que valem (a conversa da fila, unique), ou a
+   * recusa se ele voltou a pedir o clique. Fora de um envio sem clique, os mesmos.
+   */
+  openStep?<T extends object>(params: T): Promise<Outcome<T>>;
+  typeStep?(): Promise<Outcome<{ stoppable?: true }>>;
+  noteOpened?(name: string): Promise<void>;
 }
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: ProtocolError };
@@ -270,6 +286,8 @@ export async function handleRequest(
   let lookup: { number: string; numbers: NumberMethods } | undefined;
   /** Só o open_number (sessão 4.9): o número pedido (canônico), para a fila de envios registrar um nome conferido nos dados do contato. */
   let openedNumber: string | undefined;
+  /** Só o open_chat de um envio sem clique (sessão 4.21): a conversa que ele abrir é a única com o nome. */
+  let openedUnique = false;
   if (req.method === Method.reload_extension && control) {
     // Usado pelo deploy (deploy:win): a extensão relê os arquivos do disco sem ninguém abrir chrome://extensions.
     const params = reloadExtensionParamsSchema.safeParse(req.params ?? {});
@@ -309,7 +327,11 @@ export async function handleRequest(
   } else if (req.method === Method.open_chat) {
     const params = openChatParamsSchema.safeParse(req.params ?? {});
     if (!params.success) return err(req.id, ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para open_chat.');
-    message = { type: CONTENT_OPEN_CHAT, params: params.data };
+    // Sessão 4.21: o que a bridge pede não basta para um envio sem clique: a conversa vem da fila, e tem que ser a única com o nome.
+    const step = req.panel === true ? await control?.sends?.openStep?.(params.data) : undefined;
+    if (step && !step.ok) return err(req.id, step.error.code, step.error.message);
+    openedUnique = (step?.value ?? params.data).unique === true && req.panel === true;
+    message = { type: CONTENT_OPEN_CHAT, params: step?.value ?? params.data };
     resultSchema = openChatResultSchema;
   } else if (req.method === Method.read_messages) {
     const params = readMessagesParamsSchema.safeParse(req.params ?? {});
@@ -324,7 +346,9 @@ export async function handleRequest(
     }
     // Sessão 4.13: numa sequência, a fila diz depois de qual mensagem esta sai. Se a leitura falhar, o send_draft ainda confere.
     const after = req.panel === true ? await control?.sends?.typeAfter?.(params.data).catch(() => undefined) : undefined;
-    message = { type: CONTENT_TYPE_DRAFT, params: { ...params.data, ...(after === undefined ? {} : { after }) } };
+    const step = req.panel === true ? await control?.sends?.typeStep?.() : undefined;
+    if (step && !step.ok) return err(req.id, step.error.code, step.error.message);
+    message = { type: CONTENT_TYPE_DRAFT, params: { ...params.data, ...(after === undefined ? {} : { after }), ...step?.value } };
     resultSchema = typeDraftResultSchema;
   } else if (req.method === Method.clear_draft) {
     const params = clearDraftParamsSchema.safeParse(req.params ?? {});
@@ -548,6 +572,7 @@ export async function handleRequest(
       return err(req.id, ErrorCode.INTERNAL, 'A consulta deu certo, mas não deu para guardá-la (o rascunho com esse número seria recusado): consulte de novo.');
     }
   }
+  if (openedUnique) await control?.sends?.noteOpened?.((parsed.data as { name: string }).name);
   if (openedNumber !== undefined) {
     // Sessão 4.9: uma conta comercial mostra o nome da empresa no cabeçalho. Só com verifiedBy (o número conferido nos dados do
     // contato) o nome vai à fila de envios, com o número pedido; ela só o aceita para o envio em andamento com esse número. Falhar aqui
@@ -561,7 +586,9 @@ export async function handleRequest(
       }
     }
   }
-  return { type: 'response', id: req.id, ok: true, result: parsed.data };
+  const response: ResponseMessage = { type: 'response', id: req.id, ok: true, result: parsed.data };
+  control?.answered?.(response, (raw as { sole?: unknown }).sole === true);
+  return response;
 }
 
 /**

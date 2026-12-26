@@ -461,7 +461,7 @@ const SCOPES: { [G in keyof typeof SELECTOR_GROUPS]: Record<keyof (typeof SELECT
   chatList: {
     grid: 'doc', scroller: 'doc', row: 'doc', archivedButton: 'doc', rowIndex: 'chatRow', title: 'chatRow', timestamp: 'chatRow', preview: 'chatRow',
     previewText: 'chatRow', previewReaction: 'chatRow', previewSender: 'chatRow', previewMediaSymbol: 'chatRow', previewStatusTick: 'chatRow', unreadBadge: 'chatRow', muted: 'chatRow',
-    pinned: 'chatRow', mention: 'chatRow', rowClickTarget: 'chatRow',
+    pinned: 'chatRow', mention: 'chatRow', rowClickTarget: 'chatRow', selected: 'chatRow',
   },
   conversation: {
     root: 'doc', header: 'doc', headerTitle: 'doc', messages: 'doc', messageRow: 'doc', messageItem: 'msgRow', bubble: 'msgRow',
@@ -481,6 +481,8 @@ function resolveAll(): Map<string, Element | null> {
   document.body.insertAdjacentHTML('beforeend', GROUP_MESSAGE_HTML + MEDIA_MESSAGES_HTML + GROUP_POLL_HTML);
   queryFirst(document, CHAT_LIST_SELECTORS.grid)!.insertAdjacentHTML('beforeend',
     chatRowHtml({ index: 90, title: 'Reação Inventada', time: '10:00', preview: 'Combinado', reaction: { emoji: '👍' } }));
+  // A linha da conversa aberta (sessão 4.21).
+  document.querySelector('[data-chatlist-index="0"]')!.setAttribute('aria-selected', 'true');
   const chatRows = queryAllFirst(document, CHAT_LIST_SELECTORS.row);
   const msgRows = Array.from(document.querySelectorAll('[role="row"]')).filter((r) => !chatRows.includes(r));
   const out = new Map<string, Element | null>();

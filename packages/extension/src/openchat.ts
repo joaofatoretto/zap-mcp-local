@@ -90,6 +90,8 @@ export interface OpenChatOptions {
    * sem vê-la. Só mais restritivo.
    */
   verifyRow?: boolean | undefined;
+  /** Sessão 4.21, só um envio sem clique: a conversa tem que ser a única com o nome exato na pesquisa da lista (openUnique). */
+  unique?: boolean | undefined;
 }
 
 /**
@@ -330,6 +332,24 @@ export async function typeSearchQuery(
   return fail(typed.error.code, typed.error.message);
 }
 
+const NOT_UNIQUE = 'A pesquisa do WhatsApp não prova que esta é a única conversa com esse nome exato: nada foi clicado.';
+
+/**
+ * Sessão 4.21: por que os resultados não provam que há uma conversa só com o nome exato; null: provam. Conta tudo o que a pesquisa mostra fora de
+ * "Mensagens" (conversas, contatos e seções desconhecidas), sem maiúsculas nem acentos: um nome quase igual já é dúvida. Não vê o que a pesquisa do
+ * WhatsApp não mostra.
+ */
+function notUnique<E>(
+  search: ChatSearchAccess<E>, rows: readonly ChatRowHandle<E>[], key: string, folded: string, complete: boolean,
+): typeof ErrorCode.CHAT_NOT_FOUND | typeof ErrorCode.CHAT_AMBIGUOUS | null {
+  const alike = rows.filter((r) => foldName(r.item.name) === folded);
+  const seen = search.inspect?.();
+  if (alike.length === 0 && complete) return ErrorCode.CHAT_NOT_FOUND;
+  if (alike.length !== 1 || chatNameKey(alike[0]!.item.name) !== key || !complete) return ErrorCode.CHAT_AMBIGUOUS;
+  if (seen && (seen.unreadable > 0 || seen.othersComplete !== true || seen.items.filter((i) => foldName(i.name) === folded).length !== 1)) return ErrorCode.CHAT_AMBIGUOUS;
+  return null;
+}
+
 /**
  * Acha a linha pela pesquisa da lista (sem index): digita o nome, espera os resultados e fica com os de nome exato (na falta, sem
  * maiúsculas/acentos) da seção "Conversas": nenhum, CHAT_NOT_FOUND; mais de um, CHAT_AMBIGUOUS (na pesquisa não dá para saber a
@@ -340,7 +360,7 @@ export async function typeSearchQuery(
  * typeEndAt: nenhum grafema começa depois dele (padrão: FIND_SEARCH.typeBudgetMs do começo).
  */
 async function findBySearch<E>(
-  search: ChatSearchAccess<E>, pace: Pace, name: string, opts: { typeEndAt?: number | undefined },
+  search: ChatSearchAccess<E>, pace: Pace, name: string, opts: { typeEndAt?: number | undefined; unique?: boolean },
 ): Promise<FoundChatRow<E> | Failure | 'unavailable'> {
   const t0 = pace.now();
   const key = chatNameKey(name);
@@ -378,6 +398,10 @@ async function findBySearch<E>(
     const exact = rows.filter((r) => chatNameKey(r.item.name) === key);
     const candidates = exact.length > 0 ? exact : rows.filter((r) => foldName(r.item.name) === folded);
     const complete = search.complete();
+    if (opts.unique) {
+      const why = notUnique(search, rows, key, folded, complete);
+      if (why !== null) return failCleared(why, why === ErrorCode.CHAT_NOT_FOUND ? 'A pesquisa do WhatsApp não achou uma conversa com exatamente esse nome.' : NOT_UNIQUE);
+    }
     if (candidates.length === 0) {
       return failCleared(
         ErrorCode.CHAT_NOT_FOUND,
@@ -567,6 +591,7 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
   const notReady = await readyChatList(page, pace);
   if (notReady) return notReady;
   const budgetMs = Math.max(0, (opts.budgetMs ?? OPEN_CHAT_BUDGET_MS) - (pace.now() - t0));
+  if (opts.unique) return openUnique(page, pace, opts, deadline);
 
   // Atalho "já aberta" só com o nome exato e sem index: com homônimas, o cabeçalho não diz qual delas está aberta. Se as linhas
   // montadas mostram duas ou mais com esse nome, é ambíguo (nunca diz que "a" conversa já está aberta).
@@ -603,6 +628,30 @@ export async function openChat<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenC
     throw e;
   }
   // A pesquisa é limpa no fim, sempre; numa falha, a mensagem diz se ela ficou com texto.
+  return withSearchState(result, await found.clearSearch());
+}
+
+/**
+ * Sessão 4.21: a conversa de um envio sem clique. O nome sozinho não basta: nem a linha montada (outra igual pode estar mais abaixo) nem o cabeçalho
+ * de uma já aberta provam qual é ela. Sempre pela pesquisa da lista, com um resultado só e o nome exato (notUnique), e sempre clicando nele; a que
+ * abriu tem que mostrar exatamente esse nome. Aba escondida, sem pesquisa ou qualquer dúvida: não abre.
+ */
+async function openUnique<E>(page: OpenChatPage<E>, pace: Pace, opts: OpenChatOptions, end: number): Promise<OpenChatResult | Failure> {
+  if (opts.index !== undefined || page.isHidden() || !page.search) {
+    return fail(ErrorCode.CHAT_OPEN_FAILED, 'Não deu para conferir pela pesquisa que há uma conversa só com esse nome (a aba do WhatsApp está em segundo plano?): nada foi clicado.');
+  }
+  const typeEndAt = Math.min(pace.now() + FIND_SEARCH.typeMaxMs, end - FIND_SEARCH.resultsWaitMs - FIND_SEARCH.clearReserveMs - OPEN_AFTER_FIND_MS);
+  const found = await findBySearch(page.search, pace, opts.name, { typeEndAt, unique: true });
+  if (found === 'unavailable') return fail(ErrorCode.CHAT_OPEN_FAILED, 'A pesquisa da lista do WhatsApp não está na página: nada foi clicado.');
+  if ('ok' in found) return found;
+  const exact = (title: string): boolean => sameChatName(title, opts.name);
+  let result: OpenChatResult | Failure;
+  try {
+    result = await clickFound(page, pace, { ...opts, allowUnread: false, allowMarked: false }, found, end - FIND_SEARCH.clearReserveMs, { hidden: false, titleMatches: exact });
+  } catch (e) {
+    await found.clearSearch().catch(() => null);
+    throw e;
+  }
   return withSearchState(result, await found.clearSearch());
 }
 

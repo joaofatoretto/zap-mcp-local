@@ -739,6 +739,41 @@ describe('fila de envios: tetos por conversa (sessão 4.5)', () => {
 });
 
 describe('fila de envios: um clique, espera e cancelar na espera (sessão 4.5)', () => {
+  it('o relógio volta entre dois cliques na mesma conversa: saem na ordem dos cliques (sessão 4.21)', async () => {
+    const s = setup();
+    await approved(s, 'Fulana Teste', 'primeira');
+    s.advance(-2 * 60_000);
+    await approved(s, 'Fulana Teste', 'segunda');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    // A segunda já poderia sair; a primeira ainda espera a hora dela.
+    expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
+    s.advance(2 * 60_000);
+    const r = await s.sends.tick(s.ctx());
+    expect(s.calls.map((c) => c.draft.text)).toEqual(['primeira']);
+    s.reply({ ok: true, outcome: okOutcome() });
+    await r.started!.done;
+    s.advance(SEND_SAME_CHAT_GAP_MAX_MS);
+    await s.sends.tick(s.ctx());
+    expect(s.calls.map((c) => c.draft.text)).toEqual(['primeira', 'segunda']);
+  });
+
+  it('entre conversas também vale a ordem dos cliques; e uma de nome só parecido não espera a outra', async () => {
+    const s = setup();
+    await approved(s, 'mae', 'primeira');
+    s.advance(-2 * 60_000);
+    await approved(s, 'Mãe', 'segunda');
+    s.advance(SEND_FIRST_DELAY_MAX_MS);
+    await s.sends.tick(s.ctx());
+    expect(s.calls.map((c) => c.draft.text)).toEqual(['segunda']);
+    const x = setup();
+    await approved(x, 'mae', 'primeira');
+    x.advance(-2 * 60_000);
+    await approved(x, 'Outra Teste', 'segunda');
+    x.advance(5 * 60_000);
+    await x.sends.tick(x.ctx());
+    expect(x.calls.map((c) => c.draft.text)).toEqual(['primeira']);
+  });
+
   it('mensagens seguidas para a mesma conversa: 3 a 8 s entre elas; para outra conversa, 30 a 90 s', async () => {
     expect([SEND_SAME_CHAT_GAP_MIN_MS, SEND_SAME_CHAT_GAP_MAX_MS]).toEqual([3_000, 8_000]);
     const s = setup();
@@ -2179,5 +2214,31 @@ describe('reações aprovadas (sessão 4.12)', () => {
     u.reply({ ok: true, outcome: okOutcome(false) });
     await v.done;
     expect((await u.sends.state()).halted).toMatchObject({ code: SEND_UNVERIFIED, message: expect.stringContaining('A reação em') });
+  });
+});
+
+describe('envio sem clique e a fila (sessão 4.21)', () => {
+  const auto = (o: object = {}) => ({ id: 'a1', chat: 'Fulana Teste', text: SECRET, auto: true, status: 'approved', createdAt: T0, approvedAt: T0, notBefore: T0, updatedAt: T0, ...o });
+  it('sem as travas (guard), nenhum entra nem sai: o que estiver marcado volta aos rascunhos', async () => {
+    const s = setup({ sends: { sends: [auto()] } });
+    expect((await s.sends.tick(s.ctx())).started).toBeUndefined();
+    expect(s.calls).toEqual([]);
+    expect((await s.drafts.state()).drafts).toMatchObject([{ id: 'a1', status: 'pending', held: 'not_live' }]);
+    const p = await s.drafts.propose({ chat: 'Beltrano Teste', text: 'oi' });
+    expect(await s.sends.approveAuto(p.ok ? p.value.id : '')).toBe('not_live');
+    expect(await s.sends.gate('ticket-000000000001')).toBe(false);
+  });
+  it('uma recarga da extensão nunca o traz de volta aprovado, nem marcado', async () => {
+    const s = setup();
+    expect(await s.sends.adopt({ sends: [auto(), auto({ id: 'a2', chat: 'Beltrano Teste', status: 'sending' })] })).toBe(2);
+    const { sends } = await s.sends.state();
+    expect(sends.map((e) => [e.status, e.auto])).toEqual([['failed', undefined], ['failed', undefined]]);
+  });
+  it('a marca só dá mais uma conferência: um envio com clique nunca passa pela última pergunta', async () => {
+    const s = setup();
+    await started(s);
+    const r = await s.sends.authorize({ chat: 'Fulana Teste', ticket: s.calls[0]!.ticket });
+    expect(r.ok && 'gate' in r.value).toBe(false);
+    expect(s.calls[0]!.draft).not.toHaveProperty('auto');
   });
 });

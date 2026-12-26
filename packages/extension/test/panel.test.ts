@@ -181,7 +181,7 @@ describe('painel: status', () => {
     const empty = m.root.querySelector('.empty') as HTMLElement;
     expect(empty.hidden).toBe(false);
     expect(empty.textContent).toBe('Nenhum rascunho na fila. Peça ao Claude para propor respostas.');
-    expect(m.root.querySelector('.foot')!.textContent).toContain('Nada é enviado');
+    expect(m.root.querySelector('.foot')!.textContent).toContain('Só sai o que você aprovar em Enviar');
   });
 });
 
@@ -683,7 +683,7 @@ describe('painel: Enviar com um clique (sessão 4.5)', () => {
     expect(m.root.querySelectorAll('.draft .btn.primary')).toHaveLength(0);
     expect(accept!.title).toContain('sem enviar');
     expect(m.root.querySelector('.foot')!.textContent).toMatch(
-      /^Nada é enviado sem você: Enviar manda a mensagem depois de alguns segundos \(dá para parar até ela sair\), com intervalo entre envios e no máximo 50 conversas por dia \(o dia vira às 8h\) e 10 por hora\. Aceitar só põe o texto na caixa/,
+      /^Só sai o que você aprovar em Enviar, ou de uma conversa que você liberou em Níveis\. Sai depois de alguns segundos \(dá para parar até lá\), com intervalo entre envios e no máximo 50 conversas por dia \(o dia vira às 8h\) e 10 por hora\. Aceitar só põe o texto na caixa/,
     );
   });
 

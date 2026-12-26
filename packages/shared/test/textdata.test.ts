@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dataMatcher, findTextData, prepareText } from '../src/index';
+import { dataMatcher, findTextData, prepareText, suspectData } from '../src/index';
 
 // Sessão 4.17. Dados inventados (os CPFs e CNPJs são os de exemplo de sempre).
 const UUID = '1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d';
@@ -148,4 +148,44 @@ describe('dataMatcher', () => {
     expect(has('fulano.teste@exemplo.com', 'é fulano ponto teste arroba exemplo ponto com', true)).toBe(true);
     expect(has('fulano.teste@exemplo.com', 'é fulano ponto teste arroba exemplo ponto com')).toBe(false);
   });
+});
+
+describe('suspectData (sessão 4.21): o que não sai sem clique', () => {
+  const ZERO_WIDTH = String.fromCodePoint(0x200b);
+  it.each([
+    'Oi, tudo bem?', 'Combinado, dia 25/12 às 14:30 então', 'Chego às 15h, 16h30 no máximo. Me liga', 'Ficou R$ 1.234,56 no total, 2 parcelas de 617,28', 'Tudo certo. com certeza',
+    'Beleza, uma hora ou duas', 'Dois ou três dias, uns cinco no máximo', 'de 2025 a 2026 e 25/12/2026 14:30 até 26/12/2026', 'na rua tal, 1234, apto 56', '👨‍👩‍👧 abraço ❤️',
+    '1. leite\n2. pão\n3. ovos\n4. café', 'kkkk rsrs... ok', 'às 10, 11 ou 12', 'Tenho 10:30, 11:00 ou 14:00', 'dias 12/01, 13/01 e 15/01, das 9h às 18h', 'cem por cento! mil beijos', 'ficou 12.500,00 no total',
+    'R$ 12.500 à vista', 'metade ½ de cada', 'até certo ponto, sim', 'com a barra de rolagem', 'são 3 mil e duzentos reais', 'comprei um bolo com barra de chocolate', 'o segurança me barra sempre na porta', 'temos os tamanhos 38, 40, 42', 'pode ser dia 10, 11, 12', 'já são 12.500 seguidores',
+    'abre o Outlook aí', 'vi no site do UOL', 'nasceu em 12/05/1990 às 3h20', 'um dos dois dos filhos dos vizinhos dos fundos dos prédios dos lados dos correios', 'o código do bloco é 12', 'te faço o pix dia 25/12 às 14h',
+    'R$ 10,00 a entrada e R$ 20,00 o resto', 'beleza, com certeza', 'pego a chave dia 12/03/2026', 'deixei a chave na portaria às 19:30, volto 21:15', 'faço o pix dia 10/05/2026', 'o pix de R$ 50,00 cai dia 10/05 às 19:30', 'te ligo no celular dia 10/05 às 19h30',
+    'meu celular quebrou, volto às 19:30 ou 20:15', 'me liga às 14:30', 'a senha do evento chega amanhã às 19:30', 'o código vence dia 10/05/2026, às 14h30', 'passo a senha dia 12/03 até 18:00', 'é no número 120, te espero às 19:30', 'me liga às 10:30 ou às 14:30, tenho duas reuniões', 'conta comigo dia 10/05 às 19:30, levo 2 amigos', 'troquei a senha em 2026', 'reviso o código entre 14:00 e 16:00', 'o código vale de 10/05 a 12/05', 'te mando a senha amanhã, 19:30', 'a conta deu 1.250', 'a conta deu 12.500 no total', 'a sala é a 1204, bloco 3',
+  ])('nada: %s', (t) => expect(suspectData([t])).toBeNull());
+
+  it.each([
+    'fulana@exemplo.com', 'liga no 11 90000-1234', 'https://exemplo.test/x', 'exemplo.com', 'chave ' + UUID, BRCODE, '111.444.777-35',
+  ])('dado: %s', (t) => {
+    expect(suspectData([t])).toBe('data');
+    expect(suspectData(['Oi', 'segue:', t])).toBe('data');
+  });
+
+  it.each([
+    'um um nove zero zero zero zero um dois três quatro', 'onze nove oito sete', 'me chama: 1 1 9 0 0 0 0 1 2 3 4', '11-9000-0', '1️⃣1️⃣9️⃣0️⃣0️⃣0️⃣0️⃣', '١١٩٠٠٠٠١٢٣٤', '１１ ９００ ００１',
+    'fulano arroba exemplo', 'fala com @fulano', 'site exemplo ponto com', 'exemplo . com', 'exemplo[.]com', 'exemplo (ponto) com', 'exemplo. com', 'evil.top', 'http evil', 'abcdef0123456789abcdef0123',
+    'onze, novecentos e oitenta e sete, seiscentos e cinquenta e quatro, trezentos e vinte e um', 'R$ 119.876.543,21', 'meu número é 11 9 21:45 15:30', '11 9 12/12 10/11', '❶❶ ❾❽❼❻❺❹❸❷❶', '⓵⓵ ⓽⓼⓻', '⑴⑴ ⑼⑻',
+    '⒈⒈⒐⒏', 'lojaexemplo pontocom', 'loja exemplo ponto combr', 'lojaexemplo ponto vip barra pix', 't me barra lojaexemplo', 'wa me barra fulana', 'lojaexemplo com br', 'lojaexemplo,com,br',
+    'lojaexemplo-com-br', 'exemplo。com/pix', 'exemplo｡com', 'exemplo·com', 'exemplo•com', 'chave pix: fulanasilva no gmail', 'pix fulanasilva gmail com', 'seu código do WhatsApp é 482913', 'faz pra conta 98765-4', 'DDD 11, nove, 21:45, 15:30', 'DDD 11, nove, 1987, 2034', '21:45 15:30 é o final, começo 11 9 87', 'meu número: 1998 2015 2034', '11/9 21:45 15:30', 'R$ 11,98 R$ 76,54 R$ 32,10',
+    'exemplo‣com', 'fulanasilva g mail', 'fulanasilva no bol', 'código: 48 29 e 13', 'a senha é 4829', 'seu código do WhatsApp é 482.913', 'a senha é 482.913', 'conta 123.456 agência 12', 'código: 21:45', 'token 1987', 'o código é 21:45, às 15:30', 'a senha chega às 482.913', 'o código: às 21:45 48 29', 'conta 98.765', 'meu telefone é 2021-1990', 'chave pix: 2021-1990', 'me liga no telefone 2098-2015', 'meu zap: 21:45 15:30, onze, nove', 'meu zap: 21:45 15:30, começo 11 9', 'me liga: 11 9, depois 1987 e 2034',
+    'meu número: 1998 2015 e depois 2034, 11', 'R$ 11,98; R$ 76,54; R$ 32,10',
+    'р' + 'aypal', 'oi' + ZERO_WIDTH + 'zinho', 'five five five zero one two', 'obrigado.abraço',
+  ])('pode ser: %s', (t) => expect(suspectData([t])).toBe('maybe'));
+
+  it('um pedaço em cada mensagem da sequência', () => {
+    expect(suspectData(['fulana@', 'exemplo.com'])).toBe('data');
+    expect(suspectData(['11 9', '0000', '1234'])).not.toBeNull();
+    expect(suspectData(['11', '90', '00', '01'])).toBe('maybe');
+  });
+
+  // O que ela não vê, para ninguém supor que vê: estes passam.
+  it.each(['meu numero termina em 1234', 'o começo é 11 90', 'i i g o o o o', 'manda no mesmo de sempre', 'me chama no insta fulana_silva', 'o código chega às 21:45', 'lojaexemplo ponto vip', 'fulanasilva no outlook', 'começa com 119.876 e termina com 543.210', 'onze, depois nove, depois oito'])('não vê: %s', (t) => expect(suspectData([t])).toBeNull());
 });

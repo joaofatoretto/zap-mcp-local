@@ -2,8 +2,11 @@ import { ErrorCode } from '@zap/shared';
 import type { ProtocolError } from '@zap/shared';
 import { chatRefOf } from './autosend';
 import type { AutoControl, AutoState } from './autosend';
+import type { AutoGuard } from './autopilot';
+import type { AutoSentItem } from './autolog';
 import type { ConnectionStatus } from './connection';
 import type { DraftEntry, DraftQueue, LastAccept } from './drafts';
+import type { Exposure } from './listening';
 import type { QueueKeeper, QueueNotice } from './queuekeeper';
 import type { SendQueue, SendsView } from './sends';
 
@@ -20,7 +23,8 @@ export const PANEL_DISMISS = 'zap:panel:dismiss';
 /**
  * Envio aprovado (sessão 4.1): só o clique "Enviar" do cartão no painel manda isto (sessão 4.5: um clique, sem confirmação), com o id
  * e o texto exato que o cartão mostra.
- * Nenhum método da bridge nem tool do MCP aprova, cancela ou retoma envios.
+ * Nenhum método da bridge nem tool do MCP aprova, cancela ou retoma envios. O outro caminho para a fila é o nível que o usuário deu à conversa
+ * (sessão 4.21, autopilot.ts), e ele também só se escolhe aqui.
  */
 export const PANEL_APPROVE_SEND = 'zap:panel:approve_send';
 /** Volta um envio (aprovado ou que falhou) à fila de rascunhos. */
@@ -79,6 +83,13 @@ export interface PanelSnapshot {
   queueNotice?: QueueNotice;
   /** Sessão 4.20: os níveis das conversas, o auto mode e o parar tudo. */
   auto?: AutoState;
+  /** Sessão 4.21: o que saiu sem clique, e por que as conversas em Confiança pedem o clique agora. */
+  autoOut?: AutoOut;
+}
+export interface AutoOut {
+  /** Da mais nova para a mais antiga: só a conversa, a hora e como terminou. */
+  sent: AutoSentItem[];
+  exposure: Exposure | null;
 }
 
 export type PanelReply = { ok: true; snapshot?: PanelSnapshot } | { ok: false; error: ProtocolError };
@@ -109,6 +120,17 @@ export interface PanelDeps {
   keeper?: Pick<QueueKeeper, 'notice' | 'dismissNotice' | 'closing'>;
   /** Sessão 4.20: a escolha do envio automático. */
   auto?: AutoControl;
+  /** Sessão 4.21. */
+  autoOut?(): Promise<AutoOut>;
+  pilot?: Pick<AutoGuard, 'userActed'>;
+}
+
+/** Sessão 4.21: o usuário resolveu o rascunho: a conversa dele não espera mais por algo que o agente tirou. */
+async function acted(deps: PanelDeps, id: unknown, run: () => Promise<{ ok: true } | { ok: false; error: ProtocolError }>): Promise<PanelReply> {
+  const d = deps.pilot ? (await deps.queue.state()).drafts.find((x) => x.id === id) : undefined;
+  const r = await run();
+  if (r.ok && d) deps.pilot!.userActed(d, false);
+  return r.ok ? { ok: true } : { ok: false, error: r.error };
 }
 
 function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: ProtocolError }): PanelReply {
@@ -121,7 +143,10 @@ function sendsChanged(deps: PanelDeps, r: { ok: true } | { ok: false; error: Pro
   return { ok: true };
 }
 
-/** Sessão 4.20: as mensagens do envio automático. Nenhuma aprova nem envia: só guardam a escolha do usuário. */
+/**
+ * Sessão 4.20: as mensagens do envio automático. Só guardam a escolha do usuário: nenhuma aprova nem envia, e um rascunho que já estava no painel
+ * continua pedindo o clique (sessão 4.21).
+ */
 async function handleAuto(m: { type?: unknown; id?: unknown; ms?: unknown; chat?: unknown; kind?: unknown; was?: unknown; level?: unknown }, auto: AutoControl, deps: PanelDeps): Promise<PanelReply | undefined> {
   const reply = (r: { ok: true } | { ok: false; error: ProtocolError }): PanelReply => (r.ok ? { ok: true } : { ok: false, error: r.error });
   switch (m.type) {
@@ -167,11 +192,12 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
       const sends = await deps.sends.state();
       const queueNotice = await deps.keeper?.notice().catch(() => undefined);
       const auto = await deps.auto?.state();
+      const autoOut = await deps.autoOut?.().catch(() => undefined);
       return {
         ok: true,
         snapshot: {
           conn: deps.getConn(), drafts: s.drafts, ...(s.lastAccept ? { lastAccept: s.lastAccept } : {}), sends, ...(queueNotice ? { queueNotice } : {}),
-          ...(auto ? { auto } : {}),
+          ...(auto ? { auto } : {}), ...(autoOut ? { autoOut } : {}),
         },
       };
     }
@@ -188,7 +214,7 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
     case PANEL_RESUME_SENDS:
       return sendsChanged(deps, await deps.sends.resume());
     case PANEL_ACCEPT:
-      return deps.accept(m.id);
+      return acted(deps, m.id, () => deps.accept(m.id));
     case PANEL_EDIT: {
       const r = await deps.queue.edit(m.id, m.text, m.part, m.was);
       return r.ok ? { ok: true } : r;
@@ -201,10 +227,8 @@ export async function handlePanelMessage(message: unknown, deps: PanelDeps): Pro
       const r = await deps.queue.resolveSent(m.id, m.gone);
       return r.ok ? { ok: true } : r;
     }
-    case PANEL_DISCARD: {
-      const r = await deps.queue.discard(m.id);
-      return r.ok ? { ok: true } : r;
-    }
+    case PANEL_DISCARD:
+      return acted(deps, m.id, () => deps.queue.discard(m.id));
     case PANEL_DISMISS: {
       const r = await deps.queue.dismiss(m.id);
       return r.ok ? { ok: true } : r;

@@ -6,6 +6,7 @@ import {
 import type {
   AcceptRemark, DataOrigins, DraftPayload, DraftStatus, DraftSummary, ListDraftsResult, NumberProfile, ProposeDraftResult, ProtocolError, ReactionTarget,
 } from '@zap/shared';
+import type { HoldReason } from './autopilot';
 import type { AcceptReply } from './connection';
 import type { TypingEnd } from './typingend';
 
@@ -97,6 +98,8 @@ export interface DraftEntry {
    * aparece como não conferido. Nunca vai à bridge no aceite nem no envio.
    */
   dataOrigins?: DataOrigins;
+  /** Sessão 4.21: por que pediu o clique em vez de sair sem ele. Só o painel mostra. */
+  held?: HoldReason;
   status: DraftStatus;
   /** Último aceite que falhou: o código e a mensagem para o usuário (pt-BR). */
   error?: ProtocolError;
@@ -212,6 +215,11 @@ export function originsOf(e: { dataOrigins?: unknown }): { dataOrigins?: DataOri
   return parsed?.success ? { dataOrigins: parsed.data } : {};
 }
 
+/** Sessão 4.21: por que pede o clique (só um texto para o painel: qualquer código curto; ele diz algo geral de um que não conhece). */
+export function heldOf(e: { held?: unknown }): { held?: HoldReason } {
+  return typeof e.held === 'string' && /^[a-z_]{1,32}$/.test(e.held) ? { held: e.held as HoldReason } : {};
+}
+
 /** Sessão 4.12: a mensagem de uma reação, numa entrada que passa adiante (payload, aprovação, cancelamento). */
 export function reactionOf(e: { reaction?: ReactionTarget | undefined }): { reaction?: ReactionTarget } {
   return e.reaction ? { reaction: { ...e.reaction } } : {};
@@ -272,7 +280,7 @@ function parseEntry(raw: unknown): DraftEntry | null {
   if (more === null || (r.maybeSent !== undefined && r.maybeSent !== true)) return null;
   const e = r.error as { code?: unknown; message?: unknown } | undefined;
   return {
-    id: id.data, ...payload.data, ...more, ...(r.maybeSent === true ? { maybeSent: true as const } : {}), ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}), ...sync, ...originsOf(r),
+    id: id.data, ...payload.data, ...more, ...(r.maybeSent === true ? { maybeSent: true as const } : {}), ...choice, ...(r.contactKeptOff === true ? { contactKeptOff: true as const } : {}), ...sync, ...originsOf(r), ...heldOf(r),
     status: r.status as DraftStatus, createdAt: r.createdAt, updatedAt: r.updatedAt,
     ...(e && typeof e.code === 'string' && typeof e.message === 'string' ? { error: { code: e.code, message: e.message } } : {}),
   };
@@ -566,6 +574,8 @@ export interface DraftQueue {
    * send manda o rascunho à bridge (Connection.sendAcceptDraft).
    */
   accept(id: unknown, send: (draft: DraftPayload) => Promise<AcceptReply>): Promise<QueueResult<{ started: true; done: Promise<void> }>>;
+  /** Sessão 4.21: guarda por que o rascunho pede o clique. Não muda mais nada nele. */
+  hold(id: string, reason: HoldReason): Promise<void>;
   /** Há um aceite deste service worker em andamento (o agendador de envios não começa enquanto isso). */
   busy(): boolean;
   /**
@@ -712,7 +722,7 @@ export function createDraftQueue(opts: {
           // O texto e o número nunca vão para a mensagem de erro.
           return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para propose_draft (chat com 1–200 caracteres; text com 1–' + DRAFT_TEXT_MAX + ', não vazio, sem caracteres de controle; quote é o id de uma mensagem do read_messages; com newChat, chat é o nome de um contato salvo, sem @ nem forma de telefone, e não vale index nem quote; com newNumber, chat é o número no formato internacional, + e o código do país, sem index, quote nem newChat; saveContact só com newNumber, um nome sem @, sem forma de telefone, com no máximo 5 dígitos e 100 caracteres; syncContact só com saveContact; emojiConversion só true; more, as outras mensagens de uma sequência: no máximo ' + SEQUENCE_MAX_MESSAGES + ' ao todo e ' + DRAFT_TEXT_MAX + ' caracteres somadas, sem newNumber).');
         }
-        const { syncContact, noSaveContact, ...proposal } = parsed.data;
+        const { syncContact, noSaveContact, exposure: _exposure, ...proposal } = parsed.data;
         let p: Omit<DraftEntry, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'error'> = proposal;
         if (p.newNumber) {
           const number = p.chat;
@@ -911,6 +921,13 @@ export function createDraftQueue(opts: {
       return { ok: true, value: { started: true as const, done } };
     }),
 
+    hold: (id, reason) => serial(async (s) => {
+      const d = find(s, id);
+      if (!d) return;
+      d.held = reason;
+      await save(s);
+    }),
+
     busy: () => activeId !== undefined,
 
     take: (id, expectedText, check, expectedSave) => serial(async (s) => {
@@ -973,7 +990,7 @@ export function createDraftQueue(opts: {
         // Sessão 4.7: volta com a mesma escolha (desmarcado continua desmarcado).
         ...(entry.newNumber && entry.declinedContact !== undefined ? { declinedContact: entry.declinedContact } : {}),
         // Sessão 4.9: e com o mesmo opt-out da sincronização.
-        ...syncOf(entry), ...originsOf(entry),
+        ...syncOf(entry), ...originsOf(entry), ...heldOf(entry),
         status: 'pending', createdAt: entry.createdAt, updatedAt: t,
       }];
       await save(s);

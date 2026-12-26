@@ -11,11 +11,12 @@
 // no fim da conversa (verified), aceitando o texto desenhado sem os marcadores de formatação do WhatsApp (isSentBubble).
 // Sessão 4.11: com sugestões abertas (o ":smile" abre as de emoji), o Enter escolheria uma em vez de enviar: fecha-as com um Escape, como
 // uma pessoa, e confere tudo de novo; se continuam abertas, o Enter não é apertado.
+// Sessão 4.21: num envio sem clique, pergunta antes ao service worker se ele ainda pode sair (gate), e as conferências correm de novo depois.
 // Nunca clica no botão de enviar, nunca manda o formulário, nunca digita: um único keydown/keyup de Enter (pressEnter), sem Shift.
 // Não sabe ver anexo ou prévia de mídia pendente (não há seletor para isso): o editor de mídia do WhatsApp tem a própria caixa de
 // legenda, e o Enter daqui vai só para a caixa de texto da conversa. A confirmar num teste ao vivo.
 import {
-  ErrorCode, SEND_DRAFT_DEADLINE_MS, SEND_EMPTY_WAIT_MS, SEND_PAUSE_MAX_MS, SEND_PAUSE_MIN_MS, SEND_POLL_MAX_MS, SEND_POLL_MIN_MS,
+  AUTO_GATE_WAIT_MS, ErrorCode, SEND_DRAFT_DEADLINE_MS, SEND_EMPTY_WAIT_MS, SEND_PAUSE_MAX_MS, SEND_PAUSE_MIN_MS, SEND_POLL_MAX_MS, SEND_POLL_MIN_MS,
   SEND_VERIFY_WAIT_MS, messageIdSchema, sameChatName, sendDraftContentParamsSchema,
 } from '@zap/shared';
 import type { ChatListItem, ProtocolError, SendDraftResult } from '@zap/shared';
@@ -112,6 +113,7 @@ const MSG = {
     'A conversa aberta não foi aberta pelo passo da conversa nova com esse número (open_number): o Enter não foi apertado, nada foi ' +
     'enviado.',
   noFocus: 'Não consegui pôr o foco na caixa de texto: o Enter não foi apertado, nada foi enviado.',
+  gate: 'Esta mensagem ia sair sem clique e voltou a pedi-lo logo antes do Enter: ele não foi apertado, nada foi enviado.',
   suggestions:
     'O WhatsApp abriu sugestões para o fim do texto (de emoji ou de menção) e elas não fecharam: o Enter escolheria uma, então não foi ' +
     'apertado, nada foi enviado.',
@@ -207,6 +209,11 @@ export interface SendDraftOptions {
    * conversa, SEQUENCE_INTERRUPTED e o Enter não é apertado.
    */
   after?: string | undefined;
+  /**
+   * Sessão 4.21, só num envio sem clique: pergunta ao service worker, no último instante, se ele ainda pode sair. Só um true, a tempo
+   * (AUTO_GATE_WAIT_MS), deixa apertar o Enter.
+   */
+  gate?: (() => Promise<boolean>) | undefined;
   /** Prazo do send_draft inteiro, contado do começo (padrão SEND_DRAFT_DEADLINE_MS). */
   deadlineMs?: number;
 }
@@ -293,6 +300,12 @@ export async function sendDraft(page: SendPage, pace: Pace, opts: SendDraftOptio
     const until = Math.min(pace.now() + SEND_PACE.suggestionsWaitMs, deadline);
     do await pace.sleep(between(pace, SEND_PACE.pollMs));
     while (page.suggestionsOpen() && pace.now() < until);
+  }
+  if (opts.gate) {
+    const asked = pace.now();
+    const allowed = await Promise.race([opts.gate().catch(() => false), pace.sleep(AUTO_GATE_WAIT_MS).then(() => false)]);
+    // Um sim que demorou não vale: algo pode ter mudado desde que o service worker respondeu.
+    if (allowed !== true || !(pace.now() - asked <= AUTO_GATE_WAIT_MS)) return fail(ErrorCode.AUTO_HELD, MSG.gate);
   }
   if (pace.now() > deadline - SEND_ENTER_RESERVE_MS) return fail(ErrorCode.SEND_MISMATCH, MSG.late);
 
@@ -422,13 +435,18 @@ export function domSendPage(doc: Document): SendPage | null {
 const NO_CHAT = 'Nenhuma conversa aberta: o Enter não foi apertado, nada foi enviado.';
 
 /** Resposta do content script ao send_draft (só depois de o service worker autorizar o bilhete). Uma operação por aba de cada vez (BUSY). */
-export async function answerSendDraft(doc: Document, rawParams: unknown, pace: Pace = realPace): Promise<SendDraftResult | Failure> {
+export async function answerSendDraft(
+  doc: Document, rawParams: unknown, pace: Pace = realPace, ask?: (key: string) => Promise<boolean>,
+): Promise<SendDraftResult | Failure> {
   const parsed = sendDraftContentParamsSchema.safeParse(rawParams ?? {});
   if (!parsed.success) {
     return fail(ErrorCode.BAD_REQUEST, 'Parâmetros inválidos para o envio (chat com 1–200 caracteres; text com 1–4000, não vazio, sem caracteres de controle; quoting booleano; quote, o id da mensagem citada, se e só se quoting): nada foi enviado.');
   }
   const page = domSendPage(doc);
   if (!page) return fail(ErrorCode.CHAT_NOT_OPEN, NO_CHAT);
-  // A linha de base é consumida aqui (uso único), dê certo ou não.
-  return exclusive(() => sendDraft(page, pace, { ...parsed.data, baseline: takeBaseline() }));
+  const { gate, ...params } = parsed.data;
+  // A linha de base é consumida aqui (uso único), dê certo ou não. Com a chave e sem como perguntar, a resposta é não.
+  return exclusive(() => sendDraft(page, pace, {
+    ...params, baseline: takeBaseline(), ...(gate === undefined ? {} : { gate: async () => (ask ? ask(gate) : false) }),
+  }));
 }

@@ -1688,3 +1688,50 @@ describe('check_new_chat com number (sessão 4.3): a pesquisa com o número can�
     expect(log).toEqual([]);
   });
 });
+
+describe('open_chat com unique (sessão 4.21): a conversa de um envio sem clique', () => {
+  const open = (name: string, o: object = {}) => answerOpenChat(document, { name, unique: true, verifyRow: true, ...o }, fakePace(), fakeEditor(document));
+  const chats = (...titles: string[]): SearchSectionSpec => ({ label: 'Conversas', rows: titles.map((title) => ({ spec: { title, time: '10:00', preview: 'Oi' } })) });
+  const MESSAGES_SECTION: SearchSectionSpec = { label: 'Mensagens', rows: [] };
+  const rowClicks = (log: string[]): string[] => log.filter((l) => l.startsWith('click:row'));
+
+  it('sempre pela pesquisa e clicando, também com a linha montada e com a conversa já aberta', async () => {
+    const log = installFakeWhatsApp();
+    expect(header()).toBe('Ana Exemplo');
+    expect(await open('Ana Exemplo')).toEqual({ name: 'Ana Exemplo', opened: true });
+    expect(clicks(log)).toEqual(['click:search', 'click:row:Ana Exemplo', 'search:0']);
+    cleared();
+  });
+
+  it.each<[string, string, SearchSectionSpec[]]>([
+    ['duas com o nome', 'CHAT_AMBIGUOUS', [chats('Zeca Distante', 'Zeca Distante'), MESSAGES_SECTION]],
+    ['outra que só difere em maiúsculas ou acentos', 'CHAT_AMBIGUOUS', [chats('Zeca Distante', 'zéca distante'), MESSAGES_SECTION]],
+    ['só uma quase igual', 'CHAT_AMBIGUOUS', [chats('ZECA DISTANTE'), MESSAGES_SECTION]],
+    ['um contato, sem conversa, com o mesmo nome', 'CHAT_AMBIGUOUS', [chats('Zeca Distante'), { label: 'Contatos', rows: [{ spec: { title: 'Zeca Distante', time: '', preview: '' } }] }, MESSAGES_SECTION]],
+    ['nenhuma', 'CHAT_NOT_FOUND', [chats('Outra Zeca Distante'), MESSAGES_SECTION]],
+  ])('a pesquisa mostra %s: %s, nada clicado, pesquisa limpa', async (_name, code, results) => {
+    const log = installFakeWhatsApp({ results: () => results });
+    expect(await open('Zeca Distante')).toMatchObject({ ok: false, error: { code } });
+    expect(rowClicks(log)).toEqual([]);
+    cleared();
+  });
+
+  it('resultados além dos desenhados: não prova que é a única', async () => {
+    const log = installFakeWhatsApp({ results: () => [chats('Zeca Distante', ...Array.from({ length: 30 }, (_, i) => 'Conversa ' + i)), MESSAGES_SECTION], mountedUpTo: 10 });
+    expect(await open('Zeca Distante')).toMatchObject({ ok: false, error: { code: 'CHAT_AMBIGUOUS' } });
+    expect(rowClicks(log)).toEqual([]);
+  });
+
+  it('não lida, com index, em segundo plano, ou outra conversa abrindo: não', async () => {
+    let log = installFakeWhatsApp();
+    expect(await open('Yara Longe', { allowUnread: true })).toMatchObject({ ok: false, error: { code: 'CHAT_UNREAD' } });
+    expect(await open('Zeca Distante', { index: 3 })).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    expect(await open('Zeca Distante')).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    Reflect.deleteProperty(document, 'visibilityState');
+    expect(rowClicks(log)).toEqual([]);
+    log = installFakeWhatsApp({ opens: false });
+    expect(await open('Zeca Distante')).toMatchObject({ ok: false, error: { code: 'CHAT_OPEN_FAILED' } });
+    expect(rowClicks(log)).toHaveLength(1);
+  });
+});
